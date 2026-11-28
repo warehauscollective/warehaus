@@ -21,7 +21,7 @@ The wire rules both sides share (routes, plan size, task outcomes, branch shape,
 3. **Every milestone created with no tasks is planned**, whatever created it: the Portal, Grok Bot, Claude, or anything else. A bot that sends its own task list skips planning.
 4. **A project names its repository, and a runner names the repositories it serves.** `projects.agentRepo` is a staff-only `owner/name`. A claim skips a project with none, and skips a project the runner does not serve. This is the fail-safe version. A per-project settings screen, with the tool choice, is the next task.
 5. **A milestone has at most one running task run.** A claim skips a milestone that already has one, so two runners never push to the same branch.
-6. **Stuck work is released or surfaced.**
+6. **Stuck work is released or surfaced.** Changed since: see "Amendment, 2026-11-22" and the 2026-11-26 amendment below (the Building indicator and Stalled). A stuck or failed task is now left Blocked with a Blocked cause, not put back in To do.
    - A run whose runner has been quiet for 30 minutes is released: the run is cancelled, the task goes back to To do, and the claim is cleared. A bounded, indexed cron does this.
    - A blocked task leaves a "needs Peter" note.
 7. **No new outbound path to Grok Bot.** The Portal writes a "needs Peter" note on the milestone. Grok Bot reads open notes through the staff API (`GET /api/v1/milestones/needs-peter`, MCP tool `list_needs_peter`): one indexed read, at most 20.
