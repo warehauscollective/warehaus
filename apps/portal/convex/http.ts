@@ -77,6 +77,8 @@ export const portalApiRoutes: Array<{ path: string; method: 'GET' | 'POST' }> = 
   { path: '/api/v1/tasks', method: 'POST' },
   { path: '/api/v1/tasks/item', method: 'GET' },
   { path: '/api/v1/tasks/update', method: 'POST' },
+  { path: '/api/v1/tasks/rerun', method: 'POST' },
+  { path: '/api/v1/tasks/stop-run', method: 'POST' },
   { path: '/api/v1/milestones', method: 'GET' },
   { path: '/api/v1/milestones', method: 'POST' },
   { path: '/api/v1/milestones/item', method: 'GET' },
