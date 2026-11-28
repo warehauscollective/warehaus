@@ -30,6 +30,8 @@ import {
   claudeArgs,
   HEARTBEAT_MS,
   idleDelayMs,
+  RECHECK_MS,
+  CLAIM_ERROR_WAIT_MS,
   idleWait,
   parseArgs,
   parsePlanOutput,
@@ -524,7 +526,7 @@ async function main() {
         release();
       }
       // A Cursor agent still going: give the slot back, and follow it again after a minute.
-      if (buildStillRunning) slots.coolDown(work.runId, idleDelayMs(1));
+      if (buildStillRunning) slots.coolDown(work.runId, RECHECK_MS);
       else slots.finish(work.runId);
       report('finished', { ...about, status, running: slots.running });
       control.changed += 1;
@@ -552,7 +554,7 @@ async function main() {
     pausedReported = false;
     if (!githubReady()) {
       report('attention', { reason: 'github' });
-      await wakeableSleep(idleDelayMs(1));
+      await wakeableSleep(RECHECK_MS);
       continue;
     }
     // The usage limit holds every slot. Runs already going finish; nothing new is claimed.
@@ -587,7 +589,7 @@ async function main() {
       const reason = attentionForStatus(error.status) ?? (failures >= 3 ? 'unreachable' : null);
       if (reason) report('attention', { reason });
       if (parsed.options.once) process.exit(1);
-      await wakeableSleep(idleDelayMs(4));
+      await wakeableSleep(CLAIM_ERROR_WAIT_MS);
       continue;
     }
     if (work.kind === 'task' || work.kind === 'planning' || work.kind === 'build') {

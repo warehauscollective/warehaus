@@ -13,6 +13,8 @@ import {
   HEARTBEAT_MS,
   heartbeatSlices,
   idleDelayMs,
+  RECHECK_MS,
+  CLAIM_ERROR_WAIT_MS,
   idleWait,
   isMilestoneBranch,
   parseArgs,
@@ -265,6 +267,9 @@ describe('prompts', () => {
     assert.equal(prompt.includes('{{'), false);
     // No design approval yet: the prompt says nothing about design.
     assert.equal(prompt.includes('Design: approved'), false);
+    // Start where the plan points, and check only what changed.
+    assert.match(prompt, /Start from the files the task names/);
+    assert.match(prompt, /Run only the typecheck and the tests that cover what you changed/);
   });
 
   it('says the design is approved once Peter pressed Approve designs', () => {
@@ -296,7 +301,12 @@ describe('prompts', () => {
     const prompt = planPrompt(read('../prompts/plan-milestone.md'), work);
     assert.match(prompt, /\*\*<<<NAME>>>\nLaunch\n<<<END NAME>>>\*\*/);
     assert.match(prompt, /Read only/);
-    assert.match(prompt, /3 to 10 tasks/);
+    assert.match(prompt, /3 to 8 tasks/);
+    // The planner looks only where the milestone points, and hands the file names on.
+    assert.match(prompt, /Read `AGENTS\.md` at the repository root, then only the files the milestone names/);
+    assert.match(prompt, /`graphify explain "<symbol>"` from `apps\/portal` first/);
+    assert.match(prompt, /Merge small related changes into one task/);
+    assert.match(prompt, /names every file to change/);
     assert.equal(prompt.includes('{{'), false);
   });
 });
@@ -403,10 +413,17 @@ describe('task outcome', () => {
     assert.equal('figmaFrameUrls' in taskOutcome({ before: 'aaa', after: 'bbb', blockedReason: '' }), false);
   });
 
-  it('waits one minute, then longer, up to five', () => {
-    assert.equal(idleDelayMs(1), 60_000);
-    assert.equal(idleDelayMs(2), 120_000);
-    assert.equal(idleDelayMs(9), 300_000);
+  it('waits 15 seconds, then doubles to a 2 minute cap', () => {
+    assert.deepEqual([0, 1, 2, 3, 4, 5, 9].map(idleDelayMs), [15_000, 15_000, 30_000, 60_000, 120_000, 120_000, 120_000]);
+    // Only the capped wait is longer than a heartbeat: one ping between claims.
+    assert.deepEqual(heartbeatSlices(idleDelayMs(4)), [75_000, 45_000]);
+    assert.deepEqual(heartbeatSlices(idleDelayMs(3)), [60_000]);
+    // The other waits keep their old lengths and no longer follow the idle schedule.
+    assert.equal(RECHECK_MS, 60_000);
+    assert.equal(CLAIM_ERROR_WAIT_MS, 300_000);
+    const cli = read('./cli.mjs');
+    assert.match(cli, /await wakeableSleep\(CLAIM_ERROR_WAIT_MS\)/);
+    assert.match(cli, /report\('attention', \{ reason: 'github' \}\);\n\s+await wakeableSleep\(RECHECK_MS\)/);
   });
 
   it('pings every 75 seconds through a long wait, and not at all through a short one', () => {
@@ -514,7 +531,7 @@ describe('drivers', () => {
     assert.equal(selectDriver({ kind: 'task' }), 'claude_code');
     const cli = read('./cli.mjs');
     // A Cursor agent still going gives its slot back and is followed again after a minute.
-    assert.match(cli, /if \(buildStillRunning\) slots\.coolDown\(work\.runId, idleDelayMs\(1\)\)/);
+    assert.match(cli, /if \(buildStillRunning\) slots\.coolDown\(work\.runId, RECHECK_MS\)/);
     // The branch steps live in repo.mjs and the build step in drivers/cursorBuild.mjs.
     // cursorFlow.test.mjs runs both against a real repository with the Cursor API mocked.
     const repo = read('./repo.mjs');

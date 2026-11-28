@@ -722,10 +722,22 @@ export function usageHold(clock = () => Date.now()) {
   };
 }
 
-/** Idle wait before the next claim: one minute, doubling to five while nothing is waiting. */
+/**
+ * Idle wait before the next claim: 15 seconds, doubling to a 2 minute cap
+ * (15s, 30s, 60s, 120s) while nothing is waiting. A milestone that enters
+ * Planning or Building is picked up within 2 minutes. At the cap an idle
+ * runner makes one claim and one ping every 2 minutes.
+ */
 export function idleDelayMs(emptyPolls) {
-  return Math.min(5 * 60_000, 60_000 * 2 ** Math.min(Math.max(emptyPolls - 1, 0), 3));
+  return Math.min(IDLE_MAX_MS, IDLE_FIRST_MS * 2 ** Math.min(Math.max(emptyPolls - 1, 0), 3));
 }
+
+export const IDLE_FIRST_MS = 15_000;
+export const IDLE_MAX_MS = 2 * 60_000;
+/** Wait before following a Cursor agent again, or checking GitHub sign-in again. */
+export const RECHECK_MS = 60_000;
+/** Wait after a claim that failed, so a Portal that is down is not hammered. */
+export const CLAIM_ERROR_WAIT_MS = 5 * 60_000;
 
 /**
  * The runner Mac app (apps/mac) starts the runner with --supervised and reads
