@@ -72,7 +72,11 @@ start       Takes work from the Portal.
 
 Saved by setup in ~/.config/warehaus/runner.env (runner.prod.env for
 production): PORTAL_AGENT_URL and RUNNER_ID. The secret is in the Keychain.
-PORTAL_AGENT_URL and RUNNER_TOKEN in the environment still override them.`;
+PORTAL_AGENT_URL and RUNNER_TOKEN in the environment still override them.
+
+Claude runs use claude-opus-5-5 at medium effort. RUNNER_MODEL and
+RUNNER_EFFORT (low, medium, high, xhigh, max), in the environment or in that
+saved file, change it.`;
 
 /** Parses `setup …` or `start …`. Returns an error string for anything else. */
 export function parseArgs(argv) {
@@ -201,6 +205,75 @@ export function readEnv(env, { production = false, token: secret } = {}) {
     return { ok: false, error: 'This runner is paired to production. Start it with --production.' };
   }
   return { ok: true, url: url.origin, token, production: isProduction };
+}
+
+/** What every Claude run uses unless the runner is told otherwise: Opus 5.5 at medium effort. */
+export const DEFAULT_MODEL = 'claude-opus-5-5';
+export const DEFAULT_EFFORT = 'medium';
+/** The levels `claude --effort` takes. */
+export const EFFORT_LEVELS = Object.freeze(['low', 'medium', 'high', 'xhigh', 'max']);
+/** A model alias or full name. Never starts with a dash, so it cannot be read as a flag. */
+const MODEL_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:[\]-]{0,99}$/;
+
+/**
+ * The model and effort for Claude runs. RUNNER_MODEL and RUNNER_EFFORT in the
+ * environment win, then the same names in the saved runner file, then the
+ * defaults. A value `claude` would not take is refused before any work is claimed.
+ */
+export function agentSettings(env = {}, saved = {}) {
+  const pick = (name) => String(env?.[name] ?? '').trim() || String(saved?.[name] ?? '').trim();
+  const model = pick('RUNNER_MODEL') || DEFAULT_MODEL;
+  const effort = (pick('RUNNER_EFFORT') || DEFAULT_EFFORT).toLowerCase();
+  if (!MODEL_PATTERN.test(model)) return { ok: false, error: 'RUNNER_MODEL has to be a Claude model name or alias, such as claude-opus-5-5 or opus.' };
+  if (!EFFORT_LEVELS.includes(effort)) return { ok: false, error: `RUNNER_EFFORT has to be one of ${EFFORT_LEVELS.join(', ')}.` };
+  return { ok: true, model, effort };
+}
+
+/** The model and effort as the runner prints them: "claude-opus-5-5 · medium effort". */
+export function agentLabel({ model = DEFAULT_MODEL, effort = DEFAULT_EFFORT } = {}) {
+  return `${model} · ${effort} effort`;
+}
+
+/** The built-in tools a planning run gets. No Edit, Write, NotebookEdit or sub-agents. */
+export const PLAN_TOOLS = Object.freeze(['Read', 'Grep', 'Glob', 'Bash']);
+/** The tools a planning run may use without asking. Bash is not here: see claudeArgs. */
+export const PLAN_ALLOWED_TOOLS = Object.freeze(['Read', 'Grep', 'Glob']);
+
+/**
+ * The arguments for one `claude` run, with the model and effort on every run.
+ *
+ * A task run is `claude [-p] --model … --effort … <prompt>`; headless adds -p.
+ *
+ * A planning run is always headless and read-only, without plan mode (plan
+ * mode adds its own plan file and sub-agents, which is slow and fights
+ * "print JSON and exit"). Instead:
+ *   --tools            leaves only Read, Grep, Glob and Bash
+ *   --permission-mode dontAsk  refuses whatever is not allowed, with no prompt.
+ *                      Claude Code still runs Bash commands it knows only read
+ *                      (ls, cat, grep, find, git log) and refuses the rest.
+ *   --allowedTools     lets the three read tools through
+ *   --strict-mcp-config  starts no MCP server, so nothing can write elsewhere
+ * `--` ends the options: --tools and --allowedTools take lists and would
+ * swallow the prompt.
+ */
+export function claudeArgs({ kind = 'task', mode = 'interactive', model = DEFAULT_MODEL, effort = DEFAULT_EFFORT, prompt }) {
+  const agent = ['--model', model, '--effort', effort];
+  if (kind === 'plan') {
+    return [
+      '-p',
+      ...agent,
+      '--permission-mode',
+      'dontAsk',
+      '--strict-mcp-config',
+      '--tools',
+      PLAN_TOOLS.join(','),
+      '--allowedTools',
+      PLAN_ALLOWED_TOOLS.join(','),
+      '--',
+      prompt,
+    ];
+  }
+  return [...(mode === 'headless' ? ['-p'] : []), ...agent, prompt];
 }
 
 /** Names the Claude child may inherit. Everything else, including RUNNER_TOKEN, stays with the runner. */

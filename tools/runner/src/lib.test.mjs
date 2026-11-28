@@ -3,6 +3,9 @@ import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
 import { cursorCreateBody } from './drivers/cursor.mjs';
 import {
+  agentLabel,
+  agentSettings,
+  claudeArgs,
   childEnv,
   taskKindRules,
   defaultBranchName,
@@ -162,6 +165,78 @@ describe('environment', () => {
     assert.match(cli, /childEnv\(process\.env/);
     assert.equal(cli.includes('...process.env'), false);
     assert.equal(cli.includes('RUNNER_TOKEN:'), false);
+  });
+});
+
+describe('model and effort', () => {
+  it('defaults to Opus 5.5 at medium effort', () => {
+    assert.deepEqual(agentSettings({}, {}), { ok: true, model: 'claude-opus-5-5', effort: 'medium' });
+    assert.deepEqual(agentSettings(), { ok: true, model: 'claude-opus-5-5', effort: 'medium' });
+    assert.equal(agentLabel(agentSettings({}, {})), 'claude-opus-5-5 · medium effort');
+  });
+
+  it('takes an override from the environment, then from the saved file', () => {
+    const saved = { RUNNER_MODEL: 'claude-sonnet-5-5', RUNNER_EFFORT: 'low' };
+    assert.deepEqual(agentSettings({}, saved), { ok: true, model: 'claude-sonnet-5-5', effort: 'low' });
+    assert.deepEqual(agentSettings({ RUNNER_MODEL: 'opus', RUNNER_EFFORT: 'HIGH' }, saved), { ok: true, model: 'opus', effort: 'high' });
+    // One name set in the environment leaves the other to the file, and a blank value is no override.
+    assert.deepEqual(agentSettings({ RUNNER_EFFORT: 'xhigh', RUNNER_MODEL: ' ' }, saved), { ok: true, model: 'claude-sonnet-5-5', effort: 'xhigh' });
+    assert.equal(agentLabel({ model: 'opus', effort: 'high' }), 'opus · high effort');
+  });
+
+  it('refuses a value claude would not take', () => {
+    assert.equal(agentSettings({ RUNNER_EFFORT: 'fast' }).ok, false);
+    assert.equal(agentSettings({ RUNNER_MODEL: '--dangerously-skip-permissions' }).ok, false);
+    assert.equal(agentSettings({ RUNNER_MODEL: 'opus --permission-mode bypassPermissions' }).ok, false);
+  });
+
+  it('puts the model and effort on a task run, with -p only when headless', () => {
+    assert.deepEqual(claudeArgs({ kind: 'task', mode: 'headless', prompt: 'Do it' }), [
+      '-p',
+      '--model',
+      'claude-opus-5-5',
+      '--effort',
+      'medium',
+      'Do it',
+    ]);
+    assert.deepEqual(claudeArgs({ kind: 'task', mode: 'interactive', model: 'opus', effort: 'high', prompt: 'Do it' }), [
+      '--model',
+      'opus',
+      '--effort',
+      'high',
+      'Do it',
+    ]);
+  });
+
+  it('plans read-only without plan mode', () => {
+    const args = claudeArgs({ kind: 'plan', model: 'claude-sonnet-5-5', effort: 'low', prompt: '--not a flag' });
+    assert.deepEqual(args, [
+      '-p',
+      '--model',
+      'claude-sonnet-5-5',
+      '--effort',
+      'low',
+      '--permission-mode',
+      'dontAsk',
+      '--strict-mcp-config',
+      '--tools',
+      'Read,Grep,Glob,Bash',
+      '--allowedTools',
+      'Read,Grep,Glob',
+      '--',
+      '--not a flag',
+    ]);
+    assert.equal(args.includes('plan'), false);
+    // No tool that writes, and Bash is never allowed outright: dontAsk refuses a command that is not read-only.
+    for (const tool of ['Edit', 'Write', 'NotebookEdit', 'Agent', 'Task']) assert.equal(args.join(' ').includes(tool), false);
+    assert.equal(args[args.indexOf('--allowedTools') + 1].includes('Bash'), false);
+    assert.deepEqual(claudeArgs({ kind: 'plan', prompt: 'Plan' }).slice(0, 5), ['-p', '--model', 'claude-opus-5-5', '--effort', 'medium']);
+  });
+
+  it('starts claude only through claudeArgs', () => {
+    const cli = readFileSync(new URL('./cli.mjs', import.meta.url), 'utf8');
+    assert.equal(cli.includes("'--permission-mode'"), false);
+    assert.equal(cli.includes("['-p'"), false);
   });
 });
 

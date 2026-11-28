@@ -28,7 +28,7 @@ Staff never run any command on this page. These are for working on the runner it
    - a **task**: the lowest-order To do task on the oldest Claude Code milestone whose status is Building
    - nothing
 2. Makes sure it has its own clone of the project's repository, under `~/warehaus-runner/repos/<owner>/<name>`, and a git worktree for the milestone branch, `milestone/<slug>`, under `~/warehaus-runner/worktrees/<owner>/<name>/`. The Portal names the repository with each piece of work. A clone is used only when its origin is that repository. A new branch starts from the repository's default branch. Cursor works on that same branch in the cloud. If the runner cannot clone the repository, the run is blocked with that reason and leaves an Ask waiting on Peter.
-3. Starts the driver. Planning always starts `claude -p` in plan mode and reads the tasks from its stdout. A Claude task starts `claude` in the worktree. A Cursor build posts one cloud agent for the milestone.
+3. Starts the driver. Planning always starts `claude -p`, read-only, and reads the tasks from its stdout. A Claude task starts `claude` in the worktree. Both name the model and effort: see [Model and effort](#model-and-effort). A Cursor build posts one cloud agent for the milestone.
 4. When the driver finishes:
    - **task**: if there is a new commit, pushes the branch, makes sure the milestone has its one pull request into the default branch (`gh pr create` when there is none), and reports `done` with the commit. With no new commit the task is blocked. If Claude wrote `.runner/blocked.txt`, the task is reported `blocked` with that line. Staff retry a blocked task. If Claude ended on the account usage limit, the run is handed back instead: see [Claude's usage limit](#claudes-usage-limit).
    - **planning**: posts the 3 to 10 tasks to `POST /agent/tasks`. The tasks are marked Planner. The milestone stays in Planning. It does not write a file and it does not commit.
@@ -78,6 +78,33 @@ npm run runner -- start
 - `--production` talks to the production Portal.
 - `--paused` starts paused: it claims nothing until it reads `resume`.
 - `--parallel N` (headless only, 1 to 4, default 1) works up to N milestones at once, one run on each. Each claim sends `slots` and the run ids it holds (protocol 3); the Portal hands back a run the runner lost track of first, and nothing new once every slot is in use. A Cursor build whose agent is still going gives its slot back for a minute, then is followed again. **Each run is its own headless Claude session, so N runs use the Agent SDK credit N times as fast.**
+
+### Model and effort
+
+Every Claude run, planning and task, starts with `--model` and `--effort`. The default is Opus 5.5 (`claude-opus-5-5`) at `medium` effort, whatever the Mac's own Claude Code default is. The runner prints both when it starts and on each run's first line:
+
+```
+[runner] Claude runs use claude-opus-5-5 · medium effort
+[runner] Task 07 · Run runner agents on Opus 5.5 · milestone/milestone-improvements · claude-opus-5-5 · medium effort
+```
+
+To change it, set `RUNNER_MODEL` (a model name or alias `claude --model` takes) and `RUNNER_EFFORT` (`low`, `medium`, `high`, `xhigh` or `max`):
+
+- in the environment, for a runner started from a terminal, or
+- as lines in the saved file, `~/.config/warehaus/runner.env` (`runner.prod.env` for production). Use the file for a runner under launchd or the Mac app, which do not pass these names on. The environment wins over the file. Running `setup` again rewrites the file, so add the lines back after it.
+
+A value `claude` would not take stops the runner at start with a message. The Portal feed does not show the model: the runner sends no label with a claim, so "Run started" still reads Claude Code.
+
+Planning does not use plan mode. Plan mode adds Claude Code's own plan file and sub-agents on top of the prompt, which was slow and worked against "print the JSON and exit". A planning run now starts as:
+
+```
+claude -p --model <model> --effort <effort> --permission-mode dontAsk --strict-mcp-config --tools Read,Grep,Glob,Bash --allowedTools Read,Grep,Glob -- <prompt>
+```
+
+- `--tools` leaves only those four tools: no Edit, Write, NotebookEdit or sub-agents.
+- `--permission-mode dontAsk` refuses anything not allowed instead of asking. Claude Code still runs Bash commands it knows only read (`ls`, `cat`, `grep`, `find`, `git log`) and refuses the rest. Checked on Claude Code 2.1.332: `touch` and `echo x > file` were refused.
+- `--strict-mcp-config` starts no MCP server, so planning starts faster and cannot write to the Portal, Notion or Figma.
+- **Gap:** a Bash allow rule in the Mac's own Claude Code settings (for example `Bash(git commit *)`) still applies to a planning run. The runner writes nothing a planning run leaves behind, but keep broad Bash allow rules out of the settings on a runner Mac.
 
 With nothing to do, the runner waits one minute, then longer, up to five minutes between checks. During a longer wait it calls `POST /agent/ping` every 75 seconds. The ping claims nothing: it only tells the Portal the runner is alive, so the runner status chip on the project page reads Ready (seen within the last 10 minutes). Each call sends the runner's protocol version, and `paused: true` while paused. While runs go it pings every 75 seconds too, and every claim and ping lists the runs it holds (`held`, protocol 4): each one gets a sign of life, so the milestone shows the Building indicator, and Stalled after 5 minutes without one. A runner below the Portal's minimum shows "Runner out of date" and gets no work until it is updated. The CLI never updates its own code; under the Mac app, the app updates itself, and the runner with it, between runs.
 
