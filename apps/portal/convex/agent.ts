@@ -728,7 +728,7 @@ export const completeTask = internalMutation({
           ? `${sha ? `Commit ${sha}` : 'Done'} · ${task.name} · pushed to ${milestone.branch ?? milestoneBranch(milestone.name)}`
           : decision.status === 'blocked'
             ? `Task ${order} blocked · ${decision.reason}`
-            : `Task ${order} went back to To do${decision.reason ? ` · ${decision.reason}` : ''}`,
+            : `Task ${order} failed${decision.reason ? ` · ${decision.reason}` : ''}`,
       at: now,
     });
 
