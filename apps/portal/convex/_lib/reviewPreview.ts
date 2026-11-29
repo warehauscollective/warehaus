@@ -210,10 +210,171 @@ export async function postReviewPreview(input: {
  * A link write is the build of the Vercel preview: building, ready with its
  * URL, or failed. It has no `op`. The local preview, the close and `removed`
  * are not link writes.
+ * A build report may also carry the backend push to shared dev (`backend`,
+ * `backendBranch`, `backendSha`, `backendLogUrl`). Those fields ride on a
+ * build report only: a backend state the workflow does not report, or a log
+ * link that is not a run of this repository, makes the whole write refused.
+ * The mutation still checks the iteration (`previewIterationDecision`).
  */
-export function isPreviewLinkWrite(body: { op?: unknown; state?: unknown }): boolean {
+export function isPreviewLinkWrite(body: {
+  op?: unknown;
+  state?: unknown;
+  backend?: unknown;
+  backendBranch?: unknown;
+  backendSha?: unknown;
+  backendLogUrl?: unknown;
+}): boolean {
   if (body.op != null) return false;
-  return body.state === 'building' || body.state === 'ready' || body.state === 'failed';
+  if (body.state !== 'building' && body.state !== 'ready' && body.state !== 'failed') return false;
+  if (body.backend == null) {
+    return body.backendBranch == null && body.backendSha == null && body.backendLogUrl == null;
+  }
+  if (typeof body.backend !== 'string' || !isReportedBackendState(body.backend)) return false;
+  if (body.backendBranch != null && typeof body.backendBranch !== 'string') return false;
+  if (body.backendSha != null && (typeof body.backendSha !== 'string' || !shortSha(body.backendSha))) return false;
+  if (body.backendLogUrl != null && (typeof body.backendLogUrl !== 'string' || !assertBackendLogUrl(body.backendLogUrl).ok)) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * The branch's Convex code on shared dev (ADR-0009 decisions 3, 4 and 6).
+ * `pushing` and `pushed` are the workflow's push. `failed` is a push that did
+ * not land; the preview still builds and the tile links the log. `replaced`
+ * means another branch's backend, or main's, now runs on shared dev.
+ */
+export const PREVIEW_BACKEND_STATES = ['pushing', 'pushed', 'failed', 'replaced'] as const;
+export type PreviewBackendState = (typeof PREVIEW_BACKEND_STATES)[number];
+
+export function isPreviewBackendState(value: string): value is PreviewBackendState {
+  return (PREVIEW_BACKEND_STATES as readonly string[]).includes(value);
+}
+
+/** What the workflow reports about its own push. `replaced` is decided by the store, never sent. */
+export function isReportedBackendState(value: string): value is Exclude<PreviewBackendState, 'replaced'> {
+  return value === 'pushing' || value === 'pushed' || value === 'failed';
+}
+
+export const DEPLOY_KEY_MISSING = 'Deploy key is missing';
+export const DEPLOY_KEY_PRODUCTION = 'Deploy key is for production; the backend push uses shared dev only';
+export const DEPLOY_KEY_NOT_SHARED_DEV = 'Deploy key is not a dev key for graceful-mastiff-960';
+
+/**
+ * The backend push runs only with a dev deploy key for shared dev: the text
+ * before the `|` must be exactly `dev:graceful-mastiff-960`. A `prod:` key,
+ * unique-turtle-383 and every other deployment or key kind are refused.
+ * The answer and its reason are fixed strings. The key is never returned,
+ * thrown or logged.
+ */
+export function assertSharedDevDeployKey(
+  key: string | null | undefined,
+): { ok: true; deployment: typeof SHARED_DEV_DEPLOYMENT } | { ok: false; reason: string } {
+  const raw = typeof key === 'string' ? key.trim() : '';
+  if (!raw) return { ok: false, reason: DEPLOY_KEY_MISSING };
+  const bar = raw.indexOf('|');
+  const target = bar < 0 ? raw : raw.slice(0, bar);
+  const token = bar < 0 ? '' : raw.slice(bar + 1);
+  if (target.startsWith('prod:') || target.includes(PRODUCTION_DEPLOYMENT)) {
+    return { ok: false, reason: DEPLOY_KEY_PRODUCTION };
+  }
+  if (target !== `dev:${SHARED_DEV_DEPLOYMENT}` || !token || /[\s|]/.test(token)) {
+    return { ok: false, reason: DEPLOY_KEY_NOT_SHARED_DEV };
+  }
+  return { ok: true, deployment: SHARED_DEV_DEPLOYMENT };
+}
+
+const BACKEND_LOG_URL = /^https:\/\/github\.com\/warehauscollective\/warehaus\/actions\/runs\/([1-9][0-9]{0,19})$/;
+
+/** The log link on the tile: one Actions run of this repository, and nothing else. */
+export function assertBackendLogUrl(
+  url: string | null | undefined,
+): { ok: true; href: string; runId: string } | { ok: false; reason: string } {
+  if (typeof url !== 'string' || !url) return { ok: false, reason: 'Backend log link is missing' };
+  const match = BACKEND_LOG_URL.exec(url);
+  if (!match) return { ok: false, reason: 'Backend log link is not a warehauscollective/warehaus Actions run' };
+  return { ok: true, href: url, runId: match[1]! };
+}
+
+export type PreviewBackendRecord = {
+  state?: PreviewBackendState | null;
+  branch?: string | null;
+  sha?: string | null;
+  logUrl?: string | null;
+};
+
+/** Writes onto the milestone backend fields. */
+export type PreviewBackendPatch = {
+  previewBackend: PreviewBackendState;
+  previewBackendBranch?: string;
+  previewBackendCommit?: string;
+  previewBackendLogUrl?: string;
+};
+
+function sameBackend(current: PreviewBackendRecord, next: PreviewBackendRecord): boolean {
+  return (
+    (current.state ?? null) === (next.state ?? null) &&
+    (current.branch || null) === (next.branch || null) &&
+    (current.sha || null) === (next.sha || null) &&
+    (current.logUrl || null) === (next.logUrl || null)
+  );
+}
+
+/**
+ * Decides the milestone patch for one backend report, and skips a no-op write.
+ * A push names its branch. `failed` needs the log link; a link that is not an
+ * Actions run of this repository refuses the report. `replaced` only marks a
+ * milestone whose backend was on shared dev (pushing or pushed); it keeps the
+ * branch and commit and drops the log link. `clearCommit` and `clearLogUrl`
+ * tell the caller which stored fields to drop.
+ */
+export function previewBackendSetPatch(input: {
+  current: PreviewBackendRecord;
+  next: PreviewBackendRecord;
+}):
+  | { ok: true; patch: null }
+  | { ok: true; patch: PreviewBackendPatch; clearCommit: boolean; clearLogUrl: boolean }
+  | { ok: false; reason: string } {
+  const state = input.next.state;
+  if (!state || !isPreviewBackendState(state)) {
+    return { ok: false, reason: 'Backend state must be pushing, pushed, failed, or replaced' };
+  }
+  let normalized: PreviewBackendRecord;
+  if (state === 'replaced') {
+    if (input.current.state !== 'pushing' && input.current.state !== 'pushed') return { ok: true, patch: null };
+    normalized = { state, branch: input.current.branch || null, sha: input.current.sha || null, logUrl: null };
+  } else {
+    const branch = input.next.branch?.trim() || input.current.branch?.trim() || null;
+    if (!branch) return { ok: false, reason: 'Backend branch is missing' };
+    let sha: string | null = null;
+    if (input.next.sha?.trim()) {
+      if (!shortSha(input.next.sha)) return { ok: false, reason: 'Backend sha is not a commit' };
+      sha = input.next.sha.trim().toLowerCase();
+    } else if (branch === (input.current.branch?.trim() || null)) {
+      sha = input.current.sha || null;
+    }
+    let logUrl: string | null = null;
+    if (input.next.logUrl != null && input.next.logUrl !== '') {
+      const log = assertBackendLogUrl(input.next.logUrl);
+      if (!log.ok) return log;
+      logUrl = log.href;
+    } else if (state === 'failed') {
+      return { ok: false, reason: 'Backend log link is missing' };
+    }
+    normalized = { state, branch, sha, logUrl };
+  }
+  if (sameBackend(input.current, normalized)) return { ok: true, patch: null };
+  return {
+    ok: true,
+    patch: {
+      previewBackend: state,
+      ...(normalized.branch ? { previewBackendBranch: normalized.branch } : {}),
+      ...(normalized.sha ? { previewBackendCommit: normalized.sha } : {}),
+      ...(normalized.logUrl ? { previewBackendLogUrl: normalized.logUrl } : {}),
+    },
+    clearCommit: !normalized.sha && Boolean(input.current.sha),
+    clearLogUrl: !normalized.logUrl && Boolean(input.current.logUrl),
+  };
 }
 
 /**

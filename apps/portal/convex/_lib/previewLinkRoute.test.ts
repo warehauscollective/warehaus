@@ -62,6 +62,35 @@ describe('review preview route scope', () => {
     assert.equal(isPreviewLinkWrite({}), false);
   });
 
+  it('a link write may carry the backend push, and nothing else rides along', () => {
+    const LOG = 'https://github.com/warehauscollective/warehaus/actions/runs/42';
+    for (const state of ['building', 'ready', 'failed']) {
+      for (const backend of ['pushing', 'pushed', 'failed']) {
+        assert.equal(isPreviewLinkWrite({ state, backend }), true, `${state} ${backend}`);
+      }
+    }
+    assert.equal(isPreviewLinkWrite({ state: 'ready', backend: 'failed', backendBranch: 'milestone/x', backendSha: SHA, backendLogUrl: LOG }), true);
+    // Not a build report.
+    assert.equal(isPreviewLinkWrite({ backend: 'pushed' }), false);
+    assert.equal(isPreviewLinkWrite({ state: 'removed', backend: 'pushed' }), false);
+    assert.equal(isPreviewLinkWrite({ op: 'close', backend: 'pushed' }), false);
+    assert.equal(isPreviewLinkWrite({ op: 'local', state: 'ready', backend: 'pushed' }), false);
+    // Not a backend state the workflow reports.
+    assert.equal(isPreviewLinkWrite({ state: 'ready', backend: 'replaced' }), false);
+    assert.equal(isPreviewLinkWrite({ state: 'ready', backend: 'ready' }), false);
+    assert.equal(isPreviewLinkWrite({ state: 'ready', backend: '' }), false);
+    assert.equal(isPreviewLinkWrite({ state: 'ready', backend: 1 }), false);
+    assert.equal(isPreviewLinkWrite({ state: 'ready', backend: { state: 'pushed' } }), false);
+    // Backend fields with no backend state, or malformed ones.
+    assert.equal(isPreviewLinkWrite({ state: 'ready', backendLogUrl: LOG }), false);
+    assert.equal(isPreviewLinkWrite({ state: 'ready', backendBranch: 'milestone/x' }), false);
+    assert.equal(isPreviewLinkWrite({ state: 'ready', backendSha: SHA }), false);
+    assert.equal(isPreviewLinkWrite({ state: 'ready', backend: 'failed', backendLogUrl: 'https://example.test/log' }), false);
+    assert.equal(isPreviewLinkWrite({ state: 'ready', backend: 'failed', backendLogUrl: `${LOG}/job/1` }), false);
+    assert.equal(isPreviewLinkWrite({ state: 'ready', backend: 'pushed', backendBranch: 7 }), false);
+    assert.equal(isPreviewLinkWrite({ state: 'ready', backend: 'pushed', backendSha: 'not a sha' }), false);
+  });
+
   it('refuses a preview built for another iteration', () => {
     assert.deepEqual(previewIterationDecision({ given: undefined, current: 2 }), { ok: true });
     assert.deepEqual(previewIterationDecision({ given: 2, current: 2 }), { ok: true });
@@ -120,6 +149,25 @@ describe('review preview route', () => {
     );
   });
 
+  it('production lets a build report through with the backend fields', async () => {
+    const t = memoryCtx();
+    const { milestoneId } = seedMilestoneWorld(t, { status: 'Ready to Ship' });
+    const response = await send(t, {
+      milestoneId,
+      state: 'building',
+      sha: SHA,
+      prNumber: 231,
+      iteration: 1,
+      branch: 'milestone/x',
+      backend: 'failed',
+      backendBranch: 'milestone/x',
+      backendSha: SHA,
+      backendLogUrl: 'https://github.com/warehauscollective/warehaus/actions/runs/42',
+    });
+    assert.equal(response.status, 200);
+    assert.deepEqual(t.runs.map((run) => run.name), ['milestones:setReviewPreview']);
+  });
+
   it('production refuses a caller without the secret, and is closed while the secret is unset', async () => {
     const t = memoryCtx();
     const { milestoneId } = seedMilestoneWorld(t, { status: 'Ready to Ship' });
@@ -139,6 +187,11 @@ describe('review preview route', () => {
       { op: 'close', prNumber: 231, outcome: 'deleted' },
       { milestoneId, state: 'removed' },
       { milestoneId },
+      { milestoneId, backend: 'pushed' },
+      { milestoneId, state: 'removed', backend: 'pushed' },
+      { milestoneId, state: 'ready', backend: 'replaced' },
+      { milestoneId, state: 'ready', backend: 'failed', backendLogUrl: 'https://example.test/log' },
+      { op: 'close', prNumber: 231, outcome: 'deleted', backend: 'pushed' },
       null,
     ]) {
       const response = await send(t, body);
