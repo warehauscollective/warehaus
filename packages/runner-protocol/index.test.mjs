@@ -2,13 +2,18 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   BLOCKED_CAUSES,
+  DESIGN_CHECK_FRAMES,
+  DESIGN_CHECK_KIND,
+  DESIGN_CHECK_PROTOCOL,
   FAILURE_OUTPUT_BYTES,
+  RUN_KINDS,
   RUNNER_PATHS,
   RUNNER_PROTOCOL_HEADER,
   RUNNER_PROTOCOL_VERSION,
   RUN_CAUSES,
   STOP_RUN_PROTOCOL,
   isMilestoneBranch,
+  isRunKind,
   outputTail,
   runnerClient,
   stopRequests,
@@ -139,6 +144,49 @@ describe('run troubleshooting contract', () => {
     for (const reply of [{ ok: true }, { stop: 'run1' }, { stop: null }, null, undefined, 'stop']) {
       assert.deepEqual(stopRequests(reply), []);
     }
+  });
+});
+
+// The contract for the design check job (protocol 6): a new kind of answer to
+// a claim, and how the runner ends one that could not run.
+describe('design check contract', () => {
+  const api = (fetch) => runnerClient({ url: 'u', token: 't', runnerId: 'r', fetch });
+
+  it('speaks a version that takes design checks', async () => {
+    const { seen, fetch } = recorder();
+    await api(fetch).claim({ mode: 'headless', repos: [] });
+    assert.equal(DESIGN_CHECK_PROTOCOL, 6);
+    assert.ok(RUNNER_PROTOCOL_VERSION >= DESIGN_CHECK_PROTOCOL);
+    assert.equal(seen[0].init.headers[RUNNER_PROTOCOL_HEADER], String(RUNNER_PROTOCOL_VERSION));
+    // The claim request itself is unchanged: the version alone says the runner takes the new kind.
+    assert.deepEqual(seen[0].body, { mode: 'headless', repos: [] });
+  });
+
+  it('names the job kinds, and tells a job from nothing to do', () => {
+    assert.deepEqual([...RUN_KINDS], ['planning', 'task', 'build', 'design_check']);
+    assert.equal(DESIGN_CHECK_KIND, 'design_check');
+    for (const kind of RUN_KINDS) assert.equal(isRunKind(kind), true);
+    for (const kind of ['none', 'deploy', '', null, undefined, 7]) assert.equal(isRunKind(kind), false);
+  });
+
+  it('checks Dark and Light at 1440 and 390, in the order the Portal shows them', () => {
+    assert.deepEqual(
+      DESIGN_CHECK_FRAMES.map((frame) => [frame.id, frame.width, frame.theme, frame.label]),
+      [
+        ['1440-dark', 1440, 'dark', '1440 Dark'],
+        ['1440-light', 1440, 'light', '1440 Light'],
+        ['390-dark', 390, 'dark', '390 Dark'],
+        ['390-light', 390, 'light', '390 Light'],
+      ],
+    );
+    assert.throws(() => DESIGN_CHECK_FRAMES.push({}));
+  });
+
+  it('ends a check that could not run through /agent/complete, like a failed plan', async () => {
+    const { seen, fetch } = recorder();
+    await api(fetch).failDesignCheck({ runId: 'r1', reason: 'The build did not start' });
+    assert.equal(seen[0].url, `u${RUNNER_PATHS.complete}`);
+    assert.deepEqual(seen[0].body, { runId: 'r1', kind: 'design_check', reason: 'The build did not start' });
   });
 });
 

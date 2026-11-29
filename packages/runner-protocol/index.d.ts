@@ -18,7 +18,19 @@ export declare const RUNNER_PAIR_PATHS: Readonly<{
 export declare const RUNNER_PROTOCOL_VERSION: number;
 export declare const RUNNER_PROTOCOL_MIN: number;
 export declare const STOP_RUN_PROTOCOL: number;
+export declare const DESIGN_CHECK_PROTOCOL: number;
 export declare const RUNNER_PROTOCOL_HEADER: 'x-runner-protocol';
+export declare const RUN_KINDS: readonly ['planning', 'task', 'build', 'design_check'];
+export type RunKind = (typeof RUN_KINDS)[number];
+export declare const DESIGN_CHECK_KIND: 'design_check';
+export declare function isRunKind(value: unknown): value is RunKind;
+export type DesignCheckFrame = {
+  id: '1440-dark' | '1440-light' | '390-dark' | '390-light';
+  width: 1440 | 390;
+  theme: 'dark' | 'light';
+  label: string;
+};
+export declare const DESIGN_CHECK_FRAMES: readonly DesignCheckFrame[];
 export declare const PLAN_TASKS_MIN: 3;
 export declare const PLAN_TASKS_MAX: 10;
 export declare const COMPLETE_STATUSES: readonly ['done', 'blocked', 'failed'];
@@ -53,6 +65,8 @@ export type RunnerClient = {
     output?: string;
   }): Promise<Record<string, unknown>>;
   failPlanning(input: { runId: string; reason: string }): Promise<Record<string, unknown>>;
+  /** Ends a design check that could not run. No result is recorded. */
+  failDesignCheck(input: { runId: string; reason: string }): Promise<Record<string, unknown>>;
   release(input: { runId: string; reason?: string; until?: number }): Promise<Record<string, unknown>>;
   reportBuild(body: Record<string, unknown>): Promise<Record<string, unknown>>;
 };

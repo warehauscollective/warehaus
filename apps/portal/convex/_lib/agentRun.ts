@@ -455,7 +455,7 @@ export function stoppedReason(by: string): string {
   return `Stopped by ${by}`;
 }
 
-export const RELEASE_KIND_INVALID = 'Only a task or planning run can be handed back';
+export const RELEASE_KIND_INVALID = 'Only a task, planning or design check run can be handed back';
 export const RELEASE_DEFAULT_REASON = 'The runner handed the run back';
 
 /**

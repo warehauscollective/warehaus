@@ -457,7 +457,7 @@ export function parsePlanOutput(text) {
  * project builds with one cloud agent. Anything else stays on Claude Code.
  */
 export function selectDriver(work) {
-  if (work?.kind === 'planning') return 'claude_code';
+  if (work?.kind === 'planning' || work?.kind === 'design_check') return 'claude_code';
   if (work?.kind === 'build' || work?.driver === 'cursor') return 'cursor';
   return 'claude_code';
 }

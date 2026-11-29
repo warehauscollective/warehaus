@@ -3,11 +3,11 @@
  * as the bearer token and its id in `X-Runner-Id`. Only a registered runner
  * is let in: its secret is checked against the stored hash (ADR-0005).
  *
- *   POST /agent/claim     next planning job, task, or Cursor build
+ *   POST /agent/claim     next planning job, design check (protocol 6), task, or Cursor build
  *   POST /agent/events    one short line for the run feed
  *   POST /agent/tasks     the task list from a planning run
- *   POST /agent/complete  end a task run, or a planning run that failed
- *   POST /agent/release   hand a task or planning run back untouched (Claude hit its usage limit)
+ *   POST /agent/complete  end a task run, or a planning run that failed, or a design check that could not run
+ *   POST /agent/release   hand a task, planning or design check run back untouched (Claude hit its usage limit)
  *   POST /agent/build     progress from the one Cursor agent on a milestone
  *   POST /agent/ping      the runner saying it is alive, with the runs it holds (protocol 4). Hands out nothing.
  *                         Its answer, and a claim's, names held runs staff stopped (protocol 5)
@@ -23,7 +23,7 @@
  * the run: a retry returns the same run or the stored outcome.
  */
 
-import { RUNNER_APP_RELEASE_PATH, RUNNER_PAIR_PATHS, RUNNER_PROTOCOL_HEADER } from '@warehaus/runner-protocol';
+import { DESIGN_CHECK_KIND, RUNNER_APP_RELEASE_PATH, RUNNER_PAIR_PATHS, RUNNER_PROTOCOL_HEADER } from '@warehaus/runner-protocol';
 import { internal } from './_generated/api';
 import { httpAction } from './_generated/server';
 import { heldRunIds, RUNNER_ID_INVALID, RUNNER_ID_PATTERN, RUNNER_UNAUTHORIZED, runnerRepos, runnerSlots } from './_lib/agentRun';
@@ -37,6 +37,7 @@ import {
 } from './_lib/runnerRegistry';
 import { sha256Hex } from './_lib/tokenCrypto';
 import { SIGN_OF_LIFE_PROTOCOL } from './_lib/buildRun';
+import { runnerTakesDesignChecks } from './_lib/designCheckRun';
 
 export const AGENT_ROUTES = [
   '/agent/claim',
@@ -132,6 +133,8 @@ export const agentHttp = httpAction(async (ctx, request) => {
       ...(typeof body.slots === 'number' ? { slots: runnerSlots(body.slots) } : {}),
       ...(Array.isArray(body.held) ? { held: heldRunIds(body.held) } : {}),
       ...(signsOfLife ? { signsOfLife: true } : {}),
+      // Protocol 6: a design check is a new kind of answer. An older runner would not know what to do with it.
+      ...(runnerTakesDesignChecks(protocolVersion) ? { designChecks: true } : {}),
     });
     return json({ ...result, ...stop }, 200);
   }
@@ -157,6 +160,14 @@ export const agentHttp = httpAction(async (ctx, request) => {
   if (path === '/agent/complete') {
     if (body.kind === 'planning') {
       const result = await ctx.runMutation(internal.agent.failPlanning, {
+        runnerId,
+        runId: field(body, 'runId'),
+        ...(body.reason !== undefined ? { reason: body.reason } : {}),
+      });
+      return result.ok ? json(result, 200) : json({ error: result.error }, result.status);
+    }
+    if (body.kind === DESIGN_CHECK_KIND) {
+      const result = await ctx.runMutation(internal.agent.failDesignCheck, {
         runnerId,
         runId: field(body, 'runId'),
         ...(body.reason !== undefined ? { reason: body.reason } : {}),

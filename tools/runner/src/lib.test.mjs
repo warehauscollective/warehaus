@@ -550,6 +550,8 @@ describe('drivers', () => {
     assert.equal(selectDriver({ kind: 'build', driver: 'cursor' }), 'cursor');
     assert.equal(selectDriver({ kind: 'task', driver: 'claude_code' }), 'claude_code');
     assert.equal(selectDriver({ kind: 'task' }), 'claude_code');
+    // The design check is the runner's own job, whichever agent builds the project.
+    assert.equal(selectDriver({ kind: 'design_check', driver: 'cursor' }), 'claude_code');
     const cli = read('./cli.mjs');
     // A Cursor agent still going gives its slot back and is followed again after a minute.
     assert.match(cli, /if \(buildStillRunning\) slots\.coolDown\(work\.runId, RECHECK_MS\)/);

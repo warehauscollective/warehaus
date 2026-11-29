@@ -50,14 +50,43 @@ export const RUNNER_PAIR_PATHS = Object.freeze({
  * `held` too, and the Portal stamps each held run so a run whose runner stops
  * answering shows Stalled after 5 minutes. Version 5 adds run troubleshooting:
  * a task result carries its `cause` and, on failure, the last output; and the
- * answer to a claim or a ping can list runs to `stop`. Version 2 still works,
- * one run at a time.
+ * answer to a claim or a ping can list runs to `stop`. Version 6 adds the
+ * design check: a claim can answer with a `design_check` job. Version 2 still
+ * works, one run at a time.
  */
-export const RUNNER_PROTOCOL_VERSION = 5;
+export const RUNNER_PROTOCOL_VERSION = 6;
 /** The first version that honours `stop`. The Portal offers Stop run only on a run from such a runner. */
 export const STOP_RUN_PROTOCOL = 5;
+/** The first version that takes a design check. An older runner is never handed one. */
+export const DESIGN_CHECK_PROTOCOL = 6;
 export const RUNNER_PROTOCOL_MIN = 2;
 export const RUNNER_PROTOCOL_HEADER = 'x-runner-protocol';
+
+/**
+ * Every job a claim can hand out. `planning` drafts a milestone's tasks,
+ * `task` works one task, `build` follows the one Cursor agent on a milestone,
+ * and `design_check` is the Product Design Lead check (decision 0021): the
+ * build of a visual milestone at Ready to Ship, compared with its Figma
+ * screens. `none` is the answer when there is nothing to do.
+ */
+export const RUN_KINDS = Object.freeze(['planning', 'task', 'build', 'design_check']);
+export const DESIGN_CHECK_KIND = 'design_check';
+
+/** Whether a claim's answer is a job this protocol knows, and not `none` or a kind from a newer Portal. */
+export function isRunKind(value) {
+  return typeof value === 'string' && RUN_KINDS.includes(value);
+}
+
+/**
+ * The four frames a design check screenshots and compares, in the order the
+ * Portal shows them. A design check claim carries them as `check.frames`.
+ */
+export const DESIGN_CHECK_FRAMES = Object.freeze([
+  Object.freeze({ id: '1440-dark', width: 1440, theme: 'dark', label: '1440 Dark' }),
+  Object.freeze({ id: '1440-light', width: 1440, theme: 'light', label: '1440 Light' }),
+  Object.freeze({ id: '390-dark', width: 390, theme: 'dark', label: '390 Dark' }),
+  Object.freeze({ id: '390-light', width: 390, theme: 'light', label: '390 Light' }),
+]);
 
 /** A planning run writes this many tasks. */
 export const PLAN_TASKS_MIN = 3;
@@ -115,7 +144,9 @@ export function isMilestoneBranch(value) {
  * token and id. A non-2xx answer throws `Error("<path>: <reason>")` with the
  * HTTP status on `error.status`.
  * Planning failure still travels as `/agent/complete` with `kind: 'planning'`
- * so a runner built from main keeps working against an older deployment.
+ * so a runner built from main keeps working against an older deployment. A
+ * design check that could not run travels the same way, with
+ * `kind: 'design_check'`.
  */
 export function runnerClient({ url, token, runnerId, fetch: fetchImpl = globalThis.fetch, timeoutMs }) {
   const base = String(url ?? '').replace(/\/+$/, '');
@@ -190,7 +221,9 @@ export function runnerClient({ url, token, runnerId, fetch: fetchImpl = globalTh
         ...(output && status === 'failed' ? { output: outputTail(output) } : {}),
       }),
     failPlanning: ({ runId, reason }) => post(RUNNER_PATHS.complete, { runId, kind: 'planning', reason }),
-    // The task goes back to To do (a plan back to the queue) with no Ask.
+    // The design check could not run (protocol 6). It records no result: the check stays pending.
+    failDesignCheck: ({ runId, reason }) => post(RUNNER_PATHS.complete, { runId, kind: DESIGN_CHECK_KIND, reason }),
+    // The task goes back to To do (a plan or a design check back to the queue) with no Ask.
     // A Portal that predates it answers 404, and the run stays open until the next claim hands it back.
     release: ({ runId, reason, until }) =>
       post(RUNNER_PATHS.release, { runId, ...(reason ? { reason } : {}), ...(until != null ? { until } : {}) }),

@@ -22,7 +22,7 @@ import {
   removeSavedConfig,
   runSetup,
 } from './setup.mjs';
-import { runnerClient, stopRequests } from '../../../packages/runner-protocol/index.mjs';
+import { DESIGN_CHECK_KIND, isRunKind, runnerClient, stopRequests } from '../../../packages/runner-protocol/index.mjs';
 import {
   agentLabel,
   agentSettings,
@@ -350,6 +350,24 @@ async function doPlanning(config, work) {
   return 'done';
 }
 
+/** What the Portal is told while this runner has no design check step. */
+const DESIGN_CHECK_NOT_BUILT = 'This runner cannot run the design check yet';
+
+/**
+ * The Product Design Lead check (protocol 6, decision 0021). The Portal hands
+ * it out for a visual milestone at Ready to Ship, with the four frames to
+ * screenshot and the Figma screens to compare with (`work.check`). The step
+ * that takes the screenshots and compares them is still to build, so the run
+ * is ended as "could not run": no result is recorded, and the Portal does not
+ * hand the check out again during this stay at Ready to Ship.
+ */
+async function doDesignCheck(config, work) {
+  say(`Design check · ${work.milestone.name} · iteration ${work.check?.iteration ?? 1}`);
+  say(DESIGN_CHECK_NOT_BUILT);
+  await client(config).failDesignCheck({ runId: work.runId, reason: DESIGN_CHECK_NOT_BUILT });
+  return 'failed';
+}
+
 /** One step of a Cursor build. The key stays in this process: see drivers/cursorBuild.mjs. */
 function doBuild(config, work) {
   say(`Cursor · ${work.milestone.name} · ${work.milestone.branch}`);
@@ -574,6 +592,7 @@ async function main() {
           buildStillRunning = (await doBuild(config, work)) === 'running';
           status = buildStillRunning ? 'running' : 'done';
         } else if (work.kind === 'task') status = (await doTask(config, work)) ?? 'failed';
+        else if (work.kind === DESIGN_CHECK_KIND) status = await doDesignCheck(config, work);
         else status = await doPlanning(config, work);
       } catch (error) {
         say(error.message);
@@ -588,7 +607,9 @@ async function main() {
               ? api.reportBuild({ runId: work.runId, status: 'failed', reason })
               : work.kind === 'task'
                 ? api.completeTask({ runId: work.runId, status: blocked ? 'blocked' : 'failed', cause: 'failed', reason })
-                : api.failPlanning({ runId: work.runId, reason });
+                : work.kind === DESIGN_CHECK_KIND
+                  ? api.failDesignCheck({ runId: work.runId, reason })
+                  : api.failPlanning({ runId: work.runId, reason });
           await failure.catch((failed) => say(failed.message));
           status = blocked ? 'blocked' : 'failed';
         }
@@ -665,7 +686,8 @@ async function main() {
       await wakeableSleep(CLAIM_ERROR_WAIT_MS);
       continue;
     }
-    if (work.kind === 'task' || work.kind === 'planning' || work.kind === 'build') {
+    // A kind this runner does not know (a newer Portal) is left alone, like nothing to do.
+    if (isRunKind(work.kind)) {
       empty = 0;
       // A Portal that predates parallel runs hands back a run this runner already holds. Wait for it instead.
       if (slots.held().includes(work.runId)) {

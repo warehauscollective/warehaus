@@ -487,9 +487,10 @@ export default defineSchema({
   agentRuns: defineTable({
     orgId: v.id('clients'),
     milestoneId: v.id('milestones'),
-    /** Absent on a planning run. */
+    /** Absent on a planning run and on a design check. */
     taskId: v.optional(v.id('tasks')),
-    kind: v.union(v.literal('planning'), v.literal('task'), v.literal('build')),
+    /** `design_check` is the Product Design Lead check on a visual milestone at Ready to Ship (decision 0021). */
+    kind: v.union(v.literal('planning'), v.literal('task'), v.literal('build'), v.literal('design_check')),
     runnerId: v.string(),
     tool: v.union(v.literal('claude_code'), v.literal('cursor')),
     mode: v.union(v.literal('interactive'), v.literal('headless')),
