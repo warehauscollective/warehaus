@@ -137,6 +137,10 @@ import {
   PREVIEW_ROUTE_WRONG_DEPLOYMENT,
   previewDispatchStore,
   authorizeReviewPreview,
+  clearedBackendFields,
+  PREVIEW_BACKEND_HOLDER_LIMIT,
+  previewBackendSetPatch,
+  type PreviewBackendRecord,
   isPreviewLinkWrite,
   previewIterationDecision,
   reviewPreviewRouteScope,
@@ -1209,6 +1213,12 @@ async function staffReview(
     previewDelete: milestone.previewDelete ?? null,
     previewDeleteAttempt: milestone.previewDeleteAttempt ?? null,
     previewDeleteAt: milestone.previewDeleteAt ?? null,
+    previewBackend: milestone.previewBackend ?? null,
+    previewBackendBranch: milestone.previewBackendBranch ?? null,
+    previewBackendCommit: milestone.previewBackendCommit ?? null,
+    previewBackendLogUrl: milestone.previewBackendLogUrl ?? null,
+    previewBackendAt: milestone.previewBackendAt ?? null,
+    previewBackendBy: milestone.previewBackendBy ?? null,
     deployFinishedAt: milestone.deployFinishedAt ?? null,
     history: rows,
   };
@@ -1372,6 +1382,7 @@ async function applyMilestoneReview(
     ...(milestone.previewDelete ? { previewDelete: undefined } : {}),
     ...(milestone.previewDeleteAttempt != null ? { previewDeleteAttempt: undefined } : {}),
     ...(milestone.previewDeleteAt != null ? { previewDeleteAt: undefined } : {}),
+    ...(clearedBackendFields(milestone) ?? {}),
   });
   await ctx.db.insert('milestoneReviews', {
     orgId: milestone.orgId,
@@ -1713,6 +1724,18 @@ const previewOutcomeArg = v.union(
   v.literal('unconfigured'),
 );
 
+/** What the workflow reports about its push. `replaced` is decided here, never sent. */
+const previewBackendArg = v.union(v.literal('pushing'), v.literal('pushed'), v.literal('failed'));
+
+function backendRecord(milestone: Doc<'milestones'>): PreviewBackendRecord {
+  return {
+    state: milestone.previewBackend ?? null,
+    branch: milestone.previewBackendBranch ?? null,
+    sha: milestone.previewBackendCommit ?? null,
+    logUrl: milestone.previewBackendLogUrl ?? null,
+  };
+}
+
 export const setReviewPreview = internalMutation({
   args: {
     milestoneId: v.id('milestones'),
@@ -1724,6 +1747,10 @@ export const setReviewPreview = internalMutation({
     iteration: v.optional(v.number()),
     branch: v.optional(v.string()),
     builtAt: v.optional(v.number()),
+    backend: v.optional(previewBackendArg),
+    backendBranch: v.optional(v.string()),
+    backendSha: v.optional(v.string()),
+    backendLogUrl: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     const milestone = await ctx.db.get(args.milestoneId);
@@ -1744,14 +1771,67 @@ export const setReviewPreview = internalMutation({
       },
     });
     if (!result.ok) return result;
-    if (!result.patch) return { ok: true as const, changed: false, previousDeploymentId: null };
-    const ready = args.state === 'ready' ? previewStatusPatch(milestone, { build: 'ready' }) : null;
+    // The backend push rides on the build report. A refused backend report refuses the whole write.
+    const backend = args.backend
+      ? previewBackendSetPatch({
+          current: backendRecord(milestone),
+          next: {
+            state: args.backend,
+            branch: args.backendBranch ?? args.branch ?? null,
+            sha: args.backendSha ?? null,
+            logUrl: args.backendLogUrl ?? null,
+          },
+        })
+      : null;
+    if (backend && !backend.ok) return backend;
+    const backendPatch = backend?.ok && backend.patch ? backend : null;
+    if (!result.patch && !backendPatch) return { ok: true as const, changed: false, previousDeploymentId: null };
+    const now = Date.now();
+    // Shared dev runs one backend. The milestone that held `pushed` gives way to this branch.
+    const replacedHolders: Array<{ id: Id<'milestones'>; patch: Partial<Doc<'milestones'>> }> = [];
+    if (backendPatch && backendPatch.patch.previewBackend === 'pushed') {
+      const holders = await ctx.db
+        .query('milestones')
+        .withIndex('by_previewBackend', (q) => q.eq('previewBackend', 'pushed'))
+        .take(PREVIEW_BACKEND_HOLDER_LIMIT);
+      for (const holder of holders) {
+        if (holder._id === milestone._id) continue;
+        const replaced = previewBackendSetPatch({ current: backendRecord(holder), next: { state: 'replaced' } });
+        if (!replaced.ok || !replaced.patch) continue;
+        replacedHolders.push({
+          id: holder._id,
+          patch: {
+            ...replaced.patch,
+            ...(replaced.clearCommit ? { previewBackendCommit: undefined } : {}),
+            ...(replaced.clearLogUrl ? { previewBackendLogUrl: undefined } : {}),
+            previewBackendBy: backendPatch.patch.previewBackendBranch,
+            previewBackendAt: now,
+          },
+        });
+      }
+    }
+    const ready = result.patch && args.state === 'ready' ? previewStatusPatch(milestone, { build: 'ready' }) : null;
     await ctx.db.patch(args.milestoneId, {
-      ...result.patch,
-      ...(result.clearUrl ? { previewUrl: '' } : {}),
-      ...(result.clearDeploymentId ? { previewDeploymentId: undefined } : {}),
+      ...(result.patch
+        ? {
+            ...result.patch,
+            ...(result.clearUrl ? { previewUrl: '' } : {}),
+            ...(result.clearDeploymentId ? { previewDeploymentId: undefined } : {}),
+          }
+        : {}),
       ...(ready ?? {}),
+      ...(backendPatch
+        ? {
+            ...backendPatch.patch,
+            ...(backendPatch.clearCommit ? { previewBackendCommit: undefined } : {}),
+            ...(backendPatch.clearLogUrl ? { previewBackendLogUrl: undefined } : {}),
+            ...(milestone.previewBackendBy != null ? { previewBackendBy: undefined } : {}),
+            previewBackendAt: now,
+          }
+        : {}),
     });
+    for (const holder of replacedHolders) await ctx.db.patch(holder.id, holder.patch);
+    if (!result.patch) return { ok: true as const, changed: true, previousDeploymentId: null };
     if (result.chat) {
       await ctx.db.insert('activity', {
         orgId: milestone.orgId,
@@ -2124,6 +2204,10 @@ export const reviewPreviewHttp = httpAction(async (ctx, request) => {
     iteration?: number;
     branch?: string;
     builtAt?: number;
+    backend?: 'pushing' | 'pushed' | 'failed';
+    backendBranch?: string;
+    backendSha?: string;
+    backendLogUrl?: string;
     outcome?: 'deleted' | 'already-gone' | 'failed' | 'unconfigured';
   };
   let local: { op?: string; milestoneId?: Id<'milestones'>; branch?: string; url?: string | null };
@@ -2153,6 +2237,13 @@ export const reviewPreviewHttp = httpAction(async (ctx, request) => {
     return Response.json(result);
   }
   if (!body.milestoneId || !body.state) return new Response('Preview payload is incomplete', { status: 400 });
+  // Shared dev takes every write, so the backend fields are checked here as production checks them above.
+  if (
+    (body.backend != null || body.backendBranch != null || body.backendSha != null || body.backendLogUrl != null) &&
+    !isPreviewLinkWrite(body)
+  ) {
+    return new Response('Backend report is not valid', { status: 400 });
+  }
   const result = await ctx.runMutation(internal.milestones.setReviewPreview, {
     milestoneId: body.milestoneId,
     state: body.state,
@@ -2163,6 +2254,14 @@ export const reviewPreviewHttp = httpAction(async (ctx, request) => {
     iteration: body.iteration,
     branch: body.branch,
     builtAt: body.builtAt,
+    ...(body.backend != null
+      ? {
+          backend: body.backend,
+          ...(body.backendBranch != null ? { backendBranch: body.backendBranch } : {}),
+          ...(body.backendSha != null ? { backendSha: body.backendSha } : {}),
+          ...(body.backendLogUrl != null ? { backendLogUrl: body.backendLogUrl } : {}),
+        }
+      : {}),
   });
   return Response.json(result, { status: result.ok ? 200 : 400 });
 });

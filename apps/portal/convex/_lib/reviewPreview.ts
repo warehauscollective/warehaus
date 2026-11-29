@@ -377,6 +377,35 @@ export function previewBackendSetPatch(input: {
   };
 }
 
+/** How many `pushed` holders one report reads. Shared dev runs one backend, so one is expected. */
+export const PREVIEW_BACKEND_HOLDER_LIMIT = 5;
+
+/**
+ * Drops every backend field a milestone still carries, for a request for
+ * changes or a new iteration. Null when there is nothing to drop.
+ */
+export function clearedBackendFields(milestone: {
+  previewBackend?: unknown;
+  previewBackendBranch?: unknown;
+  previewBackendCommit?: unknown;
+  previewBackendLogUrl?: unknown;
+  previewBackendAt?: unknown;
+  previewBackendBy?: unknown;
+}): Partial<Record<
+  'previewBackend' | 'previewBackendBranch' | 'previewBackendCommit' | 'previewBackendLogUrl' | 'previewBackendAt' | 'previewBackendBy',
+  undefined
+>> | null {
+  const patch = {
+    ...(milestone.previewBackend != null ? { previewBackend: undefined } : {}),
+    ...(milestone.previewBackendBranch != null ? { previewBackendBranch: undefined } : {}),
+    ...(milestone.previewBackendCommit != null ? { previewBackendCommit: undefined } : {}),
+    ...(milestone.previewBackendLogUrl != null ? { previewBackendLogUrl: undefined } : {}),
+    ...(milestone.previewBackendAt != null ? { previewBackendAt: undefined } : {}),
+    ...(milestone.previewBackendBy != null ? { previewBackendBy: undefined } : {}),
+  };
+  return Object.keys(patch).length > 0 ? patch : null;
+}
+
 /**
  * A preview is stored for the milestone's current iteration. A build that
  * names another iteration is stale and is refused. No iteration means current.
