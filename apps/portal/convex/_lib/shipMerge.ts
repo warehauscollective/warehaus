@@ -1,0 +1,148 @@
+/**
+ * Shipped merges the pull request (ADR-0009, decisions 7 to 13 and the
+ * amendment of 2026-11-28). Pure rules, no Convex here.
+ *
+ * Peter moving a milestone with an open pull request to Shipped starts a merge
+ * run. The Portal never merges itself: it starts a GitHub workflow and the
+ * workflow reports back. The milestone stays Ready to Ship until the merge
+ * succeeds. Merging never deploys.
+ */
+
+import { parsePullRequestRef, type PullRef } from './githubPull';
+import { isPeterEmail } from './milestoneReview';
+
+/** The workflow file that merges, dispatched on `main`. Starts with `DEPLOY_GITHUB_TOKEN` (A2). */
+export const MERGE_WORKFLOW = 'portal-merge.yml';
+/** The signed route the workflow reports to, with `DEPLOY_REPORT_SECRET` (A2). */
+export const MERGE_RUN_PATH = '/merge-run';
+/** A run with no report for this long is marked failed, not the branch's fault. */
+export const MERGE_RUN_TIMEOUT_MS = 30 * 60 * 1000;
+
+export const SHIP_ONLY_PETER = 'Only Peter can ship';
+export const SHIP_MERGING = 'Merging…';
+export const SHIP_RUNNING = 'A merge is already running';
+export const SHIP_NOT_SET_UP = 'Shipping from the Portal is not set up yet';
+export const SHIP_CONFIRM_TITLE = 'Ship this milestone?';
+export const SHIP_CONFIRM_NOTE = 'This merges into main. It does not deploy. It cannot be undone.';
+export const SHIP_BUTTON = 'Ship';
+export const SHIP_RETRY = 'Retry';
+/** What staff read once the code is on `main`: how it reaches production. */
+export const SHIP_DEPLOY_LINE = 'On main · Not deployed · Peter presses Deploy to main on the project page';
+
+export const MERGE_FAILED = 'Merge failed';
+export const MERGE_CONFLICT = 'The branch conflicts with main.';
+export const MERGE_CHECKS_FAILED = 'A check failed on the branch merged with main.';
+export const MERGE_DID_NOT_START = 'The merge workflow did not start. Nothing merged.';
+export const MERGE_NO_REPORT = 'The workflow did not report back.';
+export const MERGE_WORKFLOW_FAILED = 'The merge workflow failed. Nothing merged.';
+/** The task a branch fault adds before the milestone goes back to Building (decision 10). */
+export const MERGE_FIX_TASK = 'Bring the branch up to date with main';
+
+export type MergeRunStatus = 'dispatching' | 'running' | 'failed';
+export type MergeFailureKind = 'conflict' | 'checks' | 'dispatch' | 'no_report' | 'workflow';
+export type MergeReportEvent = 'started' | 'merged' | 'failed';
+
+export function isMergeReportEvent(value: unknown): value is MergeReportEvent {
+  return value === 'started' || value === 'merged' || value === 'failed';
+}
+
+export function isMergeFailureKind(value: unknown): value is MergeFailureKind {
+  return value === 'conflict' || value === 'checks' || value === 'dispatch' || value === 'no_report' || value === 'workflow';
+}
+
+export function mergeRunActive(status: MergeRunStatus | null | undefined): boolean {
+  return status === 'dispatching' || status === 'running';
+}
+
+/** Null when this person can ship a milestone with an open pull request. Only Peter can (decision 8, A6). */
+export function shipActorError(email: string | null | undefined): string | null {
+  return isPeterEmail(email) ? null : SHIP_ONLY_PETER;
+}
+
+/** The pull request a merge run merges, from the milestone's stored link. Null when it is not one on this repository. */
+export function shipPullRef(link: string | null | undefined): PullRef | null {
+  return link ? parsePullRequestRef(link) : null;
+}
+
+/**
+ * The squash commit title (decision 9). The name goes to a workflow input, so
+ * it is held to one line. With the pull request number it ends `(#12)`, as
+ * GitHub's own squash titles do, so Deploy to main can match the commit.
+ */
+export function mergeSquashTitle(milestoneName: string, pullNumber?: number): string {
+  const name = milestoneName.replace(/\s+/g, ' ').trim();
+  const title = `${name} (Portal milestone: ${name})`;
+  return pullNumber != null && Number.isInteger(pullNumber) && pullNumber > 0 ? `${title} (#${pullNumber})` : title;
+}
+
+export type MergeFault = 'branch' | 'not-branch';
+
+/**
+ * Whose fault a failed merge is. A conflict or a failed check is the branch's:
+ * the Portal adds a task and the milestone goes back to Building (decision 10).
+ * Anything else stays at Ready to Ship with an Ask on Peter and Retry (A5).
+ * A kind the Portal does not know is never blamed on the branch.
+ */
+export function mergeFault(kind: MergeFailureKind | null | undefined): MergeFault {
+  return kind === 'conflict' || kind === 'checks' ? 'branch' : 'not-branch';
+}
+
+/** The line staff read on a failed merge. */
+export function mergeFailureLine(kind: MergeFailureKind | null | undefined): string {
+  if (kind === 'conflict') return MERGE_CONFLICT;
+  if (kind === 'checks') return MERGE_CHECKS_FAILED;
+  if (kind === 'dispatch') return MERGE_DID_NOT_START;
+  if (kind === 'no_report') return MERGE_NO_REPORT;
+  return MERGE_WORKFLOW_FAILED;
+}
+
+/** The merge run as stored on the milestone. Null when no merge is in hand. */
+export type MergeRunState = {
+  status: MergeRunStatus;
+  attempt: number;
+  failureKind?: MergeFailureKind;
+};
+
+export type MergeReport = {
+  event: MergeReportEvent;
+  /** The attempt the workflow was started for. */
+  attempt: number;
+  /** Read on `failed` only. Anything unknown counts as `workflow`. */
+  kind?: unknown;
+};
+
+export type MergeReportResult =
+  | { changed: false }
+  | { changed: true; outcome: 'running' }
+  /** The pull request is on `main`: the run is cleared and the milestone is Shipped. */
+  | { changed: true; outcome: 'merged' }
+  | { changed: true; outcome: 'failed'; kind: MergeFailureKind; fault: MergeFault; reason: string };
+
+/**
+ * What one workflow report does to a merge run. A report with no run, for an
+ * older attempt, or that repeats what is stored changes nothing. Reports only
+ * move forward: a late `started` never undoes a failure.
+ *
+ * `merged` is the exception. The code is on `main` and that cannot be undone,
+ * so it lands whatever the stored run says, including a run already timed out
+ * and a run retried since.
+ */
+export function applyMergeReport(run: MergeRunState | null | undefined, report: MergeReport): MergeReportResult {
+  if (!run) return { changed: false };
+  if (report.event === 'merged') return { changed: true, outcome: 'merged' };
+  if (report.attempt !== run.attempt || !mergeRunActive(run.status)) return { changed: false };
+  if (report.event === 'started') {
+    return run.status === 'running' ? { changed: false } : { changed: true, outcome: 'running' };
+  }
+  const kind: MergeFailureKind = isMergeFailureKind(report.kind) ? report.kind : 'workflow';
+  return { changed: true, outcome: 'failed', kind, fault: mergeFault(kind), reason: mergeFailureLine(kind) };
+}
+
+/** True when an active run has gone this long with no end: mark it failed with `no_report`. */
+export function mergeRunTimedOut(run: { status: MergeRunStatus; startedAt: number }, now: number): boolean {
+  return mergeRunActive(run.status) && now - run.startedAt >= MERGE_RUN_TIMEOUT_MS;
+}
+
+export function mergeReportUrl(siteUrl: string): string {
+  return `${siteUrl.replace(/\/+$/, '')}${MERGE_RUN_PATH}`;
+}

@@ -366,6 +366,27 @@ export default defineSchema({
     deployFinishedAt: v.optional(v.number()),
     /** When the milestone's pull request merged into the default branch. Set by the GitHub webhook. Staff only. */
     mergedAt: v.optional(v.number()),
+    /**
+     * Staff only. The merge run Peter started by moving the milestone to Shipped
+     * (ADR-0009, decisions 9 and 10, amendment A4 and A5). The Portal starts the
+     * GitHub merge workflow and the workflow reports back. Absent when no merge
+     * is in hand: cleared when the pull request merges and `mergedAt` is set.
+     */
+    mergeRunStatus: v.optional(v.union(v.literal('dispatching'), v.literal('running'), v.literal('failed'))),
+    /** Starts at 1. Retry adds one. A report for an older attempt is ignored. */
+    mergeRunAttempt: v.optional(v.number()),
+    mergeRunStartedAt: v.optional(v.number()),
+    /** The workflow run on GitHub, once it reports. */
+    mergeRunWorkflowUrl: v.optional(v.string()),
+    /**
+     * Why the run failed. `conflict` and `checks` are the branch's fault and send
+     * the milestone back to Building; the others stay at Ready to Ship with Retry.
+     */
+    mergeRunFailureKind: v.optional(
+      v.union(v.literal('conflict'), v.literal('checks'), v.literal('dispatch'), v.literal('no_report'), v.literal('workflow')),
+    ),
+    /** The line staff read on a failed merge. */
+    mergeRunFailureReason: v.optional(v.string()),
     /** Optional person on this client. Convex only. Not written to Notion. */
     ownerContactId: v.optional(v.id('contacts')),
     /** Calendar day, YYYY-MM-DD. Absent means not set. */
