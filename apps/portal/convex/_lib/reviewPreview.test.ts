@@ -316,11 +316,56 @@ describe('peter and delete retry', () => {
     const workflow = readFileSync(new URL('../../../../.github/workflows/portal-review-preview.yml', import.meta.url), 'utf8');
     const pins = workflow.match(/ref: \$\{\{ github\.event\.repository\.default_branch \}\}/g) ?? [];
     assert.equal(pins.length, 2);
-    assert.equal((workflow.match(/uses: actions\/checkout@v4/g) ?? []).length, 2);
+    // The third checkout is the backend job's, the only one of the pull request head.
+    assert.equal((workflow.match(/uses: actions\/checkout@v4/g) ?? []).length, 3);
     assert.match(workflow, /untrusted code/);
     assert.match(workflow, /workflow_dispatch/);
     assert.equal((workflow.match(/secrets are unset/g) ?? []).length, 2);
     assert.match(workflow, /steps\.gate\.outputs\.skip != 'true'/);
+  });
+
+  it('runs branch code only in the backend job, which holds no Vercel or report secret', () => {
+    const workflow = readFileSync(new URL('../../../../.github/workflows/portal-review-preview.yml', import.meta.url), 'utf8');
+    const at = (job: string) => workflow.indexOf(`\n  ${job}:\n`);
+    assert.ok(at('backend') > 0 && at('backend') < at('preview') && at('preview') < at('cleanup'));
+    const backend = workflow.slice(at('backend'), at('preview'));
+    const preview = workflow.slice(at('preview'), at('cleanup'));
+    const cleanup = workflow.slice(at('cleanup'));
+
+    // The backend job: the pull request head, the dev key, and nothing else.
+    assert.equal((backend.match(/uses: actions\/checkout@v4/g) ?? []).length, 1);
+    assert.match(backend, /ref: \$\{\{ steps\.head\.outputs\.sha \}\}/);
+    assert.match(backend, /persist-credentials: false/);
+    assert.deepEqual([...new Set(backend.match(/secrets\.[A-Z_]+/g) ?? [])], ['secrets.CONVEX_DEV_DEPLOY_KEY']);
+    assert.doesNotMatch(backend, /VERCEL_TOKEN: |REVIEW_PREVIEW_SECRET: |cache: npm/);
+    assert.doesNotMatch(backend, /: write/);
+    assert.match(backend, /npm ci --ignore-scripts/);
+    assert.match(backend, /convex deploy --yes/);
+    const backendCode = backend
+      .split('\n')
+      .filter((line) => !line.trim().startsWith('#'))
+      .join('\n');
+    assert.doesNotMatch(backendCode, /--prod|convex dev|unique-turtle-383/);
+    assert.match(backend, /group: portal-shared-dev-backend/);
+    assert.match(backend, /cancel-in-progress: false/);
+    assert.equal((backend.match(/^      [a-z]+: \$\{\{ steps\./gm) ?? []).length, 1);
+    assert.match(backend, /result: \$\{\{ steps\.result\.outputs\.result \}\}/);
+
+    // The key is checked before the checkout and again in the push step.
+    const guard = /'dev:graceful-mastiff-960\|'\*\) ;;/g;
+    assert.equal((backend.match(guard) ?? []).length, 2);
+    assert.ok(backend.search(guard) < backend.indexOf('uses: actions/checkout@v4'));
+    assert.ok(backend.lastIndexOf("'dev:graceful-mastiff-960|'*) ;;") < backend.indexOf('convex deploy --yes'));
+
+    // The jobs that hold the Vercel and report secrets never see the head or the dev key.
+    for (const job of [preview, cleanup]) {
+      assert.equal((job.match(/uses: actions\/checkout@v4/g) ?? []).length, 1);
+      assert.match(job, /ref: \$\{\{ github\.event\.repository\.default_branch \}\}/);
+      assert.doesNotMatch(job, /CONVEX_DEV_DEPLOY_KEY|steps\.head|convex deploy/);
+    }
+
+    // A failed push never stops the Vercel build.
+    assert.match(preview, /needs: backend\n    if: always\(\) && \(/);
   });
 });
 

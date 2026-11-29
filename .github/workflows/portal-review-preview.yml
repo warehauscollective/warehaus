@@ -27,8 +27,121 @@ permissions:
   pull-requests: read
 
 jobs:
-  preview:
+  # Pushes the pull request's Convex code to shared dev graceful-mastiff-960
+  # (ADR-0009 decisions 3, 4 and 6). Never production.
+  #
+  # This is the only job that checks out the pull request head, and the only
+  # one that receives CONVEX_DEV_DEPLOY_KEY. It gets no VERCEL_TOKEN and no
+  # REVIEW_PREVIEW_SECRET, its GitHub token is read-only and is not left in
+  # the checkout, and it uses no npm cache, so branch code cannot write a
+  # cache that the jobs holding those secrets would restore. Do not add a
+  # secret here, and do not check out the pull request head anywhere else.
+  backend:
     if: github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name == 'ready-for-review')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: read
+    # One push to shared dev at a time, across every pull request. A running
+    # push is never cancelled halfway.
+    concurrency:
+      group: portal-shared-dev-backend
+      cancel-in-progress: false
+    outputs:
+      # pushed, failed or skipped. Nothing else leaves this job.
+      result: ${{ steps.result.outputs.result }}
+    steps:
+      # Runs before any checkout, so no branch code exists yet. Without the
+      # key this job does nothing and the preview runs as it did before.
+      - name: Stop when the dev deploy key is missing or wrong
+        id: gate
+        env:
+          CONVEX_DEPLOY_KEY: ${{ secrets.CONVEX_DEV_DEPLOY_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "$CONVEX_DEPLOY_KEY" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "CONVEX_DEV_DEPLOY_KEY is unset. Backend push skipped."
+            exit 0
+          fi
+          case "$CONVEX_DEPLOY_KEY" in
+            'dev:graceful-mastiff-960|'*) ;;
+            *) echo "CONVEX_DEV_DEPLOY_KEY must be a dev deploy key for graceful-mastiff-960"; exit 1 ;;
+          esac
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+      # The head commit comes from GitHub, not from an input. A pull request
+      # from a fork, or one that is not open, is refused before any push.
+      - name: Find the pull request head
+        id: head
+        if: steps.gate.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.inputs.pr_number || github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          case "$PR_NUMBER" in
+            ''|*[!0-9]*) echo "Pull request number must be digits"; exit 1 ;;
+          esac
+          pull="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '[.state, .head.repo.full_name, .head.sha] | @tsv')"
+          IFS="$(printf '\t')" read -r state repo sha <<< "$pull"
+          [ "$state" = "open" ] || { echo "Pull request $PR_NUMBER is not open"; exit 1; }
+          [ "$repo" = "$GITHUB_REPOSITORY" ] || { echo "Pull request $PR_NUMBER comes from a fork"; exit 1; }
+          case "$sha" in
+            ''|*[!0-9a-f]*) echo "Pull request $PR_NUMBER has no head commit"; exit 1 ;;
+          esac
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        if: steps.gate.outputs.skip != 'true'
+        with:
+          ref: ${{ steps.head.outputs.sha }}
+          persist-credentials: false
+      # No npm cache in this job. See the note above the job.
+      - uses: actions/setup-node@v4
+        if: steps.gate.outputs.skip != 'true'
+        with:
+          node-version: '22'
+      - name: Install dependencies without running package scripts
+        if: steps.gate.outputs.skip != 'true'
+        run: npm ci --ignore-scripts
+      # `convex deploy` with a deployment's own deploy key pushes to that
+      # deployment and ignores --prod (convex 1.43 CLI, deploymentSelection).
+      # The key is checked again here so this step can never push with a key
+      # for another deployment. Never add --prod.
+      - name: Push Convex functions to shared dev
+        id: push
+        if: steps.gate.outputs.skip != 'true'
+        working-directory: apps/portal
+        env:
+          CONVEX_DEPLOY_KEY: ${{ secrets.CONVEX_DEV_DEPLOY_KEY }}
+        run: |
+          set -euo pipefail
+          case "$CONVEX_DEPLOY_KEY" in
+            'dev:graceful-mastiff-960|'*) ;;
+            *) echo "CONVEX_DEV_DEPLOY_KEY must be a dev deploy key for graceful-mastiff-960"; exit 1 ;;
+          esac
+          npx --no-install convex deploy --yes
+      - name: Report the result
+        id: result
+        if: always()
+        env:
+          SKIP: ${{ steps.gate.outputs.skip }}
+          PUSH: ${{ steps.push.outcome }}
+        run: |
+          if [ "$SKIP" = "true" ]; then
+            echo "result=skipped" >> "$GITHUB_OUTPUT"
+          elif [ "$PUSH" = "success" ]; then
+            echo "result=pushed" >> "$GITHUB_OUTPUT"
+          else
+            echo "result=failed" >> "$GITHUB_OUTPUT"
+          fi
+
+  # Waits for the backend job, then runs whatever its result: a failed,
+  # cancelled or skipped push never stops the Vercel build (ADR-0009
+  # decision 4).
+  preview:
+    needs: backend
+    if: always() && (github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name == 'ready-for-review'))
     runs-on: ubuntu-latest
     steps:
       # Without both secrets this job does nothing. A missing token must not fail the check.
@@ -49,7 +162,8 @@ jobs:
       # REVIEW_PREVIEW_SECRET. The script deploys HEAD_SHA / pull.sha through
       # the Vercel API, so the workflow file and script must come from the
       # default branch. Checking out the PR ref would run untrusted code with
-      # those secrets.
+      # those secrets. Only the backend job checks out the pull request head,
+      # and it holds neither secret.
       - uses: actions/checkout@v4
         if: steps.gate.outputs.skip != 'true'
         with:
