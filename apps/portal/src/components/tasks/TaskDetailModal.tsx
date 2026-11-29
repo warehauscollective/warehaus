@@ -16,6 +16,7 @@ import { displayedTaskStatus } from '@/lib/data/taskStatus';
 import { AttachedResourceRow, resourceKind } from './AttachedResourceRow';
 import { TaskGlyph } from './TaskGlyph';
 import { Icon, type IconName } from '@/components/ui/Icon';
+import { STOP_CONFIRM, TROUBLESHOOT_SAVE_ERROR, TaskTroubleshootLive } from './TaskTroubleshoot';
 import { AddSourceForm, TaskSources } from './TaskSources';
 import { projectMoveCopy, taskChangeNote } from './taskFieldCopy';
 import { taskCloseoutState } from '@convex/_lib/closeout';
@@ -31,8 +32,9 @@ import {
 } from '@/components/closeout/closeoutCopy';
 import { CloseoutToastHost, showCloseoutToast } from '@/components/closeout/closeoutToast';
 import { OverflowMenu, OverflowSheet, OverflowSheetItems, type OverflowAction } from '@/components/closeout/OverflowMenu';
-import { beginFieldSave, FIELD_SAVE_ERROR, finishFieldSave, idleField, retryFieldSave, type FieldAttempt } from './taskFieldSave';
+import { beginFieldSave, FIELD_SAVE_ERROR, finishFieldSave, idleField, releaseFieldDraft, retryFieldSave, type FieldAttempt } from './taskFieldSave';
 import type { TaskSourceLink } from './sourcePanelFixtures';
+import { TASK_KIND_LABELS, TASK_KINDS, taskKind, type TaskKind } from '@convex/_lib/designGate';
 
 function ReviewTag() {
   return (
@@ -48,17 +50,21 @@ export function taskSheetOpen(input: {
   archive?: boolean;
   project?: boolean;
   menu?: boolean;
-}): { detail: boolean; attach: boolean; archive: boolean; project: boolean; menu: boolean } {
+  /** The Stop run confirm. */
+  stop?: boolean;
+}): { detail: boolean; attach: boolean; archive: boolean; project: boolean; menu: boolean; stop: boolean } {
   const archive = Boolean(input.archive);
-  const project = Boolean(input.project) && !archive;
-  const menu = Boolean(input.menu) && !archive && !project;
-  const attach = input.attach && !archive && !project && !menu;
+  const stop = Boolean(input.stop) && !archive;
+  const project = Boolean(input.project) && !archive && !stop;
+  const menu = Boolean(input.menu) && !archive && !stop && !project;
+  const attach = input.attach && !archive && !stop && !project && !menu;
   return {
-    detail: !attach && !archive && !project && !menu,
+    detail: !attach && !archive && !stop && !project && !menu,
     attach,
     archive,
     project,
     menu,
+    stop,
   };
 }
 
@@ -128,15 +134,40 @@ export function TaskDetailModal({
   const [attach, setAttach] = useState(false);
   const [asideNote, setAsideNote] = useState<string | null>(null);
   const moveStatus = useMutation(api.tasks.moveStatus);
+  const setTaskKind = useMutation(api.milestones.setTaskKind);
   const setAssignee = useMutation(api.tasks.setAssignee);
   const setDueDate = useMutation(api.tasks.setDueDate);
   const moveTaskProject = useMutation(api.tasks.moveProject);
   const addLink = useMutation(api.tasks.addLink);
   const removeLink = useMutation(api.tasks.removeLink);
+  const stopRun = useMutation(api.agent.stopRun);
+  // Stop run asks first. The confirm takes the task sheet's place.
+  const [stopOpen, setStopOpen] = useState(false);
+  const [stopBusy, setStopBusy] = useState(false);
+  const [stopError, setStopError] = useState<string | null>(null);
   const taskCloseoutFor = useTaskCloseoutActions(hostSlug);
   // The header "…" menu. On a phone it is a sheet that takes the task sheet's place.
   const [overflowOpen, setOverflowOpen] = useState(false);
   const shownStatus = task ? displayedTaskStatus(task.status, task.stage) : '';
+  const [kindDraft, setKindDraft] = useState<{ id: string; kind: TaskKind; from: TaskKind } | null>(null);
+  const [kindError, setKindError] = useState<string | null>(null);
+  const liveKind: TaskKind = taskKind(task ?? {});
+  // The picked kind shows only until the live task changes. Then the live kind shows.
+  const kindHeld = kindDraft && kindDraft.id === task?.id && kindDraft.from === liveKind ? kindDraft : null;
+  const shownKind: TaskKind = kindHeld ? kindHeld.kind : liveKind;
+  useEffect(() => {
+    setKindDraft((current) => (current && current.from !== liveKind ? null : current));
+  }, [liveKind]);
+  const pickKind = (kind: TaskKind) => {
+    if (!task || kind === shownKind) return;
+    setKindDraft({ id: task.id, kind, from: liveKind });
+    setKindError(null);
+    if (!live) return;
+    void setTaskKind({ hostSlug, taskId: task.id as Id<'tasks'>, kind }).catch((err) => {
+      setKindDraft(null);
+      setKindError(userFacingErrorMessage(err, 'Couldn’t change the kind. Nothing changed. Try again.'));
+    });
+  };
   const titleRef = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
     if (!attach) titleRef.current?.focus();
@@ -167,6 +198,8 @@ export function TaskDetailModal({
     setArchiveError(null);
     setArchiveOpen(initialArchive);
     setProjectTarget(null);
+    setStopOpen(false);
+    setStopError(null);
   }, [task?.id, initialArchive, initialMenu, initialFieldError, initialSourceError]);
   const phoneMenu = phone && fieldMenu != null && !archiveOpen && !projectTarget;
   const sheets = taskSheetOpen({
@@ -174,7 +207,17 @@ export function TaskDetailModal({
     archive: archiveOpen || (phone && overflowOpen),
     project: Boolean(projectTarget),
     menu: phoneMenu,
+    stop: stopOpen,
   });
+  const confirmStop = () => {
+    if (!task || stopBusy) return;
+    setStopBusy(true);
+    setStopError(null);
+    void stopRun({ hostSlug, taskId: task.id as Id<'tasks'> })
+      .then(() => setStopOpen(false))
+      .catch((err) => setStopError(userFacingErrorMessage(err, TROUBLESHOOT_SAVE_ERROR)))
+      .finally(() => setStopBusy(false));
+  };
   const closeFieldMenu = () => {
     setFieldMenu(null);
     setSourceError(null);
@@ -192,29 +235,42 @@ export function TaskDetailModal({
       : 'skip',
   );
   const peopleChoices = live ? assigneeRows.data ?? [] : people;
+  // A saved pick shows only until the live task changes. Then the field follows the live task.
+  const liveAssigneeId = task?.assigneeContactId ?? null;
+  const liveDate = task?.date ?? null;
+  const liveProjectId = task?.projectId ?? null;
+  const assigneeDraft = releaseFieldDraft(assigneeSlot, liveAssigneeId).draft;
+  const dueDraft = releaseFieldDraft(dueSlot, liveDate).draft;
+  const projectDraft = releaseFieldDraft(projectSlot, liveProjectId).draft;
+  useEffect(() => {
+    setAssigneeSlot((current) => releaseFieldDraft(current, liveAssigneeId));
+    setDueSlot((current) => releaseFieldDraft(current, liveDate));
+    setProjectSlot((current) => releaseFieldDraft(current, liveProjectId));
+  }, [liveAssigneeId, liveDate, liveProjectId]);
   const projectChoices = (live ? projectRows.data?.projects ?? [] : projects).filter(
-    (item) => item.id !== (projectSlot.draft?.id ?? task?.projectId),
+    (item) => item.id !== (projectDraft?.id ?? task?.projectId),
   );
   const visibleProjects = projectChoices.filter((item) => item.name.toLowerCase().includes(projectQuery.trim().toLowerCase()));
-  const shownAssignee = assigneeSlot.draft !== undefined ? assigneeSlot.draft.name : task?.assigneeName ?? null;
-  const shownAssigneeId = assigneeSlot.draft !== undefined ? assigneeSlot.draft.id : task?.assigneeContactId ?? null;
-  const shownDate = dueSlot.draft !== undefined ? dueSlot.draft : task?.date ?? null;
-  const shownProject = projectSlot.draft?.name ?? task?.projectName ?? '—';
+  const shownAssignee = assigneeDraft !== undefined ? assigneeDraft.name : task?.assigneeName ?? null;
+  const shownAssigneeId = assigneeDraft !== undefined ? assigneeDraft.id : liveAssigneeId;
+  const shownDate = dueDraft !== undefined ? dueDraft : liveDate;
+  const shownProject = projectDraft?.name ?? task?.projectName ?? '—';
   const saveAssignee = (pending: { id: string | null; name: string | null }) => {
-    setAssigneeSlot(beginFieldSave(pending));
+    setAssigneeSlot(beginFieldSave(pending, live ? liveAssigneeId : undefined));
     setFieldMenu(null);
     if (!live || !task) return;
     void setAssignee({ hostSlug, taskId: task.id as Id<'tasks'>, assigneeContactId: pending.id as Id<'contacts'> | null })
       .then((result) => {
         setAssigneeSlot((current) => {
           const next = finishFieldSave(current, result.ok);
-          return result.ok ? { ...next, draft: { id: pending.id, name: result.assigneeName } } : next;
+          // A draft the live task already replaced stays dropped.
+          return result.ok && next.draft !== undefined ? { ...next, draft: { id: pending.id, name: result.assigneeName } } : next;
         });
       })
       .catch(() => setAssigneeSlot((current) => finishFieldSave(current, false)));
   };
   const saveDue = (pending: string | null) => {
-    setDueSlot(beginFieldSave(pending));
+    setDueSlot(beginFieldSave(pending, live ? liveDate : undefined));
     setFieldMenu(null);
     if (!live || !task) return;
     void setDueDate({ hostSlug, taskId: task.id as Id<'tasks'>, date: pending })
@@ -226,7 +282,7 @@ export function TaskDetailModal({
       .catch(() => setDueSlot((current) => finishFieldSave(current, false)));
   };
   const saveProject = (pending: MoveTarget) => {
-    setProjectSlot(beginFieldSave(pending));
+    setProjectSlot(beginFieldSave(pending, live ? liveProjectId : undefined));
     setProjectTarget(null);
     if (!live || !task) return;
     setFieldBusy(true);
@@ -395,6 +451,19 @@ export function TaskDetailModal({
             <div style={{ order: phone ? 5 : undefined }}>
               <TaskDescription task={task} staff={staff} hostSlug={hostSlug} live={live} />
             </div>
+            {staff && live && task.milestoneId ? (
+              <div style={{ order: phone ? 5 : undefined }}>
+                <TaskTroubleshootLive
+                  taskId={task.id}
+                  hostSlug={hostSlug}
+                  stopping={stopBusy}
+                  onRequestStop={() => {
+                    setStopError(null);
+                    setStopOpen(true);
+                  }}
+                />
+              </div>
+            ) : null}
             <div style={{ order: phone ? 8 : undefined }}>
               <TaskTimeline task={task} staff={staff} hostSlug={hostSlug} live={live} />
             </div>
@@ -492,6 +561,39 @@ export function TaskDetailModal({
                 <Pill color={taskStatusColor(shownStatus, task.isDone)}>{shownStatus}</Pill>
               )}
             </Field>
+            {staff && task.milestoneId ? (
+              <Field label="Kind" row={phone}>
+                <div>
+                  <div role="radiogroup" aria-label="Kind" data-testid="task-kind" className="mt-1 inline-flex gap-1" style={{ padding: 2, border: '1px solid var(--border-2)', borderRadius: 9 }}>
+                    {TASK_KINDS.map((kind) => (
+                      <button
+                        key={kind}
+                        type="button"
+                        role="radio"
+                        aria-checked={shownKind === kind}
+                        data-testid={`task-kind-${kind}`}
+                        onClick={() => pickKind(kind)}
+                        className="focus-visible:[--tw-outline-style:solid] focus-visible:outline-2 focus-visible:outline-[var(--info)] focus-visible:outline-offset-2"
+                        style={{
+                          border: 0,
+                          borderRadius: 7,
+                          padding: '4px 12px',
+                          background: shownKind === kind ? 'var(--surface-2)' : 'transparent',
+                          color: shownKind === kind ? 'var(--fg)' : 'var(--muted)',
+                          font: 'inherit',
+                          fontSize: 14,
+                          lineHeight: '21px',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        {TASK_KIND_LABELS[kind]}
+                      </button>
+                    ))}
+                  </div>
+                  {kindError ? <p role="alert" style={{ margin: '4px 0 0', color: 'var(--danger-text)', fontSize: 13 }}>{kindError}</p> : null}
+                </div>
+              </Field>
+            ) : null}
             {staff || shownAssignee ? (
               <Field label="Assignee" row={phone}>
                 {staff ? (
@@ -767,6 +869,48 @@ export function TaskDetailModal({
                       style={{ height: 42, padding: '0 16px', borderRadius: 10, border: '1px solid var(--danger)', background: 'transparent', color: 'var(--danger-text)', font: 'inherit', fontSize: 14, cursor: 'pointer' }}
                     >
                       {fieldBusy ? 'Saving…' : MENU_ARCHIVE}
+                    </button>
+                  </div>
+                </div>
+              </PortalModal>
+            ) : null,
+          },
+          {
+            key: 'stop',
+            open: sheets.stop,
+            node: task && stopOpen ? (
+              <PortalModal
+                testId="task-stop-confirm"
+                label={STOP_CONFIRM.title}
+                onClose={() => {
+                  if (!stopBusy) setStopOpen(false);
+                }}
+                narrow={phone}
+                sheet="bottom"
+                width={440}
+                header="compact"
+                focusCancel
+                showFooter={false}
+                locked={stopBusy}
+              >
+                <div data-confirm-kind="stop-run">
+                  <p style={{ margin: '8px 24px 16px', fontSize: 14, lineHeight: '21px' }}>{STOP_CONFIRM.body}</p>
+                  {stopError ? (
+                    <p role="alert" style={{ margin: '0 24px 12px', color: 'var(--danger-text)', fontSize: 14 }}>{stopError}</p>
+                  ) : null}
+                  <div className="flex flex-nowrap items-center justify-end gap-2 px-6 py-4">
+                    <OutlineButton className="task-confirm-cancel" nowrap height={42} paddingInline={16} disabled={stopBusy} onClick={() => setStopOpen(false)}>
+                      {STOP_CONFIRM.cancel}
+                    </OutlineButton>
+                    <button
+                      type="button"
+                      data-testid="task-stop-submit"
+                      data-tone="danger"
+                      disabled={stopBusy}
+                      onClick={confirmStop}
+                      style={{ height: 42, padding: '0 16px', borderRadius: 10, border: '1px solid var(--danger)', background: 'transparent', color: 'var(--danger-text)', font: 'inherit', fontSize: 14, cursor: stopBusy ? 'default' : 'pointer', opacity: stopBusy ? 0.55 : 1 }}
+                    >
+                      {stopBusy ? 'Stopping…' : STOP_CONFIRM.submit}
                     </button>
                   </div>
                 </div>

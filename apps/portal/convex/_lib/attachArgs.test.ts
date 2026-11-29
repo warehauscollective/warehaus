@@ -36,6 +36,9 @@ const functions: Record<string, Registered> = {
   'portalApi:updateMilestone': portalApi.updateMilestone as unknown as Registered,
   'portalApi:addComment': portalApi.addComment as unknown as Registered,
   'portalApi:addMilestoneNote': portalApi.addMilestoneNote as unknown as Registered,
+  'portalApi:rerunTask': portalApi.rerunTask as unknown as Registered,
+  'portalApi:stopRun': portalApi.stopRun as unknown as Registered,
+  'portalApi:requestDesignChanges': portalApi.requestDesignChanges as unknown as Registered,
   'portalApi:addLink': portalApi.addLink as unknown as Registered,
   'portalApi:attachTask': portalApi.attachTask as unknown as Registered,
   'portalApi:detachTask': portalApi.detachTask as unknown as Registered,
@@ -291,6 +294,8 @@ const writeTools: Record<string, Record<string, unknown>> = {
     idempotencyKey: 'review-1',
   },
   add_note: { milestoneId: 'milestones:1', body: 'Design check passed.', idempotencyKey: 'note-1' },
+  rerun_task: { taskId: 'tasks:1', answer: 'Use the 390 frame.', idempotencyKey: 'rerun-1' },
+  stop_run: { taskId: 'tasks:1', idempotencyKey: 'stop-1' },
   approve_milestone: { milestoneId: 'milestones:1', iteration: 2, idempotencyKey: 'approve-1' },
   request_changes: {
     milestoneId: 'milestones:1',
@@ -298,6 +303,12 @@ const writeTools: Record<string, Record<string, unknown>> = {
     notes: 'More space on mobile.',
     newTasks: ['Give the card more space at 390'],
     idempotencyKey: 'changes-1',
+  },
+  request_design_changes: {
+    milestoneId: 'milestones:1',
+    notes: 'Give the review card more room at 390.',
+    newTasks: ['Review card at 390'],
+    idempotencyKey: 'design-changes-1',
   },
 };
 

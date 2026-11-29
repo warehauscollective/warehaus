@@ -39,6 +39,7 @@ import {
   retryLeaseDecision,
   runnerRepos,
   runIsStuck,
+  stuckRunReason,
   runMode,
   runToolLabel,
   runnerOnline,
@@ -52,11 +53,22 @@ import {
   RUNNER_BUSY,
   RUNNER_MAX_SLOTS,
   runnerSlots,
+  RERUN_NOT_NEEDS_INPUT,
+  rerunAnswerText,
+  STOP_NO_RUN,
+  stopRunDecision,
+  stoppedReason,
+  type BlockedCause,
 } from './_lib/agentRun';
+import { TROUBLESHOOT_EVENTS, troubleshootView, type TroubleshootView } from './_lib/troubleshoot';
+import { closeAsk, closeAsksOnMilestone, openAsk, openAsks, openAsksOnMilestone, type AskReason } from './_lib/askStore';
 import { proposedTasksDecision } from './_lib/milestoneBot';
 import { changeMilestoneStatus } from './_lib/milestoneLifecycle';
 import type { MilestoneStatus } from './_lib/milestoneStatus';
 import { PORTAL_MILESTONE_TASK_SOURCE, plannerDraftToArchive, stageForNewMilestoneTask } from './_lib/milestoneTasks';
+import { taskKind } from './_lib/designGate';
+import { figmaFrameUrlsAfter } from './_lib/tileLinks';
+import { syncDesignAsk } from './_lib/designGateStore';
 import { loadClaimableTasks, loadMilestoneTaskSet, type LoadedTask } from './_lib/milestoneTaskSet';
 import { PortalAuthError } from './_lib/identity';
 import { adminMutation, adminQuery } from './_lib/wrappers';
@@ -71,7 +83,8 @@ import {
   runnerPausePatch,
 } from './_lib/runnerRegistry';
 import { registeredRunners, sweepExpiredPairings } from './_lib/runnerRegistryStore';
-import { RUNNER_PROTOCOL_MIN } from '@warehaus/runner-protocol';
+import { RUNNER_PROTOCOL_MIN, STOP_RUN_PROTOCOL } from '@warehaus/runner-protocol';
+import { aliveWriteDue } from './_lib/buildRun';
 import { PRODUCTION_DEPLOYMENT } from './_lib/reviewPreview';
 import { uniqueMilestoneBranch } from './_lib/milestoneBranchStore';
 import { planningRunsInWindow, queuePlanning } from './planningQueue';
@@ -115,39 +128,17 @@ export async function writeEvent(
   });
 }
 
-/** Leaves one open note for Peter. Read by Grok Bot through the staff API. */
-async function needsPeter(
-  ctx: MutationCtx,
-  milestone: Doc<'milestones'>,
-  input: { reason: 'approval' | 'blocked'; body: string; taskId?: Id<'tasks'>; addedBy: string; at: number },
-) {
-  await ctx.db.insert('milestoneNotes', {
-    orgId: milestone.orgId,
-    milestoneId: milestone._id,
-    body: input.body,
-    addedBy: input.addedBy,
-    createdAt: input.at,
-    needsPeter: 'open',
-    reason: input.reason,
-    ...(input.taskId ? { taskId: input.taskId } : {}),
-  });
-}
-
-/** Closes open notes on a milestone. With a task, only that task's blocked note. */
+/** Closes open Asks on a milestone. With a task, only that task's blocked Ask. */
 async function answerNotes(
   ctx: MutationCtx,
   milestoneId: Id<'milestones'>,
-  match: { reason: 'approval' | 'blocked'; taskId?: Id<'tasks'> },
+  match: { reason: AskReason; taskId?: Id<'tasks'> },
 ) {
-  const open = await ctx.db
-    .query('milestoneNotes')
-    .withIndex('by_milestone_needsPeter', (q) => q.eq('milestoneId', milestoneId).eq('needsPeter', 'open'))
-    .take(20);
-  for (const note of open) {
-    if (note.reason !== match.reason) continue;
-    if (match.taskId && note.taskId !== match.taskId) continue;
-    await ctx.db.patch(note._id, { needsPeter: undefined });
-  }
+  await closeAsksOnMilestone(
+    ctx,
+    milestoneId,
+    (ask) => ask.reason === match.reason && (!match.taskId || ask.taskId === match.taskId),
+  );
 }
 
 export const TOO_MANY_TASKS_NOTE = 'This milestone has too many tasks to check. Close or split some.';
@@ -161,17 +152,14 @@ async function tooManyTasksNote(
   milestone: Doc<'milestones'>,
   input: { open: true; addedBy: string; at: number } | { open: false },
 ) {
-  const notes = await ctx.db
-    .query('milestoneNotes')
-    .withIndex('by_milestone_needsPeter', (q) => q.eq('milestoneId', milestone._id).eq('needsPeter', 'open'))
-    .take(20);
+  const notes = await openAsksOnMilestone(ctx, milestone._id);
   const existing = notes.filter((note) => note.reason === 'blocked' && note.body === TOO_MANY_TASKS_NOTE);
   if (!input.open) {
-    for (const note of existing) await ctx.db.patch(note._id, { needsPeter: undefined });
+    for (const note of existing) await closeAsk(ctx, note);
     return;
   }
   if (existing.length > 0) return;
-  await needsPeter(ctx, milestone, { reason: 'blocked', body: TOO_MANY_TASKS_NOTE, addedBy: input.addedBy, at: input.at });
+  await openAsk(ctx, milestone, { reason: 'blocked', body: TOO_MANY_TASKS_NOTE, addedBy: input.addedBy, at: input.at });
 }
 
 /** The first open tasks a person has to close, from the whole task set. */
@@ -220,8 +208,10 @@ export const touchRunner = internalMutation({
     tokenHash: v.optional(v.string()),
     protocolVersion: v.optional(v.number()),
     paused: v.optional(v.boolean()),
+    /** Protocol 4: the run ids the runner holds right now. Each gets a sign of life. */
+    alive: v.optional(v.array(v.string())),
   },
-  handler: async (ctx, { runnerId, tokenHash, protocolVersion, paused }) => {
+  handler: async (ctx, { runnerId, tokenHash, protocolVersion, paused, alive }) => {
     const now = Date.now();
     const row = await ctx.db
       .query('agentRunners')
@@ -237,13 +227,16 @@ export const touchRunner = internalMutation({
       now,
     });
     if (!decision.ok) return failure(429, decision.reason);
+    // Protocol 5: a held run staff stopped is named in the answer until the runner lets go of it.
+    const stop = alive?.length ? await markRunsAlive(ctx, runnerId, alive, now) : [];
+    const stops = stop.length && (protocolVersion ?? 0) >= STOP_RUN_PROTOCOL ? { stop } : {};
     const versionChanged = protocolVersion != null && row?.protocolVersion !== protocolVersion;
     const pause = runnerPausePatch(row?.pausedAt, paused, now);
     if (!decision.write) {
       if (row && (versionChanged || pause)) {
         await ctx.db.patch(row._id, { ...(versionChanged ? { protocolVersion } : {}), ...(pause ?? {}) });
       }
-      return { ok: true as const, registered };
+      return { ok: true as const, registered, ...stops };
     }
     const version = protocolVersion != null ? { protocolVersion } : {};
     if (row) {
@@ -271,9 +264,33 @@ export const touchRunner = internalMutation({
         ...version,
       });
     }
-    return { ok: true as const, registered };
+    return { ok: true as const, registered, ...stops };
   },
 });
+
+/**
+ * Signs of life (protocol 4). Each run id the runner says it holds, that is
+ * its own and still running, gets `aliveAt`, at most once a minute. A point
+ * read per id, capped at the runner's slots, so this stays a few reads.
+ * Returns the held runs staff stopped (Stop run), from the same reads: the
+ * runner still works them and has to be told.
+ */
+async function markRunsAlive(ctx: MutationCtx, runnerId: string, runIds: readonly string[], now: number): Promise<string[]> {
+  const stopped: string[] = [];
+  for (const raw of runIds.slice(0, RUNNER_MAX_SLOTS * 2)) {
+    const id = ctx.db.normalizeId('agentRuns', raw);
+    if (!id) continue;
+    const run = await ctx.db.get(id);
+    if (!run || run.runnerId !== runnerId) continue;
+    if (run.status !== 'running') {
+      if (run.stoppedAt != null) stopped.push(run._id);
+      continue;
+    }
+    if (!aliveWriteDue(run.aliveAt, now)) continue;
+    await ctx.db.patch(run._id, { aliveAt: now });
+  }
+  return stopped;
+}
 
 /** The runner's open runs, oldest first. Capped: a runner holds at most RUNNER_MAX_SLOTS. */
 async function runningRunsFor(ctx: MutationCtx, runnerId: string) {
@@ -346,6 +363,10 @@ async function runPayload(ctx: MutationCtx, run: Doc<'agentRuns'>) {
       detail: task.description ?? '',
       origin: task.origin ?? null,
       round: task.round ?? null,
+      /** Design tasks work in Figma and never change code (task.md). */
+      kind: taskKind(task),
+      /** Staff's answer to what the last run asked (Answer and rerun). It goes into the prompt. */
+      answer: task.rerunAnswer ? { question: task.rerunAnswer.question, answer: task.rerunAnswer.answer } : null,
     },
     driver: 'claude_code' as const,
   };
@@ -358,6 +379,7 @@ function buildTaskPayload({ doc: task }: LoadedTask) {
     order: (task.milestoneOrder ?? 0) + 1,
     title: task.name,
     detail: task.description ?? '',
+    kind: taskKind(task),
   };
 }
 
@@ -384,6 +406,8 @@ export const claimNext = internalMutation({
     slots: v.optional(v.number()),
     /** The run ids the runner is working on now. */
     held: v.optional(v.array(v.string())),
+    /** Protocol 4: the runner sends a sign of life for each run, so a new run starts with one. */
+    signsOfLife: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const repos = runnerRepos(args.repos);
@@ -447,6 +471,7 @@ export const claimNext = internalMutation({
         mode,
         status: 'running',
         startedAt: now,
+        ...(args.signsOfLife ? { aliveAt: now } : {}),
       });
       await writeEvent(ctx, {
         orgId: planning.orgId,
@@ -508,6 +533,7 @@ export const claimNext = internalMutation({
           mode,
           status: 'running',
           startedAt: now,
+          ...(args.signsOfLife ? { aliveAt: now } : {}),
           ...(resume ? { externalId: resume.externalId } : {}),
           ...(resume?.externalUrl ? { externalUrl: resume.externalUrl } : {}),
           agentStartedAt: followed ? (followed.agentStartedAt ?? followed.startedAt) : now,
@@ -528,6 +554,7 @@ export const claimNext = internalMutation({
             claimedBy: args.runnerId,
             claimedAt: now,
             blockedReason: undefined,
+            blockedCause: undefined,
             updatedAt: now,
           });
         }
@@ -542,6 +569,7 @@ export const claimNext = internalMutation({
         claimedBy: args.runnerId,
         claimedAt: now,
         blockedReason: undefined,
+        blockedCause: undefined,
         updatedAt: now,
       });
       const runId = await ctx.db.insert('agentRuns', {
@@ -554,6 +582,7 @@ export const claimNext = internalMutation({
         mode,
         status: 'running',
         startedAt: now,
+        ...(args.signsOfLife ? { aliveAt: now } : {}),
       });
       const order = String((task.milestoneOrder ?? 0) + 1).padStart(2, '0');
       await writeEvent(ctx, {
@@ -626,9 +655,12 @@ export const recordEvent = internalMutation({
 
 /**
  * Ends a task run. `done` closes the task and stores the commit. `blocked`
- * keeps the reason on the task. `failed` hands the task back as To do. When
- * the last open task is done the milestone moves to Ready to Ship. A repeat
- * for a run that already ended returns the stored outcome and writes nothing.
+ * and `failed` both leave the task Blocked with its reason and Blocked cause
+ * (Needs input or Failed) and open an Ask; a failed run also keeps the end of
+ * its output. When the last open task is done the milestone moves to Ready to
+ * Ship. A done design task adds its Figma frame links to the milestone. A
+ * repeat for a run that already ended returns the stored outcome and writes
+ * nothing: that is also what keeps a late result from undoing Stop run.
  */
 export const completeTask = internalMutation({
   args: {
@@ -639,6 +671,12 @@ export const completeTask = internalMutation({
     reason: v.optional(v.any()),
     /** The milestone's pull request, when the runner opened or found one. */
     prUrl: v.optional(v.any()),
+    /** Figma frame links from a design task's done note. Kept only for a done design task. */
+    figmaFrameUrls: v.optional(v.any()),
+    /** Protocol 5: why a run that is not done stopped (`needs_input` or `failed`). */
+    cause: v.optional(v.any()),
+    /** Protocol 5: the end of the agent's output. Kept on a failed run only. */
+    output: v.optional(v.any()),
   },
   handler: async (ctx, args) => {
     const owned = await ownedRun(ctx, args.runnerId, args.runId);
@@ -659,7 +697,13 @@ export const completeTask = internalMutation({
     if (!decision.ok) return failure(400, decision.reason);
     const task = await ctx.db.get(run.taskId);
     const now = Date.now();
-    await ctx.db.patch(run._id, { status: decision.run, endedAt: now, settledAt: now });
+    await ctx.db.patch(run._id, {
+      status: decision.run,
+      endedAt: now,
+      settledAt: now,
+      ...(decision.status !== 'done' && decision.reason ? { blockedReason: decision.reason } : {}),
+      ...(decision.output ? { failureOutput: decision.output } : {}),
+    });
     if (!task || !milestone) return { ok: true as const, duplicate: false, run: decision.run, milestoneStatus: null };
 
     await ctx.db.patch(task._id, {
@@ -667,12 +711,19 @@ export const completeTask = internalMutation({
       isDone: decision.task.isDone,
       claimedBy: decision.status === 'blocked' ? task.claimedBy : undefined,
       claimedAt: decision.status === 'blocked' ? task.claimedAt : undefined,
-      blockedReason: decision.status === 'blocked' ? (decision.reason ?? undefined) : undefined,
+      blockedReason: decision.status === 'done' ? undefined : (decision.reason ?? undefined),
+      blockedCause: decision.cause ?? undefined,
+      // The answer is spent once the task is done, or once the run asks something new.
+      ...(task.rerunAnswer && (decision.status === 'done' || decision.cause === 'needs_input') ? { rerunAnswer: undefined } : {}),
       ...(decision.commitSha ? { lastCommitSha: decision.commitSha } : {}),
       updatedAt: now,
     });
     const prUrl = pullRequestUrl(args.prUrl);
     if (prUrl && milestone.prUrl !== prUrl) await ctx.db.patch(milestone._id, { prUrl });
+    if (decision.status === 'done' && taskKind(task) === 'design') {
+      const figmaFrameUrls = figmaFrameUrlsAfter(milestone.figmaFrameUrls, args.figmaFrameUrls);
+      if (figmaFrameUrls) await ctx.db.patch(milestone._id, { figmaFrameUrls });
+    }
     const order = String((task.milestoneOrder ?? 0) + 1).padStart(2, '0');
     const sha = shortSha(decision.commitSha);
     await writeEvent(ctx, {
@@ -685,12 +736,12 @@ export const completeTask = internalMutation({
           ? `${sha ? `Commit ${sha}` : 'Done'} · ${task.name} · pushed to ${milestone.branch ?? milestoneBranch(milestone.name)}`
           : decision.status === 'blocked'
             ? `Task ${order} blocked · ${decision.reason}`
-            : `Task ${order} went back to To do${decision.reason ? ` · ${decision.reason}` : ''}`,
+            : `Task ${order} failed${decision.reason ? ` · ${decision.reason}` : ''}`,
       at: now,
     });
 
     if (decision.task.status === 'Blocked') {
-      await needsPeter(ctx, milestone, {
+      await openAsk(ctx, milestone, {
         reason: 'blocked',
         taskId: task._id,
         addedBy: `runner:${args.runnerId}`,
@@ -735,6 +786,8 @@ async function markReady(
     return milestone.status;
   }
   await tooManyTasksNote(ctx, milestone, { open: false });
+  // The last design task done on a visual milestone asks Peter to approve the designs.
+  await syncDesignAsk(ctx, milestone, { addedBy: `runner:${runnerId}`, at: now, rows: loaded.set.tasks });
   if (!loaded.set.allDone) return milestone.status;
   const moved = await changeMilestoneStatus(ctx, milestone, {
     cause: 'set',
@@ -804,6 +857,7 @@ export const writePlannedTasks = internalMutation({
           publishToWarehaus: false,
           source: PORTAL_MILESTONE_TASK_SOURCE,
           origin: 'planner',
+          ...(task.kind === 'design' ? { kind: 'design' as const } : {}),
           milestoneId: milestone._id,
           milestoneOrder: index,
           updatedAt: now,
@@ -831,7 +885,7 @@ export const writePlannedTasks = internalMutation({
 
 /**
  * Ends a planning run that wrote nothing. The planning job is blocked with its
- * reason and leaves a "needs Peter" note; staff press Retry to queue it again.
+ * reason and leaves an Ask waiting on Peter; staff press Retry to queue it again.
  * It is not put straight back in the queue (ADR-0001, amendment 2026-11-22).
  */
 export const failPlanning = internalMutation({
@@ -852,7 +906,7 @@ export const failPlanning = internalMutation({
     const milestone = await ctx.db.get(run.milestoneId);
     if (milestone?.planning === 'running') {
       await ctx.db.patch(milestone._id, { planning: 'blocked', planningBlockedReason: why, loopChangedAt: now });
-      await needsPeter(ctx, milestone, {
+      await openAsk(ctx, milestone, {
         reason: 'blocked',
         addedBy: `runner:${args.runnerId}`,
         at: now,
@@ -874,7 +928,7 @@ export const failPlanning = internalMutation({
 /**
  * The runner hands a run back untouched, because Claude hit the account usage
  * limit. The run is cancelled and settled, so it holds nothing. A task goes
- * back to To do and a plan back to the queue, with no needs Peter note: the
+ * back to To do and a plan back to the queue, with no Ask: the
  * runner takes new work again once the limit resets. Idempotent on the run.
  */
 export const releaseRun = internalMutation({
@@ -902,6 +956,7 @@ export const releaseRun = internalMutation({
           claimedBy: undefined,
           claimedAt: undefined,
           blockedReason: undefined,
+          blockedCause: undefined,
           updatedAt: now,
         });
       }
@@ -923,7 +978,8 @@ export const releaseRun = internalMutation({
 });
 
 /**
- * Releases runs whose runner went quiet for 30 minutes. A task run is
+ * Releases stuck runs: a protocol 4 run with no sign of life for 15 minutes
+ * (Stalled), or an older run whose runner went quiet for 30. A task run is
  * cancelled and its task is Blocked. A planning job is blocked for Retry.
  * A Cursor build uses the same failed hold as a stopped agent, so the next
  * claim does not start another cloud agent and Retry can clear it. Reads
@@ -944,19 +1000,19 @@ export const releaseStuckRuns = internalMutation({
         .withIndex('by_runnerId', (q) => q.eq('runnerId', run.runnerId))
         .unique();
       if (run.kind === 'build' && cursorBuildTooLong({ agentStartedAt: run.agentStartedAt, startedAt: run.startedAt, now })) {
-        // One Cursor agent per milestone, and none past 2 hours: blocked with a "needs Peter" note.
+        // One Cursor agent per milestone, and none past 2 hours: blocked with an Ask waiting on Peter.
         const long = await ctx.db.get(run.milestoneId);
         if (long) {
-          await blockCursorBuild(ctx, run, long, run.runnerId, CURSOR_BUILD_TOO_LONG, now, false);
+          await blockCursorBuild(ctx, run, long, run.runnerId, CURSOR_BUILD_TOO_LONG, now, false, 'failed');
           released += 1;
           continue;
         }
       }
-      if (!runIsStuck({ lastSeenAt: runner?.lastSeenAt, startedAt: run.startedAt, now })) continue;
-      const why = 'Runner went quiet for 30 minutes';
+      if (!runIsStuck({ lastSeenAt: runner?.lastSeenAt, startedAt: run.startedAt, now, aliveAt: run.aliveAt })) continue;
+      const why = stuckRunReason(run.aliveAt);
       const milestone = await ctx.db.get(run.milestoneId);
       if (run.kind === 'build' && milestone) {
-        await blockCursorBuild(ctx, run, milestone, run.runnerId, why, now, false);
+        await blockCursorBuild(ctx, run, milestone, run.runnerId, why, now, false, 'stalled');
         released += 1;
         continue;
       }
@@ -969,11 +1025,12 @@ export const releaseStuckRuns = internalMutation({
             claimedBy: undefined,
             claimedAt: undefined,
             blockedReason: why,
+            blockedCause: 'stalled',
             updatedAt: now,
           });
           if (milestone) {
             const order = String((task.milestoneOrder ?? 0) + 1).padStart(2, '0');
-            await needsPeter(ctx, milestone, {
+            await openAsk(ctx, milestone, {
               reason: 'blocked',
               taskId: task._id,
               addedBy: `runner:${run.runnerId}`,
@@ -990,7 +1047,7 @@ export const releaseStuckRuns = internalMutation({
         }
       } else if (milestone?.planning === 'running') {
         await ctx.db.patch(milestone._id, { planning: 'blocked', planningBlockedReason: why, loopChangedAt: now });
-        await needsPeter(ctx, milestone, {
+        await openAsk(ctx, milestone, {
           reason: 'blocked',
           addedBy: `runner:${run.runnerId}`,
           at: now,
@@ -1002,7 +1059,10 @@ export const releaseStuckRuns = internalMutation({
         milestoneId: run.milestoneId,
         runId: run._id,
         type: 'failed',
-        summary: `Run blocked · ${run.runnerId} went quiet for 30 minutes`,
+        summary:
+          run.aliveAt != null
+            ? `Run blocked · stalled, no sign of life from ${run.runnerId} for 15 minutes`
+            : `Run blocked · ${run.runnerId} went quiet for 30 minutes`,
         at: now,
       });
       released += 1;
@@ -1024,10 +1084,7 @@ export const releaseStuckRuns = internalMutation({
 async function noteMissingRunner(ctx: MutationCtx, now: number) {
   const runners = await registeredRunners(ctx);
   const online = anyRunnerOnline(runners, now, RUNNER_READY_WITHIN_MS);
-  const open = await ctx.db
-    .query('milestoneNotes')
-    .withIndex('by_needsPeter', (q) => q.eq('needsPeter', 'open'))
-    .take(NO_RUNNER_NOTE_SCAN);
+  const open = await openAsks(ctx, { limit: NO_RUNNER_NOTE_SCAN });
   const noted = new Map<string, Doc<'milestoneNotes'>>();
   for (const note of open) if (note.reason === 'blocked' && isNoRunnerNote(note.body)) noted.set(note.milestoneId, note);
   let closed = 0;
@@ -1035,7 +1092,7 @@ async function noteMissingRunner(ctx: MutationCtx, now: number) {
   for (const note of noted.values()) {
     const milestone = online ? null : await ctx.db.get(note.milestoneId);
     if (!online && milestone?.status === 'Building' && milestone.archivedAt == null) continue;
-    await ctx.db.patch(note._id, { needsPeter: undefined });
+    await closeAsk(ctx, note);
     closed += 1;
   }
   if (online) return { noRunnerOpened: opened, noRunnerClosed: closed };
@@ -1054,7 +1111,7 @@ async function noteMissingRunner(ctx: MutationCtx, now: number) {
       now,
     });
     if (!body) continue;
-    await needsPeter(ctx, milestone, { reason: 'blocked', body, addedBy: 'portal', at: now });
+    await openAsk(ctx, milestone, { reason: 'blocked', body, addedBy: 'portal', at: now });
     opened += 1;
   }
   return { noRunnerOpened: opened, noRunnerClosed: closed };
@@ -1089,12 +1146,9 @@ async function noteBlockedBuild(
   milestone: Doc<'milestones'>,
   input: { runnerId: string; at: number; body: string },
 ) {
-  const open = await ctx.db
-    .query('milestoneNotes')
-    .withIndex('by_milestone_needsPeter', (q) => q.eq('milestoneId', milestone._id).eq('needsPeter', 'open'))
-    .take(20);
+  const open = await openAsksOnMilestone(ctx, milestone._id);
   if (open.some((note) => note.reason === 'blocked' && !note.taskId)) return;
-  await needsPeter(ctx, milestone, {
+  await openAsk(ctx, milestone, {
     reason: 'blocked',
     addedBy: `runner:${input.runnerId}`,
     at: input.at,
@@ -1115,6 +1169,8 @@ async function blockCursorBuild(
   now: number,
   /** True when the runner reported it. The stuck sweep leaves the run unsettled. */
   settled: boolean,
+  /** The Blocked cause its tasks carry: Stalled from the stuck sweep, else Failed. */
+  cause: BlockedCause,
 ) {
   await ctx.db.patch(run._id, { status: 'failed', endedAt: now, blockedReason: why, ...(settled ? { settledAt: now } : {}) });
   const tasks = await ctx.db
@@ -1128,6 +1184,7 @@ async function blockCursorBuild(
       status: 'Blocked',
       isDone: false,
       blockedReason: why,
+      blockedCause: cause,
       updatedAt: now,
     });
   }
@@ -1190,7 +1247,7 @@ export const reportBuild = internalMutation({
     if (args.status === 'failed') {
       const reason = eventSummary(typeof args.reason === 'string' && args.reason.trim() ? args.reason : 'The Cursor agent stopped');
       const why = reason.ok ? reason.summary : 'The Cursor agent stopped';
-      await blockCursorBuild(ctx, run, milestone, args.runnerId, why, now, true);
+      await blockCursorBuild(ctx, run, milestone, args.runnerId, why, now, true, 'failed');
       return { ok: true as const, duplicate: false, milestoneStatus: milestone.status };
     }
     if (args.status !== 'finished') return failure(400, 'Status must be running, finished, or failed');
@@ -1212,6 +1269,7 @@ export const reportBuild = internalMutation({
         claimedBy: undefined,
         claimedAt: undefined,
         blockedReason: undefined,
+        blockedCause: undefined,
         lastCommitSha: decision.commitSha,
         updatedAt: now,
       });
@@ -1235,6 +1293,7 @@ export const reportBuild = internalMutation({
         'The Cursor agent finished without a Portal-Task trailer',
         now,
         true,
+        'failed',
       );
       return { ok: true as const, duplicate: false, milestoneStatus: milestone.status };
     }
@@ -1285,6 +1344,7 @@ export async function retryBlockedWork(
         claimedBy: undefined,
         claimedAt: undefined,
         blockedReason: undefined,
+        blockedCause: undefined,
         updatedAt: now,
       });
       await answerNotes(ctx, milestone._id, { reason: 'blocked', taskId: task._id });
@@ -1306,16 +1366,11 @@ export async function retryBlockedWork(
         claimedBy: undefined,
         claimedAt: undefined,
         blockedReason: undefined,
+        blockedCause: undefined,
         updatedAt: now,
       });
     }
-    const open = await ctx.db
-      .query('milestoneNotes')
-      .withIndex('by_milestone_needsPeter', (q) => q.eq('milestoneId', milestone._id).eq('needsPeter', 'open'))
-      .take(20);
-    for (const note of open) {
-      if (note.reason === 'blocked' && !note.taskId) await ctx.db.patch(note._id, { needsPeter: undefined });
-    }
+    await closeAsksOnMilestone(ctx, milestone._id, (ask) => ask.reason === 'blocked' && !ask.taskId);
     return { ok: true };
   }
   if (args.taskId) return { ok: true };
@@ -1326,13 +1381,7 @@ export async function retryBlockedWork(
   });
   if (!decision.ok) return failure(400, decision.reason);
   await ctx.db.patch(milestone._id, { planning: 'queued', planningBlockedReason: undefined, loopChangedAt: now });
-  const open = await ctx.db
-    .query('milestoneNotes')
-    .withIndex('by_milestone_needsPeter', (q) => q.eq('milestoneId', milestone._id).eq('needsPeter', 'open'))
-    .take(20);
-  for (const note of open) {
-    if (note.reason === 'blocked' && !note.taskId) await ctx.db.patch(note._id, { needsPeter: undefined });
-  }
+  await closeAsksOnMilestone(ctx, milestone._id, (ask) => ask.reason === 'blocked' && !ask.taskId);
   return { ok: true };
 }
 
@@ -1342,6 +1391,140 @@ export const retryBlocked = adminMutation({
     const result = await retryBlockedWork(ctx, args);
     if (!result.ok) throw new PortalAuthError(result.error, 'FORBIDDEN');
     return { ok: true as const };
+  },
+});
+
+const taskOrderLabel = (task: Doc<'tasks'>) => String((task.milestoneOrder ?? 0) + 1).padStart(2, '0');
+
+export const RERUN_DONE_TASK = 'A Done task is never rerun.';
+export const FIX_TASK_NOT_FOUND = 'Task not found';
+export const FIX_TASK_NO_MILESTONE = 'That task is not on a milestone.';
+
+/**
+ * Rerun, and Answer and rerun (decision 0013). Puts one Blocked task back in
+ * To do, whichever task it is, and closes its Ask; the next claim runs it.
+ * With an answer the task must be Needs input, and the answer is kept with
+ * the question it answers for the next run's prompt. A Done task is never
+ * rerun. Refused, with nothing written, while the task's last run is still
+ * going or winding down. `by` is the staff member or bot, for the feed.
+ */
+export async function rerunTaskWork(
+  ctx: MutationCtx,
+  args: { taskId: Id<'tasks'>; by: string; answer?: unknown },
+): Promise<{ ok: true } | Failure> {
+  const task = await ctx.db.get(args.taskId);
+  if (!task) return failure(404, FIX_TASK_NOT_FOUND);
+  if (!task.milestoneId) return failure(400, FIX_TASK_NO_MILESTONE);
+  if (task.isDone) return failure(400, RERUN_DONE_TASK);
+  const blocked = taskRetryDecision(task);
+  if (!blocked.ok) return failure(400, blocked.reason);
+  let answer: string | null = null;
+  if (args.answer !== undefined) {
+    if (task.blockedCause !== 'needs_input') return failure(400, RERUN_NOT_NEEDS_INPUT);
+    const parsed = rerunAnswerText(args.answer);
+    if (!parsed.ok) return failure(400, parsed.reason);
+    answer = parsed.answer;
+  }
+  const retried = await retryBlockedWork(ctx, { milestoneId: task.milestoneId, taskId: task._id });
+  if (!retried.ok) return retried;
+  const now = Date.now();
+  if (answer) {
+    await ctx.db.patch(task._id, { rerunAnswer: { question: task.blockedReason ?? '', answer, by: args.by, at: now } });
+  }
+  await writeEvent(ctx, {
+    orgId: task.orgId,
+    milestoneId: task.milestoneId,
+    type: 'note',
+    summary: `Task ${taskOrderLabel(task)} ${answer ? 'answered and queued to rerun' : 'queued to rerun'} · ${args.by}`,
+    at: now,
+  });
+  return { ok: true };
+}
+
+/** Runs read to find the one going on a task. One runs at a time; the rest are its history. */
+const TASK_RUN_SCAN = 3;
+
+/**
+ * Stop run (decision 0014). Closes the task's running run at once and leaves
+ * the task Blocked, so the next claim does not start it again: staff Rerun it
+ * when they want it back. The run is not settled, so it holds the task until
+ * the runner lets go of it, and the runner is told to stop on its next claim
+ * or ping (`touchRunner`). Commits already pushed stay on the branch, and
+ * whatever the run reports afterwards is ignored: it has ended. Only for a
+ * task run on a runner that honours stop. A second press writes nothing.
+ */
+export async function stopRunWork(
+  ctx: MutationCtx,
+  args: { taskId: Id<'tasks'>; by: string },
+): Promise<{ ok: true; stopped: boolean } | Failure> {
+  const task = await ctx.db.get(args.taskId);
+  if (!task) return failure(404, FIX_TASK_NOT_FOUND);
+  const runs = await ctx.db
+    .query('agentRuns')
+    .withIndex('by_task', (q) => q.eq('taskId', task._id))
+    .order('desc')
+    .take(TASK_RUN_SCAN);
+  const run = runs.find((row) => row.status === 'running');
+  // Already stopped: the same press twice.
+  if (!run && runs[0]?.stoppedAt != null) return { ok: true, stopped: false };
+  if (!run) return failure(409, STOP_NO_RUN);
+  const runner = await ctx.db
+    .query('agentRunners')
+    .withIndex('by_runnerId', (q) => q.eq('runnerId', run.runnerId))
+    .unique();
+  const decision = stopRunDecision({ run, runnerProtocol: runner?.protocolVersion });
+  if (!decision.ok) return failure(409, decision.reason);
+  const now = Date.now();
+  const why = stoppedReason(args.by);
+  await ctx.db.patch(run._id, { status: 'cancelled', endedAt: now, stoppedAt: now, blockedReason: why });
+  if (!task.isDone && task.claimedBy === run.runnerId) {
+    await ctx.db.patch(task._id, {
+      status: 'Blocked',
+      claimedBy: undefined,
+      claimedAt: undefined,
+      blockedReason: why,
+      blockedCause: 'failed',
+      updatedAt: now,
+    });
+  }
+  await writeEvent(ctx, {
+    orgId: run.orgId,
+    milestoneId: run.milestoneId,
+    runId: run._id,
+    type: 'stop',
+    summary: `Run stopped · task ${taskOrderLabel(task)} · ${args.by}`,
+    at: now,
+  });
+  return { ok: true, stopped: true };
+}
+
+/** Rerun on a Blocked card or in the Troubleshoot section. Any staff member. */
+export const rerunTask = adminMutation({
+  args: { taskId: v.id('tasks') },
+  handler: async (ctx, args) => {
+    const result = await rerunTaskWork(ctx, { taskId: args.taskId, by: ctx.identity.name });
+    if (!result.ok) throw new PortalAuthError(result.error, 'FORBIDDEN');
+    return { ok: true as const };
+  },
+});
+
+/** Answer and rerun on a Needs input task. Any staff member. */
+export const answerAndRerun = adminMutation({
+  args: { taskId: v.id('tasks'), answer: v.string() },
+  handler: async (ctx, args) => {
+    const result = await rerunTaskWork(ctx, { taskId: args.taskId, by: ctx.identity.name, answer: args.answer });
+    if (!result.ok) throw new PortalAuthError(result.error, 'FORBIDDEN');
+    return { ok: true as const };
+  },
+});
+
+/** Stop run in the Troubleshoot section. Any staff member. */
+export const stopRun = adminMutation({
+  args: { taskId: v.id('tasks') },
+  handler: async (ctx, args) => {
+    const result = await stopRunWork(ctx, { taskId: args.taskId, by: ctx.identity.name });
+    if (!result.ok) throw new PortalAuthError(result.error, 'FORBIDDEN');
+    return { ok: true as const, stopped: result.stopped };
   },
 });
 
@@ -1414,9 +1597,54 @@ export const buildingProgress = adminQuery({
           state: buildTaskState(task),
           commit: shortSha(task.lastCommitSha),
           blockedReason: task.blockedReason ?? null,
+          blockedCause: task.blockedCause ?? null,
         })),
       events: events.map((row) => ({ id: row._id, type: eventType(row.type), summary: row.summary, at: row.at })),
     };
+  },
+});
+
+/**
+ * The staff-only Troubleshoot section of the task modal (decision 0012): the
+ * task's cause and reason or its run going, that run's events, the end of a
+ * failed run's output, the branch and the last commit. Null when there is
+ * nothing to troubleshoot. Indexed and capped: the task's newest runs, one
+ * run's newest events and one runner row. Clients have no query here.
+ */
+export const taskTroubleshoot = adminQuery({
+  args: { taskId: v.id('tasks') },
+  handler: async (ctx, args): Promise<TroubleshootView | null> => {
+    const task = await ctx.db.get(args.taskId);
+    if (!task || !task.milestoneId || task.isDone) return null;
+    const runs = await ctx.db
+      .query('agentRuns')
+      .withIndex('by_task', (q) => q.eq('taskId', task._id))
+      .order('desc')
+      .take(TASK_RUN_SCAN);
+    const run = runs.find((row) => row.status === 'running') ?? runs[0] ?? null;
+    if (run?.status !== 'running' && !(task.status === 'Blocked' && task.blockedCause)) return null;
+    const events = run
+      ? await ctx.db
+          .query('agentEvents')
+          .withIndex('by_run', (q) => q.eq('runId', run._id))
+          .order('desc')
+          .take(TROUBLESHOOT_EVENTS)
+      : [];
+    const runner =
+      run?.status === 'running'
+        ? await ctx.db
+            .query('agentRunners')
+            .withIndex('by_runnerId', (q) => q.eq('runnerId', run.runnerId))
+            .unique()
+        : null;
+    const milestone = await ctx.db.get(task.milestoneId);
+    return troubleshootView({
+      task,
+      run,
+      events: events.map((row) => ({ id: row._id, summary: row.summary, at: row.at })),
+      branch: milestone?.branch ?? null,
+      runnerStops: stopRunDecision({ run, runnerProtocol: runner?.protocolVersion }).ok,
+    });
   },
 });
 

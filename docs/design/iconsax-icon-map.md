@@ -371,3 +371,22 @@ Also seen, outside icons: the Projects list frames have Filter and sort controls
 ### Checks
 
 Portal typecheck passes. Portal tests pass, 1439 of 1439.
+
+## Merge with main, 2026-11-28
+
+`main` gained new screens after this branch was cut (the project list filter menu, the Troubleshoot section, the Figma links row, board changes). They drew icons the old way, as files in `public/icons/`, and two of those files (`task-lock.svg`, `sidebar-menu.svg`) no longer exist here. Each now uses the Icon wrapper:
+
+| Where | Old file | Icon |
+|---|---|---|
+| `tasks/TaskBoard.tsx`, `tasks/TaskTroubleshoot.tsx` | `task-lock.svg` | Lock |
+| `tasks/TaskBoard.tsx` (lifted card) | `sidebar-menu.svg` | HamburgerMenu |
+| `tasks/TaskBoard.tsx` (sub-task count) | `task-checklist.svg` | Task |
+| `tasks/TaskBoard.tsx` (pull request badge) | `task-pull-request.svg` | Code |
+| `projects/milestoneDetailsEdit.tsx` (Figma links row) | `figma.svg` | Figma |
+| `projects/ProjectListFilterMenu.tsx` | `filter-funnel.svg` | Filter |
+| `projects/ProjectListFilterMenu.tsx` | `filter-chev-down.svg`, `filter-chev-right.svg` | ArrowDown2, ArrowRight2 |
+| `projects/ProjectListFilterMenu.tsx` | `filter-check.svg`, `filter-x.svg` | Check, X (Lucide) |
+| `projects/ProjectListFilterMenu.tsx` | `filter-calendar.svg` | Calendar |
+| `projects/ProjectListFilterMenu.tsx` (selected radio) | `filter-radio-on.svg` | RecordCircle |
+
+Three of these are a judgement call and have no Figma frame behind them yet: Task for the sub-task count, Code for the pull request badge, and RecordCircle for the selected radio. None was checked against Figma or in a browser.

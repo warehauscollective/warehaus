@@ -1,6 +1,6 @@
 // Pure helpers for the runner. No network, no child processes, no file writes.
 // RUNNER_ID_PATTERN and the deployment names must match apps/portal/convex/_lib/agentRun.ts.
-import { COMPLETE_STATUSES, PLAN_TASKS_MAX, PLAN_TASKS_MIN, isMilestoneBranch } from '../../../packages/runner-protocol/index.mjs';
+import { COMPLETE_STATUSES, PLAN_TASKS_MAX, PLAN_TASKS_MIN, RUN_CAUSES, isMilestoneBranch, outputTail } from '../../../packages/runner-protocol/index.mjs';
 
 export const RUNNER_ID_PATTERN = /^[a-z0-9][a-z0-9-]{1,39}$/;
 export const PRODUCTION_DEPLOYMENT = 'unique-turtle-383';
@@ -72,7 +72,11 @@ start       Takes work from the Portal.
 
 Saved by setup in ~/.config/warehaus/runner.env (runner.prod.env for
 production): PORTAL_AGENT_URL and RUNNER_ID. The secret is in the Keychain.
-PORTAL_AGENT_URL and RUNNER_TOKEN in the environment still override them.`;
+PORTAL_AGENT_URL and RUNNER_TOKEN in the environment still override them.
+
+Claude runs use claude-opus-5-5 at medium effort. RUNNER_MODEL and
+RUNNER_EFFORT (low, medium, high, xhigh, max), in the environment or in that
+saved file, change it.`;
 
 /** Parses `setup …` or `start …`. Returns an error string for anything else. */
 export function parseArgs(argv) {
@@ -203,6 +207,75 @@ export function readEnv(env, { production = false, token: secret } = {}) {
   return { ok: true, url: url.origin, token, production: isProduction };
 }
 
+/** What every Claude run uses unless the runner is told otherwise: Opus 5.5 at medium effort. */
+export const DEFAULT_MODEL = 'claude-opus-5-5';
+export const DEFAULT_EFFORT = 'medium';
+/** The levels `claude --effort` takes. */
+export const EFFORT_LEVELS = Object.freeze(['low', 'medium', 'high', 'xhigh', 'max']);
+/** A model alias or full name. Never starts with a dash, so it cannot be read as a flag. */
+const MODEL_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:[\]-]{0,99}$/;
+
+/**
+ * The model and effort for Claude runs. RUNNER_MODEL and RUNNER_EFFORT in the
+ * environment win, then the same names in the saved runner file, then the
+ * defaults. A value `claude` would not take is refused before any work is claimed.
+ */
+export function agentSettings(env = {}, saved = {}) {
+  const pick = (name) => String(env?.[name] ?? '').trim() || String(saved?.[name] ?? '').trim();
+  const model = pick('RUNNER_MODEL') || DEFAULT_MODEL;
+  const effort = (pick('RUNNER_EFFORT') || DEFAULT_EFFORT).toLowerCase();
+  if (!MODEL_PATTERN.test(model)) return { ok: false, error: 'RUNNER_MODEL has to be a Claude model name or alias, such as claude-opus-5-5 or opus.' };
+  if (!EFFORT_LEVELS.includes(effort)) return { ok: false, error: `RUNNER_EFFORT has to be one of ${EFFORT_LEVELS.join(', ')}.` };
+  return { ok: true, model, effort };
+}
+
+/** The model and effort as the runner prints them: "claude-opus-5-5 · medium effort". */
+export function agentLabel({ model = DEFAULT_MODEL, effort = DEFAULT_EFFORT } = {}) {
+  return `${model} · ${effort} effort`;
+}
+
+/** The built-in tools a planning run gets. No Edit, Write, NotebookEdit or sub-agents. */
+export const PLAN_TOOLS = Object.freeze(['Read', 'Grep', 'Glob', 'Bash']);
+/** The tools a planning run may use without asking. Bash is not here: see claudeArgs. */
+export const PLAN_ALLOWED_TOOLS = Object.freeze(['Read', 'Grep', 'Glob']);
+
+/**
+ * The arguments for one `claude` run, with the model and effort on every run.
+ *
+ * A task run is `claude [-p] --model … --effort … <prompt>`; headless adds -p.
+ *
+ * A planning run is always headless and read-only, without plan mode (plan
+ * mode adds its own plan file and sub-agents, which is slow and fights
+ * "print JSON and exit"). Instead:
+ *   --tools            leaves only Read, Grep, Glob and Bash
+ *   --permission-mode dontAsk  refuses whatever is not allowed, with no prompt.
+ *                      Claude Code still runs Bash commands it knows only read
+ *                      (ls, cat, grep, find, git log) and refuses the rest.
+ *   --allowedTools     lets the three read tools through
+ *   --strict-mcp-config  starts no MCP server, so nothing can write elsewhere
+ * `--` ends the options: --tools and --allowedTools take lists and would
+ * swallow the prompt.
+ */
+export function claudeArgs({ kind = 'task', mode = 'interactive', model = DEFAULT_MODEL, effort = DEFAULT_EFFORT, prompt }) {
+  const agent = ['--model', model, '--effort', effort];
+  if (kind === 'plan') {
+    return [
+      '-p',
+      ...agent,
+      '--permission-mode',
+      'dontAsk',
+      '--strict-mcp-config',
+      '--tools',
+      PLAN_TOOLS.join(','),
+      '--allowedTools',
+      PLAN_ALLOWED_TOOLS.join(','),
+      '--',
+      prompt,
+    ];
+  }
+  return [...(mode === 'headless' ? ['-p'] : []), ...agent, prompt];
+}
+
 /** Names the Claude child may inherit. Everything else, including RUNNER_TOKEN, stays with the runner. */
 const CHILD_ENV_EXACT = new Set([
   'PATH',
@@ -277,7 +350,7 @@ export function cloneWorktreePath(home, repo, branch) {
   return `${home}/worktrees/${owner}/${project}/${worktreeName(branch)}`;
 }
 
-/** The reason a run is blocked when the runner cannot get a clone. Peter sees it in the needs Peter note. */
+/** The reason a run is blocked when the runner cannot get a clone. Peter sees it in the Ask. */
 export function cloneFailedReason(repo) {
   const name = cloneRepoName(repo);
   return name ? `The runner could not clone ${name}` : 'The project has no repository the runner can clone';
@@ -305,9 +378,26 @@ export function designApprovalLine(designApprovedAt) {
   return `Design: approved by Peter in the Portal on ${day}. Build tasks can go ahead.`;
 }
 
+/**
+ * What a design task is told instead of the commit rules. Empty for a build
+ * task, so its prompt reads as before. Mirrors docs/design/figma-protocol.md.
+ */
+export const DESIGN_TASK_RULES = [
+  '## This is a design task',
+  '',
+  'Work in Figma, in the Warehaus Studio file, under `docs/design/figma-protocol.md`: change existing components and frames only, hand-build 1440 Dark and 390 Dark, make Light frames instances, and add a Changelog line for each edit. Never publish the library.',
+  '',
+  'Do not change code and do not commit. When the Figma work is done, write the Figma URL of each frame you changed to `.runner/design-done.txt`, one https://www.figma.com/design/... link with its `node-id` per line and nothing else on the line, and exit. The Portal shows those links on the milestone. Peter approves the designs before any build task starts.',
+].join('\n');
+
+export function taskKindRules(kind) {
+  return kind === 'design' ? DESIGN_TASK_RULES : '';
+}
+
 export function taskPrompt(template, work) {
   return fill(template, {
     designApproval: designApprovalLine(work.milestone.designApprovedAt),
+    kindRules: taskKindRules(work.task.kind),
     milestoneName: fenceUntrusted('NAME', work.milestone.name),
     objective: fenceUntrusted('OBJECTIVE', work.milestone.objective),
     goals: fenceUntrusted('GOALS', goalLines(work.milestone.goals)),
@@ -347,7 +437,8 @@ export function parsePlan(text) {
     const title = typeof task === 'string' ? task : task?.title;
     if (typeof title !== 'string' || !title.trim()) return { ok: false, error: 'Every task needs a title.' };
     const detail = typeof task?.detail === 'string' ? task.detail.trim() : '';
-    out.push(detail ? { title: title.trim(), detail } : { title: title.trim() });
+    const kind = String(task?.kind ?? '').trim().toLowerCase() === 'design' ? 'design' : null;
+    out.push({ title: title.trim(), ...(detail ? { detail } : {}), ...(kind ? { kind } : {}) });
   }
   return { ok: true, tasks: out };
 }
@@ -403,16 +494,103 @@ export function parseGitLog(text) {
 /**
  * How a finished task run is reported. A blocked file wins. A run Claude ended
  * on the account usage limit is released: the task goes back to To do, with
- * no needs Peter note, and any commit it made stays in the worktree for the
- * next run. Otherwise no new commit means the run failed.
+ * no Ask, and any commit it made stays in the worktree for the
+ * next run. Otherwise no new commit means the run failed. A done design task
+ * carries the Figma frame links from its done note.
+ * A result that is not done carries its cause: a blocked file is Claude asking
+ * for something (needs_input); anything else is failed.
  */
-export function taskOutcome({ before, after, blockedReason, usageLimit = null }) {
+/** Most frame links one design task reports. The Portal caps the stored list too. */
+export const FIGMA_FRAME_URL_LIMIT = 20;
+
+/**
+ * The Figma frame links in a design task's done note: one URL per line. A
+ * line that is not an https figma.com link is skipped, so an older note that
+ * only names the frames still counts as done and sends no links.
+ */
+export function figmaFrameUrls(text) {
+  const urls = [];
+  for (const line of String(text ?? '').split(/\r?\n/)) {
+    const raw = line.trim().replace(/^[-*]\s+/, '');
+    if (!raw || /\s/.test(raw)) continue;
+    let url;
+    try {
+      url = new URL(raw);
+    } catch {
+      continue;
+    }
+    if (url.protocol !== 'https:' || url.username || url.password) continue;
+    const host = url.hostname.toLowerCase();
+    if (host !== 'figma.com' && host !== 'www.figma.com') continue;
+    if (url.pathname === '/' || url.pathname === '') continue;
+    const clean = url.toString();
+    if (!urls.includes(clean)) urls.push(clean);
+    if (urls.length >= FIGMA_FRAME_URL_LIMIT) break;
+  }
+  return urls;
+}
+
+export function taskOutcome({ before, after, blockedReason, usageLimit = null, designDone = '' }) {
   const reason = (blockedReason ?? '').replace(/\s+/g, ' ').trim();
   const [done, blocked, failed] = COMPLETE_STATUSES;
-  if (reason) return { status: blocked, reason: reason.slice(0, 240), ...(after && after !== before ? { commitSha: after } : {}) };
+  const [needsInput, runFailed] = RUN_CAUSES;
+  if (reason) {
+    return { status: blocked, cause: needsInput, reason: reason.slice(0, 240), ...(after && after !== before ? { commitSha: after } : {}) };
+  }
   if (usageLimit) return { status: RELEASED, reason: usageLimitReason(usageLimit) };
-  if (!after || after === before) return { status: failed, reason: 'The run ended with no new commit' };
-  return { status: done, commitSha: after };
+  // A design task works in Figma and commits nothing. Its done note is the proof.
+  const designNote = (designDone ?? '').replace(/\s+/g, ' ').trim();
+  const frames = figmaFrameUrls(designDone);
+  const links = frames.length ? { figmaFrameUrls: frames } : {};
+  if ((!after || after === before) && designNote) return { status: done, ...links };
+  if (!after || after === before) return { status: failed, cause: runFailed, reason: 'The run ended with no new commit' };
+  return { status: done, commitSha: after, ...links };
+}
+
+/** A run staff stopped from the Portal. Never sent: the runner reports nothing on a stopped run. */
+export const STOPPED = 'stopped';
+
+/**
+ * Stop run from the Portal (protocol 5). A run is known from its claim until
+ * it ends; while its agent process is going it has a `kill`. `stop` takes the
+ * run ids the Portal named, ends the agent of each known run once, and
+ * returns the ones it newly stopped. An id this runner does not hold is
+ * ignored. After that `stopped(id)` is true, and the caller reports nothing.
+ */
+export function runStops() {
+  const runs = new Map();
+  return {
+    begin(runId) {
+      runs.set(runId, { stopped: false, kill: null });
+    },
+    end(runId) {
+      runs.delete(runId);
+    },
+    /** Registers how to end the run's agent. Ends it at once if the stop came first. Returns the unregister. */
+    watch(runId, kill) {
+      const run = runs.get(runId);
+      if (!run) return () => {};
+      run.kill = kill;
+      if (run.stopped) kill();
+      return () => {
+        if (run.kill === kill) run.kill = null;
+      };
+    },
+    stop(runIds) {
+      const hit = [];
+      for (const runId of runIds ?? []) {
+        const run = runs.get(runId);
+        if (!run || run.stopped) continue;
+        run.stopped = true;
+        hit.push(runId);
+        run.kill?.();
+      }
+      return hit;
+    },
+    stopped(runId) {
+      return runs.get(runId)?.stopped === true;
+    },
+  };
 }
 
 /** A run handed back untouched. Not a Portal complete status: it travels on /agent/release. */
@@ -595,10 +773,22 @@ export function usageHold(clock = () => Date.now()) {
   };
 }
 
-/** Idle wait before the next claim: one minute, doubling to five while nothing is waiting. */
+/**
+ * Idle wait before the next claim: 15 seconds, doubling to a 2 minute cap
+ * (15s, 30s, 60s, 120s) while nothing is waiting. A milestone that enters
+ * Planning or Building is picked up within 2 minutes. At the cap an idle
+ * runner makes one claim and one ping every 2 minutes.
+ */
 export function idleDelayMs(emptyPolls) {
-  return Math.min(5 * 60_000, 60_000 * 2 ** Math.min(Math.max(emptyPolls - 1, 0), 3));
+  return Math.min(IDLE_MAX_MS, IDLE_FIRST_MS * 2 ** Math.min(Math.max(emptyPolls - 1, 0), 3));
 }
+
+export const IDLE_FIRST_MS = 15_000;
+export const IDLE_MAX_MS = 2 * 60_000;
+/** Wait before following a Cursor agent again, or checking GitHub sign-in again. */
+export const RECHECK_MS = 60_000;
+/** Wait after a claim that failed, so a Portal that is down is not hammered. */
+export const CLAIM_ERROR_WAIT_MS = 5 * 60_000;
 
 /**
  * The runner Mac app (apps/mac) starts the runner with --supervised and reads
@@ -693,6 +883,23 @@ const SECRET_VALUE =
 function clip(text, limit) {
   const clean = String(text ?? '').replace(SECRET_VALUE, '[redacted]').replace(/\s+/g, ' ').trim();
   return clean.length > limit ? `${clean.slice(0, limit - 1)}…` : clean;
+}
+
+// Colour and cursor codes a terminal program writes. They are noise in the Portal.
+const ANSI_CODE = /\u001b\[[0-9;?]*[ -/]*[@-~]/g;
+
+/**
+ * What a failed run sends of the agent's output: the last 4 KB, with anything
+ * that looks like a token, key or signed value replaced. Empty when the run
+ * wrote nothing (an interactive run keeps the terminal, so nothing is read).
+ */
+export function failureOutput(tail) {
+  const clean = String(tail ?? '')
+    .replace(ANSI_CODE, '')
+    .replace(/\r\n?/g, '\n')
+    .replace(SECRET_VALUE, '[redacted]')
+    .trim();
+  return outputTail(clean);
 }
 
 function baseName(path) {

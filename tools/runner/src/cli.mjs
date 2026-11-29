@@ -22,11 +22,17 @@ import {
   removeSavedConfig,
   runSetup,
 } from './setup.mjs';
-import { runnerClient } from '../../../packages/runner-protocol/index.mjs';
+import { runnerClient, stopRequests } from '../../../packages/runner-protocol/index.mjs';
 import {
+  agentLabel,
+  agentSettings,
   attentionForStatus,
+  claudeArgs,
+  failureOutput,
   HEARTBEAT_MS,
   idleDelayMs,
+  RECHECK_MS,
+  CLAIM_ERROR_WAIT_MS,
   idleWait,
   parseArgs,
   parsePlanOutput,
@@ -39,7 +45,9 @@ import {
   readEnv,
   RUNNER_HOME_DIR,
   runSlots,
+  runStops,
   selectDriver,
+  STOPPED,
   supervisorCommand,
   supervisorLine,
   taskOutcome,
@@ -68,6 +76,41 @@ function report(type, fields = {}) {
  * `wake` cuts a wait short so Pause and Resume take effect at once.
  */
 const control = { paused: false, wake: null, changed: 0 };
+
+/**
+ * The runs in progress, sent with every ping so each gets a sign of life
+ * (protocol 4). Set once the run slots exist in main().
+ */
+let heldRuns = () => [];
+
+/** Stop run from the Portal: the runs in progress and how to end each one's agent. */
+const stops = runStops();
+
+/** How long a stopped agent gets to exit on its own before it is killed outright. */
+const STOP_GRACE_MS = 10_000;
+
+/** Ends an agent process: asks first, then kills it if it is still there after the grace. */
+function endProcess(child) {
+  child.kill('SIGTERM');
+  const timer = setTimeout(() => child.kill('SIGKILL'), STOP_GRACE_MS);
+  timer.unref();
+  child.once('close', () => clearTimeout(timer));
+}
+
+/**
+ * Reads the runs to stop from the Portal's answer to a claim or a ping
+ * (protocol 5) and ends the agent of each one this runner holds. The run's own
+ * flow then sees it was stopped and reports nothing further.
+ */
+function honourStops(reply) {
+  for (const runId of stops.stop(stopRequests(reply))) say(`Stop run from the Portal · ending run ${runId}`);
+  return reply;
+}
+
+/** A ping, with any stop in its answer honoured. */
+async function ping(config, body) {
+  return honourStops(await client(config).ping(body));
+}
 
 function listenForCommands() {
   const lines = createInterface({ input: process.stdin });
@@ -121,13 +164,14 @@ const OUTPUT_TAIL = 8_000;
  */
 function runClaude(config, cwd, prompt, runId) {
   const headless = config.mode === 'headless';
-  const args = headless ? ['-p', prompt] : [prompt];
+  const args = claudeArgs({ kind: 'task', mode: config.mode, model: config.model, effort: config.effort, prompt });
   return new Promise((done) => {
     const child = spawn('claude', args, {
       cwd,
       stdio: headless ? ['inherit', 'pipe', 'pipe'] : 'inherit',
       env: claudeEnv(config, runId),
     });
+    const unwatch = stops.watch(runId, () => endProcess(child));
     let tail = '';
     const keep = (out) => (chunk) => {
       out.write(chunk);
@@ -136,21 +180,26 @@ function runClaude(config, cwd, prompt, runId) {
     child.stdout?.on('data', keep(process.stdout));
     child.stderr?.on('data', keep(process.stderr));
     child.on('error', (error) => {
+      unwatch();
       say(`Could not start claude: ${error.message}`);
       done({ code: 127, tail: '' });
     });
-    child.on('close', (code) => done({ code: code ?? 1, tail }));
+    child.on('close', (code) => {
+      unwatch();
+      done({ code: code ?? 1, tail });
+    });
   });
 }
 
-/** Planning is read-only. stdout is the task list. Nothing is written to disk. */
+/** Planning is read-only: see claudeArgs. stdout is the task list. Nothing is written to disk. */
 function runClaudePlan(config, cwd, prompt, runId) {
   return new Promise((done) => {
-    const child = spawn('claude', ['-p', '--permission-mode', 'plan', prompt], {
+    const child = spawn('claude', claudeArgs({ kind: 'plan', model: config.model, effort: config.effort, prompt }), {
       cwd,
       stdio: ['ignore', 'pipe', 'pipe'],
       env: claudeEnv(config, runId),
     });
+    const unwatch = stops.watch(runId, () => endProcess(child));
     let out = '';
     const keep = (chunk) => {
       out += String(chunk);
@@ -163,10 +212,14 @@ function runClaudePlan(config, cwd, prompt, runId) {
       err = (err + String(chunk)).slice(-OUTPUT_TAIL);
     });
     child.on('error', (error) => {
+      unwatch();
       say(`Could not start claude: ${error.message}`);
       done({ code: 127, out: '', err: '' });
     });
-    child.on('close', (code) => done({ code: code ?? 1, out, err }));
+    child.on('close', (code) => {
+      unwatch();
+      done({ code: code ?? 1, out, err });
+    });
   });
 }
 
@@ -210,15 +263,29 @@ function readIfPresent(path) {
 
 async function doTask(config, work) {
   const order = String(work.task.order).padStart(2, '0');
-  say(`Task ${order} · ${work.task.title} · ${work.milestone.branch}`);
+  say(`Task ${order} · ${work.task.title} · ${work.milestone.branch} · ${agentLabel(config)}`);
   const dir = ensureWorktree(checkoutFor(work), work.milestone.branch);
   const notes = join(dir, '.runner');
   rmSync(join(notes, 'blocked.txt'), { force: true });
+  rmSync(join(notes, 'design-done.txt'), { force: true });
   const before = git(dir, ['rev-parse', 'HEAD']).out;
+  if (stops.stopped(work.runId)) return STOPPED;
   const ran = await runClaude(config, dir, taskPrompt(readFileSync(join(prompts, 'task.md'), 'utf8'), work), work.runId);
+  // Stopped from the Portal: nothing is pushed and nothing is reported. Commits
+  // Claude made stay in the worktree; ones already on origin stay on the branch.
+  if (stops.stopped(work.runId)) {
+    say('Stopped. Nothing further is reported for this run.');
+    return STOPPED;
+  }
   const after = git(dir, ['rev-parse', 'HEAD']).out;
   const limit = usageLimitFrom(ran.tail);
-  const outcome = taskOutcome({ before, after, blockedReason: readIfPresent(join(notes, 'blocked.txt')), usageLimit: limit });
+  const outcome = taskOutcome({
+    before,
+    after,
+    blockedReason: readIfPresent(join(notes, 'blocked.txt')),
+    usageLimit: limit,
+    designDone: work.task.kind === 'design' ? readIfPresent(join(notes, 'design-done.txt')) : '',
+  });
   if (outcome.status === RELEASED) {
     // The work so far stays in the worktree. The next run on this milestone carries on from it.
     holdForUsage(limit);
@@ -229,19 +296,32 @@ async function doTask(config, work) {
     const pushed = git(dir, ['push', '-u', 'origin', work.milestone.branch]);
     if (!pushed.ok) {
       say(`Push failed: ${pushed.err}`);
-      await client(config).completeTask({ runId: work.runId, status: 'failed', reason: 'The push to origin failed' });
+      await client(config).completeTask({
+        runId: work.runId,
+        status: 'failed',
+        cause: 'failed',
+        reason: 'The push to origin failed',
+        output: failureOutput(`${ran.tail}\nPush failed: ${pushed.err}`),
+      });
       return;
     }
   }
   const prUrl = outcome.commitSha ? ensurePullRequest(dir, work) : null;
-  const result = await client(config).completeTask({ runId: work.runId, ...outcome, ...(prUrl ? { prUrl } : {}) });
+  // The end of Claude's output goes with a failed run only, never with a blocked or done one.
+  const output = outcome.status === 'failed' ? failureOutput(ran.tail) : '';
+  const result = await client(config).completeTask({
+    runId: work.runId,
+    ...outcome,
+    ...(prUrl ? { prUrl } : {}),
+    ...(output ? { output } : {}),
+  });
   if (result.milestoneStatus === 'Ready to Ship') markReadyForReview(dir, work.milestone.branch);
   say(`Reported ${outcome.status}${result.milestoneStatus ? ` · milestone is ${result.milestoneStatus}` : ''}`);
   return outcome.status;
 }
 
 async function doPlanning(config, work) {
-  say(`Planning · ${work.milestone.name}`);
+  say(`Planning · ${work.milestone.name} · ${agentLabel(config)}`);
   const dir = ensureWorktree(checkoutFor(work), work.milestone.branch);
   const planned = await runClaudePlan(
     config,
@@ -249,6 +329,10 @@ async function doPlanning(config, work) {
     planPrompt(readFileSync(join(prompts, 'plan-milestone.md'), 'utf8'), work),
     work.runId,
   );
+  if (stops.stopped(work.runId)) {
+    say('Stopped. Nothing further is reported for this run.');
+    return STOPPED;
+  }
   const plan = parsePlanOutput(planned.out);
   const limit = plan.ok ? null : usageLimitFrom(`${planned.out}\n${planned.err}`);
   if (limit) {
@@ -319,7 +403,7 @@ function waitIdle(config, ms) {
     sleep: wakeableSleep,
     // A run that ends frees a slot, so the wait ends too.
     stopped: () => control.paused !== pausedAtStart || control.changed !== changedAtStart,
-    ping: () => client(config).ping({ paused: control.paused }),
+    ping: () => ping(config, { paused: control.paused, held: heldRuns() }),
   });
 }
 
@@ -333,7 +417,7 @@ async function waitBusy(config, ms = HEARTBEAT_MS) {
   const pausedAtStart = control.paused;
   await wakeableSleep(ms);
   if (control.changed !== changedAtStart || control.paused !== pausedAtStart) return;
-  await client(config).ping().catch((error) => say(error.message));
+  await ping(config, { held: heldRuns() }).catch((error) => say(error.message));
 }
 
 /** How long a GitHub sign-in check is trusted before `gh auth status` runs again. */
@@ -454,11 +538,18 @@ async function main() {
   }
   // A registered runner names no repository and serves every project that has one,
   // each in its own clone. --repo narrows it to those repositories.
-  const config = { ...env, id, mode: parsed.options.mode, repos: parsed.options.repos };
+  const agent = agentSettings(process.env, saved);
+  if (!agent.ok) {
+    process.stderr.write(`${agent.error}\n`);
+    process.exit(2);
+  }
+  const config = { ...env, id, mode: parsed.options.mode, repos: parsed.options.repos, model: agent.model, effort: agent.effort };
   const serves = config.repos.length ? config.repos.join(', ') : 'every project with a repository';
   say(`Runner ${config.id} · ${config.mode} · ${serves} · ${new URL(config.url).hostname}`);
+  say(`Claude runs use ${agentLabel(config)}`);
   report('started', { runnerId: config.id, production: config.production, paused: control.paused });
   const slots = runSlots(parsed.options.parallel);
+  heldRuns = () => slots.held();
   if (slots.size > 1) say(`Works up to ${slots.size} milestones at once`);
 
   /** One run in its own slot. It reports working and finished with its run id, then frees the slot. */
@@ -472,6 +563,7 @@ async function main() {
       ...(work.kind === 'task' ? { taskOrder: work.task?.order ?? null, task: work.task?.title ?? '' } : {}),
     };
     slots.start(work.runId);
+    stops.begin(work.runId);
     report('working', { ...about, running: slots.running });
     return (async () => {
       const release = holdAwake();
@@ -485,23 +577,27 @@ async function main() {
         else status = await doPlanning(config, work);
       } catch (error) {
         say(error.message);
-        // A clone that failed blocks the run with its own reason, which lands in a needs Peter note.
-        const blocked = typeof error.reason === 'string' && error.reason ? error.reason : null;
-        const reason = blocked ?? 'The runner hit an error';
-        const api = client(config);
-        const failure =
-          work.kind === 'build'
-            ? api.reportBuild({ runId: work.runId, status: 'failed', reason })
-            : work.kind === 'task'
-              ? api.completeTask({ runId: work.runId, status: blocked ? 'blocked' : 'failed', reason })
-              : api.failPlanning({ runId: work.runId, reason });
-        await failure.catch((failed) => say(failed.message));
-        status = blocked ? 'blocked' : 'failed';
+        if (stops.stopped(work.runId)) status = STOPPED;
+        else {
+          // A clone that failed blocks the run with its own reason, which lands in an Ask waiting on Peter.
+          const blocked = typeof error.reason === 'string' && error.reason ? error.reason : null;
+          const reason = blocked ?? 'The runner hit an error';
+          const api = client(config);
+          const failure =
+            work.kind === 'build'
+              ? api.reportBuild({ runId: work.runId, status: 'failed', reason })
+              : work.kind === 'task'
+                ? api.completeTask({ runId: work.runId, status: blocked ? 'blocked' : 'failed', cause: 'failed', reason })
+                : api.failPlanning({ runId: work.runId, reason });
+          await failure.catch((failed) => say(failed.message));
+          status = blocked ? 'blocked' : 'failed';
+        }
       } finally {
         release();
+        stops.end(work.runId);
       }
       // A Cursor agent still going: give the slot back, and follow it again after a minute.
-      if (buildStillRunning) slots.coolDown(work.runId, idleDelayMs(1));
+      if (buildStillRunning) slots.coolDown(work.runId, RECHECK_MS);
       else slots.finish(work.runId);
       report('finished', { ...about, status, running: slots.running });
       control.changed += 1;
@@ -522,14 +618,14 @@ async function main() {
       }
       if (!pausedReported) report('paused');
       pausedReported = true;
-      await client(config).ping({ paused: true }).catch((error) => say(error.message));
+      await ping(config, { paused: true }).catch((error) => say(error.message));
       await wakeableSleep(HEARTBEAT_MS);
       continue;
     }
     pausedReported = false;
     if (!githubReady()) {
       report('attention', { reason: 'github' });
-      await wakeableSleep(idleDelayMs(1));
+      await wakeableSleep(RECHECK_MS);
       continue;
     }
     // The usage limit holds every slot. Runs already going finish; nothing new is claimed.
@@ -550,13 +646,15 @@ async function main() {
     }
     let work;
     try {
-      work = await client(config).claim({
-        mode: config.mode,
-        repos: config.repos,
-        slots: slots.size,
-        held: slots.held(),
-        ...(supervised ? { paused: false } : {}),
-      });
+      work = honourStops(
+        await client(config).claim({
+          mode: config.mode,
+          repos: config.repos,
+          slots: slots.size,
+          held: slots.held(),
+          ...(supervised ? { paused: false } : {}),
+        }),
+      );
       failures = 0;
     } catch (error) {
       say(error.message);
@@ -564,7 +662,7 @@ async function main() {
       const reason = attentionForStatus(error.status) ?? (failures >= 3 ? 'unreachable' : null);
       if (reason) report('attention', { reason });
       if (parsed.options.once) process.exit(1);
-      await wakeableSleep(idleDelayMs(4));
+      await wakeableSleep(CLAIM_ERROR_WAIT_MS);
       continue;
     }
     if (work.kind === 'task' || work.kind === 'planning' || work.kind === 'build') {

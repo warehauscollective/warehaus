@@ -28,19 +28,19 @@ import {
   retryLeaseDecision,
   runLease,
 } from './agentRun';
-import { checklistDetailText, checklistState, checklistSummary } from './milestoneTasks';
 import { classifyClaimable } from './milestoneTaskSet';
 import * as agentModule from '../agent';
 import { claimNext, completeTask, releaseRun, releaseStuckRuns, reportBuild, touchRunner, writePlannedTasks } from '../agent';
 import crons from '../crons';
-import { create as createStaffMilestone, createFromAi, setStatus } from '../milestones';
-import { createMilestone, listNeedsPeter, updateMilestone } from '../portalApi';
+import { create as createStaffMilestone, createFromAi, listForClientProject, listForProject, setStatus } from '../milestones';
+import { createMilestone, listOpenAsks, updateMilestone } from '../portalApi';
 import { setAgentDriver, setAgentRepo } from '../projects';
 import { heldRunIds, openRunDecision, RUNNER_BUSY, RUNNER_MAX_SLOTS, RUNNER_NEEDS_REPO, runnerSlots } from './agentRun';
 import { PortalAuthError } from './identity';
 import { memoryCtx, type MemoryCtx } from './memoryCtx.testkit';
-import { seedMilestone, seedMilestoneWorld } from './seedRows.testkit';
+import { seedMilestone, seedMilestoneWorld, seedProject, seedTask } from './seedRows.testkit';
 import { sha256Hex } from './tokenCrypto';
+import { FIGMA_FRAME_URL_LIMIT, figmaFrameUrlsAfter } from './tileLinks';
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), 'utf8');
 
@@ -308,7 +308,7 @@ describe('finishing a task', () => {
     assert.equal(t.row(taskIds[0] as string)?.lastCommitSha, SHA);
     // The status writer's own effects: one status activity row and Peter's approval note.
     assert.equal(t.rows('activity').filter((row) => row.type === 'milestone.status' && row.milestoneId === milestoneId).length, 1);
-    assert.equal(t.rows('milestoneNotes').filter((note) => note.needsPeter === 'open' && note.reason === 'approval').length, 1);
+    assert.equal(t.rows('milestoneNotes').filter((note) => note.open === true && note.reason === 'approval').length, 1);
     const tables = ['agentRuns', 'agentEvents', 'tasks', 'milestones', 'milestoneNotes', 'activity'];
     const before = JSON.stringify(tables.map((table) => t.rows(table)));
     const again = await t.call<{ ok: boolean; duplicate: boolean; run: string; milestoneStatus: string }>(completeTask, {
@@ -321,7 +321,7 @@ describe('finishing a task', () => {
     assert.equal(JSON.stringify(tables.map((table) => t.rows(table))), before);
   });
 
-  it('hands a task back to To do on a release, with no needs Peter note, and the next claim takes it again', async () => {
+  it('hands a task back to To do on a release, with no Ask, and the next claim takes it again', async () => {
     const t = memoryCtx();
     const { milestoneId, taskIds } = building(t, ['Board columns']);
     const run = await claim(t);
@@ -333,7 +333,7 @@ describe('finishing a task', () => {
     const row = t.row(run.runId);
     assert.equal(row?.status, 'cancelled');
     assert.equal(typeof row?.settledAt, 'number');
-    assert.equal(t.rows('milestoneNotes').filter((note) => note.needsPeter === 'open').length, 0);
+    assert.equal(t.rows('milestoneNotes').filter((note) => note.open === true).length, 0);
     const events = t.rows('agentEvents').filter((event) => event.milestoneId === milestoneId);
     assert.equal(events[events.length - 1]?.type, 'note');
     assert.match(String(events[events.length - 1]?.summary), /^Task 01 went back to To do · Claude usage limit/);
@@ -357,7 +357,7 @@ describe('finishing a task', () => {
     assert.deepEqual([refused.ok, refused.status], [false, 403]);
     await t.call(releaseRun, { runnerId: RUNNER, runId: run.runId, reason: 'Claude usage limit' });
     assert.equal(t.row(planning.milestoneId)?.planning, 'queued');
-    assert.equal(t.rows('milestoneNotes').filter((note) => note.needsPeter === 'open').length, 0);
+    assert.equal(t.rows('milestoneNotes').filter((note) => note.open === true).length, 0);
     const build = seedRun(t, { orgId: planning.orgId, milestoneId: planning.milestoneId }, { kind: 'build', runnerId: RUNNER });
     const wrongKind = await t.call<{ ok: boolean; status: number }>(releaseRun, { runnerId: RUNNER, runId: build });
     assert.deepEqual([wrongKind.ok, wrongKind.status], [false, 400]);
@@ -433,27 +433,6 @@ describe('branch and feed', () => {
   });
 });
 
-describe('checklist with runner fields', () => {
-  it('shows the commit, the runner and the blocked reason', () => {
-    assert.equal(checklistDetailText({ status: 'Done', isDone: true, commit: '4c1e9aa' }), 'Done · 4c1e9aa');
-    assert.equal(checklistDetailText({ status: 'In Progress', isDone: false, runner: 'peter-mbp' }), 'In progress · peter-mbp');
-    assert.equal(
-      checklistDetailText({ status: 'Blocked', isDone: false, blockedReason: 'needs Figma frame' }),
-      'Blocked · needs Figma frame',
-    );
-    assert.equal(checklistDetailText({ status: 'To Do', isDone: false }), 'To do');
-    assert.equal(checklistState({ status: 'Blocked', isDone: false }), 'blocked');
-    assert.equal(
-      checklistSummary([
-        { status: 'Done', isDone: true },
-        { status: 'In Progress', isDone: false },
-        { status: 'Blocked', isDone: false },
-      ]),
-      '1 done · 1 in progress · 1 blocked',
-    );
-  });
-});
-
 describe('who can read agent tables', () => {
   it('gives a client session nothing', () => {
     for (const file of ['../portalData.ts', '../tasks.ts', '../milestones.ts', '../clients.ts', '../projects.ts', '../search.ts']) {
@@ -462,25 +441,49 @@ describe('who can read agent tables', () => {
         assert.equal(source.includes(table), false, `${file} reads ${table}`);
       }
     }
+    // The one exception: the Building indicator, read through a helper that cuts it down for a client.
+    const buildRead = read('./buildRunRead.ts');
+    assert.match(read('../milestones.ts'), /await milestoneBuildRun\(ctx, milestone, tasks, audience\)/);
+    assert.match(buildRead, /return buildRunFactsForAudience\(facts, audience\);/);
+    assert.doesNotMatch(buildRead, /blockedReason|agentEvents|agentRunners/);
     const agent = read('../agent.ts');
     assert.equal(agent.includes('clientQuery'), false);
     assert.equal(agent.includes('clientMutation'), false);
   });
 
-  it('exposes five staff functions and keeps every other function internal', async () => {
+  it('exposes nine staff functions and keeps every other function internal', async () => {
     type Registered = { _handler?: unknown; isPublic?: boolean; isInternal?: boolean };
     const functions = Object.entries(agentModule as Record<string, unknown>).filter(
       ([, value]) => typeof (value as Registered | null)?._handler === 'function',
     ) as Array<[string, Registered]>;
     const publicNames = functions.filter(([, fn]) => fn.isPublic).map(([name]) => name).sort();
-    assert.deepEqual(publicNames, ['buildingProgress', 'feedForMilestone', 'regeneratePlan', 'retryBlocked', 'runnerHealth']);
+    assert.deepEqual(publicNames, [
+      'answerAndRerun',
+      'buildingProgress',
+      'feedForMilestone',
+      'regeneratePlan',
+      'rerunTask',
+      'retryBlocked',
+      'runnerHealth',
+      'stopRun',
+      'taskTroubleshoot',
+    ]);
     // Every other function is internal, so only the runner routes reach it.
     for (const [name, fn] of functions) assert.equal(fn.isPublic === true || fn.isInternal === true, true, name);
     const t = memoryCtx();
-    const { milestoneId, projectId } = building(t);
+    const { milestoneId, projectId, taskIds } = building(t);
+    const taskId = taskIds[0];
+    // The fixes for one task (Rerun, Answer and rerun, Stop run) and its Troubleshoot section take the task.
+    const argsFor: Record<string, Record<string, unknown>> = {
+      runnerHealth: { projectId },
+      rerunTask: { taskId },
+      stopRun: { taskId },
+      taskTroubleshoot: { taskId },
+      answerAndRerun: { taskId, answer: 'An answer' },
+    };
     for (const name of publicNames) {
       const fn = (agentModule as Record<string, unknown>)[name];
-      const args = name === 'runnerHealth' ? { projectId } : { milestoneId };
+      const args = argsFor[name] ?? { milestoneId };
       await assert.rejects(t.call(fn, args, { as: 'client' }), PortalAuthError, `${name} as client`);
       await assert.rejects(t.call(fn, args), PortalAuthError, `${name} signed out`);
     }
@@ -559,7 +562,62 @@ describe('queue rules', () => {
     assert.equal(jobs.some((job) => job.name === 'agent:releaseStuckRuns'), true);
   });
 
-  it('blocks a Cursor build after 2 hours with a needs Peter note, counting from the first launch', async () => {
+  it('blocks a protocol 4 run after 15 minutes with no sign of life, even while its runner is seen', async () => {
+    const { runIsStuck, STALLED_RUN_REASON } = await import('./agentRun');
+    const { RUN_SILENT_BLOCK_AFTER_MS } = await import('./buildRun');
+    const now = Date.now();
+    // With a sign of life, only aliveAt counts: a seen runner does not keep a silent run open.
+    assert.equal(runIsStuck({ lastSeenAt: now, startedAt: now, now, aliveAt: now - RUN_SILENT_BLOCK_AFTER_MS }), true);
+    assert.equal(runIsStuck({ lastSeenAt: 0, startedAt: 0, now, aliveAt: now - RUN_SILENT_BLOCK_AFTER_MS + 1000 }), false);
+    const t = memoryCtx();
+    const { orgId, milestoneId, taskIds } = building(t, ['Silent task', 'Quiet task']);
+    t.seed('agentRunners', { runnerId: OTHER_RUNNER, windowStart: now, count: 0, lastSeenAt: now });
+    const silentTask = taskIds[0] as string;
+    await t.db.patch(silentTask, { status: 'In Progress', claimedBy: OTHER_RUNNER, claimedAt: 1 });
+    const silent = seedRun(t, { orgId, milestoneId }, { taskId: silentTask, startedAt: now - 20 * 60_000, aliveAt: now - 16 * 60_000 });
+    const fresh = seedRun(t, { orgId, milestoneId }, { taskId: taskIds[1], startedAt: now - 20 * 60_000, aliveAt: now - 60_000 });
+    const result = await t.call<{ released: number }>(releaseStuckRuns, {});
+    assert.equal(result.released, 1);
+    assert.equal(t.row(silent)?.status, 'cancelled');
+    assert.equal(t.row(fresh)?.status, 'running');
+    assert.equal(t.row(silentTask)?.status, 'Blocked');
+    assert.equal(t.row(silentTask)?.blockedReason ?? STALLED_RUN_REASON, STALLED_RUN_REASON);
+  });
+
+  it('a ping with held runs writes a sign of life once a minute, only for that runner\'s running runs', async () => {
+    const t = memoryCtx();
+    const tokenHash = await sha256Hex('runner-secret-'.padEnd(40, 'x'));
+    t.seed('agentRunners', { runnerId: RUNNER, windowStart: 0, count: 0, tokenHash, registeredAt: 1 });
+    const { orgId, milestoneId } = building(t, []);
+    const old = Date.now() - 2 * 60_000;
+    const mine = seedRun(t, { orgId, milestoneId }, { runnerId: RUNNER, aliveAt: old });
+    const theirs = seedRun(t, { orgId, milestoneId }, { runnerId: OTHER_RUNNER, aliveAt: old });
+    const ended = seedRun(t, { orgId, milestoneId }, { runnerId: RUNNER, status: 'succeeded', aliveAt: old });
+    const alive = [mine, theirs, ended, 'not-an-id'];
+    assert.deepEqual(await t.call(touchRunner, { runnerId: RUNNER, tokenHash, alive }), { ok: true, registered: true });
+    const stamped = t.row(mine)?.aliveAt as number;
+    assert.ok(stamped > old);
+    assert.equal(t.row(theirs)?.aliveAt, old);
+    assert.equal(t.row(ended)?.aliveAt, old);
+    // A second ping inside the minute writes nothing.
+    await t.call(touchRunner, { runnerId: RUNNER, tokenHash, alive });
+    assert.equal(t.row(mine)?.aliveAt, stamped);
+  });
+
+  it('a protocol 4 claim starts the run with a sign of life; an older claim does not', async () => {
+    const t = memoryCtx();
+    building(t, ['First']);
+    const served = await claim(t, RUNNER, { signsOfLife: true });
+    assert.equal(served.kind, 'task');
+    assert.equal(typeof t.row(served.runId)?.aliveAt, 'number');
+    const older = memoryCtx();
+    building(older, ['First']);
+    const plain = await claim(older);
+    assert.equal(plain.kind, 'task');
+    assert.equal(older.row(plain.runId)?.aliveAt, undefined);
+  });
+
+  it('blocks a Cursor build after 2 hours with an Ask, counting from the first launch', async () => {
     const { CURSOR_BUILD_MAX_MS, CURSOR_BUILD_TOO_LONG, cursorBuildTooLong } = await import('./agentRun');
     const now = Date.now();
     assert.equal(cursorBuildTooLong({ startedAt: now - CURSOR_BUILD_MAX_MS + 1000, now }), false);
@@ -656,7 +714,7 @@ describe('repository fail-safe', () => {
   });
 });
 
-describe('needs Peter notes', () => {
+describe('Asks', () => {
   it('asks for approval from the local preview and never names the Vercel one', async () => {
     const { approvalNote, blockedNote, localPreviewCommand } = await import('./agentRun');
     const note = approvalNote({
@@ -695,17 +753,210 @@ describe('needs Peter notes', () => {
         addedBy: 'runner:peter-mbp',
         createdAt,
         reason: 'blocked',
-        ...(open ? { needsPeter: 'open' } : {}),
+        ...(open ? { open: true } : {}),
       });
     note('older', 1, true);
     note('answered', 2, false);
     note('newer', 3, true);
     t.reads.reset();
-    const listed = await t.call<{ status: number; body: { items: Array<{ body: string }> } }>(listNeedsPeter, {});
+    const listed = await t.call<{ status: number; body: { items: Array<{ body: string }> } }>(listOpenAsks, {});
     assert.equal(listed.status, 200);
     assert.deepEqual(listed.body.items.map((item) => item.body), ['newer', 'older']);
     assert.deepEqual(t.reads.unbounded(), []);
     assert.deepEqual(t.reads.unindexed(), []);
+  });
+
+  it('lists only the Asks waiting on one person, with one indexed, capped read', async () => {
+    const t = memoryCtx();
+    const { orgId, milestoneId } = building(t, []);
+    const staff = (name: string, email: string) =>
+      t.seed('contacts', {
+        orgId,
+        notionPageId: `seed-contact-${name}`,
+        lastSyncedAt: 0,
+        name,
+        email,
+        role: 'Warehaus Staff',
+        portalAccess: 'Enabled',
+      });
+    const maya = staff('Maya Chen', 'maya@warehaus.test');
+    const omar = staff('Omar Reyes', 'omar@warehaus.test');
+    const ask = (body: string, createdAt: number, waitingOn: string | null, open = true) =>
+      t.seed('milestoneNotes', {
+        orgId,
+        milestoneId,
+        body,
+        addedBy: 'runner:peter-mbp',
+        createdAt,
+        reason: 'blocked',
+        ...(waitingOn ? { waitingOn } : {}),
+        ...(open ? { open: true } : {}),
+      });
+    ask('maya older', 1, maya);
+    ask('omar', 2, omar);
+    ask('maya answered', 3, maya, false);
+    ask('maya newer', 4, maya);
+    ask('no one', 5, null);
+    type Listed = { status: number; body: { items: Array<{ body: string; waitingOn: { id: string; name: string } | null }> } };
+    t.reads.reset();
+    const forMaya = await t.call<Listed>(listOpenAsks, { waitingOn: maya });
+    assert.deepEqual(forMaya.body.items.map((item) => item.body), ['maya newer', 'maya older']);
+    assert.deepEqual(forMaya.body.items[0]?.waitingOn, { id: maya, name: 'Maya Chen' });
+    assert.deepEqual(t.reads.unbounded(), []);
+    assert.deepEqual(t.reads.unindexed(), []);
+    const everyone = await t.call<Listed>(listOpenAsks, {});
+    assert.deepEqual(everyone.body.items.map((item) => item.body), ['no one', 'maya newer', 'omar', 'maya older']);
+    assert.equal(everyone.body.items[0]?.waitingOn, null);
+    assert.equal(everyone.body.items[2]?.waitingOn?.name, 'Omar Reyes');
+  });
+
+  it('lists the Asks for a person named by email, contact id or "peter"', async () => {
+    const t = memoryCtx();
+    const { orgId, milestoneId } = building(t, []);
+    const contact = (name: string, email: string, role: 'Warehaus Staff' | 'Client Admin' = 'Warehaus Staff') =>
+      t.seed('contacts', {
+        orgId,
+        notionPageId: `seed-contact-${name}`,
+        lastSyncedAt: 0,
+        name,
+        email,
+        role,
+        portalAccess: 'Enabled',
+      });
+    const maya = contact('Maya Chen', 'maya@warehaus.test');
+    const peter = contact('Peter', 'peter@warehaus.co');
+    const client = contact('Cleo Client', 'cleo@client.test', 'Client Admin');
+    const ask = (body: string, createdAt: number, waitingOn: string) =>
+      t.seed('milestoneNotes', {
+        orgId,
+        milestoneId,
+        body,
+        addedBy: 'runner:peter-mbp',
+        createdAt,
+        reason: 'blocked',
+        waitingOn,
+        open: true,
+      });
+    ask('for maya', 1, maya);
+    ask('for peter', 2, peter);
+    type Listed = { status: number; body: { items?: Array<{ body: string }>; error?: string } };
+    const bodies = (listed: Listed) => listed.body.items?.map((item) => item.body);
+    t.reads.reset();
+    assert.deepEqual(bodies(await t.call<Listed>(listOpenAsks, { person: ' Maya@Warehaus.test ' })), ['for maya']);
+    assert.deepEqual(bodies(await t.call<Listed>(listOpenAsks, { person: maya })), ['for maya']);
+    assert.deepEqual(bodies(await t.call<Listed>(listOpenAsks, { person: 'peter' })), ['for peter']);
+    assert.deepEqual(t.reads.unbounded(), []);
+    assert.deepEqual(t.reads.unindexed(), []);
+    // A typo, a client and another table's id are a 404, not an empty list.
+    for (const person of ['nobody@warehaus.test', 'cleo@client.test', client, milestoneId, 'not an id']) {
+      const missing = await t.call<Listed>(listOpenAsks, { person });
+      assert.equal(missing.status, 404, person);
+      assert.equal(missing.body.error, 'No staff member matches that person');
+    }
+  });
+
+  it('the old needs-peter read lists Peter\'s Asks, and every open Ask where Peter has no contact', async () => {
+    const t = memoryCtx();
+    const { orgId, milestoneId } = building(t, []);
+    const ask = (body: string, createdAt: number, waitingOn?: string) =>
+      t.seed('milestoneNotes', {
+        orgId,
+        milestoneId,
+        body,
+        addedBy: 'runner:peter-mbp',
+        createdAt,
+        reason: 'blocked',
+        open: true,
+        ...(waitingOn ? { waitingOn } : {}),
+      });
+    type Listed = { status: number; body: { items?: Array<{ body: string }> } };
+    const old = { person: 'peter', personOptional: true };
+    ask('waits on no one', 1);
+    const noPeter = await t.call<Listed>(listOpenAsks, old);
+    assert.deepEqual(noPeter.body.items?.map((item) => item.body), ['waits on no one']);
+    assert.equal((await t.call<Listed>(listOpenAsks, { person: 'peter' })).status, 404);
+
+    const staff = (name: string, email: string) =>
+      t.seed('contacts', {
+        orgId,
+        notionPageId: `seed-contact-${name}`,
+        lastSyncedAt: 0,
+        name,
+        email,
+        role: 'Warehaus Staff',
+        portalAccess: 'Enabled',
+      });
+    const peter = staff('Peter', 'peter@warehaus.co');
+    const maya = staff('Maya Chen', 'maya@warehaus.test');
+    ask('for peter', 2, peter);
+    ask('for maya', 3, maya);
+    const withPeter = await t.call<Listed>(listOpenAsks, old);
+    assert.deepEqual(withPeter.body.items?.map((item) => item.body), ['for peter']);
+  });
+
+  it('writes a blocked Ask waiting on Peter, and keeps who it waited on once answered', async () => {
+    const t = memoryCtx();
+    const { orgId, milestoneId, taskIds } = building(t, ['Needs a frame', 'Has an Ask']);
+    const peter = t.seed('contacts', {
+      orgId,
+      notionPageId: 'seed-contact-peter',
+      lastSyncedAt: 0,
+      name: 'Peter',
+      email: 'peter@warehaus.co',
+      role: 'Warehaus Staff',
+      portalAccess: 'Enabled',
+    });
+    const run = await claim(t);
+    await t.call(completeTask, { runnerId: RUNNER, runId: run.runId, status: 'blocked', reason: 'needs Figma frame' });
+    const [note] = t.rows('milestoneNotes');
+    assert.equal(note?.open, true);
+    assert.equal(note?.waitingOn, peter);
+    const listed = await t.call<{ body: { items: Array<{ id: string }> } }>(listOpenAsks, { waitingOn: peter });
+    assert.deepEqual(listed.body.items.map((item) => item.id), [note?._id]);
+    // An older Ask on the second task. Finishing that task answers it.
+    const older = t.seed('milestoneNotes', {
+      orgId,
+      milestoneId,
+      body: 'Task 02 is blocked and needs you',
+      addedBy: 'runner:peter-mbp',
+      createdAt: 1,
+      open: true,
+      waitingOn: peter,
+      reason: 'blocked',
+      taskId: taskIds[1] as string,
+    });
+    const next = await claim(t);
+    await t.call(completeTask, { runnerId: RUNNER, runId: next.runId, status: 'done', commitSha: SHA });
+    assert.equal(t.row(older)?.open, undefined);
+    assert.equal(t.row(older)?.waitingOn, peter);
+  });
+
+  it('writes the approval Ask waiting on Peter when the last task is done', async () => {
+    const t = memoryCtx();
+    const { orgId } = building(t, ['Only task']);
+    const peter = t.seed('contacts', {
+      orgId,
+      notionPageId: 'seed-contact-peter',
+      lastSyncedAt: 0,
+      name: 'Peter',
+      email: 'peter@warehaus.co',
+      role: 'Warehaus Staff',
+      portalAccess: 'Enabled',
+    });
+    const run = await claim(t);
+    await t.call(completeTask, { runnerId: RUNNER, runId: run.runId, status: 'done', commitSha: SHA });
+    const asks = t.rows('milestoneNotes').filter((row) => row.open === true);
+    assert.deepEqual(asks.map((row) => [row.reason, row.waitingOn]), [['approval', peter]]);
+  });
+
+  it('still writes the Ask, waiting on no one, where Peter has no contact', async () => {
+    const t = memoryCtx();
+    building(t, ['Needs a frame']);
+    const run = await claim(t);
+    await t.call(completeTask, { runnerId: RUNNER, runId: run.runId, status: 'blocked', reason: 'needs Figma frame' });
+    const [note] = t.rows('milestoneNotes');
+    assert.equal(note?.open, true);
+    assert.equal(note?.waitingOn, undefined);
   });
 
   it('makes no outbound call from the runner functions', () => {
@@ -719,7 +970,7 @@ describe('needs Peter notes', () => {
     const [blockedId, notedId] = taskIds as [string, string];
     const run = await claim(t);
     await t.call(completeTask, { runnerId: RUNNER, runId: run.runId, status: 'blocked', reason: 'needs Figma frame' });
-    const open = () => t.rows('milestoneNotes').filter((row) => row.needsPeter === 'open');
+    const open = () => t.rows('milestoneNotes').filter((row) => row.open === true);
     assert.equal(open().length, 1);
     assert.equal(open()[0]?.reason, 'blocked');
     assert.equal(open()[0]?.taskId, blockedId);
@@ -731,7 +982,7 @@ describe('needs Peter notes', () => {
       body: 'Task 02 is blocked and needs you',
       addedBy: 'runner:peter-mbp',
       createdAt: 1,
-      needsPeter: 'open',
+      open: true,
       reason: 'blocked',
       taskId: notedId,
     });
@@ -928,5 +1179,85 @@ describe('run lease', () => {
     // Only the newest build counts.
     assert.equal(cursorAgentToResume([{ kind: 'build', status: 'cancelled', settledAt: NOW }, base]), null);
     assert.equal(cursorAgentToResume([{ kind: 'task', status: 'cancelled' }]), null);
+  });
+});
+
+describe('Figma frame links from a design task', () => {
+  const FRAME_A = 'https://www.figma.com/design/TS3DcaCgrIdYf0jhvnMy3k/Warehaus-Studio?node-id=689-31057';
+  const FRAME_B = 'https://www.figma.com/design/TS3DcaCgrIdYf0jhvnMy3k/Warehaus-Studio?node-id=1106-8680';
+  const HAND_SET = 'https://www.figma.com/design/TS3DcaCgrIdYf0jhvnMy3k/Warehaus-Studio';
+
+  /** A visual milestone in the client's own org, so the client read has a milestone to show. */
+  function visual(t: MemoryCtx) {
+    t.actor('client');
+    const orgId = t.rows('clients').find((row) => row.slug === 'northwind')!._id as string;
+    const projectId = seedProject(t, orgId, { agentRepo: REPO });
+    const milestoneId = seedMilestone(t, orgId, projectId, {
+      status: 'Building',
+      branch: 'milestone/launch',
+      publishToWarehaus: true,
+      figmaUrl: HAND_SET,
+    });
+    const task = (fields: Record<string, unknown>) => seedTask(t, orgId, projectId, { milestoneId, source: SOURCE, ...fields });
+    const designId = task({ name: 'Design the card', kind: 'design', milestoneOrder: 0 });
+    const buildId = task({ name: 'Build the card', milestoneOrder: 1 });
+    return { orgId, projectId, milestoneId, designId, buildId };
+  }
+
+  it('stores the cleaned links on the milestone for staff only, and a repeat writes nothing', async () => {
+    const t = memoryCtx();
+    const { milestoneId, projectId, designId } = visual(t);
+    const run = await claim(t);
+    assert.equal(run.kind === 'task' && run.task?.id, designId);
+    const report = {
+      runnerId: RUNNER,
+      runId: run.runId,
+      status: 'done',
+      figmaFrameUrls: [` ${FRAME_A} `, 'http://www.figma.com/design/insecure', 'https://example.com/design/x', FRAME_A, 7, FRAME_B],
+    };
+    const done = await t.call<{ ok: boolean; duplicate: boolean; milestoneStatus: string }>(completeTask, report);
+    assert.deepEqual([done.ok, done.duplicate, done.milestoneStatus], [true, false, 'Building']);
+    assert.deepEqual(t.row(milestoneId)?.figmaFrameUrls, [FRAME_A, FRAME_B]);
+    // The hand-set link is left alone.
+    assert.equal(t.row(milestoneId)?.figmaUrl, HAND_SET);
+
+    const staff = await t.call<Array<Record<string, unknown>>>(listForProject, { projectId }, { as: 'staff' });
+    assert.deepEqual(staff[0]?.figmaFrameUrls, [FRAME_A, FRAME_B]);
+    const client = await t.call<Array<Record<string, unknown>>>(listForClientProject, { projectId }, { as: 'client' });
+    assert.equal(client.length, 1);
+    assert.equal('figmaFrameUrls' in client[0]!, false);
+    assert.doesNotMatch(JSON.stringify(client), /figma\.com/);
+
+    const tables = ['agentRuns', 'agentEvents', 'tasks', 'milestones', 'milestoneNotes', 'activity'];
+    const before = JSON.stringify(tables.map((table) => t.rows(table)));
+    const again = await t.call<{ duplicate: boolean }>(completeTask, report);
+    assert.equal(again.duplicate, true);
+    assert.equal(JSON.stringify(tables.map((table) => t.rows(table))), before);
+  });
+
+  it('keeps links only from a design task that is done', async () => {
+    const t = memoryCtx();
+    const { milestoneId } = visual(t);
+    const design = await claim(t);
+    await t.call(completeTask, { runnerId: RUNNER, runId: design.runId, status: 'blocked', reason: 'needs the brief', figmaFrameUrls: [FRAME_A] });
+    assert.equal(t.row(milestoneId)?.figmaFrameUrls, undefined);
+
+    const plain = memoryCtx();
+    const built = building(plain, ['Build only', 'Second']);
+    const run = await claim(plain);
+    await plain.call(completeTask, { runnerId: RUNNER, runId: run.runId, status: 'done', commitSha: SHA, figmaFrameUrls: [FRAME_A] });
+    assert.equal(plain.row(built.milestoneId)?.figmaFrameUrls, undefined);
+  });
+
+  it('adds new links to the stored ones, skips a no-op, and keeps the newest twenty', () => {
+    assert.equal(figmaFrameUrlsAfter([FRAME_A], [FRAME_A, 'nope']), null);
+    assert.equal(figmaFrameUrlsAfter(undefined, 'not a list'), null);
+    assert.equal(figmaFrameUrlsAfter(undefined, []), null);
+    assert.deepEqual(figmaFrameUrlsAfter([FRAME_A], [FRAME_B, FRAME_A]), [FRAME_A, FRAME_B]);
+    const many = Array.from({ length: 25 }, (_, index) => `https://www.figma.com/design/key/File?node-id=1-${index}`);
+    const kept = figmaFrameUrlsAfter([FRAME_A], many);
+    assert.equal(kept?.length, FIGMA_FRAME_URL_LIMIT);
+    assert.equal(kept?.at(-1), many[24]);
+    assert.equal(kept?.includes(FRAME_A), false);
   });
 });

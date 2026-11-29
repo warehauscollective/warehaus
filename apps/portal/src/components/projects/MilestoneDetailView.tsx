@@ -26,7 +26,6 @@ import {
 } from './milestoneChrome';
 import {
   activityForMilestone,
-  boardCountsFromTasks,
   goalKey,
   MENU_ERROR_ID,
   milestoneResourceChoices,
@@ -35,16 +34,40 @@ import {
   storedMilestoneReview,
   tabIds,
 } from './milestoneGuards';
-import { type RoadmapProject, type MilestoneActivityItem, type ResourceChoice, type FixturePatch, lastReviewLabel, resourceAudienceLine, taskTotal, boardTaskCounts, nestedCopy, milestoneDetachOptions, inclusiveProgressCopy, milestoneTasks, fixtureOwnerChoices } from './milestoneTile';
+import { type RoadmapProject, type MilestoneActivityItem, type ResourceChoice, type FixturePatch, lastReviewLabel, resourceAudienceLine, taskTotal, boardTaskCounts, nestedCopy, milestoneDetachOptions, inclusiveProgressCopy, fixtureOwnerChoices } from './milestoneTile';
 import { ActivityList } from './roadmapParts';
 import { MoreMenu, EditDialog } from './MilestoneForms';
 import { MilestoneLoopLive, fixtureLoopModel, loopSubtitleLine, milestoneLoopSubtitle } from './MilestoneLoop';
-import { MilestoneChecklist, type ChecklistActions } from './MilestoneChecklist';
+import type { MilestoneTaskActions } from './milestoneBoard';
+import { milestoneNestedToOpen, milestoneTaskToOpen } from './milestoneBoard';
+import { MilestoneTaskBoard, type MoveTaskStatus } from './MilestoneTaskBoard';
 import type { TaskCloseoutActions } from '@/components/closeout/closeoutActions';
 import type { ArchivedTask } from './ArchivedView';
 import { MilestoneRunFeedLive } from './MilestoneRunFeed';
 
 type MilestoneTab = 'overview' | 'tasks' | 'activity' | 'reviews';
+
+export const TASKS_TITLE = 'Tasks';
+
+/** Figma P04 heading. The count shows at 1440 only; the phone board panel carries it. */
+export function tasksSubtitle(input: { count: number; phone: boolean }): string {
+  const base = 'Work needed to complete this milestone';
+  if (input.phone) return base;
+  return `${base} · ${input.count === 1 ? '1 task' : `${input.count} tasks`}`;
+}
+
+/**
+ * The Tasks tab label. It counts the milestone's rows, the same rows the board
+ * draws its cards from, so a task missing from the portal snapshot still counts.
+ */
+export function tasksTabLabel(milestone: MilestoneRoadmapView): string {
+  return `Tasks · ${boardTaskCounts(milestone).lanes}`;
+}
+
+/** The overview Tasks panel. While Building, tasks show on the Tasks tab board only. */
+export function showsOverviewTasksPanel(status: MilestoneRoadmapView['status']): boolean {
+  return status !== 'Building';
+}
 
 type MilestoneMutations = {
   save: (args: {
@@ -109,7 +132,11 @@ type MilestoneMutations = {
   }) => Promise<{ ok: boolean; reason?: string }>;
   clearPreviewLink?: (args: { hostSlug?: string; milestoneId: Id<'milestones'> }) => Promise<unknown>;
   /** Task writes on the Tasks tab. Absent in fixture previews. */
-  tasks?: ChecklistActions;
+  tasks?: MilestoneTaskActions;
+  /** A card's status move on the Tasks board. Absent in fixture previews. */
+  moveTaskStatus?: MoveTaskStatus;
+  /** Rerun on a Blocked card (decision 0013). */
+  rerunTask?: (args: { hostSlug?: string; taskId: Id<'tasks'> }) => Promise<unknown>;
 };
 
 export function MilestoneDetail(props: {
@@ -125,7 +152,8 @@ export function MilestoneDetail(props: {
   preview?: string | null;
   activity?: readonly MilestoneActivityItem[];
   activityError?: string | null;
-  onOpenTask?: (task: PortalTask) => void;
+  /** `nested` is the task's child tasks on this milestone, for the task modal's list. */
+  onOpenTask?: (task: PortalTask, nested?: PortalTask[]) => void;
   resourceChoices: ResourceChoice[];
   onBack: () => void;
   onBackToProjects?: () => void;
@@ -153,6 +181,8 @@ export function MilestoneDetail(props: {
   const editTask = useMutation(api.milestones.editTask);
   const removeTask = useMutation(api.milestones.removeTask);
   const reorderTasks = useMutation(api.milestones.reorderTasks);
+  const moveTaskStatus = useMutation(api.tasks.moveStatus);
+  const rerunTask = useMutation(api.agent.rerunTask);
   const [cursor, setCursor] = useState<string | null>(null);
   const [loadedTargets, setLoadedTargets] = useState<MoveTarget[]>([]);
   const [moveListOpen, setMoveListOpen] = useState(false);
@@ -221,10 +251,19 @@ export function MilestoneDetail(props: {
             loopPreview={loopPreview}
             actions={{ addTask, editTask, removeTask, reorderTasks }}
             onStatus={(status) => props.onFixture({ status })}
+            onOpenTask={
+              props.onOpenTask
+                ? (taskId) => {
+                    const open = { taskId, milestone: props.milestone, tasks: props.tasks, project: props.project };
+                    const task = milestoneTaskToOpen(open);
+                    if (task) props.onOpenTask?.(task, milestoneNestedToOpen(open));
+                  }
+                : undefined
+            }
           />
         ) : null
       }
-      mutations={{ save, setPublish, setStatus, advance, setOwner, setDueDate, setTileLink, moveProject, attachTask, detachTask, attachPreviewLink, clearPreviewLink, tasks: { addTask, editTask, removeTask, reorderTasks } }}
+      mutations={{ save, setPublish, setStatus, advance, setOwner, setDueDate, setTileLink, moveProject, attachTask, detachTask, attachPreviewLink, clearPreviewLink, tasks: { addTask, editTask, removeTask, reorderTasks }, moveTaskStatus, rerunTask }}
     />
   );
 }
@@ -279,7 +318,8 @@ export function MilestoneDetailView({
   onLoadMoreTargets?: () => void;
   activity?: readonly MilestoneActivityItem[];
   activityError?: string | null;
-  onOpenTask?: (task: PortalTask) => void;
+  /** `nested` is the task's child tasks on this milestone, for the task modal's list. */
+  onOpenTask?: (task: PortalTask, nested?: PortalTask[]) => void;
   resourceChoices: ResourceChoice[];
   onBack: () => void;
   onBackToProjects?: () => void;
@@ -299,11 +339,11 @@ export function MilestoneDetailView({
   const [busy, setBusy] = useState(false);
   // The review card has its own phone layout. It does not follow CSS breakpoints.
   const phone = useMaxWidth(767);
+  const tasksPage = tab === 'tasks';
   const locked = milestone.approval === 'approved';
   const total = taskTotal(milestone);
-  const recordBoard = boardTaskCounts(milestone);
-  const shownTasks = milestoneTasks(tasks, milestone);
-  const board = boardCountsFromTasks(shownTasks);
+  // Lane counts come from the milestone's rows, the rows the board draws.
+  const board = boardTaskCounts(milestone);
   const storedReview = storedMilestoneReview(milestone);
   const milestoneActivity = activityForMilestone(activity, milestone.id);
   const choices = milestoneResourceChoices(
@@ -363,15 +403,42 @@ export function MilestoneDetailView({
   return (
     <div className="flex flex-col gap-6">
       {onBackToProjects ? (
-        <ProjectBreadcrumb
-          back={{ label: project.name, onClick: onBack }}
-          trail={[
-            { label: 'Projects', onClick: onBackToProjects, testId: 'nav-breadcrumb-parent' },
-            { label: project.name, onClick: onBack, testId: 'nav-breadcrumb-middle' },
-            { label: 'Milestones', testId: 'nav-breadcrumb-current' },
-          ]}
-        />
+        tasksPage ? (
+          // Figma P04: Tasks is a page under the milestone. Back and the last crumb lead to its overview.
+          <ProjectBreadcrumb
+            back={{ label: milestone.name, onClick: () => setTab('overview') }}
+            trail={[
+              { label: 'Projects', onClick: onBackToProjects, testId: 'nav-breadcrumb-parent' },
+              { label: project.name, onClick: onBack, testId: 'nav-breadcrumb-middle' },
+              { label: milestone.name, onClick: () => setTab('overview'), testId: 'nav-breadcrumb-current' },
+            ]}
+          />
+        ) : (
+          <ProjectBreadcrumb
+            back={{ label: project.name, onClick: onBack }}
+            trail={[
+              { label: 'Projects', onClick: onBackToProjects, testId: 'nav-breadcrumb-parent' },
+              { label: project.name, onClick: onBack, testId: 'nav-breadcrumb-middle' },
+              { label: 'Milestones', testId: 'nav-breadcrumb-current' },
+            ]}
+          />
+        )
       ) : null}
+      {tasksPage ? (
+        <PageHeading
+          alignAction
+          testId="milestone-tasks-title"
+          title={TASKS_TITLE}
+          subtitle={tasksSubtitle({ count: board.lanes, phone })}
+          action={
+            phone ? undefined : (
+              <OutlineButton testId="milestone-tasks-overview" nowrap onClick={() => setTab('overview')}>
+                Milestone overview
+              </OutlineButton>
+            )
+          }
+        />
+      ) : (
       <PageHeading
         alignAction
         testId="milestone-name"
@@ -382,10 +449,11 @@ export function MilestoneDetailView({
           if (frame?.subtitle) return loopSubtitleLine(frame.subtitle, frame.desktopStamp);
           const live = staff ? milestoneLoopSubtitle(milestone) : null;
           if (live) return loopSubtitleLine(live.text, undefined, live.updatedAt);
-          return `Milestone · ${inclusiveProgressCopy(milestone.doneCount, total, recordBoard.nested)}`;
+          return `Milestone · ${inclusiveProgressCopy(milestone.doneCount, total, board.nested)}`;
         })()}
         action={staff && closeout ? <span data-testid="milestone-header-overflow" className="inline-flex">{closeout}</span> : undefined}
       />
+      )}
       <TabRow
         label="Milestone"
         idPrefix="milestone"
@@ -393,7 +461,7 @@ export function MilestoneDetailView({
         onChange={(id) => setTab(id as MilestoneTab)}
         tabs={[
           { id: 'overview', label: 'Overview' },
-          { id: 'tasks', label: `Tasks · ${board.lanes}` },
+          { id: 'tasks', label: tasksTabLabel(milestone) },
           ...(staff ? [{ id: 'reviews' as const, label: `Reviews · ${milestone.review?.history.length ?? 0}` }] : []),
           { id: 'activity', label: 'Activity' },
         ]}
@@ -431,11 +499,12 @@ export function MilestoneDetailView({
                 </p>
               )}
             </Panel>
+            {showsOverviewTasksPanel(milestone.status) ? (
             <Panel>
               <div className="flex flex-col items-start gap-4 md:flex-row md:items-center md:justify-between">
                 <div>
                   <h2 style={{ fontSize: 18, lineHeight: '27px', fontWeight: 500 }}>
-                    {inclusiveProgressCopy(milestone.doneCount, total, recordBoard.nested)}
+                    {inclusiveProgressCopy(milestone.doneCount, total, board.nested)}
                   </h2>
                   <p style={{ marginTop: 8, fontSize: 13, lineHeight: '20px', color: 'var(--muted)' }}>
                     Work comes from this milestone’s brief and reviews.
@@ -445,13 +514,14 @@ export function MilestoneDetailView({
                     {' complete. '}
                     <span data-testid="milestone-open-count">{milestone.openCount}</span>
                     {' still open.'}
-                    {recordBoard.nested > 0 ? ` ${nestedCopy(recordBoard.nested)}` : ''}
+                    {board.nested > 0 ? ` ${nestedCopy(board.nested)}` : ''}
                     {' The open count is not the decision.'}
                   </p>
                 </div>
                 <OutlineButton nowrap onClick={() => setTab('tasks')}>View tasks · {board.lanes}</OutlineButton>
               </div>
             </Panel>
+            ) : null}
             <Panel>
               <div className="flex items-center justify-between gap-4">
                 <h2 style={{ fontSize: 20, lineHeight: '30px', fontWeight: 500 }}>
@@ -573,19 +643,24 @@ export function MilestoneDetailView({
           {tasksMenuFailure({ tab, error, editing }).show && error ? (
             <MenuActionError error={error} onDismiss={() => setError(null)} />
           ) : null}
-          <MilestoneChecklist
+          <MilestoneTaskBoard
             milestone={milestone}
+            project={project}
+            tasks={tasks}
             staff={staff}
             fixtures={fixtures}
             hostSlug={hostSlug}
             actions={mutations.tasks}
+            moveStatus={mutations.moveTaskStatus}
+            rerunTask={mutations.rerunTask}
             archivedTasks={archivedTasks}
             taskCloseout={taskCloseout}
             onOpenTask={
               onOpenTask
                 ? (taskId) => {
-                    const task = tasks.find((item) => item.id === taskId);
-                    if (task) onOpenTask(task);
+                    const open = { taskId, milestone, tasks, project };
+                    const task = milestoneTaskToOpen(open);
+                    if (task) onOpenTask(task, milestoneNestedToOpen(open));
                   }
                 : undefined
             }

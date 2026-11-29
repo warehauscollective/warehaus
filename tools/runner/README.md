@@ -27,13 +27,13 @@ Staff never run any command on this page. These are for working on the runner it
    - a **build job**: one Cursor cloud agent for a whole milestone whose project uses Cursor
    - a **task**: the lowest-order To do task on the oldest Claude Code milestone whose status is Building
    - nothing
-2. Makes sure it has its own clone of the project's repository, under `~/warehaus-runner/repos/<owner>/<name>`, and a git worktree for the milestone branch, `milestone/<slug>`, under `~/warehaus-runner/worktrees/<owner>/<name>/`. The Portal names the repository with each piece of work. A clone is used only when its origin is that repository. A new branch starts from the repository's default branch. Cursor works on that same branch in the cloud. If the runner cannot clone the repository, the run is blocked with that reason and leaves a "needs Peter" note.
-3. Starts the driver. Planning always starts `claude -p` in plan mode and reads the tasks from its stdout. A Claude task starts `claude` in the worktree. A Cursor build posts one cloud agent for the milestone.
+2. Makes sure it has its own clone of the project's repository, under `~/warehaus-runner/repos/<owner>/<name>`, and a git worktree for the milestone branch, `milestone/<slug>`, under `~/warehaus-runner/worktrees/<owner>/<name>/`. The Portal names the repository with each piece of work. A clone is used only when its origin is that repository. A new branch starts from the repository's default branch. Cursor works on that same branch in the cloud. If the runner cannot clone the repository, the run is blocked with that reason and leaves an Ask waiting on Peter.
+3. Starts the driver. Planning always starts `claude -p`, read-only, and reads the tasks from its stdout. A Claude task starts `claude` in the worktree. Both name the model and effort: see [Model and effort](#model-and-effort). A Cursor build posts one cloud agent for the milestone.
 4. When the driver finishes:
-   - **task**: if there is a new commit, pushes the branch, makes sure the milestone has its one pull request into the default branch (`gh pr create` when there is none), and reports `done` with the commit. With no new commit the task is blocked. If Claude wrote `.runner/blocked.txt`, the task is reported `blocked` with that line. Staff retry a blocked task. If Claude ended on the account usage limit, the run is handed back instead: see [Claude's usage limit](#claudes-usage-limit).
+   - **task**: if there is a new commit, pushes the branch, makes sure the milestone has its one pull request into the default branch (`gh pr create` when there is none), and reports `done` with the commit. With no new commit the task is blocked. If Claude wrote `.runner/blocked.txt`, the task is reported `blocked` with that line. Staff retry a blocked task. A result that is not `done` carries its cause (protocol 5): `needs_input` when Claude wrote the blocked note, `failed` otherwise. A failed run also sends the last 4 KB of Claude's output, with anything that looks like a token replaced; a blocked or done run sends none. If Claude ended on the account usage limit, the run is handed back instead: see [Claude's usage limit](#claudes-usage-limit).
    - **planning**: posts the 3 to 10 tasks to `POST /agent/tasks`. The tasks are marked Planner. The milestone stays in Planning. It does not write a file and it does not commit.
    - **build**: follows the Cursor agent, reads commits that name a task with `Portal-Task: <id>`, and reports them to `POST /agent/build`. The agent link is stored on those tasks.
-5. When the last task on a milestone is done, the Portal moves the milestone to Ready to Ship (a Parked task does not count, and the runner never takes one), stores the local preview link so Approve unlocks, and leaves a "needs Peter" note with the pull request, the local preview command and the approval line. The runner then labels the pull request `ready-for-review`, which is what starts the staff Vercel preview against shared dev. A blocked or stuck run leaves a note too. Grok Bot reads open notes with the `list_needs_peter` tool.
+5. When the last task on a milestone is done, the Portal moves the milestone to Ready to Ship (a Parked task does not count, and the runner never takes one), stores the local preview link so Approve unlocks, and leaves an approval Ask waiting on Peter, with the pull request, the local preview command and the approval line. On that move the Portal also starts the Vercel branch preview itself, once per iteration, whichever path made the move (the runner, the play button, the status menu or the staff API). The preview builds against shared dev, and its link is stored on the milestone the work came from, which for a production runner is the production milestone (ADR-0005, amendment of 2026-11-27). This needs a pull request on the milestone and `REVIEW_PREVIEW_GITHUB_TOKEN` set on that deployment; without either, nothing starts. The runner still labels the pull request `ready-for-review`, which starts the same workflow, so on a runner build the first iteration's preview is built twice for the same commit. A blocked or stuck run leaves a blocked Ask, which waits on Peter until milestones or tasks have an owner. The Portal shows an Ask as Needs you to the person it waits on. Grok Bot reads open Asks with the `list_asks` tool (`list_needs_peter` is the old name and still works for one release).
 
 Only tasks stored in the Portal are claimed: tasks from the brief, from a change request, or added on the milestone. A task that syncs from Notion is left for a person.
 
@@ -56,7 +56,7 @@ The secret is made on the host and goes only to the macOS Keychain (service `war
 
 Staff see every registered runner in the same modal, under Manage runners, and can revoke one. Revoking asks first, stops that runner at once, and puts any run it held back in the queue.
 
-`--production` is never the default. It is required at set-up, and a host paired to production refuses to start without it. The local preview and the staff Vercel preview still point at shared dev only.
+`--production` is never the default. It is required at set-up, and a host paired to production refuses to start without it. The local preview and the Vercel preview still run against shared dev only. Production stores the Vercel preview's link on its milestone and nothing else.
 
 For a project set to Cursor, the runner reads `CURSOR_API_KEY` from its environment. Leave it unset everywhere else. A missing key blocks that build and leaves a note. It does not get sent to Claude. **Gap:** the Mac app passes the runner only an allowlist of its environment (`HOME`, `USER`, `LOGNAME`, `SHELL`, `TMPDIR`, `LANG`, `SSH_AUTH_SOCK`), so a runner under the app has no Cursor key and Cursor builds there block. Claude Code projects are not affected. A fix belongs in its own task.
 
@@ -79,7 +79,34 @@ npm run runner -- start
 - `--paused` starts paused: it claims nothing until it reads `resume`.
 - `--parallel N` (headless only, 1 to 4, default 1) works up to N milestones at once, one run on each. Each claim sends `slots` and the run ids it holds (protocol 3); the Portal hands back a run the runner lost track of first, and nothing new once every slot is in use. A Cursor build whose agent is still going gives its slot back for a minute, then is followed again. **Each run is its own headless Claude session, so N runs use the Agent SDK credit N times as fast.**
 
-With nothing to do, the runner waits one minute, then longer, up to five minutes between checks. During a longer wait it calls `POST /agent/ping` every 75 seconds. The ping claims nothing: it only tells the Portal the runner is alive, so the runner status chip on the project page reads Ready (seen within the last 10 minutes). Each call sends the runner's protocol version, and `paused: true` while paused. A runner below the Portal's minimum shows "Runner out of date" and gets no work until it is updated. The CLI never updates its own code; under the Mac app, the app updates itself, and the runner with it, between runs.
+### Model and effort
+
+Every Claude run, planning and task, starts with `--model` and `--effort`. The default is Opus 5.5 (`claude-opus-5-5`) at `medium` effort, whatever the Mac's own Claude Code default is. The runner prints both when it starts and on each run's first line:
+
+```
+[runner] Claude runs use claude-opus-5-5 · medium effort
+[runner] Task 07 · Run runner agents on Opus 5.5 · milestone/milestone-improvements · claude-opus-5-5 · medium effort
+```
+
+To change it, set `RUNNER_MODEL` (a model name or alias `claude --model` takes) and `RUNNER_EFFORT` (`low`, `medium`, `high`, `xhigh` or `max`):
+
+- in the environment, for a runner started from a terminal, or
+- as lines in the saved file, `~/.config/warehaus/runner.env` (`runner.prod.env` for production). Use the file for a runner under launchd or the Mac app, which do not pass these names on. The environment wins over the file. Running `setup` again rewrites the file, so add the lines back after it.
+
+A value `claude` would not take stops the runner at start with a message. The Portal feed does not show the model: the runner sends no label with a claim, so "Run started" still reads Claude Code.
+
+Planning does not use plan mode. Plan mode adds Claude Code's own plan file and sub-agents on top of the prompt, which was slow and worked against "print the JSON and exit". A planning run now starts as:
+
+```
+claude -p --model <model> --effort <effort> --permission-mode dontAsk --strict-mcp-config --tools Read,Grep,Glob,Bash --allowedTools Read,Grep,Glob -- <prompt>
+```
+
+- `--tools` leaves only those four tools: no Edit, Write, NotebookEdit or sub-agents.
+- `--permission-mode dontAsk` refuses anything not allowed instead of asking. Claude Code still runs Bash commands it knows only read (`ls`, `cat`, `grep`, `find`, `git log`) and refuses the rest. Checked on Claude Code 2.1.332: `touch` and `echo x > file` were refused.
+- `--strict-mcp-config` starts no MCP server, so planning starts faster and cannot write to the Portal, Notion or Figma.
+- **Gap:** a Bash allow rule in the Mac's own Claude Code settings (for example `Bash(git commit *)`) still applies to a planning run. The runner writes nothing a planning run leaves behind, but keep broad Bash allow rules out of the settings on a runner Mac.
+
+With nothing to do, the runner waits 15 seconds, then 30 seconds, then one minute, then 2 minutes between checks, and stays at 2 minutes, so a milestone that enters Planning or Building is picked up within 2 minutes. Any work resets the wait to 15 seconds. During the 2 minute wait it calls `POST /agent/ping` once, 75 seconds in, so an idle runner makes one claim and one ping every 2 minutes. After a claim that fails it waits five minutes. The ping claims nothing: it only tells the Portal the runner is alive, so the runner status chip on the project page reads Ready (seen within the last 10 minutes). Each call sends the runner's protocol version, and `paused: true` while paused. While runs go it pings every 75 seconds too, and every claim and ping lists the runs it holds (`held`, protocol 4): each one gets a sign of life, so the milestone shows the Building indicator, and Stalled after 5 minutes without one. The answer to a claim or a ping can name runs to stop (`stop`, protocol 5), when staff press Stop run: the runner ends that run's Claude Code (SIGTERM, then SIGKILL after 10 seconds), pushes nothing and reports nothing further on it. Commits already on origin stay on the branch, and unpushed ones stay in the worktree. A runner below the Portal's minimum shows "Runner out of date" and gets no work until it is updated. The CLI never updates its own code; under the Mac app, the app updates itself, and the runner with it, between runs.
 
 ## Try it end to end
 
@@ -119,19 +146,19 @@ tail -f ~/Library/Logs/co.warehaus.runner.log                        # its log
 
 ## A sleeping Mac
 
-The runner holds `caffeinate -i` while a run is in progress, and only then, so the Mac does not idle-sleep in the middle of a task. A closed lid still stops it. The Portal handles that on its own: after 30 minutes with no call, the sweep releases the run and blocks the task or the build, and staff see Retry. A milestone that has been Building for 30 minutes with no runner online gets a "needs Peter" note, which says whether no runner is set up at all. The note closes when a runner is back.
+The runner holds `caffeinate -i` while a run is in progress, and only then, so the Mac does not idle-sleep in the middle of a task. A closed lid still stops it. The Portal handles that on its own: after 15 minutes with no sign of life for a run (30 minutes with no call from a runner older than protocol 4), the sweep blocks the task or the build, and staff see Retry. The sweep runs every 10 minutes, so that happens 15 to 25 minutes after the last sign of life. A milestone that has been Building for 30 minutes with no runner online gets an Ask waiting on Peter, which says whether no runner is set up at all. The Ask closes when a runner is back.
 
 ## Claude's usage limit
 
-When headless Claude Code hits the account usage limit it exits at once, with a last line such as `You've hit your 5-hour limit · resets 8:30am (America/New_York)`. Before this the runner reported that as a run with no new commit, so the task was blocked with a "needs Peter" note, and the next task met the same limit seconds later (2026-11-26, tasks 04 to 07 of "Milestone tasks as a board").
+When headless Claude Code hits the account usage limit it exits at once, with a last line such as `You've hit your 5-hour limit · resets 8:30am (America/New_York)`. Before this the runner reported that as a run with no new commit, so the task was blocked with an Ask waiting on Peter, and the next task met the same limit seconds later (2026-11-26, tasks 04 to 07 of "Milestone tasks as a board").
 
 Now, headless, the runner keeps the tail of Claude's output (it still reaches the log line for line) and reads its last three lines:
 
 - A short line on its own that reads like a usage limit (`usage limit reached`, `You've hit your … limit`, `5-hour limit reached`, and the older `Claude AI usage limit reached|<epoch>`) ends the run as **released**, unless Claude wrote `.runner/blocked.txt`, which still wins. A summary that only mentions limits does not count.
-- `POST /agent/release` hands the run back: the run is cancelled and settled, the task goes back to To do (a planning job back to the queue), the feed gets a note such as "Task 04 went back to To do · Claude usage limit · resets 8:30am (America/New_York)", and no "needs Peter" note is written. A commit Claude made before the limit is not pushed; it stays in the worktree and the next run on the milestone carries on from it.
+- `POST /agent/release` hands the run back: the run is cancelled and settled, the task goes back to To do (a planning job back to the queue), the feed gets a note such as "Task 04 went back to To do · Claude usage limit · resets 8:30am (America/New_York)", and no Ask is written. A commit Claude made before the limit is not pushed; it stays in the worktree and the next run on the milestone carries on from it.
 - The runner then claims nothing until the reset plus one minute. The time is read in the zone in brackets, or the Mac's own zone; a day (`Mon 9am`) or date (`Nov 28, 5pm`) is honoured. With no reset time it can read it waits 30 minutes, and it never waits more than 8 days. It keeps pinging, so the Portal chip still reads Ready.
 - The limit is on the account, so with `--parallel` it holds every slot, not only the one that hit it. Runs already going finish on their own; any that hit the limit too are handed back the same way.
-- Supervised, it prints `waiting` with reason `usage_limit`, `until` (when it takes work again) and `resetsAt` (the reset Claude named, or null). It is not an `attention` line, because nobody has to act. The current Mac app ignores the `waiting` type until it learns to show it. The `finished` line for the run has status `released`.
+- Supervised, it prints `waiting` with reason `usage_limit`, `until` (when it takes work again) and `resetsAt` (the reset Claude named, or null). It is not an `attention` line, because nobody has to act. The Mac app shows it as Waiting (orange dot: "Claude hit its usage limit. Takes work again at 8:31 AM."), or, while runs are still going, as a line under them: "Usage limit: no new work until 8:31 AM". It never notifies. The `finished` line for the run has status `released`.
 - A Portal that predates `/agent/release` answers 404. The runner then leaves the run open: the first claim after the reset hands that same run back to it, because an open run the runner does not list comes back first. Interactive runs are not read, since a person is at the terminal.
 
 ## Retry and the run it replaces
