@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { readFileSync } from 'node:fs';
 import { pullNumberFromTitle } from './deploy';
 import {
   MERGE_CHECKS_FAILED,
@@ -23,6 +24,7 @@ import {
   mergeRunActive,
   mergeRunTimedOut,
   mergeSquashTitle,
+  mergedByPortalLine,
   shipActorError,
   shipPullRef,
   type MergeRunState,
@@ -39,6 +41,30 @@ describe('ship copy and constants', () => {
     assert.equal(SHIP_CONFIRM_NOTE, 'This merges into main. It does not deploy. It cannot be undone.');
     assert.match(SHIP_DEPLOY_LINE, /Not deployed/);
     assert.match(SHIP_DEPLOY_LINE, /Deploy to main on the project page/);
+  });
+
+  it('says how the merged code reaches production, in the approved frame\'s words', () => {
+    assert.equal(SHIP_DEPLOY_LINE, 'On main · Not deployed · Peter presses Deploy to main on the project page');
+    assert.equal(
+      mergedByPortalLine(212, 'abcdef0123456789'),
+      'Pull request #212 merged · abcdef0 · On main · Not deployed · Peter presses Deploy to main on the project page',
+    );
+    assert.equal(mergedByPortalLine(212), `Pull request #212 merged · ${SHIP_DEPLOY_LINE}`);
+  });
+
+  it('says only that the code is on main on a project with no deploy target', () => {
+    assert.equal(mergedByPortalLine(212, 'abcdef0123456789', false), 'Pull request #212 merged · abcdef0 · On main');
+    assert.equal(mergedByPortalLine(212, null, false), 'Pull request #212 merged · On main');
+  });
+
+  it('the merge workflow leaves the same instruction on the pull request, and starts no deploy', () => {
+    const workflow = readFileSync(new URL('../../../../.github/workflows/portal-merge.yml', import.meta.url), 'utf8');
+    const written = mergedByPortalLine(212, 'abcdef0123456789')
+      .replace('#212', '#$MERGE_PR_NUMBER')
+      .replace('abcdef0', '${MERGE_COMMIT_SHA:0:7}');
+    assert.ok(workflow.includes(`body="${written}"`), 'portal-merge.yml comment differs from mergedByPortalLine');
+    assert.match(workflow, /issues\/\$MERGE_PR_NUMBER\/comments/);
+    assert.doesNotMatch(workflow, /portal-deploy\.yml\/dispatches|vercel |convex deploy/);
   });
 
   it('names the workflow and the report route', () => {

@@ -15,6 +15,7 @@ import { DEPLOY_GITHUB_TOKEN_ENV, DEPLOY_REPORT_SECRET_ENV } from './deploy';
 import { loadMilestoneTaskSet } from './milestoneTaskSet';
 import {
   MERGE_ASK_AUTHOR,
+  MERGE_NOTE_AUTHOR,
   MERGE_RUN_TIMEOUT_MS,
   SHIP_NEEDS_PULL,
   SHIP_NOT_READY,
@@ -55,6 +56,21 @@ export async function openMergeAsk(
     body: mergeAskBody(input.kind, input.detail, input.workflowUrl),
     addedBy: MERGE_ASK_AUTHOR,
     at: input.at,
+  });
+}
+
+/**
+ * The note the merge leaves on the milestone: the pull request is on `main`
+ * and how it reaches production. Call it once, from the write that first
+ * stores the merge time.
+ */
+export async function postMergedNote(ctx: MutationCtx, milestone: Doc<'milestones'>, body: string, at: number): Promise<void> {
+  await ctx.db.insert('milestoneNotes', {
+    orgId: milestone.orgId,
+    milestoneId: milestone._id,
+    body,
+    addedBy: MERGE_NOTE_AUTHOR,
+    createdAt: at,
   });
 }
 

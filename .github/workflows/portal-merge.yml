@@ -4,8 +4,9 @@ name: portal-merge
 # 2026-11-28). Started only by the Portal when Peter moves a milestone with an
 # open pull request to Shipped. It merges main into the milestone branch, runs
 # Portal CI's checks on that merged code, squash-merges the pull request,
-# deletes the branch and reports to the Portal. It never deploys: production
-# goes out only from portal-deploy.yml, when Peter presses Deploy to main.
+# reports to the Portal, leaves the how-to-deploy line on the pull request and
+# deletes the branch. It never deploys: production goes out only from
+# portal-deploy.yml, when Peter presses Deploy to main.
 #
 # The secrets split (amendment A2):
 #   start   holds DEPLOY_REPORT_SECRET. Never checks out branch code.
@@ -360,6 +361,19 @@ jobs:
 
       - name: Report merged
         run: node scripts/merge-report.mjs merged
+
+      # The same words the Portal writes on the milestone (mergedByPortalLine in
+      # apps/portal/convex/_lib/shipMerge.ts). Change both together. It says how
+      # production goes out; it starts no deploy. Only on the run that merged,
+      # so a run that reports an earlier merge again leaves no second comment.
+      - name: Leave the deploy instruction on the pull request
+        if: steps.plan.outputs.do == 'merge'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          body="Pull request #$MERGE_PR_NUMBER merged · ${MERGE_COMMIT_SHA:0:7} · On main · Not deployed · Peter presses Deploy to main on the project page"
+          gh api -X POST "repos/$GITHUB_REPOSITORY/issues/$MERGE_PR_NUMBER/comments" -f body="$body" --silent \
+            || echo "::warning::The deploy instruction was not left on the pull request."
 
       - name: Delete the milestone branch
         env:

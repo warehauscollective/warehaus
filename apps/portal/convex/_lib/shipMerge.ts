@@ -57,9 +57,19 @@ export function mergeAskBody(kind: MergeFailureKind, detail?: string | null, wor
   ].join('\n');
 }
 
-/** The feed line once the Portal's merge is on `main`, with how it reaches production. */
-export function mergedByPortalLine(pullNumber: number, sha?: string | null): string {
-  return `Pull request #${pullNumber} merged${sha ? ` · ${sha.slice(0, 7)}` : ''} · ${SHIP_DEPLOY_LINE}`;
+/** What staff read on a project with no deploy set up: the code is on `main` and that is all. */
+export const SHIP_ON_MAIN = 'On main';
+/** The name on the note the merge leaves on the milestone. */
+export const MERGE_NOTE_AUTHOR = MERGE_ACTOR;
+
+/**
+ * The how-to-deploy instruction once the Portal's merge is on `main`: the feed
+ * line, the milestone note and the comment on the pull request all read this.
+ * On a project with no deploy target it says only that the code is on `main`.
+ * `.github/workflows/portal-merge.yml` writes the same words; change both.
+ */
+export function mergedByPortalLine(pullNumber: number, sha?: string | null, deployable = true): string {
+  return `Pull request #${pullNumber} merged${sha ? ` · ${sha.slice(0, 7)}` : ''} · ${deployable ? SHIP_DEPLOY_LINE : SHIP_ON_MAIN}`;
 }
 
 /** The feed line for a pull request merged outside the Portal (decision 11). */

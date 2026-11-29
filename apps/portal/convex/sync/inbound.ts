@@ -36,6 +36,7 @@ import {
 import { deployTargetFor } from '../_lib/deploy';
 import { changeMilestoneStatus } from '../_lib/milestoneLifecycle';
 import { mergeRunActive, mergedByPortalLine, mergedOnGithubLine } from '../_lib/shipMerge';
+import { postMergedNote } from '../_lib/shipMergeStore';
 import { assertStaffPreviewLink } from '../_lib/previewLink';
 import { processedSyncEventPatch } from '../_lib/syncEventRetention';
 import { applyTaskChanges } from '../_lib/taskChange';
@@ -261,6 +262,8 @@ async function applyMilestoneInbound(
     // but only when every task that is not Parked is Done. The pull request fields
     // above are stored either way.
     const current = (await ctx.db.get(milestone._id)) ?? milestone;
+    const deployable = deployTargetFor(project?.agentRepo) != null;
+    const portalLine = portalMerge ? mergedByPortalLine(inbound.prNumber, null, deployable) : null;
     const moved = await changeMilestoneStatus(ctx, current, {
       cause: 'merge',
       actorName: portalMerge ? 'Peter' : 'GitHub',
@@ -268,13 +271,15 @@ async function applyMilestoneInbound(
       prUrl: inbound.prUrl,
       event: {
         type: 'note',
-        summary: portalMerge ? mergedByPortalLine(inbound.prNumber) : mergedOnGithubLine(inbound.prNumber),
+        summary: portalLine ?? mergedOnGithubLine(inbound.prNumber),
         key: `merged:${inbound.prNumber}`,
       },
     });
     shipped = moved.ok && moved.wrote && moved.status === 'Shipped';
+    // The Portal's merge, heard here before its report: leave the how-to-deploy note the report would.
+    if (portalLine && milestone.mergedAt == null) await postMergedNote(ctx, current, portalLine, now);
     // `main` moved: on a project with a deploy set up, list what now waits for Deploy to main.
-    if (deployTargetFor(project?.agentRepo)) {
+    if (deployable) {
       await ctx.scheduler.runAfter(0, internal.deploys.refreshMain, { projectId: milestone.projectId });
     }
   }

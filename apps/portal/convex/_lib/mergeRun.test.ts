@@ -17,6 +17,7 @@ import {
   MERGE_CONFLICT,
   MERGE_DID_NOT_START,
   MERGE_FIX_TASK,
+  MERGE_NOTE_AUTHOR,
   MERGE_NO_REPORT,
   MERGE_RUN_PATH,
   MERGE_RUN_TIMEOUT_MS,
@@ -24,6 +25,7 @@ import {
   MERGE_WORKFLOW_FAILED,
   SHIP_DEPLOY_LINE,
   SHIP_NO_RETRY,
+  SHIP_ON_MAIN,
   SHIP_ONLY_PETER,
 } from './shipMerge';
 import { dispatch, expire, failDispatch, mergeRunHttp, report, retryShip } from '../merges';
@@ -42,10 +44,10 @@ type Wrote = { ok: boolean; wrote: boolean };
 
 const refusedWith = (message: string) => (error: unknown) => error instanceof PortalAuthError && error.message === message;
 
-function seed(milestone: Row = {}) {
+function seed(milestone: Row = {}, project: Row = {}) {
   const t = memoryCtx();
   const orgId = seedOrg(t, { companyName: 'Warehaus' });
-  const projectId = seedProject(t, orgId, { name: 'Warehaus Portal', agentRepo: REPO });
+  const projectId = seedProject(t, orgId, { name: 'Warehaus Portal', agentRepo: REPO, ...project });
   const milestoneId = seedMilestone(t, orgId, projectId, {
     name: 'Ship gate',
     status: 'Ready to Ship',
@@ -64,6 +66,9 @@ function seed(milestone: Row = {}) {
   const row = () => t.row(milestoneId) as Row;
   const named = (name: string) => t.scheduled.filter((call) => call.name === name);
   const asks = () => (t.rows('milestoneNotes') as Row[]).filter((note) => note.addedBy === MERGE_ASK_AUTHOR);
+  /** The how-to-deploy notes a landed merge left on the milestone. */
+  const mergedNotes = () =>
+    (t.rows('milestoneNotes') as Row[]).filter((note) => note.addedBy === MERGE_NOTE_AUTHOR).map((note) => String(note.body));
   const openAsks = () => asks().filter((note) => note.open === true);
   const statusRows = () => (t.rows('activity') as Row[]).filter((entry) => entry.type === 'milestone.status');
   const feed = () => (t.rows('agentEvents') as Row[]).map((event) => String(event.summary));
@@ -84,7 +89,7 @@ function seed(milestone: Row = {}) {
     assert.deepEqual(t.reads.unbounded(), []);
     assert.deepEqual(t.reads.unindexed(), []);
   };
-  return { t, milestoneId, row, named, asks, openAsks, statusRows, feed, tasks, pressShip, send, webhookMerged, snapshot, bounded };
+  return { t, milestoneId, row, named, asks, mergedNotes, openAsks, statusRows, feed, tasks, pressShip, send, webhookMerged, snapshot, bounded };
 }
 
 describe('The merge run after Ship', () => {
@@ -266,8 +271,14 @@ describe('The merge run after Ship', () => {
     assert.equal(world.row().mergeRunStartedAt, undefined);
     assert.equal(world.statusRows().length, 1);
     assert.match(String(world.statusRows()[0]!.summary ?? JSON.stringify(world.statusRows()[0])), /Peter/);
-    assert.deepEqual(world.feed().filter((line) => line.includes('merged')), [`Pull request #231 merged · ddddddd · ${SHIP_DEPLOY_LINE}`]);
+    // One feed line and one note, the same words: the pull request, on main, not deployed, how it deploys.
+    const line = 'Pull request #231 merged · ddddddd · On main · Not deployed · Peter presses Deploy to main on the project page';
+    assert.deepEqual(world.feed().filter((entry) => entry.includes('merged')), [line]);
+    assert.deepEqual(world.mergedNotes(), [line]);
+    assert.equal(world.t.rows('milestoneNotes').length, 1);
+    // It lists what waits for Deploy to main. It starts no deploy.
     assert.equal(world.named('deploys:refreshMain').length, 1);
+    assert.deepEqual(world.t.scheduled.filter((call) => call.name.startsWith('deploys:') && call.name !== 'deploys:refreshMain'), []);
     assert.equal(world.openAsks().length, 0);
 
     // A repeated report writes nothing.
@@ -278,6 +289,23 @@ describe('The merge run after Ship', () => {
     // The GitHub webhook for the same merge is a no-op.
     const hook = await world.webhookMerged();
     assert.equal(hook.wrote, false);
+    assert.equal(world.snapshot(), before);
+    world.bounded();
+  });
+
+  it('merged on a project with no deploy target: the note and the feed say only that the code is on main', async () => {
+    const world = seed({}, { agentRepo: undefined });
+    await world.pressShip();
+    assert.deepEqual(await world.send({ event: 'merged', sha: SHA, url: LOG }), { ok: true, wrote: true });
+    assert.equal(world.row().status, 'Shipped');
+    const line = `Pull request #231 merged · ddddddd · ${SHIP_ON_MAIN}`;
+    assert.equal(line, 'Pull request #231 merged · ddddddd · On main');
+    assert.deepEqual(world.feed().filter((entry) => entry.includes('merged')), [line]);
+    assert.deepEqual(world.mergedNotes(), [line]);
+    assert.deepEqual(world.t.scheduled.filter((call) => call.name.startsWith('deploys:')), []);
+
+    const before = world.snapshot();
+    assert.deepEqual(await world.send({ event: 'merged', sha: SHA, url: LOG }), { ok: true, wrote: false });
     assert.equal(world.snapshot(), before);
     world.bounded();
   });
@@ -302,6 +330,7 @@ describe('The merge run after Ship', () => {
     assert.equal(world.row().status, 'Shipped');
     assert.equal(world.row().mergeCommit, undefined);
     assert.deepEqual(world.feed().filter((line) => line.includes('merged')), [`Pull request #231 merged · ${SHIP_DEPLOY_LINE}`]);
+    assert.deepEqual(world.mergedNotes(), [`Pull request #231 merged · ${SHIP_DEPLOY_LINE}`]);
     const mergedAt = world.row().mergedAt;
 
     assert.deepEqual(await world.send({ event: 'merged', sha: SHA }), { ok: true, wrote: true });
@@ -309,6 +338,7 @@ describe('The merge run after Ship', () => {
     assert.equal(world.row().mergedAt, mergedAt);
     assert.equal(world.statusRows().length, 1);
     assert.equal(world.feed().filter((line) => line.includes('merged')).length, 1);
+    assert.equal(world.mergedNotes().length, 1);
     assert.equal(world.named('deploys:refreshMain').length, 1);
 
     const before = world.snapshot();
@@ -323,6 +353,7 @@ describe('The merge run after Ship', () => {
     assert.equal(world.row().status, 'Shipped');
     assert.equal(typeof world.row().mergedAt, 'number');
     assert.deepEqual(world.feed().filter((line) => line.includes('Merged')), ['Merged on GitHub · pull request #231 · milestone is Shipped']);
+    assert.deepEqual(world.mergedNotes(), []);
     assert.equal(world.named('deploys:refreshMain').length, 1);
     world.bounded();
   });

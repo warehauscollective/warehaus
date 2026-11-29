@@ -7,7 +7,9 @@
  * the repository.
  *
  * - merged: the merge time and commit are stored, the run is cleared and the
- *   milestone moves to Shipped. Deploy to main then counts it.
+ *   milestone moves to Shipped. One feed line and one milestone note say the
+ *   code is on `main` and how it reaches production. Deploy to main then
+ *   counts it. Nothing here starts a deploy.
  * - a conflict or a failed check: a task is added and the milestone goes back
  *   to Building (decision 10).
  * - did not start, no report, or the workflow itself failed: the milestone
@@ -42,7 +44,7 @@ import {
   shipPullRef,
   type MergeFailureKind,
 } from './_lib/shipMerge';
-import { closeMergeAsks, openMergeAsk, startMergeRun } from './_lib/shipMergeStore';
+import { closeMergeAsks, openMergeAsk, postMergedNote, startMergeRun } from './_lib/shipMergeStore';
 import { adminMutation } from './_lib/wrappers';
 
 /** Longest failure reason kept from a report. The report script cuts at the same length. */
@@ -242,7 +244,10 @@ async function landMerge(
   });
   await closeMergeAsks(ctx, milestone);
   const merged = (await ctx.db.get(milestone._id)) ?? milestone;
-  const line = mergedByPortalLine(input.prNumber, input.sha);
+  const project = await ctx.db.get(milestone.projectId);
+  // With no deploy target there is no Deploy to main to point at: the line says only "On main".
+  const deployable = deployTargetFor(project?.agentRepo) != null;
+  const line = mergedByPortalLine(input.prNumber, input.sha, deployable);
   // Already Shipped: the webhook landed the merge first, and this report only adds the commit.
   if (merged.status !== 'Shipped') {
     const moved = await changeMilestoneStatus(ctx, merged, {
@@ -263,10 +268,11 @@ async function landMerge(
       });
     }
   }
-  // `main` moved: list what now waits for Deploy to main.
+  // First word of the merge (the webhook did not land it): leave the how-to-deploy
+  // note, and list what now waits for Deploy to main. Listing is not deploying.
   if (milestone.mergedAt == null) {
-    const project = await ctx.db.get(milestone.projectId);
-    if (deployTargetFor(project?.agentRepo)) {
+    await postMergedNote(ctx, milestone, line, input.at);
+    if (deployable) {
       await ctx.scheduler.runAfter(0, internal.deploys.refreshMain, { projectId: milestone.projectId });
     }
   }
