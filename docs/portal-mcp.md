@@ -75,6 +75,14 @@ To start new work, create the milestone and its task list in one call:
 
 `get_milestone_status` (`GET /api/v1/milestones/item?id=`) returns one milestone: `status`, `approval`, `iteration`, the ordered `tasks` with `origin` (`brief`, `review`, `manual`), `round` and `kind`, `design` (`{ visual, approvedAt, buildLocked, phase }`, where `phase` is `designs`, `design-approval` or `build`), `previews.local` and `previews.vercel`, `pullRequest`, and the latest `reviews`, `notes` and `events`.
 
+Each task in `get_milestone_status` also has `cause`, `reason` and `currentRun`. `cause` is the Blocked cause (`needs_input`, `failed` or `stalled`) and `reason` its sentence; both are null unless the task is Blocked, and `cause` is null when a person blocked it. `currentRun` is `{ id, runnerId, startedAt, aliveAt, canStop }` while a task run is going, else null. `canStop` says whether `stop_run` will work.
+
+`rerun_task` (`POST /api/v1/tasks/rerun`, `{ taskId, answer? }`) puts one Blocked milestone task back in To Do so the runner runs it again. It works on any Blocked task and closes the task's blocked Ask. A Done task is never rerun. `answer` is for a Needs input task only: it goes into the next run's prompt with the question, and is refused on any other cause. It is refused while the task's last run is still going or winding down. The result is `{ id, status, answered }`.
+
+`stop_run` (`POST /api/v1/tasks/stop-run`, `{ taskId }`) stops the run going on one task. Only a task run on a protocol 5 runner. The task is left Blocked as Failed, "Stopped by <token name>", until it is rerun. Commits already pushed stay on the branch, and anything the run reports afterwards is ignored. The result is `{ id, stopped }`; `stopped` is false when the run was already stopped.
+
+Any staff token may call both, as any staff member may press the buttons.
+
 `add_note` (`POST /api/v1/milestones/note`) adds a staff note. Notes are staff only. A note changes no status, approval or task.
 
 ## Asks
