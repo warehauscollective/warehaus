@@ -345,7 +345,7 @@ export default defineSchema({
      * Ready to Ship. Keeps a second entry in the same iteration from starting another.
      */
     previewDispatchIteration: v.optional(v.number()),
-    /** After approve, removing the preview. `removed` means the Vercel build is gone. Absent until a delete is attempted. */
+    /** At Shipped, or when the pull request closes, removing the preview. `removed` means the Vercel build is gone. Absent until a delete is attempted. */
     previewDelete: v.optional(v.union(v.literal('removing'), v.literal('failed'), v.literal('removed'))),
     previewDeleteAttempt: v.optional(v.number()),
     /** Last delete attempt. When `previewDelete` is `removed`, this is the time the preview was deleted. */

@@ -30,8 +30,9 @@ jobs:
   # Pushes the pull request's Convex code to shared dev graceful-mastiff-960
   # (ADR-0009 decisions 3, 4 and 6). Never production.
   #
-  # This is the only job that checks out the pull request head, and the only
-  # one that receives CONVEX_DEV_DEPLOY_KEY. It gets no VERCEL_TOKEN and no
+  # This is the only job that checks out the pull request head. The dev key
+  # goes to this job and to one step of restore-main, which runs the default
+  # branch only. This job gets no VERCEL_TOKEN and no
   # REVIEW_PREVIEW_SECRET, its GitHub token is read-only and is not left in
   # the checkout, and it uses no npm cache, so branch code cannot write a
   # cache that the jobs holding those secrets would restore. Do not add a
@@ -235,3 +236,89 @@ jobs:
           REVIEW_PREVIEW_SECRET: ${{ secrets.REVIEW_PREVIEW_SECRET }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: node --import tsx apps/portal/scripts/review-preview.ts close
+
+  # Puts main's Convex code back on shared dev graceful-mastiff-960 when the
+  # pull request whose branch it runs closes, merged or not (ADR-0009
+  # decision 6). Never production.
+  #
+  # It pushes only when a store says shared dev runs this pull request's
+  # branch. If another branch holds shared dev, or no store answers, nothing
+  # is pushed. It checks out the default branch only, never the pull request
+  # head. Each secret reaches only the step that uses it: the ask and the
+  # report get REVIEW_PREVIEW_SECRET, the push gets CONVEX_DEV_DEPLOY_KEY, and
+  # the install gets neither. It shares the backend job's concurrency group, so
+  # the ask and the push never run in the middle of a branch push. GitHub
+  # keeps one waiting job per group: with one push running and another
+  # waiting, this job replaces the waiting one, and that preview builds
+  # without its backend push. A pull request from a fork never pushed a
+  # backend, so it is skipped.
+  restore-main:
+    if: github.event_name == 'pull_request' && github.event.action == 'closed' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    concurrency:
+      group: portal-shared-dev-backend
+      cancel-in-progress: false
+    steps:
+      # Runs before any checkout. Without both the job does nothing, and a
+      # closed pull request must not fail this check.
+      - name: Stop when the dev deploy key or the report secret is missing
+        id: gate
+        env:
+          CONVEX_DEPLOY_KEY: ${{ secrets.CONVEX_DEV_DEPLOY_KEY }}
+          REVIEW_PREVIEW_SECRET: ${{ secrets.REVIEW_PREVIEW_SECRET }}
+        run: |
+          set -euo pipefail
+          if [ -z "$CONVEX_DEPLOY_KEY" ] || [ -z "$REVIEW_PREVIEW_SECRET" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "CONVEX_DEV_DEPLOY_KEY or REVIEW_PREVIEW_SECRET is unset. Shared dev is left as it is."
+            exit 0
+          fi
+          case "$CONVEX_DEPLOY_KEY" in
+            'dev:graceful-mastiff-960|'*) ;;
+            *) echo "CONVEX_DEV_DEPLOY_KEY must be a dev deploy key for graceful-mastiff-960"; exit 1 ;;
+          esac
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        if: steps.gate.outputs.skip != 'true'
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        if: steps.gate.outputs.skip != 'true'
+        with:
+          node-version: '22'
+      - name: Install dependencies without running package scripts
+        if: steps.gate.outputs.skip != 'true'
+        run: npm ci --ignore-scripts
+      # Writes held=true only when a store says shared dev runs this branch.
+      - name: Ask whether shared dev runs this branch
+        id: holder
+        if: steps.gate.outputs.skip != 'true'
+        env:
+          REVIEW_PREVIEW_SECRET: ${{ secrets.REVIEW_PREVIEW_SECRET }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        run: node --import tsx apps/portal/scripts/review-preview.ts holder
+      # Same guard as the backend job: the key is checked again here so this
+      # step can never push with a key for another deployment. Never add --prod.
+      - name: Push main's Convex functions to shared dev
+        if: steps.gate.outputs.skip != 'true' && steps.holder.outputs.held == 'true'
+        working-directory: apps/portal
+        env:
+          CONVEX_DEPLOY_KEY: ${{ secrets.CONVEX_DEV_DEPLOY_KEY }}
+        run: |
+          set -euo pipefail
+          case "$CONVEX_DEPLOY_KEY" in
+            'dev:graceful-mastiff-960|'*) ;;
+            *) echo "CONVEX_DEV_DEPLOY_KEY must be a dev deploy key for graceful-mastiff-960"; exit 1 ;;
+          esac
+          npx --no-install convex deploy --yes
+      # Runs only after the push succeeded, so a failed push leaves the holder as it was.
+      - name: Report that main is back so the holder is cleared
+        if: steps.gate.outputs.skip != 'true' && steps.holder.outputs.held == 'true'
+        env:
+          REVIEW_PREVIEW_SECRET: ${{ secrets.REVIEW_PREVIEW_SECRET }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        run: node --import tsx apps/portal/scripts/review-preview.ts restored

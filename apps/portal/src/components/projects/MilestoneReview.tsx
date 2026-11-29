@@ -35,7 +35,6 @@ export const APPROVING_LABEL = 'Approving…';
 export const SAVING_APPROVAL_COPY = 'Saving your approval in the Portal. Merge and deploy stay separate steps.';
 export const APPROVE_CONFIRM_COPY = 'This records the approval. Merge and deploy stay separate steps.';
 export const APPROVE_CONFIRM_TITLE = 'Approve this milestone?';
-export const PREVIEW_REMOVED = 'Preview removed after approval · Vercel build deleted';
 export const RETRY_FAILED = 'Retry didn’t start. Nothing changed.';
 export const STAFF_RETRY_LINE = 'STAFF ONLY · Peter and clients don’t see Retry.';
 export const STAFF_DELETE_LINE = 'STAFF ONLY · Peter and clients see the normal Approved card, with no preview line, until the delete succeeds';
@@ -143,11 +142,6 @@ export function deriveReviewVisual(model: ReviewSurfaceModel, forced?: ReviewVis
 export function reviewVisualForViewer(visual: ReviewVisual, isPeter: boolean): ReviewVisual {
   if (isPeter && (visual === 'delete-failed' || visual === 'couldnt-remove')) return 'approved';
   return visual;
-}
-
-/** The removal line needs a recorded delete, not approval by itself. */
-export function previewRemovalRecorded(model: Pick<ReviewSurfaceModel, 'previewDelete' | 'previewDeleteAt'>): boolean {
-  return model.previewDelete === 'removed' && typeof model.previewDeleteAt === 'number';
 }
 
 export type BackendLineKind = 'pushing' | 'on-branch' | 'replaced' | 'failed';
@@ -1105,11 +1099,12 @@ export function MilestoneReviewSurface({
                 ) : (
                   <p className="ds-mono" style={{ margin: 0, fontSize: 12, lineHeight: '18px', color: 'var(--muted)', whiteSpace: 'normal', overflowWrap: 'break-word', maxWidth: '100%' }}>{APPROVED_AWAITING}</p>
                 )}
-                {visual === 'approved' && previewRemovalRecorded(model) ? (
-                  <p data-testid="preview-removed" className="ds-mono" style={{ margin: 0, fontSize: 12, lineHeight: '18px', color: 'var(--muted)' }}>{PREVIEW_REMOVED}</p>
-                ) : null}
               </div>
             </div>
+            {/* The preview lives until Shipped (ADR-0009 decision 6), so an approved card keeps its link. */}
+            {visual === 'approved' && previews.vercel ? (
+              <PreviewBox kind="vercel" url={previews.vercel} commit={model.commit} iteration={model.iteration} backend={backend} />
+            ) : null}
             {visual === 'delete-failed' || visual === 'couldnt-remove' ? (
               <PreviewLifecycle visual={visual} model={model} phone={phone} isPeter={isPeter} retrying={retryPending} retryError={retryMessage} onRetry={runRetry} />
             ) : null}

@@ -139,6 +139,12 @@ import {
   authorizeReviewPreview,
   clearedBackendFields,
   PREVIEW_BACKEND_HOLDER_LIMIT,
+  BACKEND_HOLDER_OP,
+  BACKEND_HOLDER_OP_INVALID,
+  BACKEND_RESTORED_OP,
+  backendAfterMainRestored,
+  isBackendHolderOp,
+  sharedDevHolderBranch,
   previewBackendSetPatch,
   type PreviewBackendRecord,
   isPreviewLinkWrite,
@@ -1299,13 +1305,11 @@ async function applyMilestoneReview(
   // Peter answered. The open approval Ask on this milestone is closed.
   await closeAsksOnMilestone(ctx, milestone._id, (ask) => ask.reason === 'approval');
   if (planned.decision === 'approve') {
-    const deploymentId = milestone.previewDeploymentId?.trim() || '';
+    // The preview lives until Shipped (ADR-0009 decision 6): approving keeps the link and deletes nothing.
     await ctx.db.patch(milestone._id, {
       approval: 'approved',
       approverContactId: contactId,
       decidedAt,
-      ...(milestone.previewUrl ? { previewUrl: '' } : {}),
-      ...(deploymentId ? { previewDelete: 'removing' as const } : {}),
     });
     await ctx.db.insert('milestoneReviews', {
       orgId: milestone.orgId,
@@ -1321,14 +1325,6 @@ async function applyMilestoneReview(
       createdTaskIds: [],
     });
     await logMilestone(ctx, milestone, 'milestone.approved', decidedAt);
-    if (deploymentId) {
-      await ctx.scheduler.runAfter(0, internal.milestones.deleteReviewPreview, {
-        milestoneId: milestone._id,
-        deploymentId,
-        sha: milestone.previewCommit ?? '',
-        scheduledAttempt: 0,
-      });
-    }
     return {
       ok: true as const,
       status: 200,
@@ -2177,11 +2173,60 @@ export const setLocalPreview = internalMutation({
   },
 });
 
+/** The milestones whose branch shared dev runs or is about to run. Two indexed reads, each limited. */
+async function sharedDevHolders(ctx: QueryCtx): Promise<Doc<'milestones'>[]> {
+  const rows: Doc<'milestones'>[] = [];
+  for (const state of ['pushed', 'pushing'] as const) {
+    rows.push(
+      ...(await ctx.db
+        .query('milestones')
+        .withIndex('by_previewBackend', (q) => q.eq('previewBackend', state))
+        .take(PREVIEW_BACKEND_HOLDER_LIMIT)),
+    );
+  }
+  return rows;
+}
+
+/**
+ * Whether shared dev runs this branch's backend (ADR-0009 decision 6). The
+ * workflow asks when a pull request closes, and pushes main back only on yes.
+ */
+export const previewBackendHolder = internalQuery({
+  args: { branch: v.string() },
+  handler: async (ctx, args) => {
+    const holder = sharedDevHolderBranch(await sharedDevHolders(ctx));
+    return { ok: true as const, holder: holder !== null && holder === args.branch.trim() };
+  },
+});
+
+/**
+ * Main's backend is back on shared dev. Every milestone that held it for this
+ * branch gives it up: a Shipped one drops its backend fields, any other reads
+ * `replaced` by main. A branch that held nothing writes nothing.
+ */
+export const releasePreviewBackend = internalMutation({
+  args: { branch: v.string() },
+  handler: async (ctx, args) => {
+    const branch = args.branch.trim();
+    const now = Date.now();
+    let cleared = 0;
+    for (const milestone of await sharedDevHolders(ctx)) {
+      if (milestone.previewBackendBranch?.trim() !== branch) continue;
+      const patch = backendAfterMainRestored(milestone, now);
+      if (!patch) continue;
+      await ctx.db.patch(milestone._id, patch as Partial<Doc<'milestones'>>);
+      cleared += 1;
+    }
+    return { ok: true as const, cleared };
+  },
+});
+
 /**
  * Stores preview state sent by the portal-review-preview workflow, signed with
  * REVIEW_PREVIEW_SECRET. Shared dev takes every write. Production takes the
- * preview link only, for the milestone's current iteration, so the tile of a
- * real milestone can show it (ADR-0009 decision 2). The preview itself still
+ * preview link, for the milestone's current iteration, so the tile of a real
+ * milestone can show it (ADR-0009 decision 2), and the two holder questions
+ * asked when a pull request closes (decision 6). The preview itself still
  * runs against shared dev.
  */
 export const reviewPreviewHttp = httpAction(async (ctx, request) => {
@@ -2218,7 +2263,18 @@ export const reviewPreviewHttp = httpAction(async (ctx, request) => {
     return new Response('Invalid JSON', { status: 400 });
   }
   if (!body || typeof body !== 'object') return new Response('Invalid JSON', { status: 400 });
-  if (scope === 'link' && !isPreviewLinkWrite(body)) return new Response(PREVIEW_ROUTE_LINK_ONLY, { status: 403 });
+  const holderOp = isBackendHolderOp(body) ? body : null;
+  if (scope === 'link' && !isPreviewLinkWrite(body) && !holderOp) return new Response(PREVIEW_ROUTE_LINK_ONLY, { status: 403 });
+  // The two holder questions (ADR-0009 decision 6). Shared dev and production both answer.
+  if (holderOp?.op === BACKEND_HOLDER_OP) {
+    return Response.json(await ctx.runQuery(internal.milestones.previewBackendHolder, { branch: holderOp.branch }));
+  }
+  if (holderOp?.op === BACKEND_RESTORED_OP) {
+    return Response.json(await ctx.runMutation(internal.milestones.releasePreviewBackend, { branch: holderOp.branch }));
+  }
+  if (body.op === BACKEND_HOLDER_OP || body.op === BACKEND_RESTORED_OP) {
+    return new Response(BACKEND_HOLDER_OP_INVALID, { status: 400 });
+  }
   if (local.op === 'local') {
     if (!local.milestoneId && !local.branch) return new Response('Milestone id or branch is missing', { status: 400 });
     const result = await ctx.runMutation(internal.milestones.setLocalPreview, {

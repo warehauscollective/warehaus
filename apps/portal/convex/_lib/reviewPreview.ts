@@ -122,8 +122,9 @@ export const PREVIEW_ROUTE_LINK_ONLY = 'Production stores the preview link only'
 
 /**
  * Shared dev takes every write: the link, the local preview and the close.
- * Production takes the link only, so a real milestone's tile can show it
- * (ADR-0009 decision 2). Any other deployment is refused.
+ * Production takes the link, so a real milestone's tile can show it
+ * (ADR-0009 decision 2), and the two holder questions (`isBackendHolderOp`,
+ * decision 6). Any other deployment is refused.
  */
 export function reviewPreviewRouteScope(cloudUrl: string | undefined | null): ReviewPreviewRouteScope | null {
   if (assertReviewConvexUrl(cloudUrl).ok) return 'all';
@@ -160,12 +161,13 @@ export function previewDispatchStore(cloudUrl: string | undefined | null): { sto
 }
 
 /**
- * The route a workflow write goes to. The link (building, ready, failed) goes
- * to the milestone's own deployment. Every other write stays on shared dev,
- * because production refuses it.
+ * The route a workflow write goes to. The link (building, ready, failed) and
+ * the two holder questions go to the named deployment. Every other write
+ * stays on shared dev, because production refuses it.
  */
 export function reviewPreviewStoreUrl(store: ReviewPreviewStore, payload: { op?: unknown; state?: unknown }): string {
-  const host = store === 'production' && isPreviewLinkWrite(payload) ? PRODUCTION_SITE_HOST : SHARED_DEV_SITE_HOST;
+  const toProduction = store === 'production' && (isPreviewLinkWrite(payload) || isBackendHolderOp(payload));
+  const host = toProduction ? PRODUCTION_SITE_HOST : SHARED_DEV_SITE_HOST;
   return `https://${host}${REVIEW_PREVIEW_PATH}`;
 }
 
@@ -440,6 +442,110 @@ export function clearedBackendFields(milestone: {
   return Object.keys(patch).length > 0 ? patch : null;
 }
 
+/** A milestone whose branch shared dev runs, or is about to: its push landed or is still running. */
+export function holdsSharedDev(state: unknown): state is 'pushing' | 'pushed' {
+  return state === 'pushing' || state === 'pushed';
+}
+
+/**
+ * The two questions the workflow asks when a pull request closes (ADR-0009
+ * decision 6). `backend-holder` asks whether shared dev runs that pull
+ * request's branch. `backend-restored` says main's backend was pushed back,
+ * so the holder is cleared. Production accepts both: real milestones live
+ * there, and neither can change anything but the backend fields of a
+ * milestone on that branch.
+ */
+export const BACKEND_HOLDER_OP = 'backend-holder';
+export const BACKEND_RESTORED_OP = 'backend-restored';
+export const BACKEND_HOLDER_OP_INVALID = 'Backend holder request is not valid';
+
+/** A branch name as GitHub reports it: no spaces or control characters, 255 at most. */
+export function isBackendBranchName(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= 255 && !/[\s\u0000-\u001f\u007f]/.test(value);
+}
+
+/** Exactly `{ op, branch }`. Anything else riding along refuses the request. */
+export function isBackendHolderOp(body: unknown): body is { op: typeof BACKEND_HOLDER_OP | typeof BACKEND_RESTORED_OP; branch: string } {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return false;
+  const record = body as Record<string, unknown>;
+  if (record.op !== BACKEND_HOLDER_OP && record.op !== BACKEND_RESTORED_OP) return false;
+  if (!isBackendBranchName(record.branch)) return false;
+  return Object.keys(record).every((key) => key === 'op' || key === 'branch');
+}
+
+/**
+ * The branch shared dev runs, from the milestones that are `pushing` or
+ * `pushed`: the one whose backend state changed last. A push still running
+ * counts, so a branch that is taking shared dev over is not pushed back to
+ * main by an older pull request closing. Null when no branch holds it.
+ */
+export function sharedDevHolderBranch(
+  rows: ReadonlyArray<{ previewBackend?: unknown; previewBackendBranch?: string | null; previewBackendAt?: number | null }>,
+): string | null {
+  let latest: { branch: string; at: number } | null = null;
+  for (const row of rows) {
+    if (!holdsSharedDev(row.previewBackend)) continue;
+    const branch = row.previewBackendBranch?.trim();
+    if (!branch) continue;
+    const at = row.previewBackendAt ?? 0;
+    if (!latest || at > latest.at) latest = { branch, at };
+  }
+  return latest?.branch ?? null;
+}
+
+/**
+ * What main's backend going back on shared dev does to a milestone that held
+ * it. A Shipped milestone drops every backend field. Any other (its pull
+ * request closed without shipping) reads `replaced` by main. Null when the
+ * milestone did not hold shared dev.
+ */
+export function backendAfterMainRestored(
+  milestone: Parameters<typeof clearedBackendFields>[0] & { status?: unknown; previewBackendBranch?: string | null; previewBackendCommit?: string | null },
+  now: number,
+): Record<string, undefined | string | number> | null {
+  if (!holdsSharedDev(milestone.previewBackend)) return null;
+  if (milestone.status === 'Shipped') return clearedBackendFields(milestone);
+  return {
+    previewBackend: 'replaced',
+    ...(milestone.previewBackendLogUrl != null ? { previewBackendLogUrl: undefined } : {}),
+    previewBackendBy: 'main',
+    previewBackendAt: now,
+  };
+}
+
+/** What one store answers to a holder question, as the workflow reads it. */
+export type BackendHolderAnswer = { ok?: boolean; holder?: boolean; cleared?: number; reason?: string };
+
+/**
+ * Asks every store whether shared dev runs this branch. Real milestones live
+ * on production and test ones on shared dev, so both are asked. A store that
+ * cannot answer (an older backend without this route, or a refusal) counts as
+ * no, and is named in `unanswered`. Held only when a store says yes.
+ */
+export async function askSharedDevHolder(input: {
+  branch: string;
+  secret: string | undefined;
+  fetchImpl?: typeof fetch;
+}): Promise<{ held: boolean; unanswered: ReviewPreviewStore[] }> {
+  let held = false;
+  const unanswered: ReviewPreviewStore[] = [];
+  for (const store of ['production', 'dev'] as const) {
+    try {
+      const answer = (await postReviewPreview({
+        store,
+        secret: input.secret,
+        payload: { op: BACKEND_HOLDER_OP, branch: input.branch },
+        fetchImpl: input.fetchImpl,
+      })) as BackendHolderAnswer;
+      if (answer.ok === true && typeof answer.holder === 'boolean') held = held || answer.holder;
+      else unanswered.push(store);
+    } catch {
+      unanswered.push(store);
+    }
+  }
+  return { held, unanswered };
+}
+
 /**
  * A preview is stored for the milestone's current iteration. A build that
  * names another iteration is stale and is refused. No iteration means current.
@@ -534,7 +640,6 @@ export function builtFromLine(sha: string, iteration: number): string | null {
 }
 
 export const PROTECTED_PREVIEW_LINE = 'Protected Vercel preview · test data · sign in';
-export const REMOVED_AFTER_APPROVAL_LINE = 'Preview removed after approval · Vercel build deleted';
 
 export function reviewPreviewForAudience(
   audience: 'staff' | 'client',
@@ -675,33 +780,62 @@ export function clearedPreviewFields(): {
   return { previewUrl: undefined, previewDeploymentId: undefined };
 }
 
-export function clearPreviewOnApprove(input: {
-  decision: string;
-  record: ReviewPreviewRecord;
-}): { patch: null; deploymentId: null } | {
-  patch: {
-    previewUrl?: undefined;
-    previewDelete?: undefined;
-    previewDeleteAttempt?: undefined;
-    previewDeleteAt?: undefined;
-  } | null;
-  deploymentId: string | null;
-} {
-  if (input.decision !== 'approved') return { patch: null, deploymentId: null };
-  const deploymentId = input.record.deploymentId?.trim() || null;
-  const hasUrl = Boolean(input.record.url);
-  const hasDelete = Boolean(input.record.deleteState || input.record.deleteAttempts || input.record.deleteFailedAt);
-  if (!deploymentId && !hasUrl && !hasDelete) return { patch: null, deploymentId: null };
-  const patch = {
-    ...(hasUrl ? { previewUrl: undefined } : {}),
-    ...(hasDelete
-      ? {
-          previewDelete: undefined,
-          previewDeleteAttempt: undefined,
-          previewDeleteAt: undefined,
-        }
-      : {}),
-  };
+/**
+ * What leaves a milestone when it lands on Shipped (ADR-0009 decision 6). The
+ * preview lives until then: approving keeps the link.
+ *
+ * The link, the build state and the staff attach stamp are dropped. The pull
+ * request, branch and commit stay as the record of what was reviewed.
+ *
+ * On shared dev the Vercel build is deleted from here: the deployment id stays
+ * and `previewDelete` reads `removing` until the delete reports. Anywhere else
+ * no Vercel call is made (VERCEL_TOKEN is not set on production), so the id is
+ * dropped and the workflow's `cleanup` job deletes the build when the pull
+ * request closes.
+ *
+ * The backend fields are dropped too, unless shared dev still runs this
+ * branch (`pushing` or `pushed`). Those stay so the workflow can ask whether
+ * to put main's backend back; its report then drops them
+ * (`backendAfterMainRestored`).
+ */
+export function previewCleanupAtShipped(
+  milestone: {
+    previewUrl?: unknown;
+    previewDeploymentId?: string | null;
+    previewAttachedBy?: unknown;
+    previewAttachedAt?: unknown;
+    previewBuild?: unknown;
+    previewBuildAttempt?: unknown;
+    previewBuildAt?: unknown;
+    previewDispatchIteration?: unknown;
+    previewDelete?: unknown;
+    previewDeleteAttempt?: unknown;
+    previewDeleteAt?: unknown;
+  } & Parameters<typeof clearedBackendFields>[0],
+  input: { sharedDev: boolean },
+): { patch: Record<string, undefined | 'removing'> | null; deploymentId: string | null } {
+  const deploymentId = input.sharedDev ? milestone.previewDeploymentId?.trim() || null : null;
+  const drop = (
+    [
+      'previewUrl',
+      'previewAttachedBy',
+      'previewAttachedAt',
+      'previewBuild',
+      'previewBuildAttempt',
+      'previewBuildAt',
+      'previewDispatchIteration',
+    ] as const
+  ).filter((key) => milestone[key] != null);
+  const patch: Record<string, undefined | 'removing'> = {};
+  for (const key of drop) patch[key] = undefined;
+  if (deploymentId) {
+    if (milestone.previewDelete !== 'removing') patch.previewDelete = 'removing';
+    if (milestone.previewDeleteAttempt != null) patch.previewDeleteAttempt = undefined;
+    if (milestone.previewDeleteAt != null) patch.previewDeleteAt = undefined;
+  } else if (milestone.previewDeploymentId != null) {
+    patch.previewDeploymentId = undefined;
+  }
+  if (!holdsSharedDev(milestone.previewBackend)) Object.assign(patch, clearedBackendFields(milestone) ?? {});
   return { patch: Object.keys(patch).length > 0 ? patch : null, deploymentId };
 }
 
