@@ -3,7 +3,7 @@
 // installed: the runner ships with Node and nothing else.
 //
 // The runner starts one Chrome per check and signs in once. The capture
-// script (scripts/design-capture.mjs) then opens a tab per screenshot in that
+// script (src/designCapture.mjs) then opens a tab per screenshot in that
 // same Chrome, so the session never touches a file the agent reads.
 
 import { spawn } from 'node:child_process';

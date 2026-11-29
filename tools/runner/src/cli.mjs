@@ -372,7 +372,7 @@ async function doPlanning(config, work) {
 }
 
 /** The capture script the check's agent runs, through a one-line file in the worktree. */
-const captureScript = join(here, '..', 'scripts', 'design-capture.mjs');
+const captureScript = join(here, 'designCapture.mjs');
 
 /** How often the runner looks for new screenshots while the check's agent works. */
 const SCREENSHOT_WATCH_MS = 5_000;

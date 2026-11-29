@@ -2,16 +2,17 @@
 // Screenshots one screen of the build for a design check: Dark and Light at
 // 1440 and 390, four PNG files. The agent comparing the build with Figma runs
 // it; the runner started the build and the browser and says where they are in
-// the environment, so this script can only reach that build.
+// the environment, so this script can only reach that build. It lives in src/
+// because the runner Mac app bundles src/ and not scripts/.
 //
-//   node design-capture.mjs --screen <name> --path </route> [--click <css selector>]... [--links]
+//   node designCapture.mjs --screen <name> --path </route> [--click <css selector>]... [--links]
 //
 // Prints one JSON object: the screen, where the page ended up, the four files,
 // and with --links the page's own links (to find a route with an id in it).
 
 import { DESIGN_CHECK_FRAMES, DESIGN_CHECK_SCREEN } from '../../../packages/runner-protocol/index.mjs';
-import { captureFrame } from '../src/browser.mjs';
-import { capturePaths, captureTarget } from '../src/designCheck.mjs';
+import { captureFrame } from './browser.mjs';
+import { capturePaths, captureTarget } from './designCheck.mjs';
 
 function parse(argv) {
   const options = { screen: '', path: '', clicks: [], links: false };

@@ -2,7 +2,7 @@
 //
 // The runner starts the milestone branch's build against shared dev, opens a
 // headless Chrome on it, and starts Claude Code, read-only, to screenshot the
-// screens the milestone touches (scripts/design-capture.mjs) and compare them
+// screens the milestone touches (src/designCapture.mjs) and compare them
 // with the Figma screens through the Figma connection. Claude prints the
 // result; the runner checks it against the files on disk and reports it.
 //
