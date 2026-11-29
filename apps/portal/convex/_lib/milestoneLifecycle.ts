@@ -7,14 +7,22 @@
  *
  * Causes:
  * - `set`: a person, the staff API or AI names a status. Shipped needs the
- *   task set's `canShip`.
+ *   task set's `canShip`, and is refused with "Only Peter can ship" while the
+ *   milestone has an open pull request: Peter's Ship starts the merge and the
+ *   merge writes Shipped (ADR-0009 decision 8).
  * - `advance`: the play button. One step, never Shipped.
  * - `complete`: Mark complete, after its leftover writes, and an undo back to
- *   Shipped. Needs no open task; an empty milestone may complete.
+ *   Shipped. Needs no open task; an empty milestone may complete. Refused on
+ *   an open pull request, as `set` is.
  * - `merge`: a merged pull request. Ships only when `canShip`.
  * - `request_changes`: a review asking for changes. Ready to Ship to Building.
  *
+ * Locks (ADR-0009 decision 13 and amendment A4):
+ * - A milestone with a merge time cannot leave Shipped.
+ * - While a merge run is active only `merge` changes the status.
+ *
  * Effects:
+ * - Entering Shipped: clear the merge run.
  * - Entering Ready to Ship from an earlier status: store the local preview
  *   link if missing, close the old approval Ask, write a new approval Ask
  *   waiting on Peter, add a feed line, and start the Vercel branch preview
@@ -36,6 +44,7 @@ import { currentIteration } from './milestoneReview';
 import { writeMilestoneActivity } from './milestones';
 import { SHIPPED_NEEDS_DONE, STATUS_ACTIVITY, transitionMilestone, type MilestoneStatus, type TransitionFailure } from './milestoneStatus';
 import { loadMilestoneTaskSet } from './milestoneTaskSet';
+import { SHIP_MERGED_LOCKED, SHIP_ONLY_PETER, SHIP_RUNNING, hasOpenPull, mergeRunActive } from './shipMerge';
 
 export type StatusChangeCause = 'set' | 'advance' | 'complete' | 'merge' | 'request_changes';
 
@@ -170,8 +179,21 @@ export async function changeMilestoneStatus(
     approval: milestone.approval,
     tasksReady: true,
   });
+  // Shipped on an open pull request is the merge, whatever else is wrong with the move.
+  const plainShip =
+    (input.cause === 'set' && input.to === 'Shipped') || input.cause === 'complete';
+  if (plainShip && milestone.status !== 'Shipped' && hasOpenPull(milestone)) {
+    if (!moved.ok && moved.code !== 'shipped') return moved;
+    return { ok: false, code: 'shipped', reason: SHIP_ONLY_PETER };
+  }
   if (!moved.ok) return moved;
   if (!moved.wrote) return moved;
+  if (input.cause !== 'merge' && mergeRunActive(milestone.mergeRunStatus)) {
+    return { ok: false, code: 'locked', reason: SHIP_RUNNING };
+  }
+  if (moved.from === 'Shipped' && milestone.mergedAt != null) {
+    return { ok: false, code: 'locked', reason: SHIP_MERGED_LOCKED };
+  }
   if (moved.status === 'Shipped') {
     const refused = await shippedGate(ctx, milestone, input.cause);
     if (refused) return { ok: false, code: 'shipped', ...refused };
@@ -179,7 +201,12 @@ export async function changeMilestoneStatus(
 
   const from = moved.from;
   const to = moved.status;
-  await ctx.db.patch(milestone._id, { status: to, statusChangedAt: input.at });
+  await ctx.db.patch(milestone._id, {
+    status: to,
+    statusChangedAt: input.at,
+    // The merge is over once the milestone is Shipped.
+    ...(to === 'Shipped' && milestone.mergeRunStatus != null ? { mergeRunStatus: undefined, mergeRunStartedAt: undefined } : {}),
+  });
   await writeMilestoneActivity(
     ctx as unknown as Parameters<typeof writeMilestoneActivity>[0],
     milestone,

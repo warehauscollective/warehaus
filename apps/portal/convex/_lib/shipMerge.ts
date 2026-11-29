@@ -22,6 +22,10 @@ export const SHIP_ONLY_PETER = 'Only Peter can ship';
 export const SHIP_MERGING = 'Merging…';
 export const SHIP_RUNNING = 'A merge is already running';
 export const SHIP_NOT_SET_UP = 'Shipping from the Portal is not set up yet';
+export const SHIP_NOT_READY = 'Ship is available when the status is Ready to Ship';
+export const SHIP_NEEDS_PULL = 'This milestone has no open pull request to merge.';
+/** A merge cannot be undone from the Portal (decision 13). */
+export const SHIP_MERGED_LOCKED = 'A merged milestone cannot leave Shipped';
 export const SHIP_CONFIRM_TITLE = 'Ship this milestone?';
 export const SHIP_CONFIRM_NOTE = 'This merges into main. It does not deploy. It cannot be undone.';
 export const SHIP_BUTTON = 'Ship';
@@ -52,6 +56,15 @@ export function isMergeFailureKind(value: unknown): value is MergeFailureKind {
 
 export function mergeRunActive(status: MergeRunStatus | null | undefined): boolean {
   return status === 'dispatching' || status === 'running';
+}
+
+/**
+ * True when the milestone has a pull request that is not merged yet: a link is
+ * stored and no merge time is. Shipped on such a milestone is the merge
+ * (decision 8). With no link the plain move stands (decision 12).
+ */
+export function hasOpenPull(milestone: { prUrl?: string | null; mergedAt?: number | null }): boolean {
+  return Boolean(milestone.prUrl?.trim()) && milestone.mergedAt == null;
 }
 
 /** Null when this person can ship a milestone with an open pull request. Only Peter can (decision 8, A6). */
