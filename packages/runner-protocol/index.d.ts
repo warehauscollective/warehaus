@@ -47,6 +47,8 @@ export type RunnerClient = {
     commitSha?: string;
     reason?: string;
     prUrl?: string;
+    /** Figma frame links from a finished design task. */
+    figmaFrameUrls?: string[];
     cause?: RunCause;
     output?: string;
   }): Promise<Record<string, unknown>>;

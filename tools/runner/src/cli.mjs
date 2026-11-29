@@ -24,10 +24,15 @@ import {
 } from './setup.mjs';
 import { runnerClient, stopRequests } from '../../../packages/runner-protocol/index.mjs';
 import {
+  agentLabel,
+  agentSettings,
   attentionForStatus,
+  claudeArgs,
   failureOutput,
   HEARTBEAT_MS,
   idleDelayMs,
+  RECHECK_MS,
+  CLAIM_ERROR_WAIT_MS,
   idleWait,
   parseArgs,
   parsePlanOutput,
@@ -159,7 +164,7 @@ const OUTPUT_TAIL = 8_000;
  */
 function runClaude(config, cwd, prompt, runId) {
   const headless = config.mode === 'headless';
-  const args = headless ? ['-p', prompt] : [prompt];
+  const args = claudeArgs({ kind: 'task', mode: config.mode, model: config.model, effort: config.effort, prompt });
   return new Promise((done) => {
     const child = spawn('claude', args, {
       cwd,
@@ -186,10 +191,10 @@ function runClaude(config, cwd, prompt, runId) {
   });
 }
 
-/** Planning is read-only. stdout is the task list. Nothing is written to disk. */
+/** Planning is read-only: see claudeArgs. stdout is the task list. Nothing is written to disk. */
 function runClaudePlan(config, cwd, prompt, runId) {
   return new Promise((done) => {
-    const child = spawn('claude', ['-p', '--permission-mode', 'plan', prompt], {
+    const child = spawn('claude', claudeArgs({ kind: 'plan', model: config.model, effort: config.effort, prompt }), {
       cwd,
       stdio: ['ignore', 'pipe', 'pipe'],
       env: claudeEnv(config, runId),
@@ -258,7 +263,7 @@ function readIfPresent(path) {
 
 async function doTask(config, work) {
   const order = String(work.task.order).padStart(2, '0');
-  say(`Task ${order} · ${work.task.title} · ${work.milestone.branch}`);
+  say(`Task ${order} · ${work.task.title} · ${work.milestone.branch} · ${agentLabel(config)}`);
   const dir = ensureWorktree(checkoutFor(work), work.milestone.branch);
   const notes = join(dir, '.runner');
   rmSync(join(notes, 'blocked.txt'), { force: true });
@@ -316,7 +321,7 @@ async function doTask(config, work) {
 }
 
 async function doPlanning(config, work) {
-  say(`Planning · ${work.milestone.name}`);
+  say(`Planning · ${work.milestone.name} · ${agentLabel(config)}`);
   const dir = ensureWorktree(checkoutFor(work), work.milestone.branch);
   const planned = await runClaudePlan(
     config,
@@ -533,9 +538,15 @@ async function main() {
   }
   // A registered runner names no repository and serves every project that has one,
   // each in its own clone. --repo narrows it to those repositories.
-  const config = { ...env, id, mode: parsed.options.mode, repos: parsed.options.repos };
+  const agent = agentSettings(process.env, saved);
+  if (!agent.ok) {
+    process.stderr.write(`${agent.error}\n`);
+    process.exit(2);
+  }
+  const config = { ...env, id, mode: parsed.options.mode, repos: parsed.options.repos, model: agent.model, effort: agent.effort };
   const serves = config.repos.length ? config.repos.join(', ') : 'every project with a repository';
   say(`Runner ${config.id} · ${config.mode} · ${serves} · ${new URL(config.url).hostname}`);
+  say(`Claude runs use ${agentLabel(config)}`);
   report('started', { runnerId: config.id, production: config.production, paused: control.paused });
   const slots = runSlots(parsed.options.parallel);
   heldRuns = () => slots.held();
@@ -586,7 +597,7 @@ async function main() {
         stops.end(work.runId);
       }
       // A Cursor agent still going: give the slot back, and follow it again after a minute.
-      if (buildStillRunning) slots.coolDown(work.runId, idleDelayMs(1));
+      if (buildStillRunning) slots.coolDown(work.runId, RECHECK_MS);
       else slots.finish(work.runId);
       report('finished', { ...about, status, running: slots.running });
       control.changed += 1;
@@ -614,7 +625,7 @@ async function main() {
     pausedReported = false;
     if (!githubReady()) {
       report('attention', { reason: 'github' });
-      await wakeableSleep(idleDelayMs(1));
+      await wakeableSleep(RECHECK_MS);
       continue;
     }
     // The usage limit holds every slot. Runs already going finish; nothing new is claimed.
@@ -651,7 +662,7 @@ async function main() {
       const reason = attentionForStatus(error.status) ?? (failures >= 3 ? 'unreachable' : null);
       if (reason) report('attention', { reason });
       if (parsed.options.once) process.exit(1);
-      await wakeableSleep(idleDelayMs(4));
+      await wakeableSleep(CLAIM_ERROR_WAIT_MS);
       continue;
     }
     if (work.kind === 'task' || work.kind === 'planning' || work.kind === 'build') {

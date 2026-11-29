@@ -67,6 +67,7 @@ import { changeMilestoneStatus } from './_lib/milestoneLifecycle';
 import type { MilestoneStatus } from './_lib/milestoneStatus';
 import { PORTAL_MILESTONE_TASK_SOURCE, plannerDraftToArchive, stageForNewMilestoneTask } from './_lib/milestoneTasks';
 import { taskKind } from './_lib/designGate';
+import { figmaFrameUrlsAfter } from './_lib/tileLinks';
 import { syncDesignAsk } from './_lib/designGateStore';
 import { loadClaimableTasks, loadMilestoneTaskSet, type LoadedTask } from './_lib/milestoneTaskSet';
 import { PortalAuthError } from './_lib/identity';
@@ -657,8 +658,9 @@ export const recordEvent = internalMutation({
  * and `failed` both leave the task Blocked with its reason and Blocked cause
  * (Needs input or Failed) and open an Ask; a failed run also keeps the end of
  * its output. When the last open task is done the milestone moves to Ready to
- * Ship. A repeat for a run that already ended returns the stored outcome and
- * writes nothing: that is also what keeps a late result from undoing Stop run.
+ * Ship. A done design task adds its Figma frame links to the milestone. A
+ * repeat for a run that already ended returns the stored outcome and writes
+ * nothing: that is also what keeps a late result from undoing Stop run.
  */
 export const completeTask = internalMutation({
   args: {
@@ -669,6 +671,8 @@ export const completeTask = internalMutation({
     reason: v.optional(v.any()),
     /** The milestone's pull request, when the runner opened or found one. */
     prUrl: v.optional(v.any()),
+    /** Figma frame links from a design task's done note. Kept only for a done design task. */
+    figmaFrameUrls: v.optional(v.any()),
     /** Protocol 5: why a run that is not done stopped (`needs_input` or `failed`). */
     cause: v.optional(v.any()),
     /** Protocol 5: the end of the agent's output. Kept on a failed run only. */
@@ -716,6 +720,10 @@ export const completeTask = internalMutation({
     });
     const prUrl = pullRequestUrl(args.prUrl);
     if (prUrl && milestone.prUrl !== prUrl) await ctx.db.patch(milestone._id, { prUrl });
+    if (decision.status === 'done' && taskKind(task) === 'design') {
+      const figmaFrameUrls = figmaFrameUrlsAfter(milestone.figmaFrameUrls, args.figmaFrameUrls);
+      if (figmaFrameUrls) await ctx.db.patch(milestone._id, { figmaFrameUrls });
+    }
     const order = String((task.milestoneOrder ?? 0) + 1).padStart(2, '0');
     const sha = shortSha(decision.commitSha);
     await writeEvent(ctx, {

@@ -178,13 +178,14 @@ export function runnerClient({ url, token, runnerId, fetch: fetchImpl = globalTh
     writeTasks: ({ runId, tasks }) => post(RUNNER_PATHS.tasks, { runId, tasks }),
     // `cause` says why a run that is not done stopped. `output` is the end of the
     // agent's output and leaves this machine on a failed run only.
-    completeTask: ({ runId, status, commitSha, reason, prUrl, cause, output }) =>
+    completeTask: ({ runId, status, commitSha, reason, prUrl, figmaFrameUrls, cause, output }) =>
       post(RUNNER_PATHS.complete, {
         runId,
         status,
         ...(commitSha ? { commitSha } : {}),
         ...(reason ? { reason } : {}),
         ...(prUrl ? { prUrl } : {}),
+        ...(figmaFrameUrls?.length ? { figmaFrameUrls } : {}),
         ...(cause && status !== 'done' ? { cause } : {}),
         ...(output && status === 'failed' ? { output: outputTail(output) } : {}),
       }),
