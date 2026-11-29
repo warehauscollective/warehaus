@@ -29,6 +29,7 @@ import {
   createMilestoneDecision,
   detachTaskDecision,
   writeMilestoneActivity,
+  mergeRunView,
   roadmapViewForAudience,
   milestoneLastChange,
   showsUpdatedStamp,
@@ -124,7 +125,7 @@ import {
   ONLY_PETER_DESIGNS,
   requestDesignChangesDecision,
 } from './_lib/designApproval';
-import { deployMark } from './_lib/deploy';
+import { deployMark, deployTargetFor } from './_lib/deploy';
 import { SHIP_ONLY_PETER, shipActorError } from './_lib/shipMerge';
 import { startMergeRun } from './_lib/shipMergeStore';
 import { designGate, taskKind, TASK_KIND_NEEDS_MILESTONE } from './_lib/designGate';
@@ -407,7 +408,10 @@ async function toRoadmap(
   tasks: readonly Doc<'tasks'>[],
   audience: 'staff' | 'client',
   orgVisible: boolean,
+  /** The project has a deploy target, so a merged milestone can point at Deploy to main. */
+  deployable = false,
 ): Promise<MilestoneRoadmapView> {
+  const mergeRun = audience === 'staff' ? mergeRunView(milestone, deployable) : null;
   const inputs = await roadmapTasks(ctx, milestone.orgId, tasks, audience, orgVisible);
   const roadmap = buildRoadmap({
     audience,
@@ -447,6 +451,7 @@ async function toRoadmap(
       : {}),
     ...(audience === 'staff' && milestone.branch ? { branch: milestone.branch } : {}),
     ...(audience === 'staff' && milestone.prUrl ? { prUrl: milestone.prUrl } : {}),
+    ...(mergeRun ? { mergeRun } : {}),
     ...(updatedAt != null ? { updatedAt } : {}),
     ...(buildRun ? { buildRun } : {}),
     resources: await milestoneResources(ctx, milestone, audience, orgVisible),
@@ -505,9 +510,10 @@ async function listOnProject(
       .withIndex('by_orgId_projectId', (q) => q.eq('orgId', project.orgId).eq('projectId', project._id))
       .collect()
   ).filter((task) => task.archivedAt == null);
+  const deployable = deployTargetFor(project.agentRepo) != null;
   const views: MilestoneRoadmapView[] = [];
   for (const milestone of visible) {
-    views.push(await toRoadmap(ctx, milestone, tasks, audience, orgVisible));
+    views.push(await toRoadmap(ctx, milestone, tasks, audience, orgVisible, deployable));
   }
   return views;
 }
@@ -539,7 +545,7 @@ export const listArchivedForProject = adminQuery({
     for (const milestone of milestones) {
       // The tasks archived with the milestone show on its card. Tasks archived earlier stay out.
       const shown = tasks.filter((task) => task.archivedAt == null || task.archivedAt === milestone.archivedAt);
-      views.push(await toRoadmap(ctx, milestone, shown, 'staff', true));
+      views.push(await toRoadmap(ctx, milestone, shown, 'staff', true, deployTargetFor(project.agentRepo) != null));
     }
     return {
       milestones: views.map((view, index) => ({ ...view, archivedAt: milestones[index]?.archivedAt ?? null })),

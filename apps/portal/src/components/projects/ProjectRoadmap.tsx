@@ -38,7 +38,7 @@ import { ProjectBreadcrumb } from '@/components/nav/ProjectBreadcrumb';
 import { PrimaryButton } from '@/components/ui/primitives';
 import { useSafeQuery } from '@/hooks/useSafeQuery';
 import { useFixtureMilestonePreview } from '@/lib/data/fixtureMilestonePreview';
-import { fixtureMilestones, withRows } from '@/lib/data/milestoneRoadmap';
+import { fixtureMilestones, shipPreviewIsPeter, withRows } from '@/lib/data/milestoneRoadmap';
 import { type PortalTask } from '@/lib/data/view-models';
 import { ContextIncompleteChip, GrillingPromptModal, ProjectContextTab, useProjectContext } from './ProjectContext';
 import {
@@ -215,6 +215,8 @@ export function ProjectRoadmap({
   const setMilestoneStatus = useMutation(api.milestones.setStatus);
   const advanceMilestone = useMutation(api.milestones.advance);
   const setTileLink = useMutation(api.milestones.setTileLink);
+  const shipMilestone = useMutation(api.milestones.ship);
+  const retryShip = useMutation(api.merges.retryShip);
   const [patches, setPatches] = useState<Record<string, FixturePatch>>({});
   const [created, setCreated] = useState<MilestoneRoadmapView[]>([]);
   const [projectTab, setProjectTab] = useState<ProjectTab>('milestones');
@@ -224,6 +226,7 @@ export function ProjectRoadmap({
   const [tileStagePreview, setTileStagePreview] = useState<string | null>(null);
   const [tileLinkPreview, setTileLinkPreview] = useState<string | null>(null);
   const [tileApprove, setTileApprove] = useState(false);
+  const [shipPreview, setShipPreview] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [grillingOpen, setGrillingOpen] = useState(false);
   const searchParams = useSearchParams();
@@ -280,6 +283,7 @@ export function ProjectRoadmap({
     setTileStagePreview(params.get('tileStage'));
     setTileLinkPreview(params.get('tileLink'));
     setTileApprove(params.get('tiles') === 'ready' || params.has('gate'));
+    setShipPreview(params.get('ship'));
     if (params.get('create') === 'milestone') setCreateOpen(true);
     const pane = params.get('pane') ?? params.get('tab');
     if (pane === 'details' || pane === 'milestones' || pane === 'resources' || pane === 'activity') setProjectTab(pane);
@@ -411,6 +415,8 @@ export function ProjectRoadmap({
     />
   );
 
+  // Fixture QA: `?ship=` shows the ship states as Peter. `locked` and `-staff` states are other staff.
+  const shipPeter = fixtures && shipPreviewIsPeter(shipPreview);
   const milestoneCard = (milestone: MilestoneRoadmapView, narrow = false) => (
     <MilestoneListCard
       key={milestone.id}
@@ -418,8 +424,23 @@ export function ProjectRoadmap({
       narrow={narrow}
       closeout={staff ? closeoutControl(milestone) : null}
       staff={staff}
-      isPeter={isPeter || (fixtures && tileApprove)}
+      isPeter={isPeter || (fixtures && tileApprove) || shipPeter}
       fixtures={fixtures}
+      shipPreview={milestone.id === milestones[0]?.id ? shipPreview : null}
+      onShip={async () => {
+        if (fixtures) {
+          patchMilestone(milestone.id, { mergeRun: { state: 'merging' } });
+          return;
+        }
+        await shipMilestone({ hostSlug, milestoneId: milestone.id as Id<'milestones'> });
+      }}
+      onRetryShip={async () => {
+        if (fixtures) {
+          patchMilestone(milestone.id, { mergeRun: { state: 'merging' } });
+          return;
+        }
+        await retryShip({ hostSlug, milestoneId: milestone.id as Id<'milestones'> });
+      }}
       stagePreview={milestone.id === milestones[0]?.id ? tileStagePreview : null}
       linkPreview={milestone.id === milestones[0]?.id ? tileLinkPreview : null}
       onOpen={() => setOpenMilestoneId(milestone.id)}
@@ -519,7 +540,7 @@ export function ProjectRoadmap({
           staff={staff}
           fixtures={fixtures}
           hostSlug={hostSlug}
-          isPeter={isPeter}
+          isPeter={isPeter || shipPeter}
           viewerEmail={viewerEmail}
           clientName={clientName ?? project.clientName ?? null}
           preview={detailsPreview}

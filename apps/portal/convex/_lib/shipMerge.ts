@@ -33,6 +33,40 @@ export const SHIP_RETRY = 'Retry';
 /** What staff read once the code is on `main`: how it reaches production. */
 export const SHIP_DEPLOY_LINE = 'On main · Not deployed · Peter presses Deploy to main on the project page';
 
+/** The line under the status once the code is on `main`, as drawn on the status control (Figma 1357:9826). */
+export const SHIP_DEPLOY_NOTE = 'On main. Not deployed. Peter presses Deploy to main on the project page.';
+/** The same line on a project with no deploy set up. */
+export const SHIP_ON_MAIN_NOTE = 'On main.';
+/** The tag on the Shipped option other staff see on a milestone with an open pull request (A6). */
+export const SHIP_PETER_ONLY_TAG = 'PETER ONLY';
+export const SHIP_VIEW_LOG = 'View log';
+export const SHIP_CONFIRM_MERGES = 'MERGES';
+export const SHIP_CONFIRM_MERGES_TAIL = ' into main · squash, branch deleted';
+export const SHIP_CONFIRM_CHECKS = 'CHECKS';
+export const SHIP_CONFIRM_CHECKS_LINE = 'Type check, lint and tests on the merged code';
+export const SHIP_FAILED = 'Couldn’t start the merge. Nothing changed. Try again.';
+
+/** The first line of the confirm step (Figma 1306:32500). */
+export function shipConfirmLead(milestoneName: string): string {
+  return `${milestoneName} merges into main. Shipping counts as your approval.`;
+}
+
+/** The pull request link's text in the confirm step: "PR #212". A link that is not a pull request reads "Pull request". */
+export function shipPullLabel(link: string | null | undefined): string {
+  const pull = shipPullRef(link);
+  return pull ? `PR #${pull.number}` : 'Pull request';
+}
+
+/**
+ * What picking Shipped does for this person (decisions 8 and 12, A6). With no
+ * open pull request it is the plain move for all staff. With one, Peter gets
+ * the confirm step and other staff find the option disabled.
+ */
+export function shipPick(input: { status: string; prUrl?: string | null; isPeter: boolean }): 'plain' | 'confirm' | 'peter-only' {
+  if (input.status === 'Shipped' || !input.prUrl?.trim()) return 'plain';
+  return input.isPeter ? 'confirm' : 'peter-only';
+}
+
 export const MERGE_FAILED = 'Merge failed';
 export const MERGE_CONFLICT = 'The branch conflicts with main.';
 export const MERGE_CHECKS_FAILED = 'A check failed on the branch merged with main.';

@@ -8,13 +8,14 @@ import { userFacingErrorMessage } from '@convex/_lib/userFacingError';
 import { clientSeesDetailsRow, formatDueDate, textBlurSave } from '@convex/_lib/milestoneDetails';
 import { shippedLockedReason, shippedOpenTag } from '@convex/_lib/closeout';
 import { isPeterEmail } from '@convex/_lib/milestoneReview';
+import { SHIP_ONLY_PETER, SHIP_PETER_ONLY_TAG } from '@convex/_lib/shipMerge';
 import { MILESTONE_STATUSES, nextStatus, statusOptionLock, type MilestoneStatus } from '@convex/_lib/milestoneStatus';
 import type { MilestoneRoadmapView } from '@convex/_lib/milestones';
 import { TaskGlyph } from '@/components/tasks/TaskGlyph';
 import { PortalModal, type PortalModalHeader } from '@/components/ui/PortalModal';
 import { OutlineButton, PrimaryButton } from '@/components/ui/primitives';
 import { FieldLabel, Panel, fieldStyle } from './milestoneChrome';
-import { StatusPlayButton, useMilestoneStatusMoves } from './MilestoneStatusControl';
+import { ShipConfirm, ShipNote, StatusPlayButton, useMilestoneStatusMoves, useShip } from './MilestoneStatusControl';
 import { BuildingIndicator, BuildingPhaseSuffix, BuildRunSuffix, useBuildRunState } from './BuildingIndicator';
 import { DeploySuffix } from './DeploySuffix';
 import type { BuildingPhase } from '@convex/_lib/designGate';
@@ -79,6 +80,10 @@ type DetailMutations = {
   setDueDate: (args: { hostSlug?: string; milestoneId: Id<'milestones'>; dueDate: string | null }) => Promise<unknown>;
   setPublish: (args: { hostSlug?: string; milestoneId: Id<'milestones'>; publishToWarehaus: boolean }) => Promise<unknown>;
   moveProject: (args: { hostSlug?: string; milestoneId: Id<'milestones'>; projectId: Id<'projects'> }) => Promise<unknown>;
+  /** Peter's Ship: starts the merge run. */
+  ship?: (args: { hostSlug?: string; milestoneId: Id<'milestones'> }) => Promise<unknown>;
+  /** Peter's Retry after a failed merge. */
+  retryShip?: (args: { hostSlug?: string; milestoneId: Id<'milestones'> }) => Promise<unknown>;
   attachPreviewLink?: (args: { hostSlug?: string; milestoneId: Id<'milestones'>; url: string }) => Promise<{ ok: boolean; reason?: string }>;
   clearPreviewLink?: (args: { hostSlug?: string; milestoneId: Id<'milestones'> }) => Promise<unknown>;
   setTileLink?: (args: {
@@ -98,6 +103,7 @@ export function useMilestoneDetailEdits({
   fixtures,
   hostSlug,
   viewerEmail = null,
+  isPeter = isPeterEmail(viewerEmail),
   moveTargets,
   preview = null,
   showFields,
@@ -119,6 +125,8 @@ export function useMilestoneDetailEdits({
   fixtures: boolean;
   hostSlug?: string;
   viewerEmail?: string | null;
+  /** Only Peter ships a milestone with an open pull request. Read from the viewer's email when not passed. */
+  isPeter?: boolean;
   moveTargets: readonly MoveTarget[];
   preview?: string | null;
   showFields: boolean;
@@ -133,6 +141,7 @@ export function useMilestoneDetailEdits({
     dueDate?: string | null;
     localPreviewUrl?: string | null;
     figmaUrl?: string | null;
+    mergeRun?: MilestoneRoadmapView['mergeRun'];
   }) => void;
   onLoadMoreTargets?: () => void;
   /** True only while the move picker or move confirm is open. */
@@ -195,6 +204,26 @@ export function useMilestoneDetailEdits({
         status: next,
         expectedStatus: expected,
       });
+    },
+  });
+  const ship = useShip({
+    milestone,
+    staff,
+    isPeter,
+    openConfirm: staff && preview === 'ship-confirm',
+    onShip: () => {
+      if (fixtures) {
+        onFixture({ mergeRun: { state: 'merging' } });
+        return;
+      }
+      return mutations.ship?.({ hostSlug, milestoneId: milestone.id as Id<'milestones'> });
+    },
+    onRetry: () => {
+      if (fixtures) {
+        onFixture({ mergeRun: { state: 'merging' } });
+        return;
+      }
+      return mutations.retryShip?.({ hostSlug, milestoneId: milestone.id as Id<'milestones'> });
     },
   });
   const statusNow: MilestoneStatus = preview === 'locked' ? 'Awaiting Go' : moves.shown;
@@ -320,6 +349,9 @@ export function useMilestoneDetailEdits({
   const pickStatus = (status: MilestoneStatus) => {
     setOverlay(null);
     if (statusOptionLock(status, canClose) || status === statusNow) return;
+    if (status === 'Shipped' && ship.peterOnly) return;
+    // Shipped on an open pull request is the merge: Peter confirms it first.
+    if (status === 'Shipped' && ship.open()) return;
     pending.current.status = status;
     if (fixtures) {
       onFixture({ status });
@@ -468,13 +500,14 @@ export function useMilestoneDetailEdits({
                 )
               }
               tone={moves.saving ? 'idle' : tone.status}
-              open={shown?.kind === 'status'}
+              open={shown?.kind === 'status' && !ship.locked}
               onClick={() => {
+                if (ship.locked) return;
                 moves.clearError();
                 openOverlay(shown?.kind === 'status' ? null : { kind: 'status' });
               }}
               after={
-                moves.playTo && preview !== 'locked' ? (
+                moves.playTo && preview !== 'locked' && !ship.locked ? (
                   <StatusPlayButton
                     next={moves.playTo}
                     onPlay={() => {
@@ -497,10 +530,26 @@ export function useMilestoneDetailEdits({
               {moves.error}
             </p>
           ) : null}
-          {staff && shown?.kind === 'status' && !phone ? (
+          {staff && shown?.kind === 'status' && !ship.locked && !phone ? (
             <Popover onClose={() => closeOverlay(true)}>
-              <StatusMenu current={statusNow} canClose={canClose} openCount={openCount} onPick={pickStatus} onClose={() => closeOverlay(true)} buildState={buildState} phase={milestone.designGate?.phase} />
+              <StatusMenu current={statusNow} canClose={canClose} openCount={openCount} onPick={pickStatus} onClose={() => closeOverlay(true)} buildState={buildState} phase={milestone.designGate?.phase} peterOnly={ship.peterOnly} />
             </Popover>
+          ) : null}
+          {ship.run ? (
+            <div style={{ marginTop: 8 }}>
+              <ShipNote run={ship.run} onRetry={ship.retry} retrying={ship.retrying} error={ship.retryError} />
+            </div>
+          ) : null}
+          {ship.confirming ? (
+            <ShipConfirm
+              milestoneName={milestone.name}
+              prUrl={milestone.prUrl}
+              busy={ship.busy}
+              error={ship.error}
+              onCancel={ship.close}
+              onConfirm={ship.confirm}
+              narrow={phone}
+            />
           ) : null}
         </DetailRow>
         {needsYouRow('phone')}
@@ -705,8 +754,8 @@ export function useMilestoneDetailEdits({
       blueFocus={shown.kind === 'attach-link' || shown.kind === 'remove-link'}
       onClose={() => closeOverlay(true)}
     >
-      {staff && shown.kind === 'status' ? (
-        <StatusMenu current={statusNow} canClose={canClose} openCount={openCount} onPick={pickStatus} onClose={() => closeOverlay(true)} buildState={buildState} phase={milestone.designGate?.phase} sheet />
+      {staff && shown.kind === 'status' && !ship.locked ? (
+        <StatusMenu current={statusNow} canClose={canClose} openCount={openCount} onPick={pickStatus} onClose={() => closeOverlay(true)} buildState={buildState} phase={milestone.designGate?.phase} peterOnly={ship.peterOnly} sheet />
       ) : null}
       {shown.kind === 'owner' ? (
         <OwnerMenu people={owners} currentId={milestone.ownerContactId ?? null} currentName={milestone.ownerName} onPick={pickOwner} onClose={() => closeOverlay(true)} sheet />
@@ -1231,8 +1280,11 @@ export function StatusMenu({
   openCount = 0,
   buildState = null,
   phase = null,
+  peterOnly = false,
 }: {
   current: string;
+  /** An open pull request and not Peter: Shipped is disabled with "Only Peter can ship" (ADR-0009 A6). */
+  peterOnly?: boolean;
   onPick: (status: MilestoneStatus) => void;
   /** The milestone's Building indicator. The current Building option pulses only while a run is live. */
   buildState?: BuildRunState | null;
@@ -1244,6 +1296,7 @@ export function StatusMenu({
   /** Tasks still open on the milestone. Shown on the locked Shipped option. */
   openCount?: number;
 }) {
+  const shipLocked = peterOnly && current !== 'Shipped';
   const shippedLocked = statusOptionLock('Shipped', canClose) != null && current !== 'Shipped';
   return (
     <div
@@ -1255,7 +1308,7 @@ export function StatusMenu({
     >
       {sheet ? <SheetHeader title="Status" onClose={onClose} /> : null}
       {MILESTONE_STATUSES.map((status) => {
-        const lock = statusOptionLock(status, canClose);
+        const lock = status === 'Shipped' && shipLocked ? 'peter' : statusOptionLock(status, canClose);
         const selected = status === current;
         return (
           <button
@@ -1295,13 +1348,15 @@ export function StatusMenu({
               {selected ? <BuildingPhaseSuffix status={status} phase={phase} /> : null}
             </span>
             {lock === 'shipped' && openCount > 0 ? <Tag>{shippedOpenTag(openCount)}</Tag> : null}
+            {lock === 'peter' ? <Tag>{SHIP_PETER_ONLY_TAG}</Tag> : null}
             {lock ? <TaskGlyph src="/icons/task-lock.svg" size={14} /> : null}
             {selected && !lock ? <TaskGlyph src="/icons/docs-check.svg" size={16} /> : null}
           </button>
         );
       })}
-      <p id={MILESTONE_STATUS_HINT_ID} style={{ margin: '8px 10px', fontFamily: 'var(--font-mono)', fontSize: 12, lineHeight: '18px', color: 'var(--muted)' }}>
-        {shippedLocked ? shippedLockedReason(openCount) : MILESTONE_STATUS_HINT}
+      {shipLocked && !sheet ? <div aria-hidden style={{ height: 1, margin: '2px 0', background: 'var(--border)' }} /> : null}
+      <p id={MILESTONE_STATUS_HINT_ID} data-testid="milestone-status-hint" style={{ margin: '8px 10px', fontFamily: 'var(--font-mono)', fontSize: 12, lineHeight: '18px', color: 'var(--muted)' }}>
+        {shipLocked ? SHIP_ONLY_PETER : shippedLocked ? shippedLockedReason(openCount) : MILESTONE_STATUS_HINT}
       </p>
     </div>
   );
