@@ -37,9 +37,23 @@ Staff never run any command on this page. These are for working on the runner it
 
 Only tasks stored in the Portal are claimed: tasks from the brief, from a change request, or added on the milestone. A task that syncs from Notion is left for a person.
 
-The runner works one task at a time on each milestone, and with `--parallel N` up to N milestones at once (the Mac app uses 4). The Portal never hands out two runs on one milestone, because its tasks share one branch. It commits straight to the milestone branch. It never merges, never closes a pull request, never deploys, and never pushes any branch but `milestone/<slug>`.
+The runner works one task at a time on each milestone, and with `--parallel N` up to N milestones at once (the Mac app uses 4). The Portal never hands out two runs on one milestone, because its tasks share one branch. It commits straight to the milestone branch. It never merges, never closes a pull request, never deploys, never pushes any branch but `milestone/<slug>`, and never deletes a branch on GitHub.
 
-When the pull request merges into the default branch, the GitHub webhook moves the milestone to Shipped only if every task that is not Parked is Done, subtasks included. Staff set Shipped through the same check. The runner never sets it.
+The runner never sets Shipped and never merges. Peter moving a milestone with an open pull request to Shipped in the Portal starts the merge (`.github/workflows/portal-merge.yml`, ADR-0009): the workflow squash-merges the pull request and deletes the branch on GitHub, and the Portal posts the deploy instructions on the milestone. Other staff, the staff API and bots are refused with "Only Peter can ship". A milestone with no pull request keeps the plain move: staff set Shipped when every task that is not Parked is Done, subtasks included. A pull request merged on GitHub outside the Portal still moves the milestone to Shipped.
+
+### Branch cleanup after the merge
+
+Once a milestone is Shipped with a merge recorded, the Portal lists its branch on the next claim or ping of every runner that ran the milestone (`cleanup` in the answer: the milestone, the repository, the branch and the merge time). The runner then removes its own copies: the worktree under `~/warehaus-runner/worktrees/<owner>/<name>/` and the local `milestone/<slug>` in its clone. It reports to `POST /agent/branch-cleanup`, and the milestone's feed reads "Branch cleaned up · code is on main". A second cleanup finds nothing and writes nothing.
+
+The runner deletes nothing on GitHub; the merge workflow already deleted the branch there. It forces nothing: `git worktree remove` and `git branch -d` run without `--force`. Everything stays in place, and the feed reads "Branch kept on <runner> · <reason>", when any of these is true:
+
+- the name is not `milestone/<slug>`, or the milestone has no recorded merge
+- a run is still using the branch
+- the worktree is on another branch or has uncommitted or untracked changes
+- the branch is still on origin, or origin could not be reached
+- the local branch has commits that never reached origin
+
+A kept branch is tried again 10 minutes later at the earliest, and the same reason is written to the feed once. To clear one by hand, fix what the reason names (commit or discard the changes, push or drop the commits) and leave the runner on; it removes the copies on a later check. A runner that predates branch cleanup ignores the list.
 
 ## Set up from the CLI
 
