@@ -35,6 +35,7 @@ import {
 } from '../_lib/inboundWebhook';
 import { deployTargetFor } from '../_lib/deploy';
 import { changeMilestoneStatus } from '../_lib/milestoneLifecycle';
+import { mergeRunActive, mergedByPortalLine, mergedOnGithubLine } from '../_lib/shipMerge';
 import { assertStaffPreviewLink } from '../_lib/previewLink';
 import { processedSyncEventPatch } from '../_lib/syncEventRetention';
 import { applyTaskChanges } from '../_lib/taskChange';
@@ -238,6 +239,12 @@ async function applyMilestoneInbound(
     return { wrote: true, shipped: false };
   }
 
+  // The Portal's merge report already shipped it: this event has nothing to add.
+  if (inbound.merged && milestone.mergedAt != null && milestone.status === 'Shipped') return { wrote: false, shipped: false };
+  // A merge that lands while Peter's merge run is active is the Portal's: it ships in his
+  // name without waiting for the report, which then only adds the merge commit.
+  const portalMerge = inbound.merged && mergeRunActive(milestone.mergeRunStatus);
+
   const patch: Record<string, unknown> = {};
   if (milestone.prUrl !== inbound.prUrl) patch.prUrl = inbound.prUrl;
   if (milestone.previewPrNumber !== inbound.prNumber) patch.previewPrNumber = inbound.prNumber;
@@ -250,17 +257,18 @@ async function applyMilestoneInbound(
   if (Object.keys(patch).length > 0) await ctx.db.patch(milestone._id, patch);
   let shipped = false;
   if (inbound.merged) {
-    // A merge ships only when every task that is not Parked is Done. The pull
-    // request fields above are stored either way.
+    // A merge made outside the Portal still ships the milestone (ADR-0009 decision 11),
+    // but only when every task that is not Parked is Done. The pull request fields
+    // above are stored either way.
     const current = (await ctx.db.get(milestone._id)) ?? milestone;
     const moved = await changeMilestoneStatus(ctx, current, {
       cause: 'merge',
-      actorName: 'GitHub',
+      actorName: portalMerge ? 'Peter' : 'GitHub',
       at: now,
       prUrl: inbound.prUrl,
       event: {
         type: 'note',
-        summary: `Pull request #${inbound.prNumber} merged · milestone is Shipped`,
+        summary: portalMerge ? mergedByPortalLine(inbound.prNumber) : mergedOnGithubLine(inbound.prNumber),
         key: `merged:${inbound.prNumber}`,
       },
     });

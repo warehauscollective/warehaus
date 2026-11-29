@@ -366,6 +366,8 @@ export default defineSchema({
     deployFinishedAt: v.optional(v.number()),
     /** When the milestone's pull request merged into the default branch. Set by the GitHub webhook. Staff only. */
     mergedAt: v.optional(v.number()),
+    /** The squash commit on the default branch, as the merge workflow reported it. Staff only. */
+    mergeCommit: v.optional(v.string()),
     /**
      * Staff only. The merge run Peter started by moving the milestone to Shipped
      * (ADR-0009, decisions 9 and 10, amendment A4 and A5). The Portal starts the

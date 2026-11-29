@@ -124,20 +124,9 @@ import {
   ONLY_PETER_DESIGNS,
   requestDesignChangesDecision,
 } from './_lib/designApproval';
-import { DEPLOY_GITHUB_TOKEN_ENV, DEPLOY_REPORT_SECRET_ENV, deployMark } from './_lib/deploy';
-import {
-  MERGE_WORKFLOW,
-  SHIP_NEEDS_PULL,
-  SHIP_NOT_READY,
-  SHIP_NOT_SET_UP,
-  SHIP_ONLY_PETER,
-  applyMergeReport,
-  hasOpenPull,
-  mergeRunActive,
-  mergeSquashTitle,
-  shipActorError,
-  shipPullRef,
-} from './_lib/shipMerge';
+import { deployMark } from './_lib/deploy';
+import { SHIP_ONLY_PETER, shipActorError } from './_lib/shipMerge';
+import { startMergeRun } from './_lib/shipMergeStore';
 import { designGate, taskKind, TASK_KIND_NEEDS_MILESTONE } from './_lib/designGate';
 import { stageForNewMilestoneTask } from './_lib/milestoneTasks';
 import { setTaskKind as writeTaskKind, syncDesignAsk } from './_lib/designGateStore';
@@ -2548,124 +2537,22 @@ export const markComplete = adminMutation({
   },
 });
 
-/** Both secrets are in place, so a merge run can start and report back (ADR-0009 A2). */
-function shipSetUp(): boolean {
-  return Boolean(process.env[DEPLOY_GITHUB_TOKEN_ENV]?.trim()) && Boolean(process.env[DEPLOY_REPORT_SECRET_ENV]?.trim());
-}
-
 /**
  * Ship: Peter moves a milestone with an open pull request to Shipped
  * (ADR-0009 decisions 8 and 9, A4). It starts a merge run and schedules the
- * workflow dispatch. Status stays Ready to Ship: the merge writes Shipped.
- * Nothing merges here and nothing deploys. A second press while the merge
- * runs writes nothing. After a failed merge it starts the next attempt.
+ * workflow dispatch (`merges.dispatch`) and its timeout. Status stays Ready to
+ * Ship: the merge writes Shipped. Nothing merges here and nothing deploys. A
+ * second press while the merge runs writes nothing. After a failed merge it
+ * starts the next attempt.
  */
 export const ship = adminMutation({
   args: { milestoneId: v.id('milestones') },
   handler: async (ctx, args) => {
     if (ctx.identity.role !== 'Warehaus Staff' || shipActorError(ctx.identity.email)) fail(SHIP_ONLY_PETER);
     const milestone = await loadMilestone(ctx, args.milestoneId);
-    if (milestone.archivedAt != null) fail(MILESTONE_ARCHIVED);
-    if (mergeRunActive(milestone.mergeRunStatus)) {
-      return { ok: true as const, wrote: false, status: milestone.status, attempt: milestone.mergeRunAttempt ?? 1 };
-    }
-    if (milestone.status !== 'Ready to Ship') fail(SHIP_NOT_READY);
-    const pull = hasOpenPull(milestone) ? shipPullRef(milestone.prUrl) : null;
-    if (!pull) fail(SHIP_NEEDS_PULL);
-    const loaded = await loadMilestoneTaskSet(ctx, milestone);
-    if (!loaded.ok) fail(loaded.reason);
-    const canShip = loaded.set.canShip;
-    if (!canShip.ok) fail(canShip.open != null ? shippedLockedReason(canShip.open) : canShip.reason);
-    if (!shipSetUp()) fail(SHIP_NOT_SET_UP);
-    const attempt = (milestone.mergeRunAttempt ?? 0) + 1;
-    await ctx.db.patch(milestone._id, {
-      mergeRunStatus: 'dispatching',
-      mergeRunAttempt: attempt,
-      mergeRunStartedAt: Date.now(),
-      mergeRunWorkflowUrl: undefined,
-      mergeRunFailureKind: undefined,
-      mergeRunFailureReason: undefined,
-    });
-    await ctx.scheduler.runAfter(0, internal.milestones.dispatchMerge, { milestoneId: milestone._id, attempt });
-    return { ok: true as const, wrote: true, status: milestone.status, attempt };
-  },
-});
-
-/** What the dispatch sends, read when it runs. Null when this attempt is no longer the one waiting to start. */
-export const mergeForDispatch = internalQuery({
-  args: { milestoneId: v.id('milestones'), attempt: v.number() },
-  handler: async (ctx, args) => {
-    const milestone = await ctx.db.get(args.milestoneId);
-    if (!milestone || milestone.mergeRunStatus !== 'dispatching' || milestone.mergeRunAttempt !== args.attempt) return null;
-    const pull = hasOpenPull(milestone) ? shipPullRef(milestone.prUrl) : null;
-    if (!pull) return null;
-    return { repo: `${pull.owner}/${pull.repo}`, prNumber: pull.number, title: mergeSquashTitle(milestone.name, pull.number) };
-  },
-});
-
-/** The dispatch did not start the workflow: the run fails, not the branch's fault, and Ship can be pressed again. */
-export const failMergeDispatch = internalMutation({
-  args: { milestoneId: v.id('milestones'), attempt: v.number() },
-  handler: async (ctx, args) => {
-    const milestone = await ctx.db.get(args.milestoneId);
-    if (!milestone?.mergeRunStatus) return { wrote: false };
-    const result = applyMergeReport(
-      { status: milestone.mergeRunStatus, attempt: milestone.mergeRunAttempt ?? 1 },
-      { event: 'failed', attempt: args.attempt, kind: 'dispatch' },
-    );
-    if (!result.changed || result.outcome !== 'failed') return { wrote: false };
-    await ctx.db.patch(milestone._id, {
-      mergeRunStatus: 'failed',
-      mergeRunFailureKind: result.kind,
-      mergeRunFailureReason: result.reason,
-    });
-    return { wrote: true };
-  },
-});
-
-/**
- * Starts the GitHub merge workflow on `main` for one attempt. The Portal never
- * merges: the workflow does, and reports back. Anything but 204 fails the run.
- */
-export const dispatchMerge = internalAction({
-  args: { milestoneId: v.id('milestones'), attempt: v.number() },
-  handler: async (ctx, args): Promise<{ ok: boolean }> => {
-    const run: { repo: string; prNumber: number; title: string } | null = await ctx.runQuery(
-      internal.milestones.mergeForDispatch,
-      args,
-    );
-    if (!run) return { ok: false };
-    const token = process.env[DEPLOY_GITHUB_TOKEN_ENV]?.trim();
-    let started = false;
-    if (token) {
-      try {
-        const response = await fetch(`https://api.github.com/repos/${run.repo}/actions/workflows/${MERGE_WORKFLOW}/dispatches`, {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${token}`,
-            Accept: 'application/vnd.github+json',
-            'X-GitHub-Api-Version': '2022-11-28',
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            ref: 'main',
-            inputs: {
-              pr_number: String(run.prNumber),
-              milestone_id: args.milestoneId,
-              attempt: String(args.attempt),
-              title: run.title,
-            },
-          }),
-          signal: AbortSignal.timeout(10000),
-        });
-        started = response.status === 204;
-      } catch {
-        started = false;
-      }
-    }
-    if (started) return { ok: true };
-    await ctx.runMutation(internal.milestones.failMergeDispatch, args);
-    return { ok: false };
+    const started = await startMergeRun(ctx, milestone, ctx.identity);
+    if (!started.ok) fail(started.reason);
+    return { ok: true as const, wrote: started.wrote, status: milestone.status, attempt: started.attempt };
   },
 });
 

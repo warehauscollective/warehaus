@@ -20,14 +20,15 @@ import {
   SHIP_ONLY_PETER,
   SHIP_RUNNING,
 } from './shipMerge';
-import { advance, failMergeDispatch, markComplete, mergeForDispatch, restore, saveFromAi, setStatus, ship } from '../milestones';
+import { failDispatch as failMergeDispatch, runForDispatch as mergeForDispatch } from '../merges';
+import { advance, markComplete, restore, saveFromAi, setStatus, ship } from '../milestones';
 import { updateMilestone } from '../portalApi';
 import { applyInbound } from '../sync/inbound';
 
 const REPO = 'warehauscollective/warehaus';
 const PR = `https://github.com/${REPO}/pull/231`;
 const BRANCH = 'milestone/ship-gate';
-const DISPATCH = 'milestones:dispatchMerge';
+const DISPATCH = 'merges:dispatch';
 
 const refusedWith = (message: string) => (error: unknown) => error instanceof PortalAuthError && error.message === message;
 
@@ -158,7 +159,8 @@ describe('Shipped on a milestone with an open pull request', () => {
       world.dispatches().map((call) => call.args),
       [{ milestoneId: world.milestoneId, attempt: 1 }],
     );
-    assert.equal(world.t.scheduled.length, 1);
+    // The dispatch, and the timeout that fails a run with no report.
+    assert.deepEqual(world.t.scheduled.map((call) => call.name).sort(), ['merges:dispatch', 'merges:expire']);
     // No status was written, so there is no status activity row.
     assert.deepEqual(world.statusRows(), []);
     assert.deepEqual(world.t.reads.unbounded(), []);

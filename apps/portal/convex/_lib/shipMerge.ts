@@ -42,6 +42,31 @@ export const MERGE_WORKFLOW_FAILED = 'The merge workflow failed. Nothing merged.
 /** The task a branch fault adds before the milestone goes back to Building (decision 10). */
 export const MERGE_FIX_TASK = 'Bring the branch up to date with main';
 
+/** Who the Ask on a failed merge is from. The Ask is found again by this name. */
+export const MERGE_ASK_AUTHOR = 'Ship';
+/** The name on the status change when the branch sends the milestone back to Building. */
+export const MERGE_ACTOR = 'Merge workflow';
+export const SHIP_NO_RETRY = 'There is no failed merge to retry';
+
+/** The Ask Peter reads when a merge failed for a reason that is not the branch's (A5). */
+export function mergeAskBody(kind: MergeFailureKind, detail?: string | null, workflowUrl?: string | null): string {
+  const extra = detail?.trim();
+  return [
+    `${MERGE_FAILED} · ${mergeFailureLine(kind)}${extra ? ` ${extra}` : ''} Press ${SHIP_RETRY} on the milestone.`,
+    ...(workflowUrl ? [`Workflow log: ${workflowUrl}`] : []),
+  ].join('\n');
+}
+
+/** The feed line once the Portal's merge is on `main`, with how it reaches production. */
+export function mergedByPortalLine(pullNumber: number, sha?: string | null): string {
+  return `Pull request #${pullNumber} merged${sha ? ` · ${sha.slice(0, 7)}` : ''} · ${SHIP_DEPLOY_LINE}`;
+}
+
+/** The feed line for a pull request merged outside the Portal (decision 11). */
+export function mergedOnGithubLine(pullNumber: number): string {
+  return `Merged on GitHub · pull request #${pullNumber} · milestone is Shipped`;
+}
+
 export type MergeRunStatus = 'dispatching' | 'running' | 'failed';
 export type MergeFailureKind = 'conflict' | 'checks' | 'dispatch' | 'no_report' | 'workflow';
 export type MergeReportEvent = 'started' | 'merged' | 'failed';
