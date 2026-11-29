@@ -49,9 +49,9 @@ npm run dev:portal
 
 That runs the preflight, then the portal on port 3100. It does not run `convex dev`.
 
-`convex dev` pushes functions to the shared dev deployment. Cloud agents do not run `npm run dev:local`, `npm run dev:convex`, `npx convex dev`, or `npx convex deploy`. They do not push functions unless a PR changes files under `convex/` and Peter has supplied a dev deploy key. A PR that changes `convex/` still does not update the shared dev deployment until Peter pulls that branch and runs `npx convex dev` himself. Production `unique-turtle-383` is never the target. Do not pass `--prod`.
+`convex dev` pushes functions to the shared dev deployment. Cloud agents do not run `npm run dev:local`, `npm run dev:convex`, `npx convex dev`, or `npx convex deploy`. They do not push functions themselves. Two things push a branch's `convex/` code to the shared dev deployment: Peter running `npx convex dev` on that branch, and the Vercel preview workflow (`.github/workflows/portal-review-preview.yml`) when the branch's milestone enters Ready to Ship, once Peter has set `CONVEX_DEV_DEPLOY_KEY` in GitHub ("Review preview secrets" below). One branch's backend runs on shared dev at a time: a later preview replaces it, and the Portal review card says which branch shared dev runs. A failed push leaves shared dev as it was, and the card says "Backend push failed" with the log link. The preview lives until the milestone is Shipped; when the pull request closes, the workflow pushes `main`'s backend back to shared dev if that branch still held it. Production `unique-turtle-383` is never the target. Do not pass `--prod`.
 
-The dev deploy key name is `CONVEX_DEPLOY_KEY`, scoped to the shared dev deployment, not production. Peter creates that key. Do not create a key in a PR. Do not put the value in the repo, a doc, or chat.
+On a cloud agent the dev deploy key name is `CONVEX_DEPLOY_KEY`, scoped to the shared dev deployment, not production. In GitHub Actions the dev key is `CONVEX_DEV_DEPLOY_KEY`, because `CONVEX_DEPLOY_KEY` there is the production key in the `production` environment. Peter creates each key. Do not create a key in a PR. Do not put the value in the repo, a doc, or chat.
 
 ## Write-back in dev only
 
@@ -141,7 +141,7 @@ npm run preview:pr -- <branch>
 
 The portal is [http://localhost:3100](http://localhost:3100) unless `PORTAL_PORT` is set. The command reads `apps/portal/.env.local` and refuses to start unless `CONVEX_DEPLOYMENT` is `dev:graceful-mastiff-960` and the Convex URL is that shared dev host. Production `unique-turtle-383`, a `prod:` deployment, a Vercel host, and any other Convex host are refused. Nothing from the env file is printed.
 
-This does not run `convex dev` and does not push functions. Day-to-day function pushes stay on `npm run dev:local`, which is a different command.
+This does not run `convex dev` and does not push functions. Day-to-day function pushes stay on `npm run dev:local`, which is a different command. The local preview runs against whichever branch's backend shared dev holds: the branch whose Vercel preview was pushed last, or `main`. The review card on the milestone says which.
 
 Open item: shared dev still uses the production Notion token, so a local preview that writes can touch the real Warehaus Notion. The test Notion spec is coming.
 
