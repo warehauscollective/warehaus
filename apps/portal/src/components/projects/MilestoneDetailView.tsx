@@ -406,7 +406,7 @@ export function MilestoneDetailView({
         tasksPage ? (
           // Figma P04: Tasks is a page under the milestone. Back and the last crumb lead to its overview.
           <ProjectBreadcrumb
-            back={{ label: `‹ ${milestone.name}`, onClick: () => setTab('overview') }}
+            back={{ label: milestone.name, onClick: () => setTab('overview') }}
             trail={[
               { label: 'Projects', onClick: onBackToProjects, testId: 'nav-breadcrumb-parent' },
               { label: project.name, onClick: onBack, testId: 'nav-breadcrumb-middle' },
@@ -415,7 +415,7 @@ export function MilestoneDetailView({
           />
         ) : (
           <ProjectBreadcrumb
-            back={{ label: `‹ ${project.name}`, onClick: onBack }}
+            back={{ label: project.name, onClick: onBack }}
             trail={[
               { label: 'Projects', onClick: onBackToProjects, testId: 'nav-breadcrumb-parent' },
               { label: project.name, onClick: onBack, testId: 'nav-breadcrumb-middle' },

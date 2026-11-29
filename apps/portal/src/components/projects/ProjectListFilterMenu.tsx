@@ -11,7 +11,7 @@ import {
   type RefObject,
 } from 'react';
 import { createPortal } from 'react-dom';
-import { TaskGlyph } from '@/components/tasks/TaskGlyph';
+import { Icon } from '@/components/ui/Icon';
 import {
   PROJECT_FILTER_LABEL,
   PROJECT_PROGRESS_BANDS,
@@ -59,15 +59,6 @@ export type ProjectListFilterMenuProps = {
   initialExpanded?: readonly ProjectFilterKey[];
 };
 
-const ICON = {
-  funnel: '/icons/filter-funnel.svg',
-  down: '/icons/filter-chev-down.svg',
-  right: '/icons/filter-chev-right.svg',
-  check: '/icons/filter-check.svg',
-  radioOn: '/icons/filter-radio-on.svg',
-  calendar: '/icons/filter-calendar.svg',
-  x: '/icons/filter-x.svg',
-};
 
 const MONO = 'var(--font-mono)';
 
@@ -151,7 +142,7 @@ export function ProjectListFilterMenu({
           onClick={() => setOpen((current) => (current === 'filters' ? null : 'filters'))}
           style={triggerStyle(open === 'filters')}
         >
-          <TaskGlyph src={ICON.funnel} size={16} />
+          <Icon name="Filter" size="md" />
           <span>Filters</span>
           {count > 0 ? (
             <span
@@ -217,7 +208,7 @@ export function ProjectListFilterMenu({
             {projectSortControlLabel(sort)}
           </span>
           <span className="inline-flex" style={{ color: 'var(--muted)' }}>
-            <TaskGlyph src={ICON.down} size={14} />
+            <Icon name="ArrowDown2" size="sm" />
           </span>
         </button>
         {open === 'sort' ? (
@@ -299,7 +290,7 @@ export function ProjectListAppliedFilters({
             onClick={() => onChange(chip.remove)}
             style={{ ...plainButton, width: 18, height: 18, borderRadius: 999, color: 'var(--muted)' }}
           >
-            <TaskGlyph src={ICON.x} size={16} />
+            <Icon name="X" size="md" />
           </button>
         </span>
       ))}
@@ -597,7 +588,7 @@ function Mark({ kind, on }: { kind: 'check' | 'radio'; on: boolean }) {
   if (kind === 'radio') {
     return on ? (
       <span className="inline-flex shrink-0" style={{ color: 'var(--accent)' }}>
-        <TaskGlyph src={ICON.radioOn} size={16} />
+        <Icon name="RecordCircle" size="md" />
       </span>
     ) : (
       <span
@@ -622,7 +613,7 @@ function Mark({ kind, on }: { kind: 'check' | 'radio'; on: boolean }) {
     >
       {on ? (
         <span className="absolute inline-flex" style={{ inset: -1, color: 'var(--accent-fg)' }}>
-          <TaskGlyph src={ICON.check} size={16} />
+          <Icon name="Check" size="md" />
         </span>
       ) : null}
     </span>
@@ -689,7 +680,7 @@ function DateField({
           {value ? formatProjectFilterDay(value) : 'Any date'}
         </span>
         <span className="inline-flex" style={{ color: 'var(--muted)' }}>
-          <TaskGlyph src={ICON.calendar} size={14} />
+          <Icon name="Calendar" size="sm" />
         </span>
       </span>
       <input
@@ -884,7 +875,7 @@ function FilterPanel({
             {summary.text}
           </span>
           <span className="inline-flex" style={{ color: 'var(--muted)' }}>
-            <TaskGlyph src={isOpen ? ICON.down : ICON.right} size={14} />
+            <Icon name={isOpen ? "ArrowDown2" : "ArrowRight2"} size="sm" />
           </span>
         </button>
         {isOpen ? (

@@ -503,7 +503,7 @@ export function ProjectRoadmap({
       {openTaskLive}
       {page && !selected ? (
         <ProjectBreadcrumb
-          back={{ label: '‹ Projects', onClick: () => onBackToProjects?.() }}
+          back={{ label: 'Projects', onClick: () => onBackToProjects?.() }}
           trail={[
             { label: 'Projects', onClick: () => onBackToProjects?.(), testId: 'nav-breadcrumb-parent' },
             { label: project.name, testId: 'nav-breadcrumb-current' },
