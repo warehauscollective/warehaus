@@ -15,7 +15,7 @@ import {
 } from '@warehaus/portal-sync';
 import { v } from 'convex/values';
 import type { Doc, Id } from './_generated/dataModel';
-import type { MutationCtx, QueryCtx } from './_generated/server';
+import type { ActionCtx, MutationCtx, QueryCtx } from './_generated/server';
 import { httpAction, internalAction, internalMutation, internalQuery } from './_generated/server';
 import { internal } from './_generated/api';
 import { PortalAuthError } from './_lib/identity';
@@ -87,6 +87,7 @@ import {
   type MilestoneCreatedVia,
 } from './_lib/milestoneTasks';
 import { normalizeLocalPreviewUrl, tileLinkChangeDecision, type TileLinkField } from './_lib/tileLinks';
+import { closeAsksOnMilestone, peterContactId } from './_lib/askStore';
 import {
   MILESTONE_ONE_NAME,
   MILESTONE_ONE_OBJECTIVE,
@@ -95,7 +96,6 @@ import {
 } from './_lib/milestoneOneSeed';
 import {
   ALREADY_REVIEWED,
-  PETER_EMAILS,
   chatContactError,
   currentIteration,
   historyPageLimit,
@@ -118,13 +118,28 @@ import {
   reviewPreviews,
   reviewRetryLiveOnClient,
 } from './_lib/previewLink';
-import { approveDesignDecision, ONLY_PETER_DESIGNS } from './_lib/designApproval';
+import {
+  approveDesignDecision,
+  ONLY_PETER_DESIGN_CHANGES,
+  ONLY_PETER_DESIGNS,
+  requestDesignChangesDecision,
+} from './_lib/designApproval';
+import { deployMark } from './_lib/deploy';
+import { designGate, taskKind, TASK_KIND_NEEDS_MILESTONE } from './_lib/designGate';
+import { stageForNewMilestoneTask } from './_lib/milestoneTasks';
+import { setTaskKind as writeTaskKind, syncDesignAsk } from './_lib/designGateStore';
 import {
   PREVIEW_DELETED_ACTIVITY,
   PREVIEW_READY_ACTIVITY,
   VERCEL_TEAM_ID,
   assertReviewConvexUrl,
+  PREVIEW_ROUTE_LINK_ONLY,
+  PREVIEW_ROUTE_WRONG_DEPLOYMENT,
+  previewDispatchStore,
   authorizeReviewPreview,
+  isPreviewLinkWrite,
+  previewIterationDecision,
+  reviewPreviewRouteScope,
   deleteVercelDeployment,
   previewDeleteAfterFailure,
   previewDeletedActivity,
@@ -138,6 +153,7 @@ import {
 import { adminMutation, adminQuery, clientMutation, clientQuery } from './_lib/wrappers';
 import { uniqueMilestoneBranch } from './_lib/milestoneBranchStore';
 import { planningForNewMilestone } from './_lib/agentRun';
+import { milestoneBuildRun } from './_lib/buildRunRead';
 
 const statusArg = v.union(
   v.literal('Idea'),
@@ -299,11 +315,14 @@ async function roadmapTasks(
       source: task.source ?? null,
       origin: taskOrigin({ origin: task.origin, source: task.source }),
       round: task.round ?? null,
+      kind: taskKind(task),
       portalOwned: isPortalOwnedTask({ source: task.source, notionPageId: task.notionPageId }),
       detail: task.description ?? null,
       runner: task.claimedBy ?? null,
       commit: task.lastCommitSha ?? null,
       blockedReason: task.blockedReason ?? null,
+      blockedCause: task.blockedCause ?? null,
+      nextAction: task.nextAction ?? null,
     });
   }
   return rows;
@@ -371,6 +390,15 @@ async function lastChangeFor(
   ]);
 }
 
+/** The design gate as the tile and the task rows show it. Staff only. */
+function roadmapDesignGate(inputs: readonly RoadmapTaskInput[], milestone: Doc<'milestones'>) {
+  const gate = designGate(
+    inputs.filter((task) => task.milestoneId === milestone._id),
+    milestone.designApprovedAt,
+  );
+  return { visual: gate.visual, buildLocked: gate.buildLocked, phase: gate.phase, doneDesign: gate.doneDesign };
+}
+
 async function toRoadmap(
   ctx: QueryCtx,
   milestone: Doc<'milestones'>,
@@ -389,6 +417,7 @@ async function toRoadmap(
     audience === 'staff' && milestone.approverContactId ? await ctx.db.get(milestone.approverContactId) : null;
   const updatedAt =
     audience === 'staff' && showsUpdatedStamp(milestone.status) ? await lastChangeFor(ctx, milestone, tasks) : null;
+  const buildRun = await milestoneBuildRun(ctx, milestone, tasks, audience);
   const view: MilestoneRoadmapView = {
     id: milestone._id,
     name: milestone.name,
@@ -404,7 +433,10 @@ async function toRoadmap(
     dueDate: milestone.dueDate ?? null,
     ...(audience === 'staff' && milestone.localPreviewUrl ? { localPreviewUrl: milestone.localPreviewUrl } : {}),
     ...(audience === 'staff' && milestone.figmaUrl ? { figmaUrl: milestone.figmaUrl } : {}),
+    ...(audience === 'staff' && milestone.figmaFrameUrls?.length ? { figmaFrameUrls: milestone.figmaFrameUrls } : {}),
     ...(audience === 'staff' && milestone.designApprovedAt ? { designApprovedAt: milestone.designApprovedAt } : {}),
+    ...(audience === 'staff' ? { designGate: roadmapDesignGate(inputs, milestone) } : {}),
+    ...(audience === 'staff' ? roadmapDeployMark(milestone) : {}),
     creatorName: await creatorNameFor(ctx, milestone),
     ...(audience === 'staff' && milestone.createdVia ? { createdVia: milestone.createdVia } : {}),
     ...(audience === 'staff' && milestone.planning ? { planning: milestone.planning } : {}),
@@ -414,6 +446,7 @@ async function toRoadmap(
     ...(audience === 'staff' && milestone.branch ? { branch: milestone.branch } : {}),
     ...(audience === 'staff' && milestone.prUrl ? { prUrl: milestone.prUrl } : {}),
     ...(updatedAt != null ? { updatedAt } : {}),
+    ...(buildRun ? { buildRun } : {}),
     resources: await milestoneResources(ctx, milestone, audience, orgVisible),
     openCount: roadmap.openCount,
     doneCount: roadmap.doneCount,
@@ -1183,17 +1216,6 @@ async function staffReview(
   };
 }
 
-async function peterContactId(ctx: MutationCtx): Promise<Id<'contacts'> | null> {
-  for (const email of PETER_EMAILS) {
-    const contact = await ctx.db
-      .query('contacts')
-      .withIndex('by_email', (q) => q.eq('email', email))
-      .unique();
-    if (contact && contact.role === 'Warehaus Staff') return contact._id;
-  }
-  return null;
-}
-
 async function applyMilestoneReview(
   ctx: MutationCtx,
   args: {
@@ -1266,14 +1288,8 @@ async function applyMilestoneReview(
   const siblings = planned.decision === 'approve' ? ({ ok: true, rows: [] } as const) : await loadLinkedTasks(ctx, milestone);
   if (!siblings.ok) return { ok: false as const, status: 409, error: siblings.reason };
   const decidedAt = Date.now();
-  // Peter answered. The open approval request on this milestone is closed.
-  const asked = await ctx.db
-    .query('milestoneNotes')
-    .withIndex('by_milestone_needsPeter', (q) => q.eq('milestoneId', milestone._id).eq('needsPeter', 'open'))
-    .take(20);
-  for (const note of asked) {
-    if (note.reason === 'approval') await ctx.db.patch(note._id, { needsPeter: undefined });
-  }
+  // Peter answered. The open approval Ask on this milestone is closed.
+  await closeAsksOnMilestone(ctx, milestone._id, (ask) => ask.reason === 'approval');
   if (planned.decision === 'approve') {
     const deploymentId = milestone.previewDeploymentId?.trim() || '';
     await ctx.db.patch(milestone._id, {
@@ -1400,6 +1416,12 @@ async function applyMilestoneReview(
   };
 }
 
+/** The deploy mark for staff. A milestone with nothing to mark carries no key. */
+function roadmapDeployMark(milestone: Doc<'milestones'>): { deploy?: 'not-deployed' | 'deployed' } {
+  const mark = deployMark(milestone);
+  return mark === 'none' ? {} : { deploy: mark };
+}
+
 function peterPortalActor(identity: { role: string; email: string; contactId: string }) {
   if (identity.role !== 'Warehaus Staff' || !isPeterEmail(identity.email)) {
     fail('Only Peter can approve a milestone');
@@ -1429,8 +1451,9 @@ export const approve = adminMutation({
 });
 
 /**
- * Approve designs on the tile. Peter only, before build. Saves who and when,
- * and writes one staff-only Activity row. Status does not change and nothing
+ * Approve designs on the tile. Peter only, before build, on a visual
+ * milestone with a design task done. Saves who and when, and writes one
+ * staff-only Activity row. Status does not change and nothing
  * merges or deploys. A second press keeps the first approval and writes nothing.
  */
 export const approveDesign = adminMutation({
@@ -1439,15 +1462,127 @@ export const approveDesign = adminMutation({
     if (ctx.identity.role !== 'Warehaus Staff' || !isPeterEmail(ctx.identity.email)) fail(ONLY_PETER_DESIGNS);
     const contactId = ctx.identity.contactId as Id<'contacts'>;
     const milestone = await loadMilestone(ctx, args.milestoneId);
-    const decision = approveDesignDecision(milestone);
-    if (!decision.ok) fail(decision.reason);
-    if (decision.already) {
-      return { ok: true as const, designApprovedAt: milestone.designApprovedAt as number, already: true };
+    if (milestone.designApprovedAt) {
+      return { ok: true as const, designApprovedAt: milestone.designApprovedAt, already: true };
     }
+    const loaded = await loadMilestoneTaskSet(ctx, milestone);
+    if (!loaded.ok) fail(loaded.reason);
+    const decision = approveDesignDecision({
+      status: milestone.status,
+      gate: designGate(loaded.set.tasks, null),
+    });
+    if (!decision.ok) fail(decision.reason);
     const at = Date.now();
     await ctx.db.patch(milestone._id, { designApprovedAt: at, designApproverContactId: contactId });
     await logMilestone(ctx, milestone, 'milestone.design_approved', at, 'Designs approved by Peter');
+    // Build tasks unlock; the Approve designs Ask is answered.
+    await syncDesignAsk(ctx, { ...milestone, designApprovedAt: at }, { addedBy: ctx.identity.email, at });
     return { ok: true as const, designApprovedAt: at, already: false };
+  },
+});
+
+/**
+ * Request design changes, beside Approve designs. Peter only. Adds top-level
+ * design tasks that say which design tasks they revise, answers the Approve
+ * designs Ask, and leaves the designs unapproved, so build stays locked.
+ * Status does not change.
+ */
+export async function applyDesignChanges(
+  ctx: MutationCtx,
+  input: {
+    milestoneId: Id<'milestones'>;
+    notes: string;
+    taskIds: readonly Id<'tasks'>[];
+    newTasks?: readonly string[];
+    actor: string;
+  },
+): Promise<{ ok: true; taskIds: Id<'tasks'>[] } | { ok: false; error: string }> {
+  const milestone = await ctx.db.get(input.milestoneId);
+  if (!milestone || milestone.archivedAt != null) return { ok: false, error: 'Milestone not found' };
+  const loaded = await loadMilestoneTaskSet(ctx, milestone);
+  if (!loaded.ok) return { ok: false, error: loaded.reason };
+  const byId = new Map(loaded.set.tasks.map((task) => [task.id as string, task]));
+  const revises = input.taskIds.map((id) => byId.get(id)?.doc.name).filter((name): name is string => Boolean(name));
+  const decision = requestDesignChangesDecision({
+    status: milestone.status,
+    designApprovedAt: milestone.designApprovedAt,
+    visual: designGate(loaded.set.tasks, null).visual,
+    notes: input.notes,
+    revises,
+    newTasks: input.newTasks,
+  });
+  if (!decision.ok) return { ok: false, error: decision.reason };
+  const siblings = await loadLinkedTasks(ctx, milestone);
+  if (!siblings.ok) return { ok: false, error: siblings.reason };
+  let order = nextMilestoneOrder(siblings.rows.map((task) => task.milestoneOrder));
+  const at = Date.now();
+  const round = currentIteration(milestone.iteration);
+  const created: Id<'tasks'>[] = [];
+  for (const [index, draft] of decision.drafts.entries()) {
+    const key = `${PORTAL_MILESTONE_TASK_SOURCE}:${milestone._id}:design:${at}:${index}`;
+    created.push(
+      await ctx.db.insert('tasks', {
+        orgId: milestone.orgId,
+        projectId: milestone.projectId,
+        notionPageId: key,
+        externalId: key,
+        lastSyncedAt: at,
+        name: draft.name,
+        description: draft.description,
+        descriptionSource: 'property' as const,
+        status: 'To Do',
+        isDone: NEW_ITERATION_TASK_DONE,
+        stage: stageForNewMilestoneTask(milestone.status),
+        publishToWarehaus: false,
+        source: PORTAL_MILESTONE_TASK_SOURCE,
+        origin: 'review',
+        round,
+        kind: 'design',
+        milestoneId: milestone._id,
+        milestoneOrder: order,
+        updatedAt: at,
+      }),
+    );
+    order += 1;
+  }
+  await ctx.db.insert('milestoneNotes', {
+    orgId: milestone.orgId,
+    milestoneId: milestone._id,
+    body: `Design changes requested by ${input.actor}: ${input.notes.trim()}`,
+    addedBy: input.actor,
+    createdAt: at,
+  });
+  await logMilestone(
+    ctx,
+    milestone,
+    'milestone.design_changes_requested',
+    at,
+    `Design changes requested · ${created.length === 1 ? '1 design task' : `${created.length} design tasks`} added`,
+  );
+  await syncDesignAsk(ctx, milestone, { addedBy: input.actor, at });
+  return { ok: true, taskIds: created };
+}
+
+export const requestDesignChanges = adminMutation({
+  args: {
+    milestoneId: v.id('milestones'),
+    notes: v.string(),
+    /** Design tasks the changes revise. */
+    taskIds: v.optional(v.array(v.id('tasks'))),
+    /** One design task per line. Without them the notes become one task. */
+    newTasks: v.optional(v.array(v.string())),
+  },
+  handler: async (ctx, args) => {
+    if (ctx.identity.role !== 'Warehaus Staff' || !isPeterEmail(ctx.identity.email)) fail(ONLY_PETER_DESIGN_CHANGES);
+    const result = await applyDesignChanges(ctx, {
+      milestoneId: args.milestoneId,
+      notes: args.notes,
+      taskIds: args.taskIds ?? [],
+      newTasks: args.newTasks,
+      actor: 'Peter',
+    });
+    if (!result.ok) fail(result.error);
+    return result;
   },
 });
 
@@ -1601,6 +1736,8 @@ export const setReviewPreview = internalMutation({
   handler: async (ctx, args) => {
     const milestone = await ctx.db.get(args.milestoneId);
     if (!milestone) return { ok: false as const, reason: 'Milestone not found' };
+    const fresh = previewIterationDecision({ given: args.iteration, current: currentIteration(milestone.iteration) });
+    if (!fresh.ok) return { ok: false as const, reason: fresh.reason };
     const result = reviewPreviewSetPatch({
       current: previewRecord(milestone),
       next: {
@@ -1722,6 +1859,7 @@ async function applyPreviewOutcome(
     previewBuild: undefined,
     previewBuildAttempt: undefined,
     previewBuildAt: undefined,
+    previewDispatchIteration: undefined,
     previewDelete: undefined,
     previewDeleteAttempt: undefined,
     previewDeleteAt: undefined,
@@ -1841,32 +1979,57 @@ export const dispatchReviewPreview = internalAction({
   handler: async (ctx, args) => {
     const cloud = assertReviewConvexUrl(process.env.CONVEX_CLOUD_URL);
     if (!cloud.ok) return { ok: false as const, reason: cloud.reason };
-    const token = process.env.REVIEW_PREVIEW_GITHUB_TOKEN?.trim();
-    if (!token) return { ok: false as const, reason: RETRY_WAITS_ON_TOKENS };
-    const response = await fetch(
-      'https://api.github.com/repos/warehauscollective/warehaus/actions/workflows/portal-review-preview.yml/dispatches',
-      {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          Accept: 'application/vnd.github+json',
-          'X-GitHub-Api-Version': '2022-11-28',
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          ref: 'main',
-          inputs: { pr_number: String(args.prNumber), milestone_id: args.milestoneId },
-        }),
-      },
-    );
-    if (response.status === 204) return { ok: true as const };
-    await ctx.runMutation(internal.milestones.setReviewPreview, {
-      milestoneId: args.milestoneId,
-      state: 'failed',
-      prNumber: args.prNumber,
-    });
-    return { ok: false as const, reason: 'Retry did not start' };
+    return await sendPreviewDispatch(ctx, args, 'Retry did not start');
   },
+});
+
+/** Ask GitHub to run portal-review-preview for one pull request. A refusal marks the preview failed. */
+async function sendPreviewDispatch(
+  ctx: ActionCtx,
+  args: { prNumber: number; milestoneId: Id<'milestones'> },
+  refused: string,
+) {
+  const token = process.env.REVIEW_PREVIEW_GITHUB_TOKEN?.trim();
+  if (!token) return { ok: false as const, reason: RETRY_WAITS_ON_TOKENS };
+  const response = await fetch(
+    'https://api.github.com/repos/warehauscollective/warehaus/actions/workflows/portal-review-preview.yml/dispatches',
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: 'application/vnd.github+json',
+        'X-GitHub-Api-Version': '2022-11-28',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        ref: 'main',
+        // Shared dev names itself so the link comes back to its own milestone. Production is the workflow's default.
+        inputs: {
+          pr_number: String(args.prNumber),
+          milestone_id: args.milestoneId,
+          ...previewDispatchStore(process.env.CONVEX_CLOUD_URL),
+        },
+      }),
+    },
+  );
+  if (response.status === 204) return { ok: true as const };
+  await ctx.runMutation(internal.milestones.setReviewPreview, {
+    milestoneId: args.milestoneId,
+    state: 'failed',
+    prNumber: args.prNumber,
+  });
+  return { ok: false as const, reason: refused };
+}
+
+/**
+ * The start scheduled on entering Ready to Ship (ADR-0009 decision 2). Unlike a
+ * retry it also runs on production, where real milestones live. It only asks
+ * GitHub to run the workflow: the workflow builds against shared dev
+ * graceful-mastiff-960 and never production Convex.
+ */
+export const startReviewPreview = internalAction({
+  args: { prNumber: v.number(), milestoneId: v.id('milestones') },
+  handler: async (ctx, args) => sendPreviewDispatch(ctx, args, 'Preview did not start'),
 });
 
 /**
@@ -1942,9 +2105,16 @@ export const setLocalPreview = internalMutation({
   },
 });
 
+/**
+ * Stores preview state sent by the portal-review-preview workflow, signed with
+ * REVIEW_PREVIEW_SECRET. Shared dev takes every write. Production takes the
+ * preview link only, for the milestone's current iteration, so the tile of a
+ * real milestone can show it (ADR-0009 decision 2). The preview itself still
+ * runs against shared dev.
+ */
 export const reviewPreviewHttp = httpAction(async (ctx, request) => {
-  const cloud = assertReviewConvexUrl(process.env.CONVEX_CLOUD_URL);
-  if (!cloud.ok) return new Response('Review previews run on shared dev only', { status: 403 });
+  const scope = reviewPreviewRouteScope(process.env.CONVEX_CLOUD_URL);
+  if (!scope) return new Response(PREVIEW_ROUTE_WRONG_DEPLOYMENT, { status: 403 });
   const auth = authorizeReviewPreview({
     configuredSecret: process.env.REVIEW_PREVIEW_SECRET,
     authorizationHeader: request.headers.get('authorization'),
@@ -1971,6 +2141,8 @@ export const reviewPreviewHttp = httpAction(async (ctx, request) => {
   } catch {
     return new Response('Invalid JSON', { status: 400 });
   }
+  if (!body || typeof body !== 'object') return new Response('Invalid JSON', { status: 400 });
+  if (scope === 'link' && !isPreviewLinkWrite(body)) return new Response(PREVIEW_ROUTE_LINK_ONLY, { status: 403 });
   if (local.op === 'local') {
     if (!local.milestoneId && !local.branch) return new Response('Milestone id or branch is missing', { status: 400 });
     const result = await ctx.runMutation(internal.milestones.setLocalPreview, {
@@ -2255,6 +2427,7 @@ export const reorderTasks = adminMutation({
     const current = await tasksOnMilestone(ctx, milestone);
     const decision = reorderDecision({
       staff: true,
+      milestoneStatus: milestone.status,
       current: current.map((row) => ({ id: row._id, milestoneOrder: row.milestoneOrder })),
       taskIds: args.taskIds,
     });
@@ -2521,5 +2694,18 @@ export const backfillTaskOrigins = internalMutation({
       cursor: page.isDone ? null : page.continueCursor,
       isDone: page.isDone,
     };
+  },
+});
+
+/** Staff set a milestone task's kind, Design or Build, from the task modal. */
+export const setTaskKind = adminMutation({
+  args: { taskId: v.id('tasks'), kind: v.union(v.literal('design'), v.literal('build')) },
+  handler: async (ctx, args) => {
+    if (ctx.identity.role !== 'Warehaus Staff') fail('Only staff can change a task kind');
+    const task = await ctx.db.get(args.taskId);
+    if (!task || task.archivedAt != null) fail('Task not found');
+    if (!task.milestoneId) fail(TASK_KIND_NEEDS_MILESTONE);
+    const result = await writeTaskKind(ctx, task, args.kind, { addedBy: ctx.identity.email, at: Date.now() });
+    return { ok: true as const, wrote: result.wrote };
   },
 });

@@ -16,16 +16,21 @@
  *
  * Effects:
  * - Entering Ready to Ship from an earlier status: store the local preview
- *   link if missing, close the old approval note, write Peter's approval
- *   note, add a feed line. Coming back from Shipped is a reopen: none of it.
- * - Leaving Ready to Ship: close the open approval note.
+ *   link if missing, close the old approval Ask, write a new approval Ask
+ *   waiting on Peter, add a feed line, and start the Vercel branch preview
+ *   once per iteration. Coming back from Shipped is a reopen: none of it.
+ * - Leaving Ready to Ship: close the open approval Ask.
  * - Entering Planning: queue planning. Leaving it: drop a queued plan.
  */
 
+import { internal } from '../_generated/api';
+import { syncDesignAsk } from './designGateStore';
 import type { Doc } from '../_generated/dataModel';
 import type { MutationCtx } from '../_generated/server';
 import { queuePlanning } from '../planningQueue';
+import { closeAsksOnMilestone, openAsk } from './askStore';
 import { LOCAL_PREVIEW_DEFAULT, approvalNote, eventType, milestoneBranch } from './agentRun';
+import { parsePullRequestRef } from './githubPull';
 import { detailActivitySummary } from './milestoneDetails';
 import { currentIteration } from './milestoneReview';
 import { writeMilestoneActivity } from './milestones';
@@ -84,18 +89,34 @@ async function shippedGate(
 }
 
 async function closeApprovalNotes(ctx: MutationCtx, milestone: Doc<'milestones'>) {
-  const open = await ctx.db
-    .query('milestoneNotes')
-    .withIndex('by_milestone_needsPeter', (q) => q.eq('milestoneId', milestone._id).eq('needsPeter', 'open'))
-    .take(20);
-  for (const note of open) {
-    if (note.reason === 'approval') await ctx.db.patch(note._id, { needsPeter: undefined });
-  }
+  await closeAsksOnMilestone(ctx, milestone._id, (ask) => ask.reason === 'approval');
 }
 
 function openCountLine(open: number): string | null {
   if (open <= 0) return null;
   return `Heads up: ${open === 1 ? '1 task is' : `${open} tasks are`} still open.`;
+}
+
+/**
+ * Start the Vercel branch preview for this iteration (ADR-0009 decision 2).
+ * Every path into Ready to Ship comes through here, so the runner's
+ * ready-for-review label is no longer the only start. Once per iteration: a
+ * second entry in the same iteration starts nothing, and Retry covers a failed
+ * build. Nothing is written or scheduled when the milestone has no pull
+ * request in this repository, or while the dispatch token is not set.
+ */
+async function startReviewPreview(ctx: MutationCtx, milestone: Doc<'milestones'>, input: StatusChangeInput) {
+  const iteration = currentIteration(milestone.iteration);
+  if (milestone.previewDispatchIteration === iteration) return;
+  const prNumber =
+    parsePullRequestRef(input.prUrl ?? milestone.prUrl ?? '')?.number ?? milestone.previewPrNumber ?? null;
+  if (!prNumber) return;
+  if (!process.env.REVIEW_PREVIEW_GITHUB_TOKEN?.trim()) return;
+  await ctx.db.patch(milestone._id, { previewDispatchIteration: iteration });
+  await ctx.scheduler.runAfter(0, internal.milestones.startReviewPreview, {
+    milestoneId: milestone._id,
+    prNumber,
+  });
 }
 
 async function enterReadyToShip(ctx: MutationCtx, milestone: Doc<'milestones'>, input: StatusChangeInput) {
@@ -113,14 +134,12 @@ async function enterReadyToShip(ctx: MutationCtx, milestone: Doc<'milestones'>, 
     localPreviewUrl,
   });
   const heads = openCountLine(open);
-  await ctx.db.insert('milestoneNotes', {
-    orgId: milestone.orgId,
-    milestoneId: milestone._id,
+  // An approval Ask always waits on Peter, the only approver.
+  await openAsk(ctx, milestone, {
+    reason: 'approval',
     body: heads ? `${body}\n${heads}` : body,
     addedBy: input.noteAuthor ?? input.actorName,
-    createdAt: input.at,
-    needsPeter: 'open',
-    reason: 'approval',
+    at: input.at,
   });
   await ctx.db.insert('agentEvents', {
     orgId: milestone.orgId,
@@ -129,6 +148,7 @@ async function enterReadyToShip(ctx: MutationCtx, milestone: Doc<'milestones'>, 
     summary: input.readyLine ?? `Moved to Ready to Ship by ${input.actorName}`,
     at: input.at + 1,
   });
+  await startReviewPreview(ctx, milestone, input);
 }
 
 /**
@@ -170,6 +190,10 @@ export async function changeMilestoneStatus(
 
   const current = (await ctx.db.get(milestone._id)) ?? { ...milestone, status: to };
   if (from === 'Ready to Ship') await closeApprovalNotes(ctx, current);
+  // Approve designs is only asked while Building: open it on the way in, close it on the way out.
+  if (from === 'Building' || to === 'Building') {
+    await syncDesignAsk(ctx, current, { addedBy: input.noteAuthor ?? input.actorName, at: input.at });
+  }
   if (to === 'Ready to Ship' && from !== 'Shipped') await enterReadyToShip(ctx, current, input);
   if (to === 'Planning') await queuePlanning(ctx, current);
   else if (current.planning === 'queued') {

@@ -8,6 +8,7 @@ import {
   dialogTabBoundary,
   goalKey,
   milestoneResourceChoices,
+  heldMilestonesFor,
   milestonesAfterQuery,
   nextTabIndex,
   resourcesForProject,
@@ -142,10 +143,12 @@ describe('milestone review fixes', () => {
   });
 
   it('limits the shared board surface to the milestone board', () => {
-    assert.match(board, /const framedSurface = framed && !phone/);
+    // The milestone board keeps the shared surface on a phone, where its lanes scroll sideways.
+    assert.match(board, /const framedSurface = framed;/);
+    assert.match(board, /const phoneTabs = phone && !framed;/);
     assert.match(board, /shared=\{framedSurface\}/);
     assert.match(board, /\{shared && fade \?/);
-    // The milestone Tasks tab is a checklist now. The projects page mounts no board.
+    // The board lives on the milestone Tasks tab. The projects page mounts none.
     const details = projects.slice(projects.indexOf('details='));
     assert.equal(projects.includes('renderTasks='), false);
     assert.equal(details.includes('<TaskBoard'), false);
@@ -167,10 +170,13 @@ describe('milestone review fixes', () => {
     assert.equal(roadmap.includes('tasks stay on Project details'), false);
     assert.equal(roadmap.includes('Nothing is assigned automatically'), false);
     const listCard = roadmap.slice(roadmap.indexOf('function MilestoneListCard'), roadmap.indexOf('function MilestoneDetail'));
-    assert.equal(listCard.includes('TaskBoard'), false);
+    assert.equal(listCard.includes('<TaskBoard'), false);
+    assert.equal(listCard.includes('<MilestoneTaskBoard'), false);
     assert.match(listCard, /Open milestone/);
     const opened = roadmap.slice(roadmap.indexOf('function MilestoneDetail'));
-    assert.match(opened, /<MilestoneChecklist/);
+    // The Tasks tab is the task board again, in status columns only.
+    assert.match(opened, /<MilestoneTaskBoard/);
+    assert.equal(opened.includes('<MilestoneChecklist'), false);
     assert.equal(opened.includes('renderTasks'), false);
     const detailsStart = projects.indexOf('details=');
     const details = projects.slice(detailsStart, projects.indexOf('</PortalTilePane>', detailsStart));
@@ -200,8 +206,10 @@ describe('milestone review fixes', () => {
       laneDone: 1,
       nested: 0,
     });
-    assert.match(roadmap, /const board = boardCountsFromTasks\(shownTasks\)/);
-    assert.match(roadmap, /label: `Tasks · \$\{board\.lanes\}`/);
+    // The milestone page counts from the milestone's rows, not the snapshot tasks.
+    assert.match(roadmap, /const board = boardTaskCounts\(milestone\)/);
+    assert.match(roadmap, /label: tasksTabLabel\(milestone\)/);
+    assert.doesNotMatch(roadmap, /boardCountsFromTasks/);
   });
 
   it('traps dialog focus and restores it on close', () => {
@@ -238,6 +246,17 @@ describe('milestone review fixes', () => {
     assert.deepEqual(milestonesAfterQuery({ data: undefined, error: null, loading: false, previous }), []);
     assert.match(roadmap, /Milestones could not refresh\. Showing the last list that loaded\./);
     assert.match(roadmap, /milestonesAfterQuery\(/);
+  });
+
+  it('never shows one project the list remembered for another', () => {
+    const held = { projectId: 'p-portal', rows: [{ id: 'm1' }] };
+    assert.deepEqual(heldMilestonesFor(held, 'p-portal'), held.rows);
+    assert.deepEqual(heldMilestonesFor(held, 'p-other'), []);
+    assert.deepEqual(heldMilestonesFor(null, 'p-portal'), []);
+    assert.deepEqual(
+      milestonesAfterQuery({ data: undefined, error: null, loading: true, previous: heldMilestonesFor(held, 'p-other') }),
+      [],
+    );
   });
 
   it('labels the decision time as a review and keeps duplicate goal lines', () => {

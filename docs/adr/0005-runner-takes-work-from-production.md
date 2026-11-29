@@ -2,6 +2,8 @@
 
 Status: Accepted, Peter, 2026-11-24. Peter answered "Yes to all" to both grilling rounds on the Auto-planning and agent choice milestone, then confirmed the summary with "Yes, set it up". The work is tracked in the Portal milestone "Runner on production".
 
+Later decisions: Portal project decisions 0016 to 0026 (milestone lifecycle grilling, 2026-11-26) change parts of this record once their milestones ship. `AGENTS.md`, "Decided, not built yet", lists them.
+
 ## Context
 
 ADR-0001 kept the runner on shared dev `graceful-mastiff-960`. The runner refuses any `unique-turtle-383` URL, and only dev has `RUNNER_TOKENS`. Staff, Grok Bot and Peter all track milestones in the production Portal. So on production a milestone that enters Planning is queued and never planned, and a milestone in Building never moves. Whatever a runner does on dev stays in dev's data.
@@ -100,3 +102,44 @@ On 2026-11-26 the production runner `peteroqs-laptop-prod` blocked tasks 04 to 0
 - The runner claims nothing until the reset Claude named plus a minute, or 30 minutes when it names none, at most 8 days. The limit is the account's, so one run that hits it holds every slot.
 - Supervised, the runner prints a `waiting` line with reason `usage_limit` and the time it takes work again. It is not an `attention` reason: nobody has to act, and the wait ends on its own. The Mac app shows it as a fifth menu state, Waiting, with an orange dot and the time it takes work again (approved by Peter in the Claude Code session on 2026-11-26); while runs are still going it adds one line under them. It never notifies.
 
+
+## Amendment, 2026-11-26: signs of life (protocol 4)
+
+Portal decisions 0011 and 0014, milestone "Building indicator". Peter wants the Portal to show when a Building milestone has a run going, and to catch a run that went silent sooner than 30 minutes.
+
+- `RUNNER_PROTOCOL_VERSION` is 4. Parallel runs already used 3, so signs of life are 4, not the 3 that decision 0014 names.
+- Each claim and each ping lists the runs the runner holds (`held`). The runner pings every 75 seconds (`HEARTBEAT_MS`) while runs go and through a long idle wait. For each held run that is this runner's and still running, the Portal stamps `agentRuns.aliveAt`, at most once a minute per run: one point read per held id, capped at 8, and no write inside the minute. There is no new route.
+- A claim from a protocol 4 runner starts its run with `aliveAt` set. A run from an older runner never gets one and keeps the 30-minute rule.
+- A run with no sign of life for 5 minutes shows **Stalled** on the milestone (worked out in the browser from `aliveAt`, since queries do not rerun as time passes). After 15 minutes the stuck sweep blocks it with "Stalled: no sign of life from the runner for 15 minutes", even while the runner itself still pings. The sweep stays every 10 minutes to keep Convex usage low, so a stalled run is blocked 15 to 25 minutes after its last sign of life.
+
+## Amendment, 2026-11-28: cause, failure output and stop (protocol 5)
+
+Portal decisions 0012 to 0014, milestone "Run troubleshooting", task 02. This is the runner's side and the wire in `packages/runner-protocol`; the Portal's side is built in the milestone's later tasks.
+
+- `RUNNER_PROTOCOL_VERSION` is 5, and `STOP_RUN_PROTOCOL` is 5. The milestone says Stop run is for "protocol 3 runners", meaning runners that send signs of life, which are 4. A protocol 4 runner in the field ignores a stop, so honouring it is a new version, and the Portal offers Stop run only on a run from a protocol 5 runner.
+- A task result that is not `done` carries `cause`: `needs_input` when Claude wrote `.runner/blocked.txt`, `failed` for a run with no new commit, a failed push or a runner error (a failed clone still reports `blocked`, with cause `failed`). `stalled` is the Portal's own cause and is never sent. A release for the usage limit has no cause.
+- A `failed` result also carries `output`: the last 4 KB (4096 UTF-8 bytes, `outputTail`) of Claude's output, with tokens replaced and terminal colour codes removed. A blocked or done result never carries it; the client drops it. An interactive run has no output to send.
+- The answer to a claim or a ping may carry `stop: [<runId>]` (`stopRequests`). The runner ends Claude Code for each run it holds (SIGTERM, then SIGKILL after 10 seconds), pushes nothing and makes no further call for that run. The Portal closes the run when staff press Stop run and ignores anything that arrives late. The Portal may repeat the id until the runner stops listing the run in `held`.
+- An older Portal ignores `cause` and `output` and never answers `stop`, so a protocol 5 runner works against it unchanged.
+
+The Portal's side, task 03 (`convex/agent.ts`):
+
+- A Blocked task carries `blockedCause` with its reason: the runner's `cause`, or by status for an older runner (`blocked` is Needs input, `failed` is Failed). The stuck sweep sets Stalled. A failed run keeps `failureOutput` on the run, cut to 4 KB and masked again before it is stored.
+- Staff mutations `rerunTask`, `answerAndRerun` and `stopRun` take the task. Rerun puts any Blocked task back in To Do and closes its Ask; it is refused on a Done task and while the task's last run is still winding down.
+- Answer and rerun stores the answer with the question on the task (`rerunAnswer`). A task claim carries it as `task.answer: { question, answer }`, or `null`. It is cleared when the task is Done or blocks again with Needs input. The runner does not put it in the prompt yet: that is still to build.
+- Stop run closes the run at once (`cancelled`, `stoppedAt`) and leaves the task Blocked with cause Failed and the reason "Stopped by <name>", so the next claim does not start it again. It opens no Ask: staff stopped it themselves. The run is not settled, so Rerun waits until the runner stops listing it in `held`, or 10 minutes. A result that arrives after the stop finds the run ended and writes nothing.
+
+## Amendment, 2026-11-27: production starts the preview and stores its link
+
+ADR-0009 decision 2, first part of the Portal milestone "Preview link on the tile" (pull request 228). The Decision above says everything the work produces for review stays on dev. That still holds for where a preview runs. It no longer holds for where its link is stored: real milestones live on production, and until now their tile never got the link.
+
+- **The Portal starts the preview, on every path.** Entering Ready to Ship from an earlier status schedules `milestones:startReviewPreview`, which asks GitHub to run `portal-review-preview.yml` from `main`. The start lives in `changeMilestoneStatus()`, so the runner, the play button, the status menu and the staff API all get it. It starts once per iteration: leaving and coming back in the same iteration starts nothing, and a reopen from Shipped starts nothing. With no pull request in this repository, or while `REVIEW_PREVIEW_GITHUB_TOKEN` is unset on the deployment, nothing is written or scheduled, and a later entry can still start it.
+- **The dispatch carries no Convex URL.** Its inputs are the pull request number and the milestone id. Shared dev adds `store: dev` so its own test milestones get the link back; production adds nothing, and the workflow's default is production. If GitHub refuses the dispatch, the preview is marked failed on the milestone.
+- **The build is still shared dev only.** The workflow script fixes the build's Convex URL to `graceful-mastiff-960` and refuses a production URL. `--production` on the runner changes nothing here, and the Claude child process still holds no secret.
+- **Production stores the link and nothing else.** The signed `/review-preview` route on production takes the build state (building, ready with its URL, failed) for the milestone's current iteration. It refuses the local preview, the close and `removed` with 403, and a link built for another iteration with 400. Shared dev takes every write. Any other deployment answers 403 before the secret is read. While `REVIEW_PREVIEW_SECRET` is unset on a deployment the route answers 503.
+- **Secrets.** Peter sets `REVIEW_PREVIEW_SECRET` and `REVIEW_PREVIEW_GITHUB_TOKEN` in production Convex (`LOCAL_DEV.md`, "Review preview secrets"). `VERCEL_TOKEN` is never set there. No agent creates or sees a value.
+- **The label still works.** The runner still labels the pull request `ready-for-review`, and that label still starts the same workflow, so a Portal that predates this change keeps its staff preview. On a runner build both starts fire for the first iteration and the workflow runs twice for the same commit; the later link replaces the earlier one. Dropping the label is left for a follow-up.
+
+Not built yet, from the same milestone's goals: the backend push to shared dev and "Backend push failed" (decisions 3 and 4), the Notion warning on the tile (decision 5), deleting the preview at Shipped and pushing shared dev back to `main` (decision 6), and Retry on production. A failed preview can be retried on shared dev only: `retryReviewPreview` and `dispatchReviewPreview` still refuse any other deployment. Until those are built, Peter still approves from the local preview.
+
+Tests: `apps/portal/convex/_lib/milestoneFlow.test.ts` (the start on each path, once per iteration), `apps/portal/convex/_lib/previewLinkRoute.test.ts` (the route on each deployment, where the workflow stores the link, and the shared-dev guard on the dispatch and the build).

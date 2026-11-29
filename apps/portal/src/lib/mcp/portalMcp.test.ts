@@ -76,8 +76,11 @@ const samples: Record<string, Record<string, unknown>> = {
   },
   record_decision: { projectId: 'project-1', title: 'Tasks live only inside milestones.', idempotencyKey: 'decision-1' },
   get_milestone_status: { milestoneId: 'milestone-1' },
+  list_asks: { person: 'maya@warehaus.test' },
   list_needs_peter: {},
   add_note: { milestoneId: 'milestone-1', body: 'Design check passed.', idempotencyKey: 'note-1' },
+  rerun_task: { taskId: 'task-1', answer: 'Use the 390 frame.', idempotencyKey: 'rerun-1' },
+  stop_run: { taskId: 'task-1', idempotencyKey: 'stop-1' },
   approve_milestone: { milestoneId: 'milestone-1', iteration: 2, idempotencyKey: 'approve-1' },
   request_changes: {
     milestoneId: 'milestone-1',
@@ -85,6 +88,11 @@ const samples: Record<string, Record<string, unknown>> = {
     notes: 'More space on mobile.',
     newTasks: ['Give the card more space at 390'],
     idempotencyKey: 'changes-1',
+  },
+  request_design_changes: {
+    milestoneId: 'milestone-1',
+    notes: 'Give the review card more room at 390.',
+    idempotencyKey: 'design-changes-1',
   },
 };
 
@@ -112,10 +120,14 @@ const paths: Record<string, { method: 'GET' | 'POST'; path: string }> = {
   upsert_glossary_term: { method: 'POST', path: '/api/v1/context/terms' },
   record_decision: { method: 'POST', path: '/api/v1/context/decisions' },
   get_milestone_status: { method: 'GET', path: '/api/v1/milestones/item' },
+  list_asks: { method: 'GET', path: '/api/v1/milestones/asks' },
   list_needs_peter: { method: 'GET', path: '/api/v1/milestones/needs-peter' },
   add_note: { method: 'POST', path: '/api/v1/milestones/note' },
+  rerun_task: { method: 'POST', path: '/api/v1/tasks/rerun' },
+  stop_run: { method: 'POST', path: '/api/v1/tasks/stop-run' },
   approve_milestone: { method: 'POST', path: '/api/v1/milestones/milestone-1/review' },
   request_changes: { method: 'POST', path: '/api/v1/milestones/milestone-1/review' },
+  request_design_changes: { method: 'POST', path: '/api/v1/milestones/design-changes' },
 };
 
 describe('portal MCP tools', () => {
@@ -133,6 +145,25 @@ describe('portal MCP tools', () => {
         assert.equal(typeof planned.call.idempotencyKey, 'string', tool.name);
         assert.equal(planned.call.body && 'idempotencyKey' in planned.call.body, false, tool.name);
       }
+    }
+  });
+
+  it('lists Asks for everyone or one person, and keeps the old name for one release', () => {
+    const everyone = planToolCall('list_asks', {});
+    assert.equal(everyone.ok, true);
+    if (everyone.ok) {
+      assert.equal(everyone.call.path, '/api/v1/milestones/asks');
+      assert.equal(everyone.call.search, undefined);
+    }
+    const one = planToolCall('list_asks', { person: ' maya@warehaus.test ' });
+    assert.equal(one.ok, true);
+    if (one.ok) assert.deepEqual(one.call.search, { person: 'maya@warehaus.test' });
+    assert.equal(planToolCall('list_asks', { person: '' }).ok, false);
+    const old = planToolCall('list_needs_peter', {});
+    assert.equal(old.ok, true);
+    if (old.ok) {
+      assert.equal(old.call.path, '/api/v1/milestones/needs-peter');
+      assert.equal(old.call.search, undefined);
     }
   });
 

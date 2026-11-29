@@ -14,7 +14,7 @@ import { describe, it } from 'node:test';
 import { claimNext, completeTask, recordEvent, releaseStuckRuns, reportBuild, retryBlocked, writePlannedTasks } from '../agent';
 import { AGENT_DRIVER_LOCKED, setAgentDriver } from '../projects';
 import { PortalAuthError } from './identity';
-import { addTask, listForClientProject, reviewForApi, setStatus } from '../milestones';
+import { addTask, advance, listForClientProject, reviewForApi, setStatus, startReviewPreview } from '../milestones';
 import { CHAT_CHANGES_NOTE } from './milestoneReview';
 import { createMilestone, updateMilestone } from '../portalApi';
 import { applyInbound } from '../sync/inbound';
@@ -171,7 +171,7 @@ describe('milestone loop, bot to Shipped', () => {
     assert.equal(milestone().status, 'Ready to Ship');
     // Hand-off: the local preview is stored and one open note waits on Peter.
     assert.equal(milestone().localPreviewUrl, 'http://localhost:3100/');
-    const openNotes = () => t.rows('milestoneNotes').filter((note) => note.needsPeter === 'open');
+    const openNotes = () => t.rows('milestoneNotes').filter((note) => note.open === true);
     assert.equal(openNotes().length, 1);
     assert.equal(openNotes()[0]?.reason, 'approval');
     assert.match(String(openNotes()[0]?.body), /npm run preview:pr -- milestone\/client-experience-launch/);
@@ -437,7 +437,7 @@ describe('cursor build hold and agent lock', () => {
     assert.equal(task?.blockedReason, 'Runner went quiet for 30 minutes');
     // The no-runner alert is its own note (no runner is registered in this world); this test counts the build's.
     const notes = () =>
-      t.rows('milestoneNotes').filter((row) => row.needsPeter === 'open' && row.reason === 'blocked' && !row.taskId && !/no runner/i.test(String(row.body)));
+      t.rows('milestoneNotes').filter((row) => row.open === true && row.reason === 'blocked' && !row.taskId && !/no runner/i.test(String(row.body)));
     assert.equal(notes().length, 1);
     const again = await t.call<{ released: number }>(releaseStuckRuns, {});
     assert.equal(again.released, 0);
@@ -535,7 +535,7 @@ describe('cursor build hold and agent lock', () => {
       reason: 'Cursor refused the API key',
     });
     assert.equal(repeat.duplicate, true);
-    const notes = t.rows('milestoneNotes').filter((row) => row.needsPeter === 'open' && row.reason === 'blocked');
+    const notes = t.rows('milestoneNotes').filter((row) => row.open === true && row.reason === 'blocked');
     assert.equal(notes.length, 1);
     await retry(t, milestoneId);
     const retried = await claim(t);
@@ -668,7 +668,7 @@ describe('status change from the staff API and a merge', () => {
     }
     const tokenId = seedToken(t);
     const milestone = () => rowOf(t, milestoneId);
-    const openNotes = () => t.rows('milestoneNotes').filter((note) => note.needsPeter === 'open' && note.reason === 'approval');
+    const openNotes = () => t.rows('milestoneNotes').filter((note) => note.open === true && note.reason === 'approval');
     return { t, orgId, tokenId, milestoneId, ids, milestone, openNotes };
   }
 
@@ -704,6 +704,164 @@ describe('status change from the staff API and a merge', () => {
     assertBounded(run.t);
   });
 
+  const PREVIEW_START = 'milestones:startReviewPreview';
+  const previewStarts = (run: ReturnType<typeof seed>) => run.t.scheduled.filter((call) => call.name === PREVIEW_START);
+  async function withDispatchToken<T>(token: string | undefined, body: () => Promise<T>): Promise<T> {
+    const before = process.env.REVIEW_PREVIEW_GITHUB_TOKEN;
+    if (token === undefined) delete process.env.REVIEW_PREVIEW_GITHUB_TOKEN;
+    else process.env.REVIEW_PREVIEW_GITHUB_TOKEN = token;
+    try {
+      return await body();
+    } finally {
+      if (before === undefined) delete process.env.REVIEW_PREVIEW_GITHUB_TOKEN;
+      else process.env.REVIEW_PREVIEW_GITHUB_TOKEN = before;
+    }
+  }
+
+  it('entering Ready to Ship starts the Vercel preview once per iteration', async () => {
+    await withDispatchToken('test-token', async () => {
+      const run = seed('Building', [{ status: 'Done', isDone: true }]);
+      await run.t.db.patch(run.milestoneId, { prUrl: `https://github.com/${REPO}/pull/231` });
+      assert.equal((await update(run, 'k1', 'Ready to Ship')).status, 200);
+      assert.deepEqual(
+        previewStarts(run).map((call) => call.args),
+        [{ milestoneId: run.milestoneId, prNumber: 231 }],
+      );
+      assert.equal(run.milestone().previewDispatchIteration, 1);
+
+      // Out and back in the same iteration starts nothing more.
+      assert.equal((await update(run, 'k2', 'Awaiting Go')).status, 200);
+      assert.equal((await update(run, 'k3', 'Ready to Ship')).status, 200);
+      assert.equal(previewStarts(run).length, 1);
+
+      // A new iteration starts one more.
+      assert.equal((await update(run, 'k4', 'Awaiting Go')).status, 200);
+      await run.t.db.patch(run.milestoneId, { iteration: 2 });
+      assert.equal((await update(run, 'k5', 'Ready to Ship')).status, 200);
+      assert.equal(previewStarts(run).length, 2);
+      assert.equal(run.milestone().previewDispatchIteration, 2);
+      assertBounded(run.t);
+    });
+  });
+
+  it('starts no preview without a pull request or without the dispatch token, and can start later', async () => {
+    await withDispatchToken('test-token', async () => {
+      const run = seed('Building', [{ status: 'Done', isDone: true }]);
+      assert.equal((await update(run, 'k1', 'Ready to Ship')).status, 200);
+      assert.equal(previewStarts(run).length, 0);
+      assert.equal(run.milestone().previewDispatchIteration, undefined);
+    });
+    const run = seed('Building', [{ status: 'Done', isDone: true }]);
+    await run.t.db.patch(run.milestoneId, { prUrl: `https://github.com/${REPO}/pull/231` });
+    await withDispatchToken(undefined, async () => {
+      assert.equal((await update(run, 'k1', 'Ready to Ship')).status, 200);
+      assert.equal(previewStarts(run).length, 0);
+      assert.equal(run.milestone().previewDispatchIteration, undefined);
+      assert.equal((await update(run, 'k2', 'Awaiting Go')).status, 200);
+    });
+    await withDispatchToken('test-token', async () => {
+      assert.equal((await update(run, 'k3', 'Ready to Ship')).status, 200);
+      assert.equal(previewStarts(run).length, 1);
+    });
+  });
+
+  it('the preview start asks GitHub for the workflow on main, and a refusal marks the preview failed', async () => {
+    const run = seed('Ready to Ship', []);
+    const realFetch = globalThis.fetch;
+    const requests: Array<{ url: string; body: unknown; authorization: string | null }> = [];
+    let status = 204;
+    globalThis.fetch = (async (url: unknown, init?: RequestInit) => {
+      requests.push({
+        url: String(url),
+        body: JSON.parse(String(init?.body)),
+        authorization: new Headers(init?.headers).get('authorization'),
+      });
+      return new Response(null, { status });
+    }) as typeof fetch;
+    try {
+      await withDispatchToken('test-token', async () => {
+        const args = { milestoneId: run.milestoneId, prNumber: 231 };
+        const started = await run.t.call<{ ok: boolean }>(startReviewPreview, args);
+        assert.equal(started.ok, true);
+        assert.match(requests[0]?.url ?? '', /\/actions\/workflows\/portal-review-preview\.yml\/dispatches$/);
+        assert.deepEqual(requests[0]?.body, { ref: 'main', inputs: { pr_number: '231', milestone_id: run.milestoneId } });
+        assert.equal(requests[0]?.authorization, 'Bearer test-token');
+        assert.equal(run.t.runs.length, 0);
+
+        // Shared dev names itself, so the workflow stores the link there and not on production.
+        const cloud = process.env.CONVEX_CLOUD_URL;
+        process.env.CONVEX_CLOUD_URL = 'https://graceful-mastiff-960.convex.cloud';
+        try {
+          await run.t.call<{ ok: boolean }>(startReviewPreview, args);
+        } finally {
+          if (cloud === undefined) delete process.env.CONVEX_CLOUD_URL;
+          else process.env.CONVEX_CLOUD_URL = cloud;
+        }
+        assert.deepEqual(requests[1]?.body, {
+          ref: 'main',
+          inputs: { pr_number: '231', milestone_id: run.milestoneId, store: 'dev' },
+        });
+
+        status = 422;
+        const refused = await run.t.call<{ ok: boolean; reason?: string }>(startReviewPreview, args);
+        assert.deepEqual(refused, { ok: false, reason: 'Preview did not start' });
+        assert.deepEqual(
+          run.t.runs.map((call) => [call.name, call.args]),
+          [['milestones:setReviewPreview', { milestoneId: run.milestoneId, state: 'failed', prNumber: 231 }]],
+        );
+      });
+      await withDispatchToken(undefined, async () => {
+        const before = requests.length;
+        const waiting = await run.t.call<{ ok: boolean }>(startReviewPreview, { milestoneId: run.milestoneId, prNumber: 231 });
+        assert.equal(waiting.ok, false);
+        assert.equal(requests.length, before);
+      });
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
+  it('the runner, the play button, the status menu and the staff API each start the preview once', async () => {
+    const PR = `https://github.com/${REPO}/pull/231`;
+    const started = [{ milestoneId: '', prNumber: 231 }];
+    const paths: Record<string, (run: ReturnType<typeof seed>) => Promise<unknown>> = {
+      runner: async (run) => {
+        const mine = await claim(run.t);
+        assert.equal(mine.kind, 'task');
+        // The runner names the pull request with the completion; the milestone had none before.
+        await run.t.call(completeTask, { runnerId: RUNNER, runId: mine.runId, status: 'done', commitSha: SHA, prUrl: PR });
+      },
+      play: (run) => run.t.call(advance, { milestoneId: run.milestoneId, expectedStatus: 'Building' }, { as: 'staff' }),
+      menu: (run) => run.t.call(setStatus, { milestoneId: run.milestoneId, status: 'Ready to Ship' }, { as: 'staff' }),
+      api: (run) => update(run, 'k1', 'Ready to Ship'),
+    };
+    await withDispatchToken('test-token', async () => {
+      for (const [path, enter] of Object.entries(paths)) {
+        const run = seed('Building', [path === 'runner' ? { status: 'To do' } : { status: 'Done', isDone: true }]);
+        if (path !== 'runner') await run.t.db.patch(run.milestoneId, { prUrl: PR });
+        await enter(run);
+        assert.equal(run.milestone().status, 'Ready to Ship', path);
+        assert.deepEqual(
+          previewStarts(run).map((call) => call.args),
+          started.map((call) => ({ ...call, milestoneId: run.milestoneId })),
+          path,
+        );
+        assert.equal(run.milestone().previewDispatchIteration, 1, path);
+      }
+    });
+  });
+
+  it('a reopen from Shipped starts no preview', async () => {
+    await withDispatchToken('test-token', async () => {
+      const run = seed('Shipped', [{ status: 'Done', isDone: true }]);
+      await run.t.db.patch(run.milestoneId, { prUrl: `https://github.com/${REPO}/pull/231` });
+      await run.t.call(setStatus, { milestoneId: run.milestoneId, status: 'Ready to Ship' }, { as: 'staff' });
+      assert.equal(run.milestone().status, 'Ready to Ship');
+      assert.equal(previewStarts(run).length, 0);
+      assert.equal(run.milestone().previewDispatchIteration, undefined);
+    });
+  });
+
   it('a staff API Shipped with an open task is refused and writes nothing', async () => {
     const run = seed('Ready to Ship', [{ status: 'Done', isDone: true }, {}]);
     const refused = await update(run, 'k1', 'Shipped');
@@ -721,7 +879,7 @@ describe('status change from the staff API and a merge', () => {
       body: 'Approve?',
       addedBy: 'runner:peter-mbp',
       createdAt: 1,
-      needsPeter: 'open',
+      open: true,
       reason: 'approval',
     });
     const merged = (n: number) =>

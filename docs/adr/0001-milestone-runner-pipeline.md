@@ -4,6 +4,8 @@ Status: Accepted, Peter, 2026-11-21.
 
 Peter approved the first six decisions in the session "Milestone-to-agent workflow sync" on 2026-11-21, then answered the open questions there: "yes to all, go with your recommendations". He confirmed the resulting five points directly in the build session the same day, with "No merge, no deploy."
 
+Later decisions: Portal project decisions 0016 to 0026 (milestone lifecycle grilling, 2026-11-26) change parts of this record once their milestones ship. `AGENTS.md`, "Decided, not built yet", lists them.
+
 ## Context
 
 A milestone holds an ordered task list. The runner is a CLI on a staff Mac. It claims the next piece of milestone work from the Portal, opens the official `claude` CLI on the milestone branch, pushes the commit, and reports back. The Portal and Convex hold no model key and make no model call.
@@ -19,7 +21,7 @@ The wire rules both sides share (routes, plan size, task outcomes, branch shape,
 3. **Every milestone created with no tasks is planned**, whatever created it: the Portal, Grok Bot, Claude, or anything else. A bot that sends its own task list skips planning.
 4. **A project names its repository, and a runner names the repositories it serves.** `projects.agentRepo` is a staff-only `owner/name`. A claim skips a project with none, and skips a project the runner does not serve. This is the fail-safe version. A per-project settings screen, with the tool choice, is the next task.
 5. **A milestone has at most one running task run.** A claim skips a milestone that already has one, so two runners never push to the same branch.
-6. **Stuck work is released or surfaced.**
+6. **Stuck work is released or surfaced.** Changed since: see "Amendment, 2026-11-22" and the 2026-11-26 amendment below (the Building indicator and Stalled). A stuck or failed task is now left Blocked with a Blocked cause, not put back in To do.
    - A run whose runner has been quiet for 30 minutes is released: the run is cancelled, the task goes back to To do, and the claim is cleared. A bounded, indexed cron does this.
    - A blocked task leaves a "needs Peter" note.
 7. **No new outbound path to Grok Bot.** The Portal writes a "needs Peter" note on the milestone. Grok Bot reads open notes through the staff API (`GET /api/v1/milestones/needs-peter`, MCP tool `list_needs_peter`): one indexed read, at most 20.
@@ -42,7 +44,7 @@ Checked on 2026-11-21, read only, in the repository. Vercel's own project settin
 - `apps/portal/vercel.json` sets `git.deploymentEnabled` to `false`, so a push does not build the portal on Vercel.
 - `apps/portal/scripts/vercel-ignore-build.mjs` skips every build unless `REVIEW_PREVIEW=1`, which only the review-preview workflow sets.
 - That workflow's build environment comes from `reviewDeploymentBody` in `apps/portal/convex/_lib/reviewPreview.ts`. It sets `NEXT_PUBLIC_CONVEX_URL` from `assertReviewConvexUrl`, which refuses any URL containing `unique-turtle-383` and any host other than shared dev `graceful-mastiff-960`.
-- The route that stores a review preview, `reviewPreviewHttp`, returns 403 unless the deployment it runs on passes the same check.
+- The route that stores a review preview, `reviewPreviewHttp`, returns 403 unless the deployment it runs on passes the same check. Since ADR-0009 decision 2 it also answers on production, for the preview link only: the build state and URL of the milestone's current iteration. The local preview and the close stay shared dev only. The workflow script `apps/portal/scripts/review-preview.ts` posts that link to the production route by default, and to shared dev only when shared dev dispatched the run with `store: dev`. The build's Convex URL is still shared dev in both cases.
 
 So a portal preview built through the repository's own path can only point at shared dev. What this does not cover: environment variables set by hand in the Vercel dashboard for the Preview environment. A build started outside the workflow would use those.
 
@@ -94,3 +96,11 @@ Peter accepted these in the architecture review on 2026-11-24. They replace the 
 - **Reopening from Shipped is not a hand-off.** Restore, or an undo that lands on Ready to Ship, writes no approval note.
 - **Leaving Ready to Ship closes the open approval note**, whatever moved it: a review asking for changes, a staff move back to Building, or Parked. Approve keeps Ready to Ship and still closes the note.
 - **Every status change goes through one module**, `convex/_lib/milestoneLifecycle.ts`. It decides the Shipped gate itself from the milestone task set. Mark complete and undo use the same gate in its "no open tasks" form, which allows an empty milestone. No caller tells it the tasks are ready.
+
+## Amendment, 2026-11-26: the Building indicator and Stalled
+
+Portal decisions 0011 to 0014. These replace decision 6's first bullet where they differ.
+
+- A Building milestone shows the Building indicator: it pulses while a run goes, and otherwise reads Building · Queued (no run, nothing blocked) or Building · Blocked (a task is Blocked). Staff also see Building · Stalled: a run with no sign of life for 5 minutes. Clients see only the pulse or plain Building.
+- A run from a protocol 4 runner is blocked by the stuck sweep after 15 minutes with no sign of life, not 30, and stays Blocked with its reason for staff to retry. An older runner's run keeps the 30-minute rule. ADR-0005's 2026-11-26 signs-of-life amendment has the protocol.
+- The roadmap view reads the running run through one helper (`convex/_lib/buildRunRead.ts`): one indexed read, only while Building, cut down for a client before it leaves the server.

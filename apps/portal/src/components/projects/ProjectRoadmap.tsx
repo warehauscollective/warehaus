@@ -55,13 +55,16 @@ import {
   milestoneQueryAvailability,
   milestonesAfterQuery,
   tabIds,
+  heldMilestonesFor,
 } from './milestoneGuards';
+import { milestoneOpenedTasks } from './milestoneBoard';
 import { type RoadmapProject, type MilestoneActivityItem, type ResourceChoice, type FixturePatch, nextDueLabel, projectStatusLabel } from './milestoneTile';
 import { ProjectResources, ActivityList } from './roadmapParts';
 import { MilestoneListCard } from './MilestoneListCard';
 import { CreateMilestone } from './MilestoneForms';
 import { MilestoneDetail } from './MilestoneDetailView';
 import { RunnerHealth } from './RunnerStatus';
+import { DeployToMain } from './DeployToMain';
 
 export { lastReviewLabel, AWAITING_MERGE_LINE, clientTileDate, milestoneTileDate, milestoneTileHeadline, milestoneTileStatus, tileProgressLabel, tileMetaLine, resourceAudienceLine, milestoneDetachOptions, inclusiveProgressCopy } from './milestoneTile';
 export type { MilestoneActivityItem } from './milestoneTile';
@@ -136,6 +139,36 @@ function withRowTasks(
   ];
 }
 
+/**
+ * Keeps the task the modal has open in step with the live milestone list.
+ * The page holds a copy of a task its own list may lack. Without this the
+ * modal kept the copy from the moment it was opened.
+ */
+function OpenTaskLive({
+  taskId,
+  milestones,
+  tasks,
+  project,
+  onLive,
+}: {
+  taskId: string;
+  milestones: readonly MilestoneRoadmapView[];
+  tasks: readonly PortalTask[];
+  project: RoadmapProject;
+  onLive: (rows: PortalTask[]) => void;
+}) {
+  useEffect(() => {
+    for (const milestone of milestones) {
+      const rows = milestoneOpenedTasks({ taskId, milestone, tasks, project });
+      if (rows) {
+        onLive(rows);
+        return;
+      }
+    }
+  }, [taskId, milestones, tasks, project, onLive]);
+  return null;
+}
+
 export function ProjectRoadmap({
   project,
   tasks,
@@ -149,6 +182,8 @@ export function ProjectRoadmap({
   activityError = null,
   onBackToProjects,
   onOpenTask,
+  openTaskId = null,
+  onOpenTaskLive,
   resourceChoices = [],
   resourcesExtra,
   details,
@@ -165,6 +200,9 @@ export function ProjectRoadmap({
   activityError?: string | null;
   onBackToProjects?: () => void;
   onOpenTask?: (task: PortalTask) => void;
+  /** The task the modal has open, and where its live rows go while it is open. */
+  openTaskId?: string | null;
+  onOpenTaskLive?: (rows: PortalTask[]) => void;
   resourceChoices?: ResourceChoice[];
   resourcesExtra?: ReactNode;
   details?: ReactNode;
@@ -173,6 +211,7 @@ export function ProjectRoadmap({
   const isPeter = isPeterEmail(auth.authUser?.email);
   const approveMilestone = useMutation(api.milestones.approve);
   const approveDesign = useMutation(api.milestones.approveDesign);
+  const requestDesignChanges = useMutation(api.milestones.requestDesignChanges);
   const setMilestoneStatus = useMutation(api.milestones.setStatus);
   const advanceMilestone = useMutation(api.milestones.advance);
   const setTileLink = useMutation(api.milestones.setTileLink);
@@ -197,7 +236,8 @@ export function ProjectRoadmap({
   );
   const phone = useMaxWidth(767);
   const projectContext = useProjectContext({ projectId: project.id, staff, fixtures, live, hostSlug });
-  const rememberedMilestones = useRef<MilestoneRoadmapView[]>([]);
+  // The last list the query returned, and the project it was for.
+  const rememberedMilestones = useRef<{ projectId: string; rows: MilestoneRoadmapView[] } | null>(null);
   const projectId = project.id as Id<'projects'>;
   const staffQuery = useSafeQuery<MilestoneRoadmapView[]>(
     api.milestones.listForProject,
@@ -239,7 +279,7 @@ export function ProjectRoadmap({
     setDetailsPreview(params.get('details'));
     setTileStagePreview(params.get('tileStage'));
     setTileLinkPreview(params.get('tileLink'));
-    setTileApprove(params.get('tiles') === 'ready');
+    setTileApprove(params.get('tiles') === 'ready' || params.has('gate'));
     if (params.get('create') === 'milestone') setCreateOpen(true);
     const pane = params.get('pane') ?? params.get('tab');
     if (pane === 'details' || pane === 'milestones' || pane === 'resources' || pane === 'activity') setProjectTab(pane);
@@ -267,7 +307,7 @@ export function ProjectRoadmap({
   }
   if (!fixtures && !live && !onBackToProjects) return null;
 
-  if (!fixtures && query.data) rememberedMilestones.current = query.data;
+  if (!fixtures && query.data) rememberedMilestones.current = { projectId: project.id, rows: query.data };
   const fixtureAll = fixtures
     ? [...fixtureRows, ...created].map((row) => applyFixtureTasks(row, tasks, patches[row.id]))
     : [];
@@ -277,9 +317,13 @@ export function ProjectRoadmap({
         data: query.data,
         error: query.error,
         loading: query.loading,
-        previous: rememberedMilestones.current,
+        previous: heldMilestonesFor(rememberedMilestones.current, project.id),
       });
   const selected = milestones.find((milestone) => milestone.id === openMilestoneId) ?? null;
+  const openTaskLive =
+    !fixtures && openTaskId && onOpenTaskLive ? (
+      <OpenTaskLive taskId={openTaskId} milestones={milestones} tasks={tasks} project={project} onLive={onOpenTaskLive} />
+    ) : null;
   const approvedCount = milestones.filter((milestone) => milestone.approval === 'approved').length;
   const archivedMilestones: ArchivedProjectView['milestones'] = fixtures
     ? fixtureAll.filter((row) => fixtureArchivedIds.includes(row.id)).map((row) => ({ ...row, archivedAt: 0 }))
@@ -417,6 +461,16 @@ export function ProjectRoadmap({
         }
         await approveDesign({ hostSlug, milestoneId: milestone.id as Id<'milestones'> });
       }}
+      onRequestDesignChanges={async ({ notes, taskIds, newTasks }) => {
+        if (fixtures) return;
+        await requestDesignChanges({
+          hostSlug,
+          milestoneId: milestone.id as Id<'milestones'>,
+          notes,
+          taskIds: taskIds as Id<'tasks'>[],
+          newTasks,
+        });
+      }}
       onSetLink={async (field, url) => {
         if (fixtures) {
           patchMilestone(
@@ -446,6 +500,7 @@ export function ProjectRoadmap({
 
   return (
     <section data-testid="project-roadmap" className="flex flex-col gap-6">
+      {openTaskLive}
       {page && !selected ? (
         <ProjectBreadcrumb
           back={{ label: '‹ Projects', onClick: () => onBackToProjects?.() }}
@@ -508,6 +563,7 @@ export function ProjectRoadmap({
                       hostSlug={hostSlug}
                       onAddRepo={page && details ? openRepoSetting : undefined}
                     />
+                    <DeployToMain projectId={project.id} staff={staff} fixtures={fixtures} live={live} hostSlug={hostSlug} />
                     <MilestoneListButton onClick={() => setCreateOpen(true)}>New milestone</MilestoneListButton>
                   </div>
                 )

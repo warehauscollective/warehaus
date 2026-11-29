@@ -1,7 +1,9 @@
 /**
- * Approve designs: Peter records that a milestone's design is approved, from
- * the tile, before build. It is a record, not a gate: the runner is told, and
- * a milestone with no design work still runs.
+ * Approve designs and Request design changes: Peter's two answers to the
+ * design gate (`designGate.ts`). On a visual milestone the approval unlocks
+ * the build tasks. There is nothing to approve until a design task is done:
+ * a milestone with no design task, or with none done yet, has no Approve
+ * designs button and the mutation refuses it.
  */
 import type { MilestoneStatus } from './milestoneStatus';
 
@@ -10,19 +12,34 @@ export const DESIGN_APPROVAL_STATUSES: readonly MilestoneStatus[] = ['Idea', 'Pl
 
 export const DESIGN_APPROVAL_TOO_LATE = 'Designs are approved before build. This milestone is past that.';
 export const ONLY_PETER_DESIGNS = 'Only Peter can approve designs';
+export const DESIGN_APPROVAL_NEEDS_DESIGN = 'This milestone has no design tasks.';
+export const DESIGN_APPROVAL_NEEDS_DONE_DESIGN = 'No design task is done yet.';
 
-/** Approve designs on the tile. Peter only, before build, until he has approved. */
+/** The part of the design gate an approval reads (`designGate()`). */
+export type DesignApprovalGate = { visual: boolean; doneDesign: number };
+
+/** There are designs to approve: a visual milestone with a design task done. */
+function hasDesignsToApprove(gate: DesignApprovalGate | null | undefined): boolean {
+  return gate?.visual === true && gate.doneDesign > 0;
+}
+
+/**
+ * Approve designs on the tile. Peter only, before build, until he has
+ * approved, and only once a design task is done.
+ */
 export function peterMayApproveDesign(input: {
   staff: boolean;
   isPeter: boolean;
   status: string;
   designApprovedAt?: number | null;
+  gate?: DesignApprovalGate | null;
 }): boolean {
   return Boolean(
     input.staff &&
       input.isPeter &&
       (DESIGN_APPROVAL_STATUSES as readonly string[]).includes(input.status) &&
-      !input.designApprovedAt,
+      !input.designApprovedAt &&
+      hasDesignsToApprove(input.gate),
   );
 }
 
@@ -30,11 +47,14 @@ export function peterMayApproveDesign(input: {
 export function approveDesignDecision(input: {
   status: string;
   designApprovedAt?: number | null;
+  gate?: DesignApprovalGate | null;
 }): { ok: true; already: boolean } | { ok: false; reason: string } {
   if (input.designApprovedAt) return { ok: true, already: true };
   if (!(DESIGN_APPROVAL_STATUSES as readonly string[]).includes(input.status)) {
     return { ok: false, reason: DESIGN_APPROVAL_TOO_LATE };
   }
+  if (input.gate?.visual !== true) return { ok: false, reason: DESIGN_APPROVAL_NEEDS_DESIGN };
+  if (input.gate.doneDesign < 1) return { ok: false, reason: DESIGN_APPROVAL_NEEDS_DONE_DESIGN };
   return { ok: true, already: false };
 }
 
@@ -43,4 +63,48 @@ export function designApprovalLine(designApprovedAt?: number | null): string {
   if (!designApprovedAt) return '';
   const day = new Date(designApprovedAt).toISOString().slice(0, 10);
   return `Design: approved by Peter in the Portal on ${day}. Build tasks can go ahead.`;
+}
+
+export const ONLY_PETER_DESIGN_CHANGES = 'Only Peter can request design changes';
+export const DESIGN_CHANGES_NEED_NOTES = 'Say what needs to change in the designs.';
+export const DESIGN_CHANGES_AFTER_APPROVAL = 'The designs are already approved.';
+export const DESIGN_CHANGES_NEED_DESIGN = 'This milestone has no design tasks.';
+export const DESIGN_CHANGE_TASK_LIMIT = 10;
+const TITLE_MAX = 200;
+
+export type DesignChangeDraft = { name: string; description: string };
+
+function clip(text: string, max: number): string {
+  const flat = text.replace(/\s+/g, ' ').trim();
+  return flat.length <= max ? flat : `${flat.slice(0, max - 1).trimEnd()}…`;
+}
+
+/**
+ * What Request design changes adds: one design task per line Peter wrote, or
+ * one task from his notes. Each says which design tasks it revises. Build
+ * stays locked because the designs stay unapproved. Pure.
+ */
+export function requestDesignChangesDecision(input: {
+  status: string;
+  designApprovedAt?: number | null;
+  visual: boolean;
+  notes: string;
+  revises: readonly string[];
+  newTasks?: readonly string[];
+}): { ok: true; drafts: DesignChangeDraft[] } | { ok: false; reason: string } {
+  if (!(DESIGN_APPROVAL_STATUSES as readonly string[]).includes(input.status)) {
+    return { ok: false, reason: DESIGN_APPROVAL_TOO_LATE };
+  }
+  if (input.designApprovedAt) return { ok: false, reason: DESIGN_CHANGES_AFTER_APPROVAL };
+  if (!input.visual) return { ok: false, reason: DESIGN_CHANGES_NEED_DESIGN };
+  const notes = input.notes.trim();
+  if (!notes) return { ok: false, reason: DESIGN_CHANGES_NEED_NOTES };
+  const revises = input.revises.length > 0 ? `\n\nRevises: ${input.revises.join(', ')}.` : '';
+  const lines = (input.newTasks ?? []).map((line) => line.trim()).filter(Boolean).slice(0, DESIGN_CHANGE_TASK_LIMIT);
+  const description = `Design changes Peter asked for:\n${notes}${revises}`;
+  const drafts =
+    lines.length > 0
+      ? lines.map((line) => ({ name: clip(line, TITLE_MAX), description }))
+      : [{ name: clip(`Design changes: ${notes}`, TITLE_MAX), description }];
+  return { ok: true, drafts };
 }

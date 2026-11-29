@@ -5,6 +5,11 @@
  * in the portal only, like a staff add. Milestones and comments stay in Convex. There is no Notion database or comment write for them.
  */
 
+import { designGate, parseTaskKind, taskKind, TASK_KIND_INVALID, TASK_KIND_NEEDS_MILESTONE } from './_lib/designGate';
+import { setTaskKind } from './_lib/designGateStore';
+import { ONLY_PETER_DESIGN_CHANGES } from './_lib/designApproval';
+import { PETER_CHAT_TOKEN } from './_lib/milestoneReview';
+import { applyDesignChanges } from './milestones';
 import { ConvexError, v } from 'convex/values';
 import {
   authorizeApiCall,
@@ -33,6 +38,7 @@ import {
   internalQuery,
   type ActionCtx,
   type MutationCtx,
+  type QueryCtx,
 } from './_generated/server';
 import { sha256Hex } from './_lib/tokenCrypto';
 import { ensureSourceLinks } from './_lib/taskSourceLinks';
@@ -62,9 +68,13 @@ import {
   statusForBotCreate,
 } from './_lib/milestoneBot';
 import { currentIteration, NEW_ITERATION_TASK_DONE } from './_lib/milestoneReview';
+import { stopRunDecision } from './_lib/agentRun';
+import { blockedCause } from './_lib/troubleshoot';
+import { rerunTaskWork, stopRunWork } from './agent';
 import { reviewPreviews } from './_lib/previewLink';
 import { uniqueMilestoneBranch } from './_lib/milestoneBranchStore';
-import { NEEDS_PETER_LIMIT, planningForNewMilestone } from './_lib/agentRun';
+import { planningForNewMilestone } from './_lib/agentRun';
+import { ASK_PERSON_MAX, ASK_PERSON_PETER, openAsks, staffContactForPerson } from './_lib/askStore';
 import { resolveShipLink, verifyPullMerged } from './_lib/githubPull';
 import { changeMilestoneStatus } from './_lib/milestoneLifecycle';
 import { apiStatusFields, apiStatusInput } from './_lib/milestoneStatus';
@@ -471,6 +481,20 @@ export const listLinks = internalQuery({
  * Notion create would land unpublished, the pull gate would skip it, and the
  * task would never reach the milestone.
  */
+/** The design gate as get_milestone_status shows it. */
+function designSummary(tasks: readonly Doc<'tasks'>[], designApprovedAt: number | undefined) {
+  const gate = designGate(
+    tasks.map((task) => ({ ...task, archived: task.archivedAt != null, parentTaskId: task.parentTaskId ?? null })),
+    designApprovedAt,
+  );
+  return {
+    visual: gate.visual,
+    approvedAt: designApprovedAt ?? null,
+    buildLocked: gate.buildLocked,
+    phase: gate.phase,
+  };
+}
+
 export const createTask = internalMutation({
   args: {
     ...idemArgs,
@@ -481,6 +505,8 @@ export const createTask = internalMutation({
     date: v.optional(v.string()),
     stage: v.optional(v.string()),
     milestoneId: v.optional(v.id('milestones')),
+    /** Design or Build. Missing is Build. */
+    kind: v.optional(v.string()),
   },
   handler: async (ctx, args): Promise<ApiResult> => {
     const opened = await openIdempotency(ctx, args);
@@ -505,7 +531,10 @@ export const createTask = internalMutation({
       stage: args.stage,
     });
     if (!planned.ok) return finishIdempotency(ctx, opened.id, fail(400, planned.error));
+    const kind = args.kind === undefined ? 'build' : parseTaskKind(args.kind);
+    if (!kind) return finishIdempotency(ctx, opened.id, fail(400, TASK_KIND_INVALID));
     const inserted = await insertMilestoneTask(ctx, {
+      kind,
       project,
       milestone,
       name: String(planned.properties.Name),
@@ -535,6 +564,8 @@ export const updateTask = internalMutation({
     nextAction: v.optional(v.union(v.string(), v.null())),
     stage: v.optional(v.string()),
     pullRequestLink: v.optional(v.string()),
+    /** Design or Build. Portal only: never written to Notion. */
+    kind: v.optional(v.string()),
     /** Set by the HTTP action after GitHub confirms the merge. Not a request field. */
     verifiedMerge: v.optional(v.boolean()),
   },
@@ -558,6 +589,16 @@ export const updateTask = internalMutation({
       });
     }
     const now = Date.now();
+    const kind = args.kind === undefined ? null : parseTaskKind(args.kind);
+    if (args.kind !== undefined && !kind) return finishIdempotency(ctx, opened.id, fail(400, TASK_KIND_INVALID));
+    if (kind && !task.milestoneId) return finishIdempotency(ctx, opened.id, fail(400, TASK_KIND_NEEDS_MILESTONE));
+    const kindWrite = kind ? await setTaskKind(ctx, task, kind, { addedBy: args.tokenName, at: now }) : { wrote: false };
+    if (changes.length === 0) {
+      return finishIdempotency(ctx, opened.id, {
+        status: 200,
+        body: { id: task._id, updatedAt: kindWrite.wrote ? now : task.updatedAt, notion: 'portal' },
+      });
+    }
     const result = await applyTaskChanges(ctx, task, changes, {
       actor: 'api',
       actorId: args.tokenName,
@@ -571,7 +612,7 @@ export const updateTask = internalMutation({
     }
     return finishIdempotency(ctx, opened.id, {
       status: 200,
-      body: { id: task._id, updatedAt: result.wrote ? now : task.updatedAt, notion: result.notion },
+      body: { id: task._id, updatedAt: result.wrote || kindWrite.wrote ? now : task.updatedAt, notion: result.notion },
     });
   },
 });
@@ -651,6 +692,7 @@ export const createMilestone = internalMutation({
           publishToWarehaus: false,
           source: PORTAL_MILESTONE_TASK_SOURCE,
           origin: 'brief',
+          ...(task.kind === 'design' ? { kind: 'design' as const } : {}),
           milestoneId,
           milestoneOrder: index,
           updatedAt: at,
@@ -675,8 +717,51 @@ export const createMilestone = internalMutation({
   },
 });
 
+/** Running runs read per milestone for `get_milestone_status`. One runs at a time. */
+const STATUS_RUN_LIMIT = 5;
+
+type CurrentRun = { id: Id<'agentRuns'>; runnerId: string; startedAt: number; aliveAt: number | null; canStop: boolean };
+
 /**
- * One milestone for a bot: status, the ordered checklist, both previews, the
+ * The task run going on each task of a milestone, by task id. `canStop` says
+ * whether `stop_run` will work: the runner honours stop (protocol 5). One
+ * indexed, capped read of the running runs and one runner row per runner.
+ */
+async function runningTaskRuns(ctx: QueryCtx, milestoneId: Id<'milestones'>): Promise<Map<string, CurrentRun>> {
+  const runs = await ctx.db
+    .query('agentRuns')
+    .withIndex('by_milestone_status', (q) => q.eq('milestoneId', milestoneId).eq('status', 'running'))
+    .take(STATUS_RUN_LIMIT);
+  const protocols = new Map<string, number | undefined>();
+  const out = new Map<string, CurrentRun>();
+  for (const run of runs) {
+    if (run.kind !== 'task' || !run.taskId) continue;
+    if (!protocols.has(run.runnerId)) {
+      const runner = await ctx.db
+        .query('agentRunners')
+        .withIndex('by_runnerId', (q) => q.eq('runnerId', run.runnerId))
+        .unique();
+      protocols.set(run.runnerId, runner?.protocolVersion);
+    }
+    out.set(run.taskId, {
+      id: run._id,
+      runnerId: run.runnerId,
+      startedAt: run.startedAt,
+      aliveAt: run.aliveAt ?? null,
+      canStop: stopRunDecision({ run, runnerProtocol: protocols.get(run.runnerId) }).ok,
+    });
+  }
+  return out;
+}
+
+/** Why a task stopped, for staff: the Blocked cause and reason. Both null unless the task is Blocked. */
+function taskTrouble(task: Doc<'tasks'>): { cause: string | null; reason: string | null } {
+  if (task.isDone || task.status !== 'Blocked') return { cause: null, reason: null };
+  return { cause: blockedCause(task.blockedCause), reason: task.blockedReason ?? null };
+}
+
+/**
+ * One milestone for a bot: status, the tasks in order, both previews, the
  * pull request, and the latest reviews, notes and events. Every read is
  * indexed and capped.
  */
@@ -708,6 +793,7 @@ export const getMilestoneStatus = internalQuery({
       .order('desc')
       .take(STATUS_EVENT_LIMIT);
     const previews = reviewPreviews(milestone);
+    const currentRuns = await runningTaskRuns(ctx, milestone._id);
     return {
       status: 200,
       body: {
@@ -723,7 +809,11 @@ export const getMilestoneStatus = internalQuery({
           isDone: task.isDone,
           origin: taskOrigin({ origin: task.origin, source: task.source }),
           round: task.round ?? null,
+          kind: taskKind(task),
+          ...taskTrouble(task),
+          currentRun: currentRuns.get(task._id) ?? null,
         })),
+        design: designSummary(ordered, milestone.designApprovedAt),
         taskCounts: {
           total: ordered.length,
           done: ordered.filter((task) => task.isDone).length,
@@ -751,7 +841,8 @@ export const getMilestoneStatus = internalQuery({
           addedBy: note.addedBy,
           createdAt: note.createdAt,
           reason: note.reason ?? null,
-          needsPeter: note.needsPeter === 'open',
+          open: note.open === true,
+          waitingOn: note.waitingOn ?? null,
         })),
         events: recent.map((row) => ({ type: row.type, summary: row.summary ?? null, at: row.timestamp })),
       },
@@ -760,29 +851,53 @@ export const getMilestoneStatus = internalQuery({
 });
 
 /**
- * Open notes that wait on Peter: approval requests and blocked tasks, newest
- * first. One indexed read, at most 20. Grok Bot reads this to know what to
- * raise with him.
+ * Open Asks: approval requests and blocked tasks, newest first. With
+ * `waitingOn` or `person`, only the Asks waiting on that staff member. One
+ * indexed read, at most 20. Grok Bot reads this to know what to raise, and
+ * with whom.
+ *
+ * `person` is `peter`, a staff email or a staff contact id. A person who is
+ * not staff is a 404, so a typo is not read as "nothing is waiting".
+ * `personOptional` is for the old needs-peter route only: where Peter has no
+ * contact, Asks wait on no one, and that route still lists them.
  */
-export const listNeedsPeter = internalQuery({
-  args: {},
-  handler: async (ctx): Promise<ApiResult> => {
-    const open = await ctx.db
-      .query('milestoneNotes')
-      .withIndex('by_needsPeter', (q) => q.eq('needsPeter', 'open'))
-      .order('desc')
-      .take(NEEDS_PETER_LIMIT);
+export const listOpenAsks = internalQuery({
+  args: {
+    waitingOn: v.optional(v.id('contacts')),
+    person: v.optional(v.string()),
+    personOptional: v.optional(v.boolean()),
+  },
+  handler: async (ctx, args): Promise<ApiResult> => {
+    let waitingOn = args.waitingOn;
+    if (!waitingOn && args.person != null) {
+      const contactId = await staffContactForPerson(ctx, args.person);
+      if (!contactId && args.personOptional !== true) {
+        return { status: 404, body: { error: 'No staff member matches that person' } };
+      }
+      waitingOn = contactId ?? undefined;
+    }
+    const open = await openAsks(ctx, { waitingOn });
+    const people = new Map<string, { id: Id<'contacts'>; name: string } | null>();
     const items = [];
     for (const note of open) {
       if (!(await staffMayReadOrg(ctx, note.orgId))) continue;
       const milestone = await ctx.db.get(note.milestoneId);
       if (!milestone) continue;
+      let waitingOn: { id: Id<'contacts'>; name: string } | null = null;
+      if (note.waitingOn) {
+        if (!people.has(note.waitingOn)) {
+          const contact = await ctx.db.get(note.waitingOn);
+          people.set(note.waitingOn, contact ? { id: contact._id, name: contact.name } : null);
+        }
+        waitingOn = people.get(note.waitingOn) ?? null;
+      }
       items.push({
         id: note._id,
         milestoneId: milestone._id,
         milestoneName: milestone.name,
         projectId: milestone.projectId,
         reason: note.reason ?? null,
+        waitingOn,
         body: note.body,
         status: milestone.status,
         iteration: currentIteration(milestone.iteration),
@@ -813,6 +928,88 @@ export const addMilestoneNote = internalMutation({
       createdAt: Date.now(),
     });
     return finishIdempotency(ctx, opened.id, { status: 200, body: { id } });
+  },
+});
+
+/**
+ * Rerun, and Answer and rerun, for a bot (decision 0013): the same rule as the
+ * Portal's buttons (`rerunTaskWork`). Any staff token. With `answer` the task
+ * must be Needs input. A Done task is never rerun.
+ */
+export const rerunTask = internalMutation({
+  args: { ...idemArgs, tokenName: v.string(), taskId: v.id('tasks'), answer: v.optional(v.string()) },
+  handler: async (ctx, args): Promise<ApiResult> => {
+    const opened = await openIdempotency(ctx, args);
+    if (!('action' in opened)) return opened;
+    const task = await ctx.db.get(args.taskId);
+    if (!task || !(await staffMayReadOrg(ctx, task.orgId))) {
+      return finishIdempotency(ctx, opened.id, fail(404, 'Task not found'));
+    }
+    const result = await rerunTaskWork(ctx, {
+      taskId: task._id,
+      by: args.tokenName,
+      ...(args.answer !== undefined ? { answer: args.answer } : {}),
+    });
+    if (!result.ok) return finishIdempotency(ctx, opened.id, fail(result.status, result.error));
+    return finishIdempotency(ctx, opened.id, {
+      status: 200,
+      body: { id: task._id, status: 'To Do', answered: args.answer !== undefined },
+    });
+  },
+});
+
+/**
+ * Stop run for a bot (decision 0014): the same rule as the Portal's button
+ * (`stopRunWork`). Any staff token. Only a task run on a protocol 5 runner.
+ * `stopped` is false when the run was already stopped.
+ */
+export const stopRun = internalMutation({
+  args: { ...idemArgs, tokenName: v.string(), taskId: v.id('tasks') },
+  handler: async (ctx, args): Promise<ApiResult> => {
+    const opened = await openIdempotency(ctx, args);
+    if (!('action' in opened)) return opened;
+    const task = await ctx.db.get(args.taskId);
+    if (!task || !(await staffMayReadOrg(ctx, task.orgId))) {
+      return finishIdempotency(ctx, opened.id, fail(404, 'Task not found'));
+    }
+    const result = await stopRunWork(ctx, { taskId: task._id, by: args.tokenName });
+    if (!result.ok) return finishIdempotency(ctx, opened.id, fail(result.status, result.error));
+    return finishIdempotency(ctx, opened.id, { status: 200, body: { id: task._id, stopped: result.stopped } });
+  },
+});
+
+/**
+ * Request design changes from chat. Only Peter's grok-bot token, like a chat
+ * approval. Adds design tasks and keeps build locked (`applyDesignChanges`).
+ */
+export const requestDesignChanges = internalMutation({
+  args: {
+    ...idemArgs,
+    tokenName: v.string(),
+    milestoneId: v.id('milestones'),
+    notes: v.string(),
+    taskIds: v.array(v.id('tasks')),
+    newTasks: v.array(v.string()),
+  },
+  handler: async (ctx, args): Promise<ApiResult> => {
+    const opened = await openIdempotency(ctx, args);
+    if (!('action' in opened)) return opened;
+    if (args.tokenName !== PETER_CHAT_TOKEN) {
+      return finishIdempotency(ctx, opened.id, fail(403, ONLY_PETER_DESIGN_CHANGES));
+    }
+    const milestone = await ctx.db.get(args.milestoneId);
+    if (!milestone || !(await staffMayReadOrg(ctx, milestone.orgId))) {
+      return finishIdempotency(ctx, opened.id, fail(404, 'Milestone not found'));
+    }
+    const result = await applyDesignChanges(ctx, {
+      milestoneId: milestone._id,
+      notes: args.notes,
+      taskIds: args.taskIds,
+      newTasks: args.newTasks,
+      actor: 'Peter (chat)',
+    });
+    if (!result.ok) return finishIdempotency(ctx, opened.id, fail(400, result.error));
+    return finishIdempotency(ctx, opened.id, { status: 200, body: { createdTaskIds: result.taskIds } });
   },
 });
 
@@ -1043,8 +1240,9 @@ function json(body: unknown, status: number): Response {
   });
 }
 
-const TASK_UPDATE_FIELDS = ['taskId', 'expectedLastEditedTime', 'status', 'priority', 'nextAction', 'stage', 'pullRequestLink'];
-const TASK_CREATE_FIELDS = ['projectId', 'name', 'status', 'date', 'stage', 'milestoneId'];
+const TASK_UPDATE_FIELDS = ['taskId', 'expectedLastEditedTime', 'status', 'priority', 'nextAction', 'stage', 'pullRequestLink', 'kind'];
+const TASK_CREATE_FIELDS = ['projectId', 'name', 'status', 'date', 'stage', 'milestoneId', 'kind'];
+const DESIGN_CHANGES_FIELDS = ['milestoneId', 'notes', 'taskIds', 'newTasks'];
 // `stage` and `workStatus` are aliases of `status` for one release.
 const MILESTONE_CREATE_FIELDS = [
   'projectId',
@@ -1058,6 +1256,8 @@ const MILESTONE_CREATE_FIELDS = [
   'createdVia',
 ];
 const NOTE_FIELDS = ['milestoneId', 'body'];
+const RERUN_FIELDS = ['taskId', 'answer'];
+const STOP_RUN_FIELDS = ['taskId'];
 const MILESTONE_UPDATE_FIELDS = ['milestoneId', 'name', 'objective', 'goals', 'status', 'stage', 'workStatus'];
 const DETACH_FIELDS = ['milestoneId', 'taskId'];
 const COMMENT_FIELDS = ['taskId', 'body'];
@@ -1180,8 +1380,18 @@ export const portalApiHttp = httpAction(async (ctx, request) => {
         });
         return json(result.body, result.status);
       }
+      if (url.pathname === '/api/v1/milestones/asks') {
+        const person = url.searchParams.get('person')?.trim();
+        if (person && person.length > ASK_PERSON_MAX) return json({ error: 'Person is too long' }, 400);
+        const result = await ctx.runQuery(internal.portalApi.listOpenAsks, person ? { person } : {});
+        return json(result.body, result.status);
+      }
+      // Old name for /api/v1/milestones/asks?person=peter. Kept for one release.
       if (url.pathname === '/api/v1/milestones/needs-peter') {
-        const result = await ctx.runQuery(internal.portalApi.listNeedsPeter, {});
+        const result = await ctx.runQuery(internal.portalApi.listOpenAsks, {
+          person: ASK_PERSON_PETER,
+          personOptional: true,
+        });
         return json(result.body, result.status);
       }
       if (url.pathname === '/api/v1/milestones/item') {
@@ -1338,6 +1548,12 @@ export const portalApiHttp = httpAction(async (ctx, request) => {
             ? MILESTONE_UPDATE_FIELDS
             : url.pathname === '/api/v1/milestones/note'
               ? NOTE_FIELDS
+            : url.pathname === '/api/v1/tasks/rerun'
+              ? RERUN_FIELDS
+            : url.pathname === '/api/v1/tasks/stop-run'
+              ? STOP_RUN_FIELDS
+            : url.pathname === '/api/v1/milestones/design-changes'
+              ? DESIGN_CHANGES_FIELDS
             : url.pathname === '/api/v1/comments'
               ? COMMENT_FIELDS
               : url.pathname === '/api/v1/links'
@@ -1416,6 +1632,7 @@ async function dispatchWrite(
       date: typeof body.date === 'string' ? body.date : undefined,
       stage: typeof body.stage === 'string' ? body.stage : undefined,
       milestoneId: typeof body.milestoneId === 'string' ? (body.milestoneId as Id<'milestones'>) : undefined,
+      kind: typeof body.kind === 'string' ? body.kind : undefined,
     });
   }
   if (path === '/api/v1/tasks/update') {
@@ -1448,6 +1665,7 @@ async function dispatchWrite(
       nextAction: body.nextAction === null || typeof body.nextAction === 'string' ? body.nextAction : undefined,
       stage,
       pullRequestLink: verifiedLink,
+      kind: typeof body.kind === 'string' ? body.kind : undefined,
       verifiedMerge,
     });
   }
@@ -1475,6 +1693,40 @@ async function dispatchWrite(
       stage: typeof body.stage === 'string' ? body.stage : undefined,
       workStatus: typeof body.workStatus === 'string' ? body.workStatus : undefined,
       tokenName: actor.tokenName,
+    });
+  }
+  if (path === '/api/v1/milestones/design-changes') {
+    const strings = (value: unknown) =>
+      Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [];
+    return ctx.runMutation(internal.portalApi.requestDesignChanges, {
+      ...actor,
+      milestoneId: body.milestoneId as Id<'milestones'>,
+      notes: typeof body.notes === 'string' ? body.notes : '',
+      taskIds: strings(body.taskIds) as Id<'tasks'>[],
+      newTasks: strings(body.newTasks),
+    });
+  }
+  if (path === '/api/v1/tasks/rerun' || path === '/api/v1/tasks/stop-run') {
+    if (typeof body.taskId !== 'string' || !body.taskId) {
+      return ctx.runMutation(internal.portalApi.rememberResult, {
+        ...idempotencyActor(actor),
+        status: 400,
+        body: JSON.stringify({ error: 'Task id is required' }),
+      });
+    }
+    const taskId = body.taskId as Id<'tasks'>;
+    if (path === '/api/v1/tasks/stop-run') return ctx.runMutation(internal.portalApi.stopRun, { ...actor, taskId });
+    if (body.answer != null && typeof body.answer !== 'string') {
+      return ctx.runMutation(internal.portalApi.rememberResult, {
+        ...idempotencyActor(actor),
+        status: 400,
+        body: JSON.stringify({ error: 'answer must be text' }),
+      });
+    }
+    return ctx.runMutation(internal.portalApi.rerunTask, {
+      ...actor,
+      taskId,
+      ...(typeof body.answer === 'string' ? { answer: body.answer } : {}),
     });
   }
   if (path === '/api/v1/milestones/note') {
