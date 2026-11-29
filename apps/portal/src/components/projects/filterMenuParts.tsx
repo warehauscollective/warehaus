@@ -10,7 +10,7 @@ import {
   type RefObject,
 } from 'react';
 import { createPortal } from 'react-dom';
-import { TaskGlyph } from '@/components/tasks/TaskGlyph';
+import { Icon } from '@/components/ui/Icon';
 
 /**
  * The pieces a filter menu is built from: the trigger style, the popover or
@@ -19,16 +19,6 @@ import { TaskGlyph } from '@/components/tasks/TaskGlyph';
  * and the project page's milestone list (`MilestoneFilterBar`), so the two
  * match.
  */
-
-export const ICON = {
-  funnel: '/icons/filter-funnel.svg',
-  down: '/icons/filter-chev-down.svg',
-  right: '/icons/filter-chev-right.svg',
-  check: '/icons/filter-check.svg',
-  radioOn: '/icons/filter-radio-on.svg',
-  calendar: '/icons/filter-calendar.svg',
-  x: '/icons/filter-x.svg',
-};
 
 export const MONO = 'var(--font-mono)';
 
@@ -370,7 +360,7 @@ export function Mark({ kind, on }: { kind: 'check' | 'radio'; on: boolean }) {
   if (kind === 'radio') {
     return on ? (
       <span className="inline-flex shrink-0" style={{ color: 'var(--accent)' }}>
-        <TaskGlyph src={ICON.radioOn} size={16} />
+        <Icon name="RecordCircle" size="md" />
       </span>
     ) : (
       <span
@@ -395,7 +385,7 @@ export function Mark({ kind, on }: { kind: 'check' | 'radio'; on: boolean }) {
     >
       {on ? (
         <span className="absolute inline-flex" style={{ inset: -1, color: 'var(--accent-fg)' }}>
-          <TaskGlyph src={ICON.check} size={16} />
+          <Icon name="Check" size="md" />
         </span>
       ) : null}
     </span>
@@ -520,7 +510,7 @@ export function FilterSection({
           {summary.text}
         </span>
         <span className="inline-flex" style={{ color: 'var(--muted)' }}>
-          <TaskGlyph src={open ? ICON.down : ICON.right} size={14} />
+          <Icon name={open ? "ArrowDown2" : "ArrowRight2"} size="sm" />
         </span>
       </button>
       {open ? (
@@ -671,7 +661,7 @@ export function AppliedFilterChips({
             onClick={() => onRemove(chip.id)}
             style={{ ...plainButton, width: 18, height: 18, borderRadius: 999, color: 'var(--muted)' }}
           >
-            <TaskGlyph src={ICON.x} size={16} />
+            <Icon name="X" size="md" />
           </button>
         </span>
       ))}

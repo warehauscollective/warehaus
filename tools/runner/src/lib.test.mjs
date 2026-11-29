@@ -3,6 +3,9 @@ import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
 import { cursorCreateBody } from './drivers/cursor.mjs';
 import {
+  agentLabel,
+  agentSettings,
+  claudeArgs,
   childEnv,
   taskKindRules,
   defaultBranchName,
@@ -10,6 +13,8 @@ import {
   HEARTBEAT_MS,
   heartbeatSlices,
   idleDelayMs,
+  RECHECK_MS,
+  CLAIM_ERROR_WAIT_MS,
   idleWait,
   isMilestoneBranch,
   parseArgs,
@@ -27,6 +32,11 @@ import {
   repoFromRemote,
   selectDriver,
   taskOutcome,
+  failureOutput,
+  runStops,
+  STOPPED,
+  figmaFrameUrls,
+  FIGMA_FRAME_URL_LIMIT,
   taskPrompt,
   designApprovalLine,
   worktreeName,
@@ -163,6 +173,78 @@ describe('environment', () => {
   });
 });
 
+describe('model and effort', () => {
+  it('defaults to Opus 5.5 at medium effort', () => {
+    assert.deepEqual(agentSettings({}, {}), { ok: true, model: 'claude-opus-5-5', effort: 'medium' });
+    assert.deepEqual(agentSettings(), { ok: true, model: 'claude-opus-5-5', effort: 'medium' });
+    assert.equal(agentLabel(agentSettings({}, {})), 'claude-opus-5-5 · medium effort');
+  });
+
+  it('takes an override from the environment, then from the saved file', () => {
+    const saved = { RUNNER_MODEL: 'claude-sonnet-5-5', RUNNER_EFFORT: 'low' };
+    assert.deepEqual(agentSettings({}, saved), { ok: true, model: 'claude-sonnet-5-5', effort: 'low' });
+    assert.deepEqual(agentSettings({ RUNNER_MODEL: 'opus', RUNNER_EFFORT: 'HIGH' }, saved), { ok: true, model: 'opus', effort: 'high' });
+    // One name set in the environment leaves the other to the file, and a blank value is no override.
+    assert.deepEqual(agentSettings({ RUNNER_EFFORT: 'xhigh', RUNNER_MODEL: ' ' }, saved), { ok: true, model: 'claude-sonnet-5-5', effort: 'xhigh' });
+    assert.equal(agentLabel({ model: 'opus', effort: 'high' }), 'opus · high effort');
+  });
+
+  it('refuses a value claude would not take', () => {
+    assert.equal(agentSettings({ RUNNER_EFFORT: 'fast' }).ok, false);
+    assert.equal(agentSettings({ RUNNER_MODEL: '--dangerously-skip-permissions' }).ok, false);
+    assert.equal(agentSettings({ RUNNER_MODEL: 'opus --permission-mode bypassPermissions' }).ok, false);
+  });
+
+  it('puts the model and effort on a task run, with -p only when headless', () => {
+    assert.deepEqual(claudeArgs({ kind: 'task', mode: 'headless', prompt: 'Do it' }), [
+      '-p',
+      '--model',
+      'claude-opus-5-5',
+      '--effort',
+      'medium',
+      'Do it',
+    ]);
+    assert.deepEqual(claudeArgs({ kind: 'task', mode: 'interactive', model: 'opus', effort: 'high', prompt: 'Do it' }), [
+      '--model',
+      'opus',
+      '--effort',
+      'high',
+      'Do it',
+    ]);
+  });
+
+  it('plans read-only without plan mode', () => {
+    const args = claudeArgs({ kind: 'plan', model: 'claude-sonnet-5-5', effort: 'low', prompt: '--not a flag' });
+    assert.deepEqual(args, [
+      '-p',
+      '--model',
+      'claude-sonnet-5-5',
+      '--effort',
+      'low',
+      '--permission-mode',
+      'dontAsk',
+      '--strict-mcp-config',
+      '--tools',
+      'Read,Grep,Glob,Bash',
+      '--allowedTools',
+      'Read,Grep,Glob',
+      '--',
+      '--not a flag',
+    ]);
+    assert.equal(args.includes('plan'), false);
+    // No tool that writes, and Bash is never allowed outright: dontAsk refuses a command that is not read-only.
+    for (const tool of ['Edit', 'Write', 'NotebookEdit', 'Agent', 'Task']) assert.equal(args.join(' ').includes(tool), false);
+    assert.equal(args[args.indexOf('--allowedTools') + 1].includes('Bash'), false);
+    assert.deepEqual(claudeArgs({ kind: 'plan', prompt: 'Plan' }).slice(0, 5), ['-p', '--model', 'claude-opus-5-5', '--effort', 'medium']);
+  });
+
+  it('starts claude only through claudeArgs', () => {
+    const cli = readFileSync(new URL('./cli.mjs', import.meta.url), 'utf8');
+    assert.equal(cli.includes("'--permission-mode'"), false);
+    assert.equal(cli.includes("['-p'"), false);
+  });
+});
+
 describe('branches', () => {
   it('only accepts milestone branches', () => {
     assert.equal(isMilestoneBranch('milestone/client-experience-launch'), true);
@@ -188,6 +270,9 @@ describe('prompts', () => {
     assert.equal(prompt.includes('{{'), false);
     // No design approval yet: the prompt says nothing about design.
     assert.equal(prompt.includes('Design: approved'), false);
+    // Start where the plan points, and check only what changed.
+    assert.match(prompt, /Start from the files the task names/);
+    assert.match(prompt, /Run only the typecheck and the tests that cover what you changed/);
   });
 
   it('says the design is approved once Peter pressed Approve designs', () => {
@@ -203,6 +288,7 @@ describe('prompts', () => {
     assert.match(designPrompt, /## This is a design task/);
     assert.match(designPrompt, /docs\/design\/figma-protocol\.md/);
     assert.match(designPrompt, /\.runner\/design-done\.txt/);
+    assert.match(designPrompt, /one https:\/\/www\.figma\.com\/design\/\.\.\. link with its `node-id` per line/);
     const buildPrompt = taskPrompt(read('../prompts/task.md'), { ...work, task: { ...work.task, kind: 'build' } });
     assert.equal(buildPrompt.includes('design task'), false);
     assert.equal(taskKindRules(undefined), '');
@@ -218,7 +304,12 @@ describe('prompts', () => {
     const prompt = planPrompt(read('../prompts/plan-milestone.md'), work);
     assert.match(prompt, /\*\*<<<NAME>>>\nLaunch\n<<<END NAME>>>\*\*/);
     assert.match(prompt, /Read only/);
-    assert.match(prompt, /3 to 10 tasks/);
+    assert.match(prompt, /3 to 8 tasks/);
+    // The planner looks only where the milestone points, and hands the file names on.
+    assert.match(prompt, /Read `AGENTS\.md` at the repository root, then only the files the milestone names/);
+    assert.match(prompt, /`graphify explain "<symbol>"` from `apps\/portal` first/);
+    assert.match(prompt, /Merge small related changes into one task/);
+    assert.match(prompt, /names every file to change/);
     assert.equal(prompt.includes('{{'), false);
   });
 });
@@ -293,8 +384,24 @@ describe('task outcome', () => {
     assert.equal(taskOutcome({ before: 'aaa', after: 'aaa', blockedReason: '' }).status, 'failed');
     assert.deepEqual(taskOutcome({ before: 'aaa', after: 'aaa', blockedReason: ' needs a Figma frame \n' }), {
       status: 'blocked',
+      cause: 'needs_input',
       reason: 'needs a Figma frame',
     });
+  });
+
+  it('carries its cause when it is not done: a blocked note needs input, anything else failed', () => {
+    assert.deepEqual(taskOutcome({ before: 'aaa', after: 'aaa', blockedReason: '' }), {
+      status: 'failed',
+      cause: 'failed',
+      reason: 'The run ended with no new commit',
+    });
+    assert.deepEqual(taskOutcome({ before: 'aaa', after: 'bbb', blockedReason: 'Which font?' }), {
+      status: 'blocked',
+      cause: 'needs_input',
+      reason: 'Which font?',
+      commitSha: 'bbb',
+    });
+    assert.equal('cause' in taskOutcome({ before: 'aaa', after: 'bbb', blockedReason: '' }), false);
   });
 
   it('counts a design task done with its done note and no commit', () => {
@@ -304,10 +411,38 @@ describe('task outcome', () => {
     assert.equal(taskOutcome({ before: 'aaa', after: 'aaa', blockedReason: '', designDone: '  ' }).status, 'failed');
   });
 
-  it('waits one minute, then longer, up to five', () => {
-    assert.equal(idleDelayMs(1), 60_000);
-    assert.equal(idleDelayMs(2), 120_000);
-    assert.equal(idleDelayMs(9), 300_000);
+  it('reads one Figma frame link per line from the done note', () => {
+    const a = 'https://www.figma.com/design/TS3DcaCgrIdYf0jhvnMy3k/Warehaus-Studio?node-id=689-31057';
+    const b = 'https://figma.com/design/TS3DcaCgrIdYf0jhvnMy3k/Warehaus-Studio?node-id=1106-8680';
+    const note = [a, '', `- ${b}`, 'Task card 1106:8680', 'http://www.figma.com/design/x', 'https://example.com/design/x', `see ${a}`, a, 'https://www.figma.com/'].join('\r\n');
+    assert.deepEqual(figmaFrameUrls(note), [a, b]);
+    assert.deepEqual(figmaFrameUrls(''), []);
+    assert.deepEqual(figmaFrameUrls(undefined), []);
+    const many = Array.from({ length: 30 }, (_, index) => `https://www.figma.com/design/key/File?node-id=1-${index}`).join('\n');
+    assert.equal(figmaFrameUrls(many).length, FIGMA_FRAME_URL_LIMIT);
+  });
+
+  it('sends the frame links with a done design task, and with nothing else', () => {
+    const a = 'https://www.figma.com/design/TS3DcaCgrIdYf0jhvnMy3k/Warehaus-Studio?node-id=689-31057';
+    assert.deepEqual(taskOutcome({ before: 'aaa', after: 'aaa', blockedReason: '', designDone: `${a}\n` }), {
+      status: 'done',
+      figmaFrameUrls: [a],
+    });
+    assert.equal('figmaFrameUrls' in taskOutcome({ before: 'aaa', after: 'aaa', blockedReason: 'stuck', designDone: a }), false);
+    assert.equal('figmaFrameUrls' in taskOutcome({ before: 'aaa', after: 'bbb', blockedReason: '' }), false);
+  });
+
+  it('waits 15 seconds, then doubles to a 2 minute cap', () => {
+    assert.deepEqual([0, 1, 2, 3, 4, 5, 9].map(idleDelayMs), [15_000, 15_000, 30_000, 60_000, 120_000, 120_000, 120_000]);
+    // Only the capped wait is longer than a heartbeat: one ping between claims.
+    assert.deepEqual(heartbeatSlices(idleDelayMs(4)), [75_000, 45_000]);
+    assert.deepEqual(heartbeatSlices(idleDelayMs(3)), [60_000]);
+    // The other waits keep their old lengths and no longer follow the idle schedule.
+    assert.equal(RECHECK_MS, 60_000);
+    assert.equal(CLAIM_ERROR_WAIT_MS, 300_000);
+    const cli = read('./cli.mjs');
+    assert.match(cli, /await wakeableSleep\(CLAIM_ERROR_WAIT_MS\)/);
+    assert.match(cli, /report\('attention', \{ reason: 'github' \}\);\n\s+await wakeableSleep\(RECHECK_MS\)/);
   });
 
   it('pings every 75 seconds through a long wait, and not at all through a short one', () => {
@@ -324,8 +459,10 @@ describe('task outcome', () => {
     const cli = read('./cli.mjs');
     assert.match(cli, /await waitIdle\(config, coolDown == null \? idleDelayMs\(empty\)/);
     // The ping goes through the protocol client and carries Paused, and the runs held (protocol 4 signs of life).
-    assert.match(cli, /client\(config\)\.ping\(\{ paused: control\.paused, held: heldRuns\(\) \}\)/);
-    assert.match(cli, /client\(config\)\.ping\(\{ held: heldRuns\(\) \}\)/);
+    assert.match(cli, /ping\(config, \{ paused: control\.paused, held: heldRuns\(\) \}\)/);
+    assert.match(cli, /ping\(config, \{ held: heldRuns\(\) \}\)/);
+    // No ping skips the one wrapper that honours a stop in the answer (protocol 5).
+    assert.equal(cli.match(/client\(config\)\.ping\(/g)?.length, 1);
   });
 
   it('idleWait runs its pings: one between slices, none after the last, failures skipped', async () => {
@@ -415,7 +552,7 @@ describe('drivers', () => {
     assert.equal(selectDriver({ kind: 'task' }), 'claude_code');
     const cli = read('./cli.mjs');
     // A Cursor agent still going gives its slot back and is followed again after a minute.
-    assert.match(cli, /if \(buildStillRunning\) slots\.coolDown\(work\.runId, idleDelayMs\(1\)\)/);
+    assert.match(cli, /if \(buildStillRunning\) slots\.coolDown\(work\.runId, RECHECK_MS\)/);
     // The branch steps live in repo.mjs and the build step in drivers/cursorBuild.mjs.
     // cursorFlow.test.mjs runs both against a real repository with the Cursor API mocked.
     const repo = read('./repo.mjs');
@@ -703,5 +840,68 @@ describe('usage limit', () => {
     assert.ok(cli.indexOf('usage.remainingMs()') < cli.indexOf('client(config).claim('));
     assert.match(cli, /client\(config\)\.release\(/);
     assert.match(cli, /if \(outcome\.status === RELEASED\)/);
+  });
+});
+
+describe('failure output', () => {
+  it('keeps the last 4 KB of what the agent wrote', () => {
+    const out = failureOutput(`${'x'.repeat(9000)}\nError: build failed\n`);
+    assert.equal(new TextEncoder().encode(out).length, 4096);
+    assert.ok(out.endsWith('Error: build failed'));
+    assert.equal(failureOutput(''), '');
+    assert.equal(failureOutput(undefined), '');
+  });
+
+  it('never sends a token, and drops terminal colour codes', () => {
+    const out = failureOutput('\u001b[31mfailed\u001b[0m with ghp_abcdefghijklmnopqrstuvwxyz0123 and Bearer abcdefghijklmnop\r\nnext');
+    assert.equal(out, 'failed with [redacted] and [redacted]\nnext');
+  });
+});
+
+describe('stop run', () => {
+  it('ends the agent of a run it holds, once, and marks the run stopped', () => {
+    const stops = runStops();
+    let killed = 0;
+    stops.begin('run1');
+    stops.watch('run1', () => void (killed += 1));
+    assert.equal(stops.stopped('run1'), false);
+    assert.deepEqual(stops.stop(['run1', 'other']), ['run1']);
+    assert.equal(killed, 1);
+    assert.equal(stops.stopped('run1'), true);
+    // The Portal repeats the stop on every sign of life until the run is gone.
+    assert.deepEqual(stops.stop(['run1']), []);
+    assert.equal(killed, 1);
+    assert.equal(STOPPED, 'stopped');
+  });
+
+  it('ignores a run it does not hold, and forgets a run that ended', () => {
+    const stops = runStops();
+    assert.deepEqual(stops.stop(['ghost']), []);
+    assert.equal(stops.stopped('ghost'), false);
+    stops.begin('run1');
+    stops.stop(['run1']);
+    stops.end('run1');
+    assert.equal(stops.stopped('run1'), false);
+    assert.deepEqual(stops.stop(undefined), []);
+  });
+
+  it('ends an agent that starts after the stop arrived', () => {
+    const stops = runStops();
+    let killed = 0;
+    stops.begin('run1');
+    // The stop came while the runner was still cloning: no process yet.
+    assert.deepEqual(stops.stop(['run1']), ['run1']);
+    stops.watch('run1', () => void (killed += 1));
+    assert.equal(killed, 1);
+  });
+
+  it('does not end a process that already exited', () => {
+    const stops = runStops();
+    let killed = 0;
+    stops.begin('run1');
+    const unwatch = stops.watch('run1', () => void (killed += 1));
+    unwatch();
+    assert.deepEqual(stops.stop(['run1']), ['run1']);
+    assert.equal(killed, 0);
   });
 });

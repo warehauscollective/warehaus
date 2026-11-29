@@ -225,7 +225,7 @@ function withLoopFixture(milestone: MilestoneRoadmapView, loop: string): Milesto
         portalOwned: true,
         origin: 'planner' as const,
         ...(building && index < 3 ? { commit: ['4c1e9aa', '7d02b1f', '91ae3c0'][index] } : {}),
-        ...(loop === 'blocked' && index === 3 ? { blockedReason: 'runner stopped responding' } : {}),
+        ...(loop === 'blocked' && index === 3 ? { blockedReason: 'runner stopped responding', blockedCause: 'stalled' as const } : {}),
       }));
   return {
     ...withRows(milestone, rows),
@@ -279,7 +279,7 @@ function withDesignGateFixture(milestone: MilestoneRoadmapView, phase: string): 
     name: 'Design gate and task kinds',
     status: 'Building',
     ...(approvedAt != null ? { designApprovedAt: approvedAt } : { designApprovedAt: undefined }),
-    designGate: { visual: gate.visual, buildLocked: gate.buildLocked, phase: gate.phase },
+    designGate: { visual: gate.visual, buildLocked: gate.buildLocked, phase: gate.phase, doneDesign: gate.doneDesign },
     workType: milestoneWorkType(gateRows) ?? undefined,
     branch: 'milestone/design-gate-and-task-kinds',
   };
@@ -341,6 +341,11 @@ export function applyFixtureMilestonePreview(
         ...milestone,
         localPreviewUrl: 'http://localhost:3200',
         figmaUrl: 'https://www.figma.com/design/TS3DcaCgrIdYf0jhvnMy3k/Portal',
+        figmaFrameUrls: [
+          'https://www.figma.com/design/TS3DcaCgrIdYf0jhvnMy3k/Warehaus-Studio?node-id=1352-10004',
+          'https://www.figma.com/design/TS3DcaCgrIdYf0jhvnMy3k/Warehaus-Studio?node-id=1352-49584',
+          'https://www.figma.com/design/TS3DcaCgrIdYf0jhvnMy3k/Warehaus-Studio?node-id=1158-42100',
+        ],
         ...(ready ? { review: readyTileReview() } : {}),
       };
     });

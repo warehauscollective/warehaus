@@ -1,5 +1,6 @@
 'use client';
 
+import { Icon } from '@/components/ui/Icon';
 import { createdViaLabel } from '@convex/_lib/milestoneTasks';
 import { type MilestoneStatus } from '@convex/_lib/milestoneStatus';
 import type { MilestoneRoadmapView } from '@convex/_lib/milestones';
@@ -57,6 +58,7 @@ export type FixturePatch = Partial<
     | 'creatorName'
     | 'localPreviewUrl'
     | 'figmaUrl'
+    | 'figmaFrameUrls'
   >
 > & {
   attachedIds?: string[];
@@ -226,23 +228,7 @@ export function StaffOnlyChip() {
         whiteSpace: 'nowrap',
       }}
     >
-      <span
-        aria-hidden
-        style={{
-          width: 12,
-          height: 12,
-          flex: '0 0 12px',
-          backgroundColor: 'currentColor',
-          WebkitMaskImage: 'url(/icons/links-lock.svg)',
-          maskImage: 'url(/icons/links-lock.svg)',
-          WebkitMaskRepeat: 'no-repeat',
-          maskRepeat: 'no-repeat',
-          WebkitMaskPosition: 'center',
-          maskPosition: 'center',
-          WebkitMaskSize: 'contain',
-          maskSize: 'contain',
-        }}
-      />
+      <Icon name="Lock" size="xs" style={{ flex: '0 0 12px' }} />
       Staff only
     </span>
   );
@@ -259,7 +245,7 @@ export function taskTotal(milestone: MilestoneRoadmapView): number {
   return milestone.openCount + milestone.doneCount;
 }
 
-/** Nested subtasks on the milestone rows. Lane badges on the board come from boardCountsFromTasks. */
+/** Counts from the milestone rows, the rows the board draws: the Tasks tab label, View tasks and the Tasks subtitle. */
 export function boardTaskCounts(milestone: MilestoneRoadmapView): { lanes: number; laneDone: number; nested: number } {
   return {
     lanes: milestone.rows.length,

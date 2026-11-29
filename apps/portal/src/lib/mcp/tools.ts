@@ -11,6 +11,7 @@ import {
   TASK_STAGES,
   taskListPlan,
 } from '@warehaus/portal-sync';
+import { RERUN_ANSWER_LIMIT } from '@convex/_lib/agentRun';
 import { ASK_PERSON_MAX } from '@convex/_lib/askStore';
 import { MILESTONE_STATUSES } from '@convex/_lib/milestoneStatus';
 import { MILESTONE_OBJECTIVE_LIMIT, attachFailureCode, attachFailureStatus } from '@convex/_lib/milestones';
@@ -435,7 +436,7 @@ export const portalTools: PortalTool[] = [
   {
     name: 'get_milestone_status',
     description:
-      'Read one milestone: status, approval, iteration, the tasks in order with origin, the local and Vercel previews, the pull request, and the latest reviews, notes and events. Use the iteration it returns when you approve or request changes.',
+      'Read one milestone: status, approval, iteration, the tasks in order with origin, the local and Vercel previews, the pull request, and the latest reviews, notes and events. A Blocked task has its cause (needs_input, failed or stalled; null when a person blocked it) and reason. A task being run has currentRun, with the runner, its last sign of life and canStop. Use the iteration it returns when you approve or request changes.',
     write: false,
     schema: { milestoneId: z.string().min(1) },
     call: (args) => ({
@@ -479,6 +480,36 @@ export const portalTools: PortalTool[] = [
       path: '/api/v1/milestones/note',
       idempotencyKey: String(args.idempotencyKey),
       body: { milestoneId: args.milestoneId, body: args.body },
+    }),
+  },
+  {
+    name: 'rerun_task',
+    description:
+      'Put one Blocked milestone task back in To Do so the runner runs it again. Works on any Blocked task, not only the first. A Done task is never rerun. For a Needs input task (cause needs_input in get_milestone_status), send answer: it goes into the next run\'s prompt with the question. answer is refused on any other cause. Refused while the task\'s last run is still going or winding down. Send an idempotency key.',
+    write: true,
+    schema: {
+      taskId: z.string().min(1),
+      answer: z.string().trim().min(1).max(RERUN_ANSWER_LIMIT).optional(),
+      idempotencyKey,
+    },
+    call: (args) => ({
+      method: 'POST',
+      path: '/api/v1/tasks/rerun',
+      idempotencyKey: String(args.idempotencyKey),
+      body: defined({ taskId: args.taskId, answer: args.answer }),
+    }),
+  },
+  {
+    name: 'stop_run',
+    description:
+      'Stop the run going on one milestone task. Only a task run on a protocol 5 runner (currentRun.canStop in get_milestone_status). The task is left Blocked as Failed, "Stopped by <token name>", and is not started again until it is rerun. Commits already pushed stay on the branch, and anything the run reports afterwards is ignored. stopped is false when the run was already stopped. Send an idempotency key.',
+    write: true,
+    schema: { taskId: z.string().min(1), idempotencyKey },
+    call: (args) => ({
+      method: 'POST',
+      path: '/api/v1/tasks/stop-run',
+      idempotencyKey: String(args.idempotencyKey),
+      body: { taskId: args.taskId },
     }),
   },
   {

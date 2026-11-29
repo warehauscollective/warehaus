@@ -15,6 +15,8 @@ import { LIVE_TASK_STATUSES, formatPortalDate, taskStatusColor, type PortalTask 
 import { displayedTaskStatus } from '@/lib/data/taskStatus';
 import { AttachedResourceRow, resourceKind } from './AttachedResourceRow';
 import { TaskGlyph } from './TaskGlyph';
+import { Icon, type IconName } from '@/components/ui/Icon';
+import { STOP_CONFIRM, TROUBLESHOOT_SAVE_ERROR, TaskTroubleshootLive } from './TaskTroubleshoot';
 import { AddSourceForm, TaskSources } from './TaskSources';
 import { projectMoveCopy, taskChangeNote } from './taskFieldCopy';
 import { taskCloseoutState } from '@convex/_lib/closeout';
@@ -30,7 +32,7 @@ import {
 } from '@/components/closeout/closeoutCopy';
 import { CloseoutToastHost, showCloseoutToast } from '@/components/closeout/closeoutToast';
 import { OverflowMenu, OverflowSheet, OverflowSheetItems, type OverflowAction } from '@/components/closeout/OverflowMenu';
-import { beginFieldSave, FIELD_SAVE_ERROR, finishFieldSave, idleField, retryFieldSave, type FieldAttempt } from './taskFieldSave';
+import { beginFieldSave, FIELD_SAVE_ERROR, finishFieldSave, idleField, releaseFieldDraft, retryFieldSave, type FieldAttempt } from './taskFieldSave';
 import type { TaskSourceLink } from './sourcePanelFixtures';
 import { TASK_KIND_LABELS, TASK_KINDS, taskKind, type TaskKind } from '@convex/_lib/designGate';
 
@@ -48,17 +50,21 @@ export function taskSheetOpen(input: {
   archive?: boolean;
   project?: boolean;
   menu?: boolean;
-}): { detail: boolean; attach: boolean; archive: boolean; project: boolean; menu: boolean } {
+  /** The Stop run confirm. */
+  stop?: boolean;
+}): { detail: boolean; attach: boolean; archive: boolean; project: boolean; menu: boolean; stop: boolean } {
   const archive = Boolean(input.archive);
-  const project = Boolean(input.project) && !archive;
-  const menu = Boolean(input.menu) && !archive && !project;
-  const attach = input.attach && !archive && !project && !menu;
+  const stop = Boolean(input.stop) && !archive;
+  const project = Boolean(input.project) && !archive && !stop;
+  const menu = Boolean(input.menu) && !archive && !stop && !project;
+  const attach = input.attach && !archive && !stop && !project && !menu;
   return {
-    detail: !attach && !archive && !project && !menu,
+    detail: !attach && !archive && !stop && !project && !menu,
     attach,
     archive,
     project,
     menu,
+    stop,
   };
 }
 
@@ -134,16 +140,27 @@ export function TaskDetailModal({
   const moveTaskProject = useMutation(api.tasks.moveProject);
   const addLink = useMutation(api.tasks.addLink);
   const removeLink = useMutation(api.tasks.removeLink);
+  const stopRun = useMutation(api.agent.stopRun);
+  // Stop run asks first. The confirm takes the task sheet's place.
+  const [stopOpen, setStopOpen] = useState(false);
+  const [stopBusy, setStopBusy] = useState(false);
+  const [stopError, setStopError] = useState<string | null>(null);
   const taskCloseoutFor = useTaskCloseoutActions(hostSlug);
   // The header "…" menu. On a phone it is a sheet that takes the task sheet's place.
   const [overflowOpen, setOverflowOpen] = useState(false);
   const shownStatus = task ? displayedTaskStatus(task.status, task.stage) : '';
-  const [kindDraft, setKindDraft] = useState<{ id: string; kind: TaskKind } | null>(null);
+  const [kindDraft, setKindDraft] = useState<{ id: string; kind: TaskKind; from: TaskKind } | null>(null);
   const [kindError, setKindError] = useState<string | null>(null);
-  const shownKind: TaskKind = kindDraft && kindDraft.id === task?.id ? kindDraft.kind : taskKind(task ?? {});
+  const liveKind: TaskKind = taskKind(task ?? {});
+  // The picked kind shows only until the live task changes. Then the live kind shows.
+  const kindHeld = kindDraft && kindDraft.id === task?.id && kindDraft.from === liveKind ? kindDraft : null;
+  const shownKind: TaskKind = kindHeld ? kindHeld.kind : liveKind;
+  useEffect(() => {
+    setKindDraft((current) => (current && current.from !== liveKind ? null : current));
+  }, [liveKind]);
   const pickKind = (kind: TaskKind) => {
     if (!task || kind === shownKind) return;
-    setKindDraft({ id: task.id, kind });
+    setKindDraft({ id: task.id, kind, from: liveKind });
     setKindError(null);
     if (!live) return;
     void setTaskKind({ hostSlug, taskId: task.id as Id<'tasks'>, kind }).catch((err) => {
@@ -181,6 +198,8 @@ export function TaskDetailModal({
     setArchiveError(null);
     setArchiveOpen(initialArchive);
     setProjectTarget(null);
+    setStopOpen(false);
+    setStopError(null);
   }, [task?.id, initialArchive, initialMenu, initialFieldError, initialSourceError]);
   const phoneMenu = phone && fieldMenu != null && !archiveOpen && !projectTarget;
   const sheets = taskSheetOpen({
@@ -188,7 +207,17 @@ export function TaskDetailModal({
     archive: archiveOpen || (phone && overflowOpen),
     project: Boolean(projectTarget),
     menu: phoneMenu,
+    stop: stopOpen,
   });
+  const confirmStop = () => {
+    if (!task || stopBusy) return;
+    setStopBusy(true);
+    setStopError(null);
+    void stopRun({ hostSlug, taskId: task.id as Id<'tasks'> })
+      .then(() => setStopOpen(false))
+      .catch((err) => setStopError(userFacingErrorMessage(err, TROUBLESHOOT_SAVE_ERROR)))
+      .finally(() => setStopBusy(false));
+  };
   const closeFieldMenu = () => {
     setFieldMenu(null);
     setSourceError(null);
@@ -206,29 +235,42 @@ export function TaskDetailModal({
       : 'skip',
   );
   const peopleChoices = live ? assigneeRows.data ?? [] : people;
+  // A saved pick shows only until the live task changes. Then the field follows the live task.
+  const liveAssigneeId = task?.assigneeContactId ?? null;
+  const liveDate = task?.date ?? null;
+  const liveProjectId = task?.projectId ?? null;
+  const assigneeDraft = releaseFieldDraft(assigneeSlot, liveAssigneeId).draft;
+  const dueDraft = releaseFieldDraft(dueSlot, liveDate).draft;
+  const projectDraft = releaseFieldDraft(projectSlot, liveProjectId).draft;
+  useEffect(() => {
+    setAssigneeSlot((current) => releaseFieldDraft(current, liveAssigneeId));
+    setDueSlot((current) => releaseFieldDraft(current, liveDate));
+    setProjectSlot((current) => releaseFieldDraft(current, liveProjectId));
+  }, [liveAssigneeId, liveDate, liveProjectId]);
   const projectChoices = (live ? projectRows.data?.projects ?? [] : projects).filter(
-    (item) => item.id !== (projectSlot.draft?.id ?? task?.projectId),
+    (item) => item.id !== (projectDraft?.id ?? task?.projectId),
   );
   const visibleProjects = projectChoices.filter((item) => item.name.toLowerCase().includes(projectQuery.trim().toLowerCase()));
-  const shownAssignee = assigneeSlot.draft !== undefined ? assigneeSlot.draft.name : task?.assigneeName ?? null;
-  const shownAssigneeId = assigneeSlot.draft !== undefined ? assigneeSlot.draft.id : task?.assigneeContactId ?? null;
-  const shownDate = dueSlot.draft !== undefined ? dueSlot.draft : task?.date ?? null;
-  const shownProject = projectSlot.draft?.name ?? task?.projectName ?? '—';
+  const shownAssignee = assigneeDraft !== undefined ? assigneeDraft.name : task?.assigneeName ?? null;
+  const shownAssigneeId = assigneeDraft !== undefined ? assigneeDraft.id : liveAssigneeId;
+  const shownDate = dueDraft !== undefined ? dueDraft : liveDate;
+  const shownProject = projectDraft?.name ?? task?.projectName ?? '—';
   const saveAssignee = (pending: { id: string | null; name: string | null }) => {
-    setAssigneeSlot(beginFieldSave(pending));
+    setAssigneeSlot(beginFieldSave(pending, live ? liveAssigneeId : undefined));
     setFieldMenu(null);
     if (!live || !task) return;
     void setAssignee({ hostSlug, taskId: task.id as Id<'tasks'>, assigneeContactId: pending.id as Id<'contacts'> | null })
       .then((result) => {
         setAssigneeSlot((current) => {
           const next = finishFieldSave(current, result.ok);
-          return result.ok ? { ...next, draft: { id: pending.id, name: result.assigneeName } } : next;
+          // A draft the live task already replaced stays dropped.
+          return result.ok && next.draft !== undefined ? { ...next, draft: { id: pending.id, name: result.assigneeName } } : next;
         });
       })
       .catch(() => setAssigneeSlot((current) => finishFieldSave(current, false)));
   };
   const saveDue = (pending: string | null) => {
-    setDueSlot(beginFieldSave(pending));
+    setDueSlot(beginFieldSave(pending, live ? liveDate : undefined));
     setFieldMenu(null);
     if (!live || !task) return;
     void setDueDate({ hostSlug, taskId: task.id as Id<'tasks'>, date: pending })
@@ -240,7 +282,7 @@ export function TaskDetailModal({
       .catch(() => setDueSlot((current) => finishFieldSave(current, false)));
   };
   const saveProject = (pending: MoveTarget) => {
-    setProjectSlot(beginFieldSave(pending));
+    setProjectSlot(beginFieldSave(pending, live ? liveProjectId : undefined));
     setProjectTarget(null);
     if (!live || !task) return;
     setFieldBusy(true);
@@ -398,7 +440,7 @@ export function TaskDetailModal({
           {phone ? null : (
             <span data-testid="task-esc-hint" className="ds-mono" style={{ fontSize: 11, color: 'var(--faint)' }}>Esc</span>
           )}
-          <button type="button" aria-label="Close" onClick={onClose} style={{ background: 'none', border: 0, color: 'var(--fg)', cursor: 'pointer' }}>✕</button>
+          <button type="button" aria-label="Close" onClick={onClose} style={{ display: 'inline-flex', background: 'none', border: 0, color: 'var(--fg)', cursor: 'pointer' }}><Icon name="X" /></button>
         </div>
         <div className={phone ? 'task-sheet-scroll' : undefined} data-testid={phone ? 'task-sheet-scroll' : undefined}>
         <div className={phone ? 'flex flex-col' : 'grid gap-8'} style={phone ? { gap: 24 } : { gridTemplateColumns: 'minmax(0, 1fr) 296px' }}>
@@ -409,6 +451,19 @@ export function TaskDetailModal({
             <div style={{ order: phone ? 5 : undefined }}>
               <TaskDescription task={task} staff={staff} hostSlug={hostSlug} live={live} />
             </div>
+            {staff && live && task.milestoneId ? (
+              <div style={{ order: phone ? 5 : undefined }}>
+                <TaskTroubleshootLive
+                  taskId={task.id}
+                  hostSlug={hostSlug}
+                  stopping={stopBusy}
+                  onRequestStop={() => {
+                    setStopError(null);
+                    setStopOpen(true);
+                  }}
+                />
+              </div>
+            ) : null}
             <div style={{ order: phone ? 8 : undefined }}>
               <TaskTimeline task={task} staff={staff} hostSlug={hostSlug} live={live} />
             </div>
@@ -579,7 +634,7 @@ export function TaskDetailModal({
                   open={fieldMenu === 'due'}
                   onOpen={() => setFieldMenu(fieldMenu === 'due' ? null : 'due')}
                   label={formatPortalDate(shownDate)}
-                  icon="/icons/task-calendar.svg"
+                  icon="Calendar"
                 >
                   {fieldMenu === 'due' && !phone ? (
                     <Popover onClose={closeFieldMenu}>
@@ -598,7 +653,7 @@ export function TaskDetailModal({
                 </div>
               ) : (
                 <span className="inline-flex items-center gap-2" style={{ color: 'var(--fg)' }}>
-                  <span style={{ color: 'var(--muted)' }}><TaskGlyph src="/icons/task-calendar.svg" size={16} /></span>
+                  <span style={{ color: 'var(--muted)' }}><Icon name="Calendar" /></span>
                   {formatPortalDate(task.date)}
                 </span>
               )}
@@ -611,7 +666,7 @@ export function TaskDetailModal({
                   open={fieldMenu === 'project'}
                   onOpen={() => setFieldMenu(fieldMenu === 'project' ? null : 'project')}
                   label={shownProject}
-                  icon="/icons/task-layers.svg"
+                  icon="Layer"
                 >
                   {fieldMenu === 'project' && !phone ? (
                     <Popover onClose={closeFieldMenu}>
@@ -635,11 +690,11 @@ export function TaskDetailModal({
                 </div>
               ) : (
                 <span className="inline-flex flex-wrap items-center gap-2">
-                  <span style={{ color: 'var(--muted)' }}><TaskGlyph src="/icons/task-layers.svg" size={16} /></span>
+                  <span style={{ color: 'var(--muted)' }}><Icon name="Layer" /></span>
                   {task.projectName ?? '—'}
                   {clientName ? (
                     <span className="ds-mono inline-flex items-center gap-1.5" style={{ border: '1px solid var(--border-2, var(--border))', borderRadius: 999, padding: '2px 8px', fontSize: 12, color: 'var(--fg)' }}>
-                      <TaskGlyph src="/icons/task-building.svg" size={12} />
+                      <Icon name="Building" size="xs" />
                       {clientName}
                     </span>
                   ) : null}
@@ -791,7 +846,7 @@ export function TaskDetailModal({
                 width={440}
                 header="compact"
                 showIcon
-                headerIcon={<WarningTriangle />}
+                headerIcon={<Icon name="Warning2" size="lg" />}
                 focusCancel
                 showFooter={false}
               >
@@ -814,6 +869,48 @@ export function TaskDetailModal({
                       style={{ height: 42, padding: '0 16px', borderRadius: 10, border: '1px solid var(--danger)', background: 'transparent', color: 'var(--danger-text)', font: 'inherit', fontSize: 14, cursor: 'pointer' }}
                     >
                       {fieldBusy ? 'Saving…' : MENU_ARCHIVE}
+                    </button>
+                  </div>
+                </div>
+              </PortalModal>
+            ) : null,
+          },
+          {
+            key: 'stop',
+            open: sheets.stop,
+            node: task && stopOpen ? (
+              <PortalModal
+                testId="task-stop-confirm"
+                label={STOP_CONFIRM.title}
+                onClose={() => {
+                  if (!stopBusy) setStopOpen(false);
+                }}
+                narrow={phone}
+                sheet="bottom"
+                width={440}
+                header="compact"
+                focusCancel
+                showFooter={false}
+                locked={stopBusy}
+              >
+                <div data-confirm-kind="stop-run">
+                  <p style={{ margin: '8px 24px 16px', fontSize: 14, lineHeight: '21px' }}>{STOP_CONFIRM.body}</p>
+                  {stopError ? (
+                    <p role="alert" style={{ margin: '0 24px 12px', color: 'var(--danger-text)', fontSize: 14 }}>{stopError}</p>
+                  ) : null}
+                  <div className="flex flex-nowrap items-center justify-end gap-2 px-6 py-4">
+                    <OutlineButton className="task-confirm-cancel" nowrap height={42} paddingInline={16} disabled={stopBusy} onClick={() => setStopOpen(false)}>
+                      {STOP_CONFIRM.cancel}
+                    </OutlineButton>
+                    <button
+                      type="button"
+                      data-testid="task-stop-submit"
+                      data-tone="danger"
+                      disabled={stopBusy}
+                      onClick={confirmStop}
+                      style={{ height: 42, padding: '0 16px', borderRadius: 10, border: '1px solid var(--danger)', background: 'transparent', color: 'var(--danger-text)', font: 'inherit', fontSize: 14, cursor: stopBusy ? 'default' : 'pointer', opacity: stopBusy ? 0.55 : 1 }}
+                    >
+                      {stopBusy ? 'Stopping…' : STOP_CONFIRM.submit}
                     </button>
                   </div>
                 </div>
@@ -1059,7 +1156,7 @@ function StatusMenu({ value, onChange }: { value: string; onChange: (status: str
         style={{ border: '1px solid var(--border)', borderRadius: 12, background: 'var(--surface)', color: 'var(--fg)', padding: '0.45rem 0.7rem' }}
       >
         {value === 'In review' ? <StatusBadge>In review</StatusBadge> : <Pill color={taskStatusColor(value, value === 'Done')}>{value}</Pill>}
-        <TaskGlyph src="/icons/task-chev-down.svg" />
+        <Icon name="ArrowDown2" size="sm" />
       </button>
       {open ? (
         <ul
@@ -1096,16 +1193,6 @@ function StatusMenu({ value, onChange }: { value: string; onChange: (status: str
   );
 }
 
-function WarningTriangle() {
-  return (
-    <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">
-      <path d="M10 3.2 17.4 16.4H2.6L10 3.2Z" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" />
-      <path d="M10 8.2v3.6" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-      <circle cx="10" cy="14.2" r="0.7" fill="currentColor" />
-    </svg>
-  );
-}
-
 function FieldMenu({
   testId,
   label,
@@ -1116,7 +1203,7 @@ function FieldMenu({
 }: {
   testId: string;
   label: string;
-  icon?: string;
+  icon?: IconName;
   open: boolean;
   onOpen: () => void;
   children: React.ReactNode;
@@ -1131,10 +1218,10 @@ function FieldMenu({
         className="milestone-field group mt-1 flex w-full min-w-0 items-center gap-2 rounded-lg bg-transparent text-left hover:bg-[var(--surface-2)] focus-visible:[--tw-outline-style:solid] focus-visible:outline-2 focus-visible:outline-[var(--info)] focus-visible:outline-offset-2"
         style={{ minHeight: 32, padding: '4px 8px', border: open ? '1px solid var(--accent)' : '1px solid transparent', background: open ? 'var(--surface-2)' : undefined, color: 'var(--fg)', font: 'inherit', fontSize: 14, lineHeight: '21px', cursor: 'pointer' }}
       >
-        {icon ? <span style={{ color: 'var(--muted)' }}><TaskGlyph src={icon} size={16} /></span> : null}
+        {icon ? <span style={{ color: 'var(--muted)' }}><Icon name={icon} /></span> : null}
         <span className="min-w-0 truncate">{label}</span>
         <span className="ml-auto text-[var(--muted)]" aria-hidden>
-          <TaskGlyph src="/icons/task-chev-down.svg" size={14} />
+          <Icon name="ArrowDown2" size="sm" />
         </span>
       </button>
       {children}
@@ -1234,11 +1321,13 @@ function AttachPicker({
               width: 36,
               height: 36,
               flex: '0 0 auto',
-              fontSize: 20,
-              lineHeight: '36px',
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              padding: 0,
             }}
           >
-            ×
+            <Icon name="X" />
           </button>
         </div>
         <label
@@ -1250,7 +1339,7 @@ function AttachPicker({
             padding: '10px 12px',
           }}
         >
-          <span style={{ color: 'var(--muted)' }}><TaskGlyph src="/icons/resource-search.svg" size={16} /></span>
+          <span style={{ color: 'var(--muted)' }}><Icon name="SearchNormal" /></span>
           <input
             autoFocus
             value={query}
@@ -1284,7 +1373,7 @@ function AttachPicker({
                       onChange={() => setPicked((current) => checked ? current.filter((id) => id !== resource.id) : [...current, resource.id])}
                     />
                     <span className="inline-flex shrink-0 items-center justify-center" style={{ width: 32, height: 32, borderRadius: 18, background: 'var(--surface-2)', color: 'var(--muted)' }}>
-                      <TaskGlyph src={kind.icon} size={16} />
+                      <Icon name={kind.icon} />
                     </span>
                     <span className="min-w-0 flex-1">
                       <span className="block" style={{ fontSize: 14, fontWeight: 500 }}>{resource.name}</span>

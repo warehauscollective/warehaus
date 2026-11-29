@@ -14,6 +14,7 @@ import {
   type MilestoneStatus,
 } from './milestoneStatus';
 import type { BuildingPhase, MilestoneWorkType, TaskKind } from './designGate';
+import { blockedCause, type BlockedCause } from './troubleshoot';
 import type { MilestoneCreatedVia, TaskOrigin } from './milestoneTasks';
 import { classifyMilestoneTasks, roadmapCounts, taskSetGroups } from './milestoneTaskSet';
 
@@ -307,6 +308,7 @@ export type RoadmapTaskInput = {
   runner?: string | null;
   commit?: string | null;
   blockedReason?: string | null;
+  blockedCause?: string | null;
   nextAction?: string | null;
 };
 
@@ -335,6 +337,8 @@ export type RoadmapChild = {
   commit?: string;
   /** Staff only. Why the runner stopped on the task. */
   blockedReason?: string;
+  /** Staff only. The Blocked cause a run left: Needs input, Failed or Stalled. */
+  blockedCause?: BlockedCause;
   /** Staff only. The task's next action. On a Blocked task it is what the task is waiting on. */
   nextAction?: string;
   archived?: boolean;
@@ -380,6 +384,7 @@ function roadmapTask(
     ...(audience === 'staff' && task.runner ? { runner: task.runner } : {}),
     ...(audience === 'staff' && task.commit ? { commit: task.commit.slice(0, 7) } : {}),
     ...(audience === 'staff' && task.blockedReason ? { blockedReason: task.blockedReason } : {}),
+    ...(audience === 'staff' && blockedCause(task.blockedCause) ? { blockedCause: blockedCause(task.blockedCause)! } : {}),
     ...(audience === 'staff' && task.nextAction ? { nextAction: task.nextAction } : {}),
   };
 }
@@ -535,6 +540,7 @@ const CLIENT_ROADMAP_OMIT = [
   'creator',
   'localPreviewUrl',
   'figmaUrl',
+  'figmaFrameUrls',
   'createdVia',
   'planning',
   'planningBlockedReason',
@@ -613,10 +619,12 @@ export type MilestoneRoadmapView = {
   localPreviewUrl?: string | null;
   /** Staff-only Figma link on the tile. Absent for clients, including the key. */
   figmaUrl?: string | null;
+  /** Staff-only Figma frame links from finished design tasks. Absent for clients, including the key. */
+  figmaFrameUrls?: string[];
   /** Staff only. When Peter approved the design. Absent for clients and until he approves. */
   designApprovedAt?: number;
-  /** Staff only. The design gate: whether build waits, and the Building phase. */
-  designGate?: { visual: boolean; buildLocked: boolean; phase: BuildingPhase };
+  /** Staff only. The design gate: whether build waits, the Building phase, and how many design tasks are done. */
+  designGate?: { visual: boolean; buildLocked: boolean; phase: BuildingPhase; doneDesign: number };
   /**
    * Staff and clients. Design tasks only, build tasks only, or both, from the
    * counted tasks (`milestoneWorkType`). Absent when no task counts. Names no task.

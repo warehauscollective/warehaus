@@ -38,6 +38,7 @@ import {
   internalQuery,
   type ActionCtx,
   type MutationCtx,
+  type QueryCtx,
 } from './_generated/server';
 import { sha256Hex } from './_lib/tokenCrypto';
 import { ensureSourceLinks } from './_lib/taskSourceLinks';
@@ -67,6 +68,9 @@ import {
   statusForBotCreate,
 } from './_lib/milestoneBot';
 import { currentIteration, NEW_ITERATION_TASK_DONE } from './_lib/milestoneReview';
+import { stopRunDecision } from './_lib/agentRun';
+import { blockedCause } from './_lib/troubleshoot';
+import { rerunTaskWork, stopRunWork } from './agent';
 import { reviewPreviews } from './_lib/previewLink';
 import { uniqueMilestoneBranch } from './_lib/milestoneBranchStore';
 import { planningForNewMilestone } from './_lib/agentRun';
@@ -713,6 +717,49 @@ export const createMilestone = internalMutation({
   },
 });
 
+/** Running runs read per milestone for `get_milestone_status`. One runs at a time. */
+const STATUS_RUN_LIMIT = 5;
+
+type CurrentRun = { id: Id<'agentRuns'>; runnerId: string; startedAt: number; aliveAt: number | null; canStop: boolean };
+
+/**
+ * The task run going on each task of a milestone, by task id. `canStop` says
+ * whether `stop_run` will work: the runner honours stop (protocol 5). One
+ * indexed, capped read of the running runs and one runner row per runner.
+ */
+async function runningTaskRuns(ctx: QueryCtx, milestoneId: Id<'milestones'>): Promise<Map<string, CurrentRun>> {
+  const runs = await ctx.db
+    .query('agentRuns')
+    .withIndex('by_milestone_status', (q) => q.eq('milestoneId', milestoneId).eq('status', 'running'))
+    .take(STATUS_RUN_LIMIT);
+  const protocols = new Map<string, number | undefined>();
+  const out = new Map<string, CurrentRun>();
+  for (const run of runs) {
+    if (run.kind !== 'task' || !run.taskId) continue;
+    if (!protocols.has(run.runnerId)) {
+      const runner = await ctx.db
+        .query('agentRunners')
+        .withIndex('by_runnerId', (q) => q.eq('runnerId', run.runnerId))
+        .unique();
+      protocols.set(run.runnerId, runner?.protocolVersion);
+    }
+    out.set(run.taskId, {
+      id: run._id,
+      runnerId: run.runnerId,
+      startedAt: run.startedAt,
+      aliveAt: run.aliveAt ?? null,
+      canStop: stopRunDecision({ run, runnerProtocol: protocols.get(run.runnerId) }).ok,
+    });
+  }
+  return out;
+}
+
+/** Why a task stopped, for staff: the Blocked cause and reason. Both null unless the task is Blocked. */
+function taskTrouble(task: Doc<'tasks'>): { cause: string | null; reason: string | null } {
+  if (task.isDone || task.status !== 'Blocked') return { cause: null, reason: null };
+  return { cause: blockedCause(task.blockedCause), reason: task.blockedReason ?? null };
+}
+
 /**
  * One milestone for a bot: status, the tasks in order, both previews, the
  * pull request, and the latest reviews, notes and events. Every read is
@@ -746,6 +793,7 @@ export const getMilestoneStatus = internalQuery({
       .order('desc')
       .take(STATUS_EVENT_LIMIT);
     const previews = reviewPreviews(milestone);
+    const currentRuns = await runningTaskRuns(ctx, milestone._id);
     return {
       status: 200,
       body: {
@@ -762,6 +810,8 @@ export const getMilestoneStatus = internalQuery({
           origin: taskOrigin({ origin: task.origin, source: task.source }),
           round: task.round ?? null,
           kind: taskKind(task),
+          ...taskTrouble(task),
+          currentRun: currentRuns.get(task._id) ?? null,
         })),
         design: designSummary(ordered, milestone.designApprovedAt),
         taskCounts: {
@@ -878,6 +928,53 @@ export const addMilestoneNote = internalMutation({
       createdAt: Date.now(),
     });
     return finishIdempotency(ctx, opened.id, { status: 200, body: { id } });
+  },
+});
+
+/**
+ * Rerun, and Answer and rerun, for a bot (decision 0013): the same rule as the
+ * Portal's buttons (`rerunTaskWork`). Any staff token. With `answer` the task
+ * must be Needs input. A Done task is never rerun.
+ */
+export const rerunTask = internalMutation({
+  args: { ...idemArgs, tokenName: v.string(), taskId: v.id('tasks'), answer: v.optional(v.string()) },
+  handler: async (ctx, args): Promise<ApiResult> => {
+    const opened = await openIdempotency(ctx, args);
+    if (!('action' in opened)) return opened;
+    const task = await ctx.db.get(args.taskId);
+    if (!task || !(await staffMayReadOrg(ctx, task.orgId))) {
+      return finishIdempotency(ctx, opened.id, fail(404, 'Task not found'));
+    }
+    const result = await rerunTaskWork(ctx, {
+      taskId: task._id,
+      by: args.tokenName,
+      ...(args.answer !== undefined ? { answer: args.answer } : {}),
+    });
+    if (!result.ok) return finishIdempotency(ctx, opened.id, fail(result.status, result.error));
+    return finishIdempotency(ctx, opened.id, {
+      status: 200,
+      body: { id: task._id, status: 'To Do', answered: args.answer !== undefined },
+    });
+  },
+});
+
+/**
+ * Stop run for a bot (decision 0014): the same rule as the Portal's button
+ * (`stopRunWork`). Any staff token. Only a task run on a protocol 5 runner.
+ * `stopped` is false when the run was already stopped.
+ */
+export const stopRun = internalMutation({
+  args: { ...idemArgs, tokenName: v.string(), taskId: v.id('tasks') },
+  handler: async (ctx, args): Promise<ApiResult> => {
+    const opened = await openIdempotency(ctx, args);
+    if (!('action' in opened)) return opened;
+    const task = await ctx.db.get(args.taskId);
+    if (!task || !(await staffMayReadOrg(ctx, task.orgId))) {
+      return finishIdempotency(ctx, opened.id, fail(404, 'Task not found'));
+    }
+    const result = await stopRunWork(ctx, { taskId: task._id, by: args.tokenName });
+    if (!result.ok) return finishIdempotency(ctx, opened.id, fail(result.status, result.error));
+    return finishIdempotency(ctx, opened.id, { status: 200, body: { id: task._id, stopped: result.stopped } });
   },
 });
 
@@ -1159,6 +1256,8 @@ const MILESTONE_CREATE_FIELDS = [
   'createdVia',
 ];
 const NOTE_FIELDS = ['milestoneId', 'body'];
+const RERUN_FIELDS = ['taskId', 'answer'];
+const STOP_RUN_FIELDS = ['taskId'];
 const MILESTONE_UPDATE_FIELDS = ['milestoneId', 'name', 'objective', 'goals', 'status', 'stage', 'workStatus'];
 const DETACH_FIELDS = ['milestoneId', 'taskId'];
 const COMMENT_FIELDS = ['taskId', 'body'];
@@ -1449,6 +1548,10 @@ export const portalApiHttp = httpAction(async (ctx, request) => {
             ? MILESTONE_UPDATE_FIELDS
             : url.pathname === '/api/v1/milestones/note'
               ? NOTE_FIELDS
+            : url.pathname === '/api/v1/tasks/rerun'
+              ? RERUN_FIELDS
+            : url.pathname === '/api/v1/tasks/stop-run'
+              ? STOP_RUN_FIELDS
             : url.pathname === '/api/v1/milestones/design-changes'
               ? DESIGN_CHANGES_FIELDS
             : url.pathname === '/api/v1/comments'
@@ -1601,6 +1704,29 @@ async function dispatchWrite(
       notes: typeof body.notes === 'string' ? body.notes : '',
       taskIds: strings(body.taskIds) as Id<'tasks'>[],
       newTasks: strings(body.newTasks),
+    });
+  }
+  if (path === '/api/v1/tasks/rerun' || path === '/api/v1/tasks/stop-run') {
+    if (typeof body.taskId !== 'string' || !body.taskId) {
+      return ctx.runMutation(internal.portalApi.rememberResult, {
+        ...idempotencyActor(actor),
+        status: 400,
+        body: JSON.stringify({ error: 'Task id is required' }),
+      });
+    }
+    const taskId = body.taskId as Id<'tasks'>;
+    if (path === '/api/v1/tasks/stop-run') return ctx.runMutation(internal.portalApi.stopRun, { ...actor, taskId });
+    if (body.answer != null && typeof body.answer !== 'string') {
+      return ctx.runMutation(internal.portalApi.rememberResult, {
+        ...idempotencyActor(actor),
+        status: 400,
+        body: JSON.stringify({ error: 'answer must be text' }),
+      });
+    }
+    return ctx.runMutation(internal.portalApi.rerunTask, {
+      ...actor,
+      taskId,
+      ...(typeof body.answer === 'string' ? { answer: body.answer } : {}),
     });
   }
   if (path === '/api/v1/milestones/note') {

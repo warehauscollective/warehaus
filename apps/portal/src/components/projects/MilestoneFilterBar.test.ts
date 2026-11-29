@@ -20,7 +20,7 @@ describe('MilestoneFiltersEmpty', () => {
     assert.match(html, /data-testid="milestone-filters-empty"/);
     assert.match(html, />No milestones match these filters\.</);
     assert.match(html, /data-testid="milestone-filters-empty-clear"[^>]*>Clear filters</);
-    assert.match(html, /filter-funnel\.svg/);
+    assert.match(html, /data-icon="Filter"/);
   });
 });
 

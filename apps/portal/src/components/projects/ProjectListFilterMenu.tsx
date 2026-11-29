@@ -1,13 +1,12 @@
 'use client';
 
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
-import { TaskGlyph } from '@/components/tasks/TaskGlyph';
+import { Icon } from '@/components/ui/Icon';
 import {
   AppliedFilterChips,
   FilterCount,
   FilterMenuFrame,
   FilterSection,
-  ICON,
   MONO,
   MenuLayer,
   OptionRow,
@@ -118,7 +117,7 @@ export function ProjectListFilterMenu({
           onClick={() => setOpen((current) => (current === 'filters' ? null : 'filters'))}
           style={triggerStyle(open === 'filters')}
         >
-          <TaskGlyph src={ICON.funnel} size={16} />
+          <Icon name="Filter" size="md" />
           <span>Filters</span>
           <FilterCount count={count} testId="project-filters-count" />
         </button>
@@ -166,7 +165,7 @@ export function ProjectListFilterMenu({
             {projectSortControlLabel(sort)}
           </span>
           <span className="inline-flex" style={{ color: 'var(--muted)' }}>
-            <TaskGlyph src={ICON.down} size={14} />
+            <Icon name="ArrowDown2" size="sm" />
           </span>
         </button>
         {open === 'sort' ? (
@@ -243,7 +242,7 @@ function DateField({
           {value ? formatProjectFilterDay(value) : 'Any date'}
         </span>
         <span className="inline-flex" style={{ color: 'var(--muted)' }}>
-          <TaskGlyph src={ICON.calendar} size={14} />
+          <Icon name="Calendar" size="sm" />
         </span>
       </span>
       <input

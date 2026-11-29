@@ -1,6 +1,7 @@
 'use client';
 
-import { useEffect, useId, useLayoutEffect, useMemo, useState } from 'react';
+import { Icon } from '@/components/ui/Icon';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useState } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import { ProjectRoadmap } from '@/components/projects/ProjectRoadmap';
 import { resourcesForProject } from '@/components/projects/milestoneGuards';
@@ -64,7 +65,7 @@ import { isProjectDetailPath, leaveProjectDetail, projectStateAfterNav } from '@
 import { keepProjectWhileLoading, readTaskListView } from '@/lib/nav/taskListLocation';
 import { portalNavDetail } from '@/lib/nav/openPortalHref';
 import { clearPortalReturn, peekPortalReturn, takePortalReturn, taskCloseLabel } from '@/lib/nav/portalReturn';
-import { PROJECT_UNAVAILABLE_HEADING, projectUnavailableCopy, resolveBoardRoute, tasksWithOpened } from '@/lib/nav/boardRoute';
+import { PROJECT_UNAVAILABLE_HEADING, projectUnavailableCopy, refreshedOpened, resolveBoardRoute, tasksWithOpened } from '@/lib/nav/boardRoute';
 import { DocsBlock } from '@/components/docs/DocsBlock';
 import { NewProjectControl } from '@/components/projects/NewProjectControl';
 import { useFixtureCreatePreview, useWritebackEnabled } from '@/hooks/useWritebackEnabled';
@@ -136,8 +137,12 @@ export function ProjectsContent() {
   const { view, ready: viewReady, change: setView } = listView;
   // A task opened from a milestone card, with its nested child tasks, that the
   // page's own list may not hold. Only the task route and the task modal read
-  // it. Lists and counts do not.
+  // it. Lists and counts do not. While the modal is open the milestone sends
+  // the live rows again on every change, so this is never an old copy.
   const [openedTask, setOpenedTask] = useState<PortalTask[] | null>(null);
+  const refreshOpenedTask = useCallback((rows: PortalTask[]) => {
+    setOpenedTask((current) => refreshedOpened(current, rows));
+  }, []);
   const modalTasks = useMemo(() => tasksWithOpened(tasks, openedTask), [tasks, openedTask]);
   const [taskView, setTaskView] = useState<'board' | 'table'>('board');
   const [fixtureTaskId, setFixtureTaskId] = useState<string | null>(null);
@@ -458,6 +463,8 @@ export function ProjectsContent() {
               activityError={activityFeed.error}
               onBackToProjects={closeProject}
               onOpenTask={openTask}
+              openTaskId={routeTaskId}
+              onOpenTaskLive={refreshOpenedTask}
               resourceChoices={isStaff ? resourceChoices : []}
               resourcesExtra={
                 <DocsBlock docs={projectDocs} staff={isStaff} loading={projectsLoading && projectDocs.length === 0} />
@@ -667,8 +674,7 @@ export function ProjectsContent() {
                               {projectListMeta(project, data.tenant.clientName)}
                             </span>
                           </span>
-                          {/* eslint-disable-next-line @next/next/no-img-element */}
-                          <img alt="" src="/icons/client-chev.svg" width={16} height={16} className="shrink-0 opacity-70 md:hidden" />
+                          <Icon name="ArrowRight2" color="muted" className="shrink-0 opacity-70 md:hidden" />
                         </span>
                         <span className="flex min-w-0 items-center gap-3 md:w-[150px] md:flex-col md:items-start md:gap-2">
                           <span className="h-1.5 min-w-16 flex-1 overflow-hidden rounded-full md:w-full md:flex-none" style={{ background: 'var(--surface-2)' }}>
@@ -695,8 +701,7 @@ export function ProjectsContent() {
                             <PublishMark published={project.publishToWarehaus} />
                           </span>
                         ) : null}
-                        {/* eslint-disable-next-line @next/next/no-img-element */}
-                        <img alt="" src="/icons/client-chev.svg" width={16} height={16} className="hidden shrink-0 opacity-70 md:block" />
+                        <Icon name="ArrowRight2" color="muted" className="hidden shrink-0 opacity-70 md:block" />
                       </button>
                     </li>
                   );

@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
-import { TaskGlyph } from '@/components/tasks/TaskGlyph';
+import { Icon } from '@/components/ui/Icon';
 import { OutlineButton } from '@/components/ui/primitives';
 import {
   MILESTONE_APPROVAL_FILTER_LABEL,
@@ -25,7 +25,6 @@ import {
   FilterCount,
   FilterMenuFrame,
   FilterSection,
-  ICON,
   MenuLayer,
   OptionRow,
   toggled,
@@ -118,7 +117,7 @@ export function MilestoneFilterBar({
               onClick={() => setOpen((current) => !current)}
               style={triggerStyle(open)}
             >
-              <TaskGlyph src={ICON.funnel} size={16} />
+              <Icon name="Filter" size="md" />
               <span>Filters</span>
               <FilterCount count={count} testId="milestone-filters-count" />
             </button>
@@ -277,7 +276,7 @@ export function MilestoneFiltersEmpty({ onClear }: { onClear: () => void }) {
     >
       {/* Flex, so the span is the 28px glyph and not a taller text line. */}
       <span style={{ display: 'flex', color: 'var(--muted)' }}>
-        <TaskGlyph src={ICON.funnel} size={28} />
+        <Icon name="Filter" size="xl" />
       </span>
       <p style={{ margin: 0, fontSize: 14, lineHeight: '21px', color: 'var(--muted)' }}>
         {MILESTONE_FILTERS_EMPTY_TITLE}
