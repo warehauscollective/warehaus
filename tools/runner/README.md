@@ -32,7 +32,7 @@ Staff never run any command on this page. These are for working on the runner it
 3. Starts the driver. Planning always starts `claude -p`, read-only, and reads the tasks from its stdout. A Claude task starts `claude` in the worktree. Both name the model and effort: see [Model and effort](#model-and-effort). A Cursor build posts one cloud agent for the milestone.
 4. When the driver finishes:
    - **task**: if there is a new commit, pushes the branch, makes sure the milestone has its one pull request into the default branch (`gh pr create` when there is none), and reports `done` with the commit. With no new commit the task is blocked. If Claude wrote `.runner/blocked.txt`, the task is reported `blocked` with that line. Staff retry a blocked task. A result that is not `done` carries its cause (protocol 5): `needs_input` when Claude wrote the blocked note, `failed` otherwise. A failed run also sends the last 4 KB of Claude's output, with anything that looks like a token replaced; a blocked or done run sends none. If Claude ended on the account usage limit, the run is handed back instead: see [Claude's usage limit](#claudes-usage-limit).
-   - **design check**: the step that takes the screenshots and compares them with Figma is still to build. Until it is, the runner ends the check as could not run (`POST /agent/complete` with `kind: "design_check"`), the Portal records no result, and it does not hand that check out again until the milestone next enters Ready to Ship.
+   - **design check**: the runner starts the branch's build against shared dev, screenshots the screens the milestone touches and compares them with Figma, then reports pass or fail with its findings and the screenshots: see [The design check](#the-design-check). A check that could not run ends as such (`POST /agent/complete` with `kind: "design_check"` and a reason); the Portal records no result, and does not hand that check out again until the milestone next enters Ready to Ship.
    - **planning**: posts the 3 to 10 tasks to `POST /agent/tasks`. The tasks are marked Planner. The milestone stays in Planning. It does not write a file and it does not commit.
    - **build**: follows the Cursor agent, reads commits that name a task with `Portal-Task: <id>`, and reports them to `POST /agent/build`. The agent link is stored on those tasks.
 5. When the last task on a milestone is done, the Portal moves the milestone to Ready to Ship (a Parked task does not count, and the runner never takes one), stores the local preview link so Approve unlocks, and leaves an approval Ask waiting on Peter, with the pull request, the local preview command and the approval line. On that move the Portal also starts the Vercel branch preview itself, once per iteration, whichever path made the move (the runner, the play button, the status menu or the staff API). The preview builds against shared dev, and its link is stored on the milestone the work came from, which for a production runner is the production milestone (ADR-0005, amendment of 2026-11-27). This needs a pull request on the milestone and `REVIEW_PREVIEW_GITHUB_TOKEN` set on that deployment; without either, nothing starts. The runner still labels the pull request `ready-for-review`, which starts the same workflow, so on a runner build the first iteration's preview is built twice for the same commit. A blocked or stuck run leaves a blocked Ask, which waits on Peter until milestones or tasks have an owner. The Portal shows an Ask as Needs you to the person it waits on. Grok Bot reads open Asks with the `list_asks` tool (`list_needs_peter` is the old name and still works for one release).
@@ -163,6 +163,42 @@ Now, headless, the runner keeps the tail of Claude's output (it still reaches th
 - Supervised, it prints `waiting` with reason `usage_limit`, `until` (when it takes work again) and `resetsAt` (the reset Claude named, or null). It is not an `attention` line, because nobody has to act. The Mac app shows it as Waiting (orange dot: "Claude hit its usage limit. Takes work again at 8:31 AM."), or, while runs are still going, as a line under them: "Usage limit: no new work until 8:31 AM". It never notifies. The `finished` line for the run has status `released`.
 - A Portal that predates `/agent/release` answers 404. The runner then leaves the run open: the first claim after the reset hands that same run back to it, because an open run the runner does not list comes back first. Interactive runs are not read, since a person is at the terminal.
 
+## The design check
+
+The Product Design Lead check (protocol 6, decision 0021). The Portal hands it out for a visual milestone at Ready to Ship. The runner works it in four steps (`src/designCheck.mjs`, `doDesignCheck` in `src/cli.mjs`):
+
+1. **Build.** It brings the milestone worktree up to the branch on origin, installs, and starts the build with the environment from this runner's setup file. The build talks to shared dev `graceful-mastiff-960` only: a setup file that names production `unique-turtle-383`, a `prod:` deployment, or any other Convex host is refused before anything starts. Nothing is pushed to Convex.
+2. **Browser.** It starts a headless Chrome on its own empty profile (`src/browser.mjs`, over the DevTools protocol, with no browser library) and signs in once through the build's own sign-in route. The password goes from the setup file to that Chrome and nowhere else.
+3. **Compare.** It starts `claude -p`, read-only, with `prompts/design-check.md`. Claude finds the screens the milestone changed from the diff and the milestone's Figma links, screenshots each one in Dark and Light at 1440 and 390 with `scripts/design-capture.mjs`, opens the Figma frames through the Figma connection, and prints pass or fail with one line per finding. It may use Read, Grep, Glob, that one capture command, `git diff`, `git log`, and the Figma connection's read tools. The capture command reaches paths on the build only.
+4. **Report.** The runner checks the result (`designCheckReport` in `packages/runner-protocol`): a pass has no findings, a fail has at least one, every finding names a frame and a screen, and every screen has its four screenshots on disk. It sends each screenshot as a PNG to `POST /agent/design-check/screenshot`, then the result to `POST /agent/complete` with `kind: "design_check"`, `result`, `commit`, `screens`, `findings` and `screenshots`. A Portal that does not take screenshots yet answers 404, and the report goes without the images.
+
+The build and the browser are stopped when the check ends, however it ends. The screenshots stay in the worktree under `.runner/design-check/` until the next check.
+
+### Setup file
+
+One file per repository on the runner's machine, readable by its user only:
+
+```
+~/warehaus-runner/design-check/<owner>/<name>.env
+```
+
+It holds the build's environment, the same names as `apps/portal/.env.local` for shared dev, plus the check's own settings. Without the file the check ends as could not run, with "This runner has no design check setup for the repository".
+
+| Name | Default | What it is |
+|---|---|---|
+| `DESIGN_CHECK_EMAIL`, `DESIGN_CHECK_PASSWORD` | none | A staff user on shared dev to sign in as. Both or neither. Never a production account. |
+| `DESIGN_CHECK_URL` | `http://127.0.0.1:3110` | Where the build is served. A local address with a port. The build's `SITE_URL`, `NEXT_PUBLIC_SITE_URL` and `BETTER_AUTH_URL` follow it when the file sets them. |
+| `DESIGN_CHECK_INSTALL` | `npm install` | Run in the worktree first. Empty skips it. |
+| `DESIGN_CHECK_START` | `node scripts/dev-app.mjs portal` | Starts the build. It gets `PORT` and `PORTAL_PORT` from the URL. |
+| `DESIGN_CHECK_SIGN_IN_PATH` | `/api/auth/sign-in/email` | The route that takes `{ email, password }` as JSON. |
+| `DESIGN_CHECK_THEME_STORAGE` | `warehaus-theme` | The localStorage key the app reads its theme from. The system colour scheme is set as well. |
+
+The machine also needs Chrome (or `CHROME_PATH`), Node 22 or later, and the Figma connection in Claude Code on that Mac. Commands are split on spaces and run without a shell.
+
+### Why a check could not run
+
+No setup file, no Chrome, a failed install, the port already in use, a build that did not start, a refused sign-in, or a result Claude did not return or that does not hold together. The reason goes to the feed. Claude's usage limit hands the check back instead: see [Claude's usage limit](#claudes-usage-limit).
+
 ## Retry and the run it replaces
 
 Retry never starts a second run on top of one that may still be working.
@@ -233,4 +269,4 @@ This section records each dry run of the runner on shared dev. To add a later ru
 npm run test:runner
 ```
 
-Three files: `src/lib.test.mjs` for the pure helpers, `src/cursorFlow.test.mjs` for the Cursor branch flow and the manual check script against a throwaway repository, and `src/clone.test.mjs` for the runner's own clones. Portal CI runs them.
+Four files: `src/lib.test.mjs` for the pure helpers, `src/designCheck.test.mjs` for the design check's rules, `src/cursorFlow.test.mjs` for the Cursor branch flow and the manual check script against a throwaway repository, and `src/clone.test.mjs` for the runner's own clones. Portal CI runs them.

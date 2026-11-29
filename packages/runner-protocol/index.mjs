@@ -88,6 +88,110 @@ export const DESIGN_CHECK_FRAMES = Object.freeze([
   Object.freeze({ id: '390-light', width: 390, theme: 'light', label: '390 Light' }),
 ]);
 
+/**
+ * How a design check that ran ends: `pass` when the build matches Figma on
+ * every frame, `fail` when it has findings. A check that could not run has no
+ * result: see failDesignCheck.
+ */
+export const DESIGN_CHECK_RESULTS = Object.freeze(['pass', 'fail']);
+
+/** The most screens one check covers, findings it reports, and characters in one finding. */
+export const DESIGN_CHECK_MAX_SCREENS = 6;
+export const DESIGN_CHECK_MAX_FINDINGS = 20;
+export const DESIGN_CHECK_FINDING_MAX = 200;
+/** A screen's short name: lower case words joined by hyphens, as in `milestone-overview`. */
+export const DESIGN_CHECK_SCREEN = /^[a-z0-9][a-z0-9-]{0,39}$/;
+/** The largest screenshot the runner sends, in bytes. */
+export const DESIGN_CHECK_SCREENSHOT_MAX_BYTES = 5 * 1024 * 1024;
+
+/**
+ * Where the runner sends one screenshot of a design check, as the raw PNG:
+ * `POST /agent/design-check/screenshot?runId=…&screen=…&frame=…` with
+ * `content-type: image/png`. The answer is `{ storageId }`, which the report
+ * then names. A Portal that predates it answers 404, and the report goes
+ * without that image.
+ */
+export const DESIGN_CHECK_SCREENSHOT_PATH = '/agent/design-check/screenshot';
+
+function oneLine(value) {
+  return typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : '';
+}
+
+/**
+ * Checks and tidies a design check report. Both sides use it: the runner
+ * before it sends, the Portal before it stores.
+ *
+ *   { result, commit?, screens: [{ screen, path?, figma? }],
+ *     findings: [{ frame, screen, text }],
+ *     screenshots: [{ screen, frame, storageId? }] }
+ *
+ * - `result` is `pass` or `fail`, and agrees with the findings: a pass has
+ *   none and a fail has at least one.
+ * - Every finding names one of the four frames and one of the report's
+ *   screens, in one line of at most DESIGN_CHECK_FINDING_MAX characters. Each
+ *   one becomes an iteration task, so the text reads as what is wrong.
+ * - Every screen has all four frames in `screenshots`. A screenshot the Portal
+ *   stored carries its `storageId`.
+ * Returns `{ ok: true, report }` or `{ ok: false, error }`.
+ */
+export function designCheckReport(input) {
+  const fail = (error) => ({ ok: false, error });
+  if (!input || typeof input !== 'object') return fail('The design check report is not an object');
+  if (!DESIGN_CHECK_RESULTS.includes(input.result)) return fail('The design check result is pass or fail');
+  const frameIds = DESIGN_CHECK_FRAMES.map((frame) => frame.id);
+
+  if (!Array.isArray(input.screens) || input.screens.length < 1) return fail('The design check names no screen');
+  if (input.screens.length > DESIGN_CHECK_MAX_SCREENS) return fail(`A design check covers at most ${DESIGN_CHECK_MAX_SCREENS} screens`);
+  const screens = [];
+  for (const row of input.screens) {
+    const screen = oneLine(row?.screen);
+    if (!DESIGN_CHECK_SCREEN.test(screen)) return fail('A screen needs a short name like milestone-overview');
+    if (screens.some((seen) => seen.screen === screen)) return fail(`The screen ${screen} is listed twice`);
+    const path = oneLine(row?.path).slice(0, 500);
+    const figma = oneLine(row?.figma).slice(0, 500);
+    screens.push({ screen, ...(path ? { path } : {}), ...(figma ? { figma } : {}) });
+  }
+  const names = screens.map((row) => row.screen);
+
+  const rawFindings = input.findings ?? [];
+  if (!Array.isArray(rawFindings)) return fail('The findings are a list');
+  if (rawFindings.length > DESIGN_CHECK_MAX_FINDINGS) return fail(`A design check reports at most ${DESIGN_CHECK_MAX_FINDINGS} findings`);
+  const findings = [];
+  for (const row of rawFindings) {
+    const text = oneLine(row?.text);
+    if (!text) return fail('Every finding says what is wrong');
+    if (text.length > DESIGN_CHECK_FINDING_MAX) return fail(`A finding has at most ${DESIGN_CHECK_FINDING_MAX} characters`);
+    if (!frameIds.includes(row?.frame)) return fail('Every finding names the frame it was found on');
+    if (!names.includes(row?.screen)) return fail('Every finding names one of the screens checked');
+    findings.push({ frame: row.frame, screen: row.screen, text });
+  }
+  if (input.result === 'pass' && findings.length > 0) return fail('A pass has no findings');
+  if (input.result === 'fail' && findings.length === 0) return fail('A fail has at least one finding');
+
+  if (!Array.isArray(input.screenshots)) return fail('The screenshots are a list');
+  const screenshots = [];
+  for (const screen of names) {
+    for (const frame of frameIds) {
+      const shot = input.screenshots.find((row) => row?.screen === screen && row?.frame === frame);
+      if (!shot) return fail(`The screenshot of ${screen} at ${frame} is missing`);
+      const storageId = oneLine(shot.storageId).slice(0, 200);
+      screenshots.push({ screen, frame, ...(storageId ? { storageId } : {}) });
+    }
+  }
+
+  const commit = oneLine(input.commit).toLowerCase();
+  return {
+    ok: true,
+    report: {
+      result: input.result,
+      ...(/^[0-9a-f]{7,40}$/.test(commit) ? { commit } : {}),
+      screens,
+      findings,
+      screenshots,
+    },
+  };
+}
+
 /** A planning run writes this many tasks. */
 export const PLAN_TASKS_MIN = 3;
 export const PLAN_TASKS_MAX = 10;
@@ -145,13 +249,14 @@ export function isMilestoneBranch(value) {
  * HTTP status on `error.status`.
  * Planning failure still travels as `/agent/complete` with `kind: 'planning'`
  * so a runner built from main keeps working against an older deployment. A
- * design check that could not run travels the same way, with
- * `kind: 'design_check'`.
+ * design check travels the same way, with `kind: 'design_check'`: with a
+ * `result` when it ran, with only a `reason` when it could not.
  */
 export function runnerClient({ url, token, runnerId, fetch: fetchImpl = globalThis.fetch, timeoutMs }) {
   const base = String(url ?? '').replace(/\/+$/, '');
 
-  async function post(path, body) {
+  /** One POST. `body` is JSON unless `contentType` says the bytes are sent as they are. */
+  async function send(path, body, contentType = 'application/json') {
     const controller = timeoutMs ? new AbortController() : null;
     const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
     try {
@@ -162,9 +267,9 @@ export function runnerClient({ url, token, runnerId, fetch: fetchImpl = globalTh
           authorization: `Bearer ${token}`,
           'x-runner-id': runnerId,
           [RUNNER_PROTOCOL_HEADER]: String(RUNNER_PROTOCOL_VERSION),
-          'content-type': 'application/json',
+          'content-type': contentType,
         },
-        body: JSON.stringify(body),
+        body: contentType === 'application/json' ? JSON.stringify(body) : body,
       });
       let data = null;
       try {
@@ -174,7 +279,7 @@ export function runnerClient({ url, token, runnerId, fetch: fetchImpl = globalTh
       }
       if (!response.ok) {
         const reason = data && typeof data.error === 'string' ? data.error : `HTTP ${response.status}`;
-        const error = new Error(`${path}: ${reason}`);
+        const error = new Error(`${path.split('?')[0]}: ${reason}`);
         error.status = response.status;
         throw error;
       }
@@ -183,6 +288,8 @@ export function runnerClient({ url, token, runnerId, fetch: fetchImpl = globalTh
       if (timer) clearTimeout(timer);
     }
   }
+
+  const post = (path, body) => send(path, body);
 
   return {
     post,
@@ -223,6 +330,16 @@ export function runnerClient({ url, token, runnerId, fetch: fetchImpl = globalTh
     failPlanning: ({ runId, reason }) => post(RUNNER_PATHS.complete, { runId, kind: 'planning', reason }),
     // The design check could not run (protocol 6). It records no result: the check stays pending.
     failDesignCheck: ({ runId, reason }) => post(RUNNER_PATHS.complete, { runId, kind: DESIGN_CHECK_KIND, reason }),
+    // One screenshot of a design check, as the raw PNG. The answer carries its `storageId`.
+    uploadDesignCheckScreenshot: ({ runId, screen, frame, bytes }) =>
+      send(`${DESIGN_CHECK_SCREENSHOT_PATH}?${new URLSearchParams({ runId, screen, frame })}`, bytes, 'image/png'),
+    // The design check ran: pass or fail, with the screens, findings and screenshots.
+    // Throws when the report is not well formed: see designCheckReport.
+    reportDesignCheck: ({ runId, ...input }) => {
+      const checked = designCheckReport(input);
+      if (!checked.ok) throw new Error(checked.error);
+      return post(RUNNER_PATHS.complete, { runId, kind: DESIGN_CHECK_KIND, ...checked.report });
+    },
     // The task goes back to To do (a plan or a design check back to the queue) with no Ask.
     // A Portal that predates it answers 404, and the run stays open until the next claim hands it back.
     release: ({ runId, reason, until }) =>

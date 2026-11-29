@@ -31,6 +31,26 @@ export type DesignCheckFrame = {
   label: string;
 };
 export declare const DESIGN_CHECK_FRAMES: readonly DesignCheckFrame[];
+export declare const DESIGN_CHECK_RESULTS: readonly ['pass', 'fail'];
+export type DesignCheckResult = (typeof DESIGN_CHECK_RESULTS)[number];
+export declare const DESIGN_CHECK_MAX_SCREENS: 6;
+export declare const DESIGN_CHECK_MAX_FINDINGS: 20;
+export declare const DESIGN_CHECK_FINDING_MAX: 200;
+export declare const DESIGN_CHECK_SCREEN: RegExp;
+export declare const DESIGN_CHECK_SCREENSHOT_MAX_BYTES: number;
+export declare const DESIGN_CHECK_SCREENSHOT_PATH: '/agent/design-check/screenshot';
+export type DesignCheckScreen = { screen: string; path?: string; figma?: string };
+export type DesignCheckFinding = { frame: DesignCheckFrame['id']; screen: string; text: string };
+export type DesignCheckScreenshot = { screen: string; frame: DesignCheckFrame['id']; storageId?: string };
+export type DesignCheckReport = {
+  result: DesignCheckResult;
+  commit?: string;
+  screens: DesignCheckScreen[];
+  findings: DesignCheckFinding[];
+  screenshots: DesignCheckScreenshot[];
+};
+/** Checks and tidies a design check report. The runner calls it before sending, the Portal before storing. */
+export declare function designCheckReport(input: unknown): { ok: true; report: DesignCheckReport } | { ok: false; error: string };
 export declare const PLAN_TASKS_MIN: 3;
 export declare const PLAN_TASKS_MAX: 10;
 export declare const COMPLETE_STATUSES: readonly ['done', 'blocked', 'failed'];
@@ -67,6 +87,15 @@ export type RunnerClient = {
   failPlanning(input: { runId: string; reason: string }): Promise<Record<string, unknown>>;
   /** Ends a design check that could not run. No result is recorded. */
   failDesignCheck(input: { runId: string; reason: string }): Promise<Record<string, unknown>>;
+  /** Sends one screenshot of a design check as the raw PNG. The answer carries its `storageId`. */
+  uploadDesignCheckScreenshot(input: {
+    runId: string;
+    screen: string;
+    frame: DesignCheckFrame['id'];
+    bytes: Uint8Array;
+  }): Promise<Record<string, unknown>>;
+  /** Ends a design check that ran, with its result. Throws when the report is not well formed. */
+  reportDesignCheck(input: { runId: string } & DesignCheckReport): Promise<Record<string, unknown>>;
   release(input: { runId: string; reason?: string; until?: number }): Promise<Record<string, unknown>>;
   reportBuild(body: Record<string, unknown>): Promise<Record<string, unknown>>;
 };

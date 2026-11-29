@@ -7,10 +7,27 @@
 
 import { spawn, spawnSync } from 'node:child_process';
 import { createInterface } from 'node:readline';
-import { existsSync, readFileSync, rmSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { findChrome, launchChrome, signIn } from './browser.mjs';
+import {
+  buildEnv,
+  captureEnv,
+  DESIGN_CHECK_DIR,
+  DESIGN_CHECK_REASONS,
+  designCheckArgs,
+  designCheckPrompt,
+  designCheckShots,
+  loadDesignCheckSetup,
+  parseDesignCheckOutput,
+  portInUse,
+  resultLine,
+  screenshotsLine,
+  startProcess,
+  waitForBuild,
+} from './designCheck.mjs';
 import { cursorBuild } from './drivers/cursorBuild.mjs';
 import { runInstall, runUninstall } from './install.mjs';
 import { repoTools } from './repo.mjs';
@@ -132,7 +149,7 @@ function client(config) {
 }
 
 const tools = repoTools({ say });
-const { git, ensureClone, ensureWorktree, ensurePullRequest, markReadyForReview } = tools;
+const { git, defaultBranch, ensureClone, ensureWorktree, ensurePullRequest, markReadyForReview } = tools;
 
 /** The runner's own folder, ~/warehaus-runner. Its clones live in repos/, its worktrees in worktrees/. */
 const runnerHome = join(homedir(), RUNNER_HOME_DIR);
@@ -145,11 +162,12 @@ function checkoutFor(work) {
   return ensureClone(work.milestone?.repo, runnerHome);
 }
 
-function claudeEnv(config, runId) {
+function claudeEnv(config, runId, extra = {}) {
   return childEnv(process.env, {
     PORTAL_AGENT_URL: config.url,
     RUNNER_ID: config.id,
     AGENT_RUN_ID: runId,
+    ...extra,
   });
 }
 
@@ -191,13 +209,16 @@ function runClaude(config, cwd, prompt, runId) {
   });
 }
 
-/** Planning is read-only: see claudeArgs. stdout is the task list. Nothing is written to disk. */
-function runClaudePlan(config, cwd, prompt, runId) {
+/**
+ * Planning is read-only: see claudeArgs. stdout is the task list. Nothing is written to disk.
+ * A design check runs the same way, with its own arguments and a few more names in its environment.
+ */
+function runClaudePlan(config, cwd, prompt, runId, { args = null, env = {} } = {}) {
   return new Promise((done) => {
-    const child = spawn('claude', claudeArgs({ kind: 'plan', model: config.model, effort: config.effort, prompt }), {
+    const child = spawn('claude', args ?? claudeArgs({ kind: 'plan', model: config.model, effort: config.effort, prompt }), {
       cwd,
       stdio: ['ignore', 'pipe', 'pipe'],
-      env: claudeEnv(config, runId),
+      env: claudeEnv(config, runId, env),
     });
     const unwatch = stops.watch(runId, () => endProcess(child));
     let out = '';
@@ -350,22 +371,162 @@ async function doPlanning(config, work) {
   return 'done';
 }
 
-/** What the Portal is told while this runner has no design check step. */
-const DESIGN_CHECK_NOT_BUILT = 'This runner cannot run the design check yet';
+/** The capture script the check's agent runs, through a one-line file in the worktree. */
+const captureScript = join(here, '..', 'scripts', 'design-capture.mjs');
+
+/** How often the runner looks for new screenshots while the check's agent works. */
+const SCREENSHOT_WATCH_MS = 5_000;
+
+function countScreenshots(out) {
+  return existsSync(out) ? readdirSync(out).filter((name) => name.endsWith('.png')).length : 0;
+}
 
 /**
  * The Product Design Lead check (protocol 6, decision 0021). The Portal hands
- * it out for a visual milestone at Ready to Ship, with the four frames to
- * screenshot and the Figma screens to compare with (`work.check`). The step
- * that takes the screenshots and compares them is still to build, so the run
- * is ended as "could not run": no result is recorded, and the Portal does not
- * hand the check out again during this stay at Ready to Ship.
+ * it out for a visual milestone at Ready to Ship, with the Figma screens to
+ * compare with (`work.check`).
+ *
+ * 1. The branch's build is started against shared dev, from the setup file in
+ *    this runner's home. A setup that points at production is refused.
+ * 2. A headless Chrome opens on the build and signs in once.
+ * 3. Claude Code, read-only, screenshots the screens the milestone touches in
+ *    Dark and Light at 1440 and 390 and compares them with Figma through the
+ *    Figma connection. It prints pass or fail with its findings.
+ * 4. The runner checks the result against the screenshots on disk, sends the
+ *    screenshots, and reports the result.
+ *
+ * A check that could not run ends as such, with the reason: no result is
+ * recorded, and the Portal does not hand it out again during this stay at
+ * Ready to Ship. The build and the browser are always stopped.
  */
 async function doDesignCheck(config, work) {
-  say(`Design check · ${work.milestone.name} · iteration ${work.check?.iteration ?? 1}`);
-  say(DESIGN_CHECK_NOT_BUILT);
-  await client(config).failDesignCheck({ runId: work.runId, reason: DESIGN_CHECK_NOT_BUILT });
-  return 'failed';
+  const api = client(config);
+  say(`Design check · ${work.milestone.name} · iteration ${work.check?.iteration ?? 1} · ${agentLabel(config)}`);
+  const couldNotRun = async (reason) => {
+    say(`Design check could not run · ${reason}`);
+    await api.failDesignCheck({ runId: work.runId, reason });
+    return 'failed';
+  };
+  const stopped = () => {
+    if (!stops.stopped(work.runId)) return false;
+    say('Stopped. Nothing further is reported for this run.');
+    return true;
+  };
+
+  const loaded = loadDesignCheckSetup(runnerHome, work.milestone.repo);
+  if (!loaded.ok) return couldNotRun(loaded.error);
+  const { setup } = loaded;
+  const chromePath = findChrome();
+  if (!chromePath) return couldNotRun(DESIGN_CHECK_REASONS.noChrome);
+
+  const dir = ensureWorktree(checkoutFor(work), work.milestone.branch);
+  // Another runner may have pushed since this worktree was last used. A worktree that cannot fast-forward is checked as it is.
+  git(dir, ['fetch', 'origin', work.milestone.branch, '--quiet']);
+  git(dir, ['merge', '--ff-only', '--quiet', `origin/${work.milestone.branch}`]);
+  const commit = git(dir, ['rev-parse', 'HEAD']).out;
+  const out = join(dir, DESIGN_CHECK_DIR);
+  rmSync(out, { recursive: true, force: true });
+  mkdirSync(out, { recursive: true });
+  writeFileSync(join(out, 'capture.mjs'), `import ${JSON.stringify(pathToFileURL(captureScript).href)};\n`);
+
+  const env = buildEnv(process.env, setup);
+  if (setup.install.length) {
+    say(`Installing · ${setup.install.join(' ')}`);
+    const install = startProcess(setup.install[0], setup.install.slice(1), { cwd: dir, env });
+    const unwatch = stops.watch(work.runId, () => install.stop());
+    const code = await install.exited;
+    unwatch();
+    if (stopped()) return STOPPED;
+    if (code !== 0) return couldNotRun(DESIGN_CHECK_REASONS.install);
+  }
+  if (await portInUse(setup.port)) return couldNotRun(DESIGN_CHECK_REASONS.portBusy);
+
+  const profile = mkdtempSync(join(tmpdir(), 'warehaus-design-check-'));
+  const server = startProcess(setup.start[0], setup.start.slice(1), { cwd: dir, env });
+  let chrome = null;
+  let watch = null;
+  let checked;
+  try {
+    const unwatch = stops.watch(work.runId, () => server.stop());
+    const up = await waitForBuild(setup.url, server);
+    unwatch();
+    if (stopped()) return STOPPED;
+    if (!up) {
+      say(failureOutput(server.tail()));
+      return await couldNotRun(DESIGN_CHECK_REASONS.noBuild);
+    }
+    say(`Build started · ${commit.slice(0, 7)} · ${setup.url}`);
+    chrome = await launchChrome({ chromePath, profileDir: profile });
+    if (setup.email) {
+      const status = await signIn(chrome.port, { baseUrl: setup.url, signInPath: setup.signInPath, email: setup.email, password: setup.password });
+      if (status !== 200) return await couldNotRun(DESIGN_CHECK_REASONS.signIn);
+    }
+    if (stopped()) return STOPPED;
+
+    // The feed says how far the screenshots are, as the Running card shows.
+    let seen = 0;
+    watch = setInterval(() => {
+      const count = countScreenshots(out);
+      const line = count > seen ? screenshotsLine(count) : null;
+      if (!line) return;
+      seen = count;
+      api.event({ runId: work.runId, type: 'note', summary: line }).catch(() => {});
+    }, SCREENSHOT_WATCH_MS);
+
+    const prompt = designCheckPrompt(readFileSync(join(prompts, 'design-check.md'), 'utf8'), work, {
+      defaultBranch: defaultBranch(dir),
+      signedIn: Boolean(setup.email),
+    });
+    checked = await runClaudePlan(config, dir, prompt, work.runId, {
+      args: designCheckArgs({ model: config.model, effort: config.effort, prompt }),
+      env: captureEnv({ browserPort: chrome.port, setup, out }),
+    });
+  } finally {
+    if (watch) clearInterval(watch);
+    chrome?.close();
+    server.stop();
+    rmSync(profile, { recursive: true, force: true });
+  }
+  if (stopped()) return STOPPED;
+
+  const result = parseDesignCheckOutput(checked.out);
+  if (!result.ok) {
+    const limit = usageLimitFrom(`${checked.out}\n${checked.err}`);
+    if (limit) {
+      holdForUsage(limit);
+      await releaseRun(config, work.runId, limit);
+      return RELEASED;
+    }
+    return couldNotRun(result.error);
+  }
+  const taken = designCheckShots(out, result.screens);
+  if (!taken.ok) return couldNotRun(taken.error);
+
+  // Each screenshot goes up on its own. One the Portal did not take leaves the report without that image.
+  const screenshots = [];
+  let refused = 0;
+  for (const shot of taken.shots) {
+    let storageId = '';
+    try {
+      const stored = await api.uploadDesignCheckScreenshot({ runId: work.runId, screen: shot.screen, frame: shot.frame, bytes: readFileSync(shot.file) });
+      storageId = typeof stored.storageId === 'string' ? stored.storageId : '';
+    } catch (error) {
+      refused += 1;
+      if (refused === 1) say(error.status === 404 ? 'This Portal cannot store design check screenshots yet.' : `A screenshot was not stored (${error.message}).`);
+    }
+    screenshots.push({ screen: shot.screen, frame: shot.frame, ...(storageId ? { storageId } : {}) });
+  }
+  const reported = await api.reportDesignCheck({
+    runId: work.runId,
+    result: result.result,
+    commit,
+    screens: result.screens,
+    findings: result.findings,
+    screenshots,
+  });
+  for (const finding of result.findings) say(`  ${finding.frame} · ${finding.screen} · ${finding.text}`);
+  say(`${resultLine(result.result, result.findings)}${reported.milestoneStatus ? ` · milestone is ${reported.milestoneStatus}` : ''}`);
+  return 'done';
 }
 
 /** One step of a Cursor build. The key stays in this process: see drivers/cursorBuild.mjs. */

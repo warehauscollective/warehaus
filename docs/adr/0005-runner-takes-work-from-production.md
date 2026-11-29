@@ -155,6 +155,16 @@ Portal decision 0021, milestone "Product Design Lead check", task 02. This is th
 - A check that could not run ends through `POST /agent/complete` with `kind: 'design_check'` and a reason (`failDesignCheck`), the way a failed plan does. The run is failed, the feed says "Design check could not run · <reason>", and no result is recorded: `designCheck` stays pending. It opens no Ask. The check is not handed out again until the milestone next enters Ready to Ship, so a check that cannot run does not start over on every claim.
 - `POST /agent/release` takes a design check back for the usage limit. The stuck sweep closes a silent one. Both leave the run cancelled, with no Ask, and the next claim starts the check again.
 - A lost check whose milestone has left Ready to Ship, or has since got a result, is closed instead of resumed.
-- The runner (`tools/runner`) accepts the kind and the Mac app shows "<milestone> · design check". The step that takes the screenshots and compares them with Figma is still to build: until then the runner ends each check as could not run, with "This runner cannot run the design check yet".
+- The runner (`tools/runner`) accepts the kind and the Mac app shows "<milestone> · design check". At task 02 the step that takes the screenshots and compares them with Figma was still to build, and the runner ended each check as could not run. See the next amendment.
 - Not settled: whether a check that could not run should open an Ask. The design leaves the card on Running until a staff member presses Mark as pass (`docs/design/product-design-lead-check.md`, open question 4).
+
+## Amendment, 2026-11-29: the design check's steps and its report
+
+Portal decision 0021, milestone "Product Design Lead check", task 03. This is the runner's side. The Portal recording the result and storing the screenshots is task 04.
+
+- The step that was still to build is built: the runner starts the branch's build against shared dev, screenshots it in a headless Chrome, and has Claude Code compare the screenshots with Figma, read-only. `tools/runner/README.md`, "The design check", has the steps and the setup file.
+- The build's environment comes from a file on the runner's machine, `~/warehaus-runner/design-check/<owner>/<name>.env`, never from the Portal. A file that points at production is refused. A runner with no file ends the check as could not run.
+- The report is `POST /agent/complete` with `kind: 'design_check'` and a `result` of `pass` or `fail`, with `commit`, `screens` (`{ screen, path, figma }`), `findings` (`{ frame, screen, text }`, at most 20, one line of at most 200 characters each) and `screenshots` (`{ screen, frame, storageId }`, four per screen, at most 6 screens). `designCheckReport` in `packages/runner-protocol` checks it on both sides. Without `result` the call is still "could not run".
+- Each screenshot is sent first, as the raw PNG, to `POST /agent/design-check/screenshot?runId=…&screen=…&frame=…` (`DESIGN_CHECK_SCREENSHOT_PATH`), which answers `{ storageId }`. The route is not built yet; until it is the runner gets 404 and reports without the images.
+- Not settled: a check that could not run for a reason on the runner (no setup file, port in use) is not started again until the milestone next enters Ready to Ship, as above. Whether those should be handed back instead is open.
 
