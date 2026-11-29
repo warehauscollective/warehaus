@@ -16,6 +16,8 @@ export const RUNNER_PATHS = Object.freeze({
   build: '/agent/build',
   ping: '/agent/ping',
   unpair: '/agent/unpair',
+  // The runner's word on one merged milestone branch: cleaned, or kept with why.
+  branchCleanup: '/agent/branch-cleanup',
 });
 
 /** The latest runner app build. The app asks between runs, with its runner secret. */
@@ -101,6 +103,30 @@ export function stopRequests(reply) {
   const stop = reply && typeof reply === 'object' ? reply.stop : null;
   if (!Array.isArray(stop)) return [];
   return [...new Set(stop.filter((id) => typeof id === 'string' && id.length > 0))];
+}
+
+/**
+ * The merged milestone branches the Portal asks the runner to remove from its
+ * Mac, from the answer to a claim or a ping:
+ * `{ cleanup: [{ milestoneId, repo, branch, mergedAt }] }`. The merge workflow
+ * already deleted the branch on GitHub. An entry that is not a milestone
+ * branch, or carries no merge time, is dropped: such a branch is never touched.
+ */
+export function cleanupRequests(reply) {
+  const list = reply && typeof reply === 'object' ? reply.cleanup : null;
+  if (!Array.isArray(list)) return [];
+  const items = [];
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue;
+    const { milestoneId, repo, branch, mergedAt } = item;
+    if (typeof milestoneId !== 'string' || !milestoneId) continue;
+    if (typeof repo !== 'string' || !repo) continue;
+    if (!MILESTONE_BRANCH.test(typeof branch === 'string' ? branch : '')) continue;
+    if (typeof mergedAt !== 'number' || !Number.isFinite(mergedAt) || mergedAt <= 0) continue;
+    if (items.some((seen) => seen.milestoneId === milestoneId)) continue;
+    items.push({ milestoneId, repo, branch, mergedAt });
+  }
+  return items;
 }
 
 /** Only `milestone/<slug>` branches are ever created or pushed. */
@@ -195,5 +221,14 @@ export function runnerClient({ url, token, runnerId, fetch: fetchImpl = globalTh
     release: ({ runId, reason, until }) =>
       post(RUNNER_PATHS.release, { runId, ...(reason ? { reason } : {}), ...(until != null ? { until } : {}) }),
     reportBuild: (body) => post(RUNNER_PATHS.build, body),
+    // `cleaned`: the runner's copies of the branch are gone (`removed` when it removed any).
+    // `kept`: it left them, and `reason` says why. A Portal that predates it answers 404.
+    branchCleanup: ({ milestoneId, status, removed, reason }) =>
+      post(RUNNER_PATHS.branchCleanup, {
+        milestoneId,
+        status,
+        ...(removed ? { removed: true } : {}),
+        ...(reason ? { reason } : {}),
+      }),
   };
 }

@@ -88,6 +88,7 @@ import { aliveWriteDue } from './_lib/buildRun';
 import { PRODUCTION_DEPLOYMENT } from './_lib/reviewPreview';
 import { uniqueMilestoneBranch } from './_lib/milestoneBranchStore';
 import { planningRunsInWindow, queuePlanning } from './planningQueue';
+import { pendingBranchCleanups, reportBranchCleanup } from './_lib/branchCleanupStore';
 
 /** Building milestones looked at for one claim. Oldest first. */
 const CLAIM_MILESTONE_SCAN = 25;
@@ -201,6 +202,9 @@ async function branchFor(ctx: MutationCtx, milestone: Doc<'milestones'>): Promis
  * do not write, unless the runner's protocol version or its paused flag changed.
  * `paused` comes from the runner app: absent means "not saying", so an older
  * runner never clears a pause.
+ *
+ * The answer also lists the merged milestone branches this runner still has
+ * to remove from its Mac (`cleanup`): one indexed read of at most five rows.
  */
 export const touchRunner = internalMutation({
   args: {
@@ -230,13 +234,15 @@ export const touchRunner = internalMutation({
     // Protocol 5: a held run staff stopped is named in the answer until the runner lets go of it.
     const stop = alive?.length ? await markRunsAlive(ctx, runnerId, alive, now) : [];
     const stops = stop.length && (protocolVersion ?? 0) >= STOP_RUN_PROTOCOL ? { stop } : {};
+    const pending = await pendingBranchCleanups(ctx, runnerId);
+    const cleanup = pending.length ? { cleanup: pending } : {};
     const versionChanged = protocolVersion != null && row?.protocolVersion !== protocolVersion;
     const pause = runnerPausePatch(row?.pausedAt, paused, now);
     if (!decision.write) {
       if (row && (versionChanged || pause)) {
         await ctx.db.patch(row._id, { ...(versionChanged ? { protocolVersion } : {}), ...(pause ?? {}) });
       }
-      return { ok: true as const, registered, ...stops };
+      return { ok: true as const, registered, ...stops, ...cleanup };
     }
     const version = protocolVersion != null ? { protocolVersion } : {};
     if (row) {
@@ -264,7 +270,7 @@ export const touchRunner = internalMutation({
         ...version,
       });
     }
-    return { ok: true as const, registered, ...stops };
+    return { ok: true as const, registered, ...stops, ...cleanup };
   },
 });
 
@@ -598,6 +604,30 @@ export const claimNext = internalMutation({
     }
     return { ok: true as const, resumed: false, kind: 'none' as const };
   },
+});
+
+/**
+ * A runner's word on one merged milestone branch from its `cleanup` list:
+ * `cleaned` once its worktree and local branch are gone, or `kept` with why
+ * it left them. See `_lib/branchCleanupStore.ts`. A repeat writes nothing.
+ */
+export const branchCleanup = internalMutation({
+  args: {
+    runnerId: v.string(),
+    milestoneId: v.string(),
+    status: v.string(),
+    removed: v.optional(v.boolean()),
+    reason: v.optional(v.any()),
+  },
+  handler: async (ctx, args) =>
+    reportBranchCleanup(ctx, {
+      runnerId: args.runnerId,
+      milestoneId: args.milestoneId,
+      status: args.status,
+      removed: args.removed === true,
+      reason: args.reason,
+      at: Date.now(),
+    }),
 });
 
 async function ownedRun(ctx: MutationCtx, runnerId: string, runId: string) {

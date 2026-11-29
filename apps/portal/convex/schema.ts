@@ -603,6 +603,29 @@ export default defineSchema({
     .index('by_registeredAt', ['registeredAt']),
 
   /**
+   * A merged milestone branch one runner still has to remove from its Mac:
+   * the worktree and the local branch. One row per runner that ran the
+   * milestone, queued when the merged milestone is Shipped and deleted when
+   * that runner reports it cleaned. Staff only. No client query reads it.
+   */
+  branchCleanups: defineTable({
+    orgId: v.id('clients'),
+    milestoneId: v.id('milestones'),
+    runnerId: v.string(),
+    /** `owner/name`, lowercased. */
+    repo: v.string(),
+    /** `milestone/<slug>`. Nothing else is ever queued. */
+    branch: v.string(),
+    /** The milestone's merge time. A branch with no recorded merge is never queued. */
+    mergedAt: v.number(),
+    createdAt: v.number(),
+    /** Why the runner last left the branch in place. Absent until it says so. */
+    keptReason: v.optional(v.string()),
+  })
+    .index('by_runner', ['runnerId'])
+    .index('by_milestone', ['milestoneId']),
+
+  /**
    * Runner app builds published by CI on a production deploy (decision 0005).
    * The zip lives in Convex file storage, so the download is never public:
    * staff get it from the Portal and runners through their own secret.

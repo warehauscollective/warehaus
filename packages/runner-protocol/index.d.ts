@@ -7,6 +7,7 @@ export declare const RUNNER_PATHS: Readonly<{
   build: '/agent/build';
   ping: '/agent/ping';
   unpair: '/agent/unpair';
+  branchCleanup: '/agent/branch-cleanup';
 }>;
 export declare const RUNNER_APP_RELEASE_PATH: '/agent/app-release';
 export declare const RUNNER_PAIR_QUERY: 'runnerPair';
@@ -30,6 +31,8 @@ export type RunCause = (typeof RUN_CAUSES)[number];
 export declare const FAILURE_OUTPUT_BYTES: 4096;
 export declare function outputTail(text: unknown, maxBytes?: number): string;
 export declare function stopRequests(reply: unknown): string[];
+export type BranchCleanupRequest = { milestoneId: string; repo: string; branch: string; mergedAt: number };
+export declare function cleanupRequests(reply: unknown): BranchCleanupRequest[];
 export declare const MILESTONE_BRANCH: RegExp;
 export declare function isMilestoneBranch(value: unknown): value is string;
 
@@ -55,6 +58,7 @@ export type RunnerClient = {
   failPlanning(input: { runId: string; reason: string }): Promise<Record<string, unknown>>;
   release(input: { runId: string; reason?: string; until?: number }): Promise<Record<string, unknown>>;
   reportBuild(body: Record<string, unknown>): Promise<Record<string, unknown>>;
+  branchCleanup(input: { milestoneId: string; status: 'cleaned' | 'kept'; removed?: boolean; reason?: string }): Promise<Record<string, unknown>>;
 };
 
 export declare function runnerClient(input: {

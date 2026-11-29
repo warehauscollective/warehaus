@@ -19,7 +19,7 @@
     "test:preview-pr": "node --test scripts/preview-pr.test.mjs",
     "test:merge-report": "node --test scripts/merge-report.test.mjs",
     "runner": "node tools/runner/src/cli.mjs",
-    "test:runner": "node --test tools/runner/src/lib.test.mjs tools/runner/src/cursorFlow.test.mjs tools/runner/src/clone.test.mjs packages/runner-protocol/index.test.mjs",
+    "test:runner": "node --test tools/runner/src/lib.test.mjs tools/runner/src/cursorFlow.test.mjs tools/runner/src/clone.test.mjs tools/runner/src/cleanup.test.mjs packages/runner-protocol/index.test.mjs",
     "build": "turbo run build",
     "build:web": "turbo run build --filter=@warehaus/web",
     "build:portal": "turbo run build --filter=@warehaus/portal",

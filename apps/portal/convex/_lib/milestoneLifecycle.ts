@@ -22,7 +22,8 @@
  * - While a merge run is active only `merge` changes the status.
  *
  * Effects:
- * - Entering Shipped: clear the merge run.
+ * - Entering Shipped: clear the merge run. With a merge time, queue the
+ *   branch cleanup for each runner that ran the milestone.
  * - Entering Ready to Ship from an earlier status: store the local preview
  *   link if missing, close the old approval Ask, write a new approval Ask
  *   waiting on Peter, add a feed line, and start the Vercel branch preview
@@ -37,6 +38,7 @@ import type { Doc } from '../_generated/dataModel';
 import type { MutationCtx } from '../_generated/server';
 import { queuePlanning } from '../planningQueue';
 import { closeAsksOnMilestone, openAsk } from './askStore';
+import { queueBranchCleanup } from './branchCleanupStore';
 import { LOCAL_PREVIEW_DEFAULT, approvalNote, eventType, milestoneBranch } from './agentRun';
 import { parsePullRequestRef } from './githubPull';
 import { detailActivitySummary } from './milestoneDetails';
@@ -222,6 +224,8 @@ export async function changeMilestoneStatus(
     await syncDesignAsk(ctx, current, { addedBy: input.noteAuthor ?? input.actorName, at: input.at });
   }
   if (to === 'Ready to Ship' && from !== 'Shipped') await enterReadyToShip(ctx, current, input);
+  // Merged and Shipped: the runners that worked it remove their copies of the branch.
+  if (to === 'Shipped') await queueBranchCleanup(ctx, current, input.at);
   if (to === 'Planning') await queuePlanning(ctx, current);
   else if (current.planning === 'queued') {
     await ctx.db.patch(current._id, { planning: undefined, planningReplace: undefined });

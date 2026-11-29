@@ -34,6 +34,7 @@ import {
   type WebhookDecision,
 } from '../_lib/inboundWebhook';
 import { deployTargetFor } from '../_lib/deploy';
+import { queueBranchCleanup } from '../_lib/branchCleanupStore';
 import { changeMilestoneStatus } from '../_lib/milestoneLifecycle';
 import { mergeRunActive, mergedByPortalLine, mergedOnGithubLine } from '../_lib/shipMerge';
 import { postMergedNote } from '../_lib/shipMergeStore';
@@ -276,6 +277,8 @@ async function applyMilestoneInbound(
       },
     });
     shipped = moved.ok && moved.wrote && moved.status === 'Shipped';
+    // Closed with Mark complete before the merge: it is Shipped already, so the cleanup is queued here.
+    if (!shipped && current.status === 'Shipped') await queueBranchCleanup(ctx, current, now);
     // The Portal's merge, heard here before its report: leave the how-to-deploy note the report would.
     if (portalLine && milestone.mergedAt == null) await postMergedNote(ctx, current, portalLine, now);
     // `main` moved: on a project with a deploy set up, list what now waits for Deploy to main.
