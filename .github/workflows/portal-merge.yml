@@ -1,0 +1,373 @@
+name: portal-merge
+
+# Shipped merges the pull request (ADR-0009 decisions 7 to 13, amendment of
+# 2026-11-28). Started only by the Portal when Peter moves a milestone with an
+# open pull request to Shipped. It merges main into the milestone branch, runs
+# Portal CI's checks on that merged code, squash-merges the pull request,
+# deletes the branch and reports to the Portal. It never deploys: production
+# goes out only from portal-deploy.yml, when Peter presses Deploy to main.
+#
+# The secrets split (amendment A2):
+#   start   holds DEPLOY_REPORT_SECRET. Never checks out branch code.
+#   check   checks out and runs branch code. No secret, no environment, a
+#           read-only token that is not left in the checkout.
+#   merge   holds DEPLOY_REPORT_SECRET and a token that can write. Never
+#           checks out branch code: it merges through the GitHub API.
+# No new secret: DEPLOY_REPORT_SECRET is the one Deploy to main already set in
+# the protected `production` environment. No agent runs this by hand.
+on:
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: Milestone pull request number
+        required: true
+        type: string
+      milestone_id:
+        description: Portal milestone id
+        required: true
+        type: string
+      attempt:
+        description: Portal merge run attempt
+        required: true
+        type: string
+      title:
+        description: Squash commit title
+        required: true
+        type: string
+
+permissions: {}
+
+# One run per pull request. A second run waits; it never cancels one in flight.
+concurrency:
+  group: portal-merge-${{ inputs.pr_number }}
+  cancel-in-progress: false
+
+env:
+  # Inputs are read from the environment, never pasted into a script.
+  MERGE_PR_NUMBER: ${{ inputs.pr_number }}
+  MERGE_MILESTONE_ID: ${{ inputs.milestone_id }}
+  MERGE_ATTEMPT: ${{ inputs.attempt }}
+  MERGE_TITLE: ${{ inputs.title }}
+  # The Portal's report route on production Convex: /merge-run
+  MERGE_REPORT_URL: https://unique-turtle-383.convex.site/merge-run
+  WORKFLOW_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+
+jobs:
+  start:
+    name: Report started and read the pull request
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      head_ref: ${{ steps.pull.outputs.head_ref }}
+      merged_sha: ${{ steps.pull.outputs.merged_sha }}
+      reason: ${{ steps.pull.outputs.reason }}
+    steps:
+      - name: Check the inputs
+        env:
+          DEPLOY_REPORT_SECRET: ${{ secrets.DEPLOY_REPORT_SECRET }}
+        run: |
+          set -euo pipefail
+          [[ "$MERGE_PR_NUMBER" =~ ^[1-9][0-9]{0,9}$ ]] || { echo "pr_number must be a whole number"; exit 1; }
+          [[ "$MERGE_ATTEMPT" =~ ^[1-9][0-9]{0,5}$ ]] || { echo "attempt must be a whole number"; exit 1; }
+          [[ "$MERGE_MILESTONE_ID" =~ ^[A-Za-z0-9_-]{1,64}$ ]] || { echo "milestone_id is not a Portal id"; exit 1; }
+          [ -n "$MERGE_TITLE" ] || { echo "title is required"; exit 1; }
+          [ "${#MERGE_TITLE}" -le 256 ] || { echo "title is too long"; exit 1; }
+          [[ "$MERGE_TITLE" != *[[:cntrl:]]* ]] || { echo "title must be one line"; exit 1; }
+          [ -n "$DEPLOY_REPORT_SECRET" ] || { echo "DEPLOY_REPORT_SECRET is not set in the production environment"; exit 1; }
+
+      # The report script comes from main, the ref this workflow runs on.
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts
+          persist-credentials: false
+
+      - name: Report started
+        env:
+          DEPLOY_REPORT_SECRET: ${{ secrets.DEPLOY_REPORT_SECRET }}
+        run: node scripts/merge-report.mjs started
+
+      - name: Read the pull request
+        id: pull
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          fail() { echo "reason=$1" >> "$GITHUB_OUTPUT"; echo "::error::$1"; exit 1; }
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$MERGE_PR_NUMBER" > "$RUNNER_TEMP/pull.json" \
+            || fail "The pull request could not be read. Nothing merged."
+          head_ref="$(jq -r '.head.ref // ""' "$RUNNER_TEMP/pull.json")"
+          head_repo="$(jq -r '.head.repo.full_name // ""' "$RUNNER_TEMP/pull.json")"
+          base_ref="$(jq -r '.base.ref // ""' "$RUNNER_TEMP/pull.json")"
+          state="$(jq -r '.state // ""' "$RUNNER_TEMP/pull.json")"
+          merged="$(jq -r '.merged // false' "$RUNNER_TEMP/pull.json")"
+          # The same rule as MILESTONE_BRANCH in packages/runner-protocol.
+          [[ "$head_ref" =~ ^milestone/[a-z0-9][a-z0-9-]{0,47}$ ]] \
+            || fail "The pull request is not from a milestone branch. Nothing merged."
+          [ "$head_repo" = "$GITHUB_REPOSITORY" ] || fail "The pull request is from another repository. Nothing merged."
+          [ "$base_ref" = "main" ] || fail "The pull request does not target main. Nothing merged."
+          echo "head_ref=$head_ref" >> "$GITHUB_OUTPUT"
+          if [ "$merged" = "true" ]; then
+            # Already on main, as when an earlier report was lost. Report it again; check nothing.
+            merged_sha="$(jq -r '.merge_commit_sha // ""' "$RUNNER_TEMP/pull.json")"
+            [[ "$merged_sha" =~ ^[0-9a-f]{40}$ ]] || fail "The merged pull request has no merge commit."
+            echo "merged_sha=$merged_sha" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          [ "$state" = "open" ] || fail "The pull request is closed. Nothing merged."
+
+  # The only job that runs branch code. It receives no secret: no `secrets`
+  # value, no environment, and the read-only checkout token is not persisted.
+  # It keeps no npm cache, because a cache saved here would be restored by
+  # portal-deploy.yml, which runs on main with the production secrets.
+  check:
+    name: Check the branch merged with main
+    needs: start
+    if: needs.start.outputs.merged_sha == ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      head: ${{ steps.merge.outputs.head }}
+      main: ${{ steps.merge.outputs.main }}
+      tree: ${{ steps.merge.outputs.tree }}
+      needs_merge: ${{ steps.merge.outputs.needs_merge }}
+      # A conflict or a failed check is the branch's fault. Anything else is not named here.
+      kind: >-
+        ${{ steps.merge.outputs.conflict == 'true' && 'conflict'
+        || (steps.install.outcome == 'failure' || steps.typecheck.outcome == 'failure'
+        || steps.lint.outcome == 'failure' || steps.test.outcome == 'failure') && 'checks'
+        || '' }}
+      reason: >-
+        ${{ steps.merge.outputs.conflict == 'true' && 'The branch conflicts with main.'
+        || steps.install.outcome == 'failure' && 'Install failed on the branch merged with main.'
+        || steps.typecheck.outcome == 'failure' && 'Type check failed on the branch merged with main.'
+        || steps.lint.outcome == 'failure' && 'Lint failed on the branch merged with main.'
+        || steps.test.outcome == 'failure' && 'Tests failed on the branch merged with main.'
+        || '' }}
+    env:
+      NEXT_TELEMETRY_DISABLED: "1"
+      HEAD_REF: ${{ needs.start.outputs.head_ref }}
+    steps:
+      - name: Refuse a head that is not a milestone branch
+        run: |
+          set -euo pipefail
+          [[ "$HEAD_REF" =~ ^milestone/[a-z0-9][a-z0-9-]{0,47}$ ]] || { echo "::error::The head is not milestone/<slug>"; exit 1; }
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.start.outputs.head_ref }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      # Recorded before any branch code runs, so the merge job can hold the
+      # branch to exactly this code.
+      - name: Merge main into the branch
+        id: merge
+        run: |
+          set -euo pipefail
+          head="$(git rev-parse HEAD)"
+          main="$(git rev-parse origin/main)"
+          echo "head=$head" >> "$GITHUB_OUTPUT"
+          echo "main=$main" >> "$GITHUB_OUTPUT"
+          if git merge-base --is-ancestor "$main" "$head"; then
+            echo "needs_merge=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "needs_merge=true" >> "$GITHUB_OUTPUT"
+            if ! git -c user.name=portal-merge -c user.email=portal-merge@users.noreply.github.com \
+              merge --no-ff --no-edit "$main"; then
+              if [ -n "$(git diff --name-only --diff-filter=U)" ]; then
+                echo "conflict=true" >> "$GITHUB_OUTPUT"
+                echo "::error::The branch conflicts with main."
+                git diff --name-only --diff-filter=U
+              fi
+              exit 1
+            fi
+          fi
+          echo "tree=$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # The steps below are Portal CI's (.github/workflows/portal-ci.yml).
+      # Change both files together.
+      - name: Install dependencies
+        id: install
+        run: npm ci
+
+      - name: Skip Convex codegen
+        run: |
+          # No Convex credentials here. Typecheck uses the committed generated files.
+          test -f apps/portal/convex/_generated/api.d.ts
+          test -f apps/portal/convex/_generated/api.js
+          test -f apps/portal/convex/_generated/dataModel.d.ts
+          test -f apps/portal/convex/_generated/server.d.ts
+          test -f apps/portal/convex/_generated/server.js
+
+      - name: Typecheck
+        id: typecheck
+        run: |
+          npm run typecheck -w @warehaus/portal
+          npm run typecheck -w @warehaus/portal-sync
+
+      - name: Lint
+        id: lint
+        run: npm run lint -w @warehaus/portal
+
+      - name: Test
+        id: test
+        run: |
+          npm run test -w @warehaus/portal
+          npm run test -w @warehaus/portal-sync
+          npm run test:preview-pr
+          npm run test:merge-report
+          npm run test:runner
+          npm run test:native-bridge
+
+  # Never checks out branch code. It pushes the merge of main and squash-merges
+  # through the GitHub API with the workflow's own token, and holds the branch
+  # to the tree the check job tested.
+  merge:
+    name: Merge, delete the branch and report
+    needs: [start, check]
+    if: always() && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      DEPLOY_REPORT_SECRET: ${{ secrets.DEPLOY_REPORT_SECRET }}
+      START_RESULT: ${{ needs.start.result }}
+      START_REASON: ${{ needs.start.outputs.reason }}
+      HEAD_REF: ${{ needs.start.outputs.head_ref }}
+      MERGED_SHA: ${{ needs.start.outputs.merged_sha }}
+      CHECK_RESULT: ${{ needs.check.result }}
+      CHECK_KIND: ${{ needs.check.outputs.kind }}
+      CHECK_REASON: ${{ needs.check.outputs.reason }}
+      CHECK_HEAD: ${{ needs.check.outputs.head }}
+      CHECK_MAIN: ${{ needs.check.outputs.main }}
+      CHECK_TREE: ${{ needs.check.outputs.tree }}
+      CHECK_NEEDS_MERGE: ${{ needs.check.outputs.needs_merge }}
+    steps:
+      # The report script comes from main, the ref this workflow runs on.
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts
+          persist-credentials: false
+
+      - name: Decide what this run does
+        id: plan
+        run: |
+          set -euo pipefail
+          fail() {
+            { echo "MERGE_FAILURE_KIND=$1"; echo "MERGE_FAILURE_REASON=$2"; } >> "$GITHUB_ENV"
+            echo "::error::$2"
+            exit 1
+          }
+          if [ "$START_RESULT" != "success" ]; then
+            reason="$(printf '%s' "$START_REASON" | tr -d '\r\n')"
+            fail workflow "${reason:-The merge workflow could not start. Nothing merged.}"
+          fi
+          # Nothing but a milestone branch is ever merged or deleted.
+          [[ "$HEAD_REF" =~ ^milestone/[a-z0-9][a-z0-9-]{0,47}$ ]] || fail workflow "The head is not a milestone branch. Nothing merged."
+          if [ -n "$MERGED_SHA" ]; then
+            [[ "$MERGED_SHA" =~ ^[0-9a-f]{40}$ ]] || fail workflow "The merged pull request has no merge commit."
+            echo "MERGE_COMMIT_SHA=$MERGED_SHA" >> "$GITHUB_ENV"
+            echo "do=report" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$CHECK_RESULT" != "success" ]; then
+            case "$CHECK_KIND" in
+              conflict) fail conflict "The branch conflicts with main." ;;
+              checks) fail checks "$(printf '%s' "${CHECK_REASON:-A check failed on the branch merged with main.}" | tr -d '\r\n')" ;;
+              *) fail workflow "The checks did not finish. Nothing merged." ;;
+            esac
+          fi
+          for sha in "$CHECK_HEAD" "$CHECK_MAIN" "$CHECK_TREE"; do
+            [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || fail workflow "The check job did not say what it checked. Nothing merged."
+          done
+          echo "do=merge" >> "$GITHUB_OUTPUT"
+
+      - name: Push the merge of main
+        id: push
+        if: steps.plan.outputs.do == 'merge'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          fail() {
+            { echo "MERGE_FAILURE_KIND=workflow"; echo "MERGE_FAILURE_REASON=$1"; } >> "$GITHUB_ENV"
+            echo "::error::$1"
+            exit 1
+          }
+          api="repos/$GITHUB_REPOSITORY"
+          head="$(gh api "$api/git/ref/heads/$HEAD_REF" --jq .object.sha)" \
+            || fail "The milestone branch could not be read. Nothing merged."
+          [ "$head" = "$CHECK_HEAD" ] || fail "The branch changed while the checks ran. Nothing merged."
+          main="$(gh api "$api/git/ref/heads/main" --jq .object.sha)" || fail "main could not be read. Nothing merged."
+          [ "$main" = "$CHECK_MAIN" ] || fail "main changed while the checks ran. Nothing merged."
+          if [ "$CHECK_NEEDS_MERGE" = "true" ]; then
+            # Merges the main commit that was checked, not whatever main is by now.
+            gh api -X POST "$api/merges" -f base="$HEAD_REF" -f head="$CHECK_MAIN" \
+              -f commit_message="Merge main into $HEAD_REF" --jq .sha \
+              || fail "main could not be merged into the branch. Nothing merged."
+            head="$(gh api "$api/git/ref/heads/$HEAD_REF" --jq .object.sha)" \
+              || fail "The milestone branch could not be read. Nothing merged."
+          fi
+          tree="$(gh api "$api/git/commits/$head" --jq .tree.sha)" || fail "The branch could not be read. Nothing merged."
+          [ "$tree" = "$CHECK_TREE" ] || fail "The branch is not the code that was checked. Nothing merged."
+          echo "head=$head" >> "$GITHUB_OUTPUT"
+
+      - name: Squash-merge the pull request
+        if: steps.plan.outputs.do == 'merge'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MERGE_HEAD: ${{ steps.push.outputs.head }}
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY/pulls/$MERGE_PR_NUMBER"
+          sha=""
+          # GitHub works out whether a pull request can merge a moment after a push.
+          for try in 1 2 3 4 5 6; do
+            if sha="$(gh api -X PUT "$api/merge" -f merge_method=squash -f commit_title="$MERGE_TITLE" \
+              -f sha="$MERGE_HEAD" --jq .sha)"; then
+              break
+            fi
+            sha=""
+            # A merge whose answer was lost still merged.
+            if [ "$(gh api "$api" --jq .merged)" = "true" ]; then
+              sha="$(gh api "$api" --jq .merge_commit_sha)"
+              break
+            fi
+            echo "Merge try $try was refused."
+            sleep 10
+          done
+          if ! [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+            { echo "MERGE_FAILURE_KIND=workflow"; echo "MERGE_FAILURE_REASON=GitHub refused the squash merge. Nothing merged."; } >> "$GITHUB_ENV"
+            echo "::error::GitHub refused the squash merge."
+            exit 1
+          fi
+          # From here the code is on main. No failure report may follow.
+          echo "MERGE_COMMIT_SHA=$sha" >> "$GITHUB_ENV"
+
+      - name: Report merged
+        run: node scripts/merge-report.mjs merged
+
+      - name: Delete the milestone branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/heads/$HEAD_REF" \
+            || echo "::warning::$HEAD_REF was not deleted. It may already be gone."
+
+      - name: Report the failure
+        if: (failure() || cancelled()) && env.MERGE_COMMIT_SHA == ''
+        run: node scripts/merge-report.mjs failed
