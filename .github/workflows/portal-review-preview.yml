@@ -49,7 +49,8 @@ jobs:
       group: portal-shared-dev-backend
       cancel-in-progress: false
     outputs:
-      # pushed, failed or skipped. Nothing else leaves this job.
+      # pushed, failed or skipped. Nothing else leaves this job. The preview
+      # job passes it to the script as BACKEND_RESULT.
       result: ${{ steps.result.outputs.result }}
     steps:
       # Runs before any checkout, so no branch code exists yet. Without the
@@ -189,6 +190,10 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
           PR_STATE: ${{ github.event.pull_request.state }}
+          # pushed, failed or skipped, from the backend job. The script reports
+          # it with this run's link (GITHUB_SERVER_URL, GITHUB_REPOSITORY and
+          # GITHUB_RUN_ID, which every step already has). Never the dev key.
+          BACKEND_RESULT: ${{ needs.backend.outputs.result }}
         run: node --import tsx apps/portal/scripts/review-preview.ts build
 
   cleanup:

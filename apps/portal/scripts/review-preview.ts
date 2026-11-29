@@ -4,12 +4,15 @@
  * graceful-mastiff-960 and never against production Convex. Production is
  * only told the finished link, through its signed /review-preview route, so
  * a real milestone's tile can show it (ADR-0009 decision 2).
+ * The backend job pushes the branch's Convex code; this script only reports
+ * that job's result and its log link. It never receives the dev deploy key.
  */
 import {
   SHARED_DEV_CLOUD_HOST,
   VERCEL_PROJECT_ID,
   VERCEL_TEAM_ID,
   assertReviewConvexUrl,
+  backendReportFields,
   deleteVercelDeployment,
   postReviewPreview,
   previewProtectionCoversPreviews,
@@ -135,12 +138,24 @@ async function build(): Promise<void> {
     convexSite: convex.site,
   });
   if (!deployment.ok) fail(deployment.reason);
+  // What the backend job did, read from env the workflow sets. A skipped push adds no fields.
+  const backend = (phase: 'building' | 'ready' | 'failed') =>
+    backendReportFields({
+      phase,
+      result: process.env.BACKEND_RESULT,
+      branch: pull.ref,
+      sha: pull.sha,
+      serverUrl: process.env.GITHUB_SERVER_URL,
+      repository: process.env.GITHUB_REPOSITORY,
+      runId: process.env.GITHUB_RUN_ID,
+    });
   const started = await postConvex(store, {
     milestoneId,
     state: 'building',
     sha: pull.sha,
     prNumber,
     branch: pull.ref,
+    ...backend('building'),
   });
   if (started.ok === false) fail(started.reason ?? 'Could not store the preview');
   const created = await vercel(`/v13/deployments?teamId=${encodeURIComponent(VERCEL_TEAM_ID)}&forceNew=1`, {
@@ -148,7 +163,7 @@ async function build(): Promise<void> {
     body: JSON.stringify(deployment.body),
   });
   if (!created.ok) {
-    await postConvex(store, { milestoneId, state: 'failed', sha: pull.sha, prNumber, branch: pull.ref });
+    await postConvex(store, { milestoneId, state: 'failed', sha: pull.sha, prNumber, branch: pull.ref, ...backend('failed') });
     fail(`Vercel create deployment returned ${created.status}`);
   }
   const createdBody = (await created.json()) as { id?: string };
@@ -158,7 +173,7 @@ async function build(): Promise<void> {
     url = await pollReady(createdBody.id);
   } catch (error) {
     await deleteVercelDeployment({ token: process.env.VERCEL_TOKEN, teamId: VERCEL_TEAM_ID, deploymentId: createdBody.id });
-    await postConvex(store, { milestoneId, state: 'failed', sha: pull.sha, prNumber, branch: pull.ref });
+    await postConvex(store, { milestoneId, state: 'failed', sha: pull.sha, prNumber, branch: pull.ref, ...backend('failed') });
     fail(error instanceof Error ? error.message : 'Preview deployment failed');
   }
   const stored = await postConvex(store, {
@@ -170,6 +185,7 @@ async function build(): Promise<void> {
     prNumber,
     branch: pull.ref,
     builtAt: Date.now(),
+    ...backend('ready'),
   });
   if (stored.ok === false) {
     await deleteVercelDeployment({ token: process.env.VERCEL_TOKEN, teamId: VERCEL_TEAM_ID, deploymentId: createdBody.id });

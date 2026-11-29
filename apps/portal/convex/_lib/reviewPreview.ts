@@ -377,6 +377,40 @@ export function previewBackendSetPatch(input: {
   };
 }
 
+/**
+ * The backend fields the preview script adds to one build report, from the
+ * backend job's result and the run that pushed (GITHUB_SERVER_URL,
+ * GITHUB_REPOSITORY, GITHUB_RUN_ID). `building` says `pushing`; `ready` and
+ * `failed` say what the push did, with the log link. A skipped push, or any
+ * result that is not `pushed` or `failed`, adds nothing, so the tile shows
+ * nothing new. A failed push whose log link cannot be built also adds
+ * nothing: the store refuses `failed` without the link, and that refusal
+ * would cost the preview link.
+ */
+export function backendReportFields(input: {
+  phase: 'building' | 'ready' | 'failed';
+  result: string | null | undefined;
+  branch: string;
+  sha: string;
+  serverUrl: string | null | undefined;
+  repository: string | null | undefined;
+  runId: string | null | undefined;
+}): { backend?: 'pushing' | 'pushed' | 'failed'; backendBranch?: string; backendSha?: string; backendLogUrl?: string } {
+  const result = input.result?.trim();
+  if (result !== 'pushed' && result !== 'failed') return {};
+  const server = input.serverUrl?.trim().replace(/\/+$/, '') ?? '';
+  const log = assertBackendLogUrl(`${server}/${input.repository?.trim() ?? ''}/actions/runs/${input.runId?.trim() ?? ''}`);
+  if (result === 'failed' && !log.ok) return {};
+  const branch = input.branch.trim();
+  if (!branch) return {};
+  const pushed = {
+    backendBranch: branch,
+    ...(shortSha(input.sha) ? { backendSha: input.sha.trim().toLowerCase() } : {}),
+  };
+  if (input.phase === 'building') return { backend: 'pushing', ...pushed };
+  return { backend: result, ...pushed, ...(log.ok ? { backendLogUrl: log.href } : {}) };
+}
+
 /** How many `pushed` holders one report reads. Shared dev runs one backend, so one is expected. */
 export const PREVIEW_BACKEND_HOLDER_LIMIT = 5;
 

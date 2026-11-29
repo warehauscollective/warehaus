@@ -17,6 +17,7 @@ import {
   assertReviewConvexUrl,
   assertSharedDevDeployKey,
   authorizeReviewPreview,
+  backendReportFields,
   blankPreviewNotionEnv,
   builtFromLine,
   clearPreviewOnApprove,
@@ -25,6 +26,7 @@ import {
   ignoreBuildExitCode,
   isPeterEmail,
   isPreviewBackendState,
+  isPreviewLinkWrite,
   isReportedBackendState,
   previewBackendSetPatch,
   previewDeleteAfterFailure,
@@ -427,6 +429,89 @@ describe('backend push to shared dev', () => {
     assert.equal(isReportedBackendState('pushed'), true);
     assert.equal(isReportedBackendState('failed'), true);
     assert.equal(isReportedBackendState('replaced'), false);
+  });
+
+  it('builds the backend fields for each report from the backend job result', () => {
+    const SHA = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678';
+    const run = { serverUrl: 'https://github.com', repository: 'warehauscollective/warehaus', runId: '19234567890' };
+    const on = { branch: 'milestone/x', sha: SHA, ...run };
+    const pushed = { backendBranch: 'milestone/x', backendSha: SHA };
+
+    assert.deepEqual(backendReportFields({ phase: 'building', result: 'pushed', ...on }), { backend: 'pushing', ...pushed });
+    assert.deepEqual(backendReportFields({ phase: 'building', result: 'failed', ...on }), { backend: 'pushing', ...pushed });
+    assert.deepEqual(backendReportFields({ phase: 'ready', result: 'pushed', ...on }), {
+      backend: 'pushed',
+      ...pushed,
+      backendLogUrl: LOG,
+    });
+    // A failed push still rides on a ready report, so the preview link is kept.
+    assert.deepEqual(backendReportFields({ phase: 'ready', result: 'failed', ...on }), {
+      backend: 'failed',
+      ...pushed,
+      backendLogUrl: LOG,
+    });
+    assert.deepEqual(backendReportFields({ phase: 'failed', result: 'failed', ...on }), {
+      backend: 'failed',
+      ...pushed,
+      backendLogUrl: LOG,
+    });
+    assert.deepEqual(backendReportFields({ phase: 'failed', result: 'pushed', ...on }), {
+      backend: 'pushed',
+      ...pushed,
+      backendLogUrl: LOG,
+    });
+
+    // Skipped, unset or unknown: no backend fields on any report.
+    for (const result of ['skipped', '', undefined, null, 'cancelled', 'replaced', 'pushing']) {
+      for (const phase of ['building', 'ready', 'failed'] as const) {
+        assert.deepEqual(backendReportFields({ phase, result, ...on }), {});
+      }
+    }
+
+    // A run that is not this repository's: pushed goes without a link, failed says nothing.
+    for (const bad of [
+      { ...run, repository: 'someone/else' },
+      { ...run, serverUrl: 'https://example.com' },
+      { ...run, runId: '' },
+      { serverUrl: undefined, repository: undefined, runId: undefined },
+    ]) {
+      const input = { branch: 'milestone/x', sha: SHA, ...bad };
+      assert.deepEqual(backendReportFields({ phase: 'ready', result: 'pushed', ...input }), { backend: 'pushed', ...pushed });
+      for (const phase of ['building', 'ready', 'failed'] as const) {
+        assert.deepEqual(backendReportFields({ phase, result: 'failed', ...input }), {});
+      }
+    }
+
+    // Every report it builds is one the store accepts as a link write.
+    for (const result of ['pushed', 'failed', 'skipped']) {
+      for (const phase of ['building', 'ready', 'failed'] as const) {
+        assert.equal(isPreviewLinkWrite({ state: phase, ...backendReportFields({ phase, result, ...on }) }), true);
+      }
+    }
+    assert.deepEqual(backendReportFields({ phase: 'ready', result: 'pushed', ...on, sha: 'not-a-sha' }), {
+      backend: 'pushed',
+      backendBranch: 'milestone/x',
+      backendLogUrl: LOG,
+    });
+    assert.deepEqual(backendReportFields({ phase: 'ready', result: 'pushed', ...on, branch: ' ' }), {});
+  });
+
+  it('the preview script reports the backend result and never holds the dev key', () => {
+    const script = readFileSync(new URL('../../scripts/review-preview.ts', import.meta.url), 'utf8');
+    assert.equal((script.match(/\.\.\.backend\('building'\)/g) ?? []).length, 1);
+    assert.equal((script.match(/\.\.\.backend\('ready'\)/g) ?? []).length, 1);
+    assert.equal((script.match(/\.\.\.backend\('failed'\)/g) ?? []).length, 2);
+    for (const name of ['BACKEND_RESULT', 'GITHUB_SERVER_URL', 'GITHUB_REPOSITORY', 'GITHUB_RUN_ID']) {
+      assert.ok(script.includes(`process.env.${name}`), name);
+    }
+    assert.doesNotMatch(script, /CONVEX_DEV_DEPLOY_KEY|CONVEX_DEPLOY_KEY/);
+    assert.equal((script.match(/console\.(log|error)\(/g) ?? []).length, 2);
+    assert.equal((script.match(/console\.(log|error)\(redactSecrets\(/g) ?? []).length, 2);
+
+    const workflow = readFileSync(new URL('../../../../.github/workflows/portal-review-preview.yml', import.meta.url), 'utf8');
+    const preview = workflow.slice(workflow.indexOf('\n  preview:\n'), workflow.indexOf('\n  cleanup:\n'));
+    assert.match(preview, /BACKEND_RESULT: \$\{\{ needs\.backend\.outputs\.result \}\}/);
+    assert.doesNotMatch(preview, /CONVEX_DEV_DEPLOY_KEY: |CONVEX_DEPLOY_KEY: /);
   });
 
   it('takes only an Actions run of this repository as the log link', () => {
