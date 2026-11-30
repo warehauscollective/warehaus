@@ -128,7 +128,7 @@ import {
 import { deployMark, deployTargetFor } from './_lib/deploy';
 import { SHIP_ONLY_PETER, shipActorError } from './_lib/shipMerge';
 import { startMergeRun } from './_lib/shipMergeStore';
-import { designGate, taskKind, TASK_KIND_NEEDS_MILESTONE } from './_lib/designGate';
+import { designGate, milestoneWorkType, taskKind, TASK_KIND_NEEDS_MILESTONE } from './_lib/designGate';
 import { stageForNewMilestoneTask } from './_lib/milestoneTasks';
 import { setTaskKind as writeTaskKind, syncDesignAsk } from './_lib/designGateStore';
 import {
@@ -424,6 +424,8 @@ async function toRoadmap(
   const updatedAt =
     audience === 'staff' && showsUpdatedStamp(milestone.status) ? await lastChangeFor(ctx, milestone, tasks) : null;
   const buildRun = await milestoneBuildRun(ctx, milestone, tasks, audience);
+  // From every task on the milestone, published or not: a client learns the type, never a title.
+  const workType = milestoneWorkType(inputs.filter((task) => task.milestoneId === milestone._id));
   const view: MilestoneRoadmapView = {
     id: milestone._id,
     name: milestone.name,
@@ -442,6 +444,7 @@ async function toRoadmap(
     ...(audience === 'staff' && milestone.figmaFrameUrls?.length ? { figmaFrameUrls: milestone.figmaFrameUrls } : {}),
     ...(audience === 'staff' && milestone.designApprovedAt ? { designApprovedAt: milestone.designApprovedAt } : {}),
     ...(audience === 'staff' ? { designGate: roadmapDesignGate(inputs, milestone) } : {}),
+    ...(workType ? { workType } : {}),
     ...(audience === 'staff' ? roadmapDeployMark(milestone) : {}),
     creatorName: await creatorNameFor(ctx, milestone),
     ...(audience === 'staff' && milestone.createdVia ? { createdVia: milestone.createdVia } : {}),

@@ -218,7 +218,7 @@ describe('StatusMenu Shipped option', () => {
       const html = menu({ peterOnly: true, sheet });
       assert.match(shipped(html), /aria-disabled="true"/);
       assert.ok(shipped(html).includes(SHIP_PETER_ONLY_TAG));
-      assert.ok(shipped(html).includes('task-lock.svg'));
+      assert.ok(shipped(html).includes('data-icon="Lock"'));
       assert.match(html, new RegExp(`data-testid="milestone-status-hint"[^>]*>${SHIP_ONLY_PETER}<`));
     }
   });

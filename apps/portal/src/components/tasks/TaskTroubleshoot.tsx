@@ -21,6 +21,7 @@ import { PrimaryButton } from '@/components/ui/primitives';
 import { useSafeQuery } from '@/hooks/useSafeQuery';
 import { CauseLabel } from './TaskBoard';
 import { TaskGlyph } from './TaskGlyph';
+import { Icon } from '@/components/ui/Icon';
 import { troubleshootFromSearch } from '@/lib/nav/portalLink';
 import { takeTroubleshootFocus } from './troubleshootFocus';
 
@@ -95,7 +96,7 @@ export function TroubleshootSection({
           data-testid="troubleshoot-staff-only"
           style={{ gap: 6, border: '1px solid var(--border-2)', borderRadius: 999, padding: '2px 8px', fontSize: 12, lineHeight: '18px', color: 'var(--muted)', whiteSpace: 'nowrap' }}
         >
-          <TaskGlyph src="/icons/task-lock.svg" size={12} />
+          <Icon name="Lock" size="xs" />
           {TROUBLESHOOT_STAFF}
         </span>
       </div>
