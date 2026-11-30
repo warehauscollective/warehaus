@@ -37,7 +37,7 @@ import { deployTargetFor } from '../_lib/deploy';
 import { queueBranchCleanup } from '../_lib/branchCleanupStore';
 import { changeMilestoneStatus } from '../_lib/milestoneLifecycle';
 import { mergeRunActive, mergedByPortalLine, mergedOnGithubLine } from '../_lib/shipMerge';
-import { postMergedNote } from '../_lib/shipMergeStore';
+import { closeMergeAsks, postMergedNote } from '../_lib/shipMergeStore';
 import { assertStaffPreviewLink } from '../_lib/previewLink';
 import { processedSyncEventPatch } from '../_lib/syncEventRetention';
 import { applyTaskChanges } from '../_lib/taskChange';
@@ -277,6 +277,18 @@ async function applyMilestoneInbound(
       },
     });
     shipped = moved.ok && moved.wrote && moved.status === 'Shipped';
+    // Merged with a task still open: Status stays, but the pull request is on `main`, so the
+    // merge run is over. Clear it and close the Ask a failed run left on Peter: nothing is
+    // left to retry, and the timeout must not fail a run whose merge landed.
+    if (!shipped && current.mergeRunStatus != null) {
+      await ctx.db.patch(current._id, {
+        mergeRunStatus: undefined,
+        mergeRunStartedAt: undefined,
+        mergeRunFailureKind: undefined,
+        mergeRunFailureReason: undefined,
+      });
+      await closeMergeAsks(ctx, current);
+    }
     // Closed with Mark complete before the merge: it is Shipped already, so the cleanup is queued here.
     if (!shipped && current.status === 'Shipped') await queueBranchCleanup(ctx, current, now);
     // The Portal's merge, heard here before its report: leave the how-to-deploy note the report would.

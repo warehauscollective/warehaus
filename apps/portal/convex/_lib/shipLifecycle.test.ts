@@ -95,7 +95,7 @@ function seed() {
     assert.deepEqual(t.reads.unbounded(), []);
     assert.deepEqual(t.reads.unindexed(), []);
   };
-  return { t, milestoneId, row, openMergeAsks, mergedNotes, feed, tasks, moves, named, attempts, pressShip, move, send, githubMerged, bounded };
+  return { t, orgId, projectId, milestoneId, row, openMergeAsks, mergedNotes, feed, tasks, moves, named, attempts, pressShip, move, send, githubMerged, bounded };
 }
 
 describe('Shipped merges the pull request, end to end', () => {
@@ -254,6 +254,54 @@ describe('Shipped merges the pull request, end to end', () => {
     assert.equal(world.openMergeAsks().length, 0);
     await assert.rejects(world.t.call(retryShip, { milestoneId: world.milestoneId }, { as: 'peter' }), refusedWith(SHIP_NO_RETRY));
     await assert.rejects(world.move('Building', 'peter'), refusedWith(SHIP_MERGED_LOCKED));
+    world.bounded();
+  });
+
+  it('merged on GitHub with a task still open, while a failed run waits on Peter: stored, the run cleared and its Ask closed', async () => {
+    const world = seed();
+    await world.pressShip();
+    await world.t.call(failDispatch, { milestoneId: world.milestoneId, attempt: 1 });
+    assert.equal(world.openMergeAsks().length, 1);
+    seedTask(world.t, world.orgId, world.projectId, {
+      name: 'One more thing',
+      stage: 'Building',
+      source: 'portal-milestone',
+      milestoneId: world.milestoneId,
+      status: 'To Do',
+    });
+
+    // The open task keeps it from shipping, but the pull request is merged: there is nothing to retry.
+    await world.githubMerged();
+    assert.equal(world.row().status, 'Ready to Ship');
+    assert.equal(typeof world.row().mergedAt, 'number');
+    assert.equal(world.row().mergeRunStatus, undefined);
+    assert.equal(world.row().mergeRunFailureKind, undefined);
+    assert.equal(world.openMergeAsks().length, 0);
+    await assert.rejects(world.t.call(retryShip, { milestoneId: world.milestoneId }, { as: 'peter' }), refusedWith(SHIP_NO_RETRY));
+    world.bounded();
+  });
+
+  it('merged on GitHub with a task still open, while the merge runs: the status is no longer locked and the timeout opens no Ask', async () => {
+    const world = seed();
+    await world.pressShip();
+    await world.send({ event: 'started', url: LOG });
+    seedTask(world.t, world.orgId, world.projectId, {
+      name: 'One more thing',
+      stage: 'Building',
+      source: 'portal-milestone',
+      milestoneId: world.milestoneId,
+      status: 'To Do',
+    });
+
+    await world.githubMerged();
+    assert.equal(world.row().status, 'Ready to Ship');
+    assert.equal(world.row().mergeRunStatus, undefined);
+    assert.deepEqual(await world.t.call(expire, { milestoneId: world.milestoneId, attempt: 1 }), { wrote: false });
+    assert.equal(world.openMergeAsks().length, 0);
+    // The workflow's report still adds the merge commit.
+    await world.send({ event: 'merged', sha: SHA, url: LOG });
+    assert.equal(world.row().mergeCommit, SHA);
+    assert.equal((await world.move('Building')).wrote, true);
     world.bounded();
   });
 

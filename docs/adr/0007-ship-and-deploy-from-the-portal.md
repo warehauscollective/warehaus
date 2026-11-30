@@ -91,6 +91,8 @@ Tests:
 
 Found and fixed while testing: a pull request merged on GitHub after a merge run had failed left the failed run's Ask open on Peter, with nothing to retry. Entering Shipped now closes it.
 
+Found and fixed in task 05's check of the results: a pull request merged on GitHub while a task was still open stored the merge but left the merge run in place. A failed run kept its Ask and a Retry that could only be refused, and a running one kept the status locked until the timeout opened an Ask. The webhook now clears the run and closes the Ask (`applyMilestoneInbound()` in `apps/portal/convex/sync/inbound.ts`).
+
 Not built, from ADR-0009's amendment of 2026-11-28:
 
 - A7. A pull request titled "(Portal milestone: <name>)" is not linked to its milestone when no branch matches. The webhook still links by `milestone/<slug>` only (`applyMilestoneInbound()` in `apps/portal/convex/sync/inbound.ts`).
