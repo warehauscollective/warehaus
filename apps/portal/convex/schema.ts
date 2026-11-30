@@ -632,6 +632,25 @@ export default defineSchema({
      * a run from an older runner, which never shows Stalled.
      */
     aliveAt: v.optional(v.number()),
+    /**
+     * Protocol 7: the model the run used (as Claude reported it, else the one
+     * it was started with) and its effort. Written in the patch that closes
+     * the run. Absent on a run from an older runner. Staff only.
+     */
+    model: v.optional(v.string()),
+    effort: v.optional(v.string()),
+    /** Protocol 7: tokens, cost and time Claude reported for the run. Staff only. */
+    usage: v.optional(
+      v.object({
+        inputTokens: v.optional(v.number()),
+        outputTokens: v.optional(v.number()),
+        cacheReadTokens: v.optional(v.number()),
+        cacheWriteTokens: v.optional(v.number()),
+        costUsd: v.optional(v.number()),
+        durationMs: v.optional(v.number()),
+        turns: v.optional(v.number()),
+      }),
+    ),
   })
     .index('by_milestone', ['milestoneId', 'startedAt'])
     .index('by_task', ['taskId'])

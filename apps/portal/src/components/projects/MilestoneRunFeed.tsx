@@ -3,7 +3,7 @@
 import { useState } from 'react';
 import { api } from '@convex/_generated/api';
 import type { Id } from '@convex/_generated/dataModel';
-import { FEED_LABEL, FEED_PAGE, feedLimit, runToolLabel, type AgentEventType } from '@convex/_lib/agentRun';
+import { FEED_LABEL, FEED_PAGE, feedLimit, runToolLabel, type AgentEventType, type RunUsage } from '@convex/_lib/agentRun';
 import { useSafeQuery } from '@/hooks/useSafeQuery';
 import { Panel } from './milestoneChrome';
 
@@ -30,6 +30,10 @@ export type RunFeedModel = {
     kind: string;
     online: boolean;
     lastSeenAt: number | null;
+    /** Protocol 7: the model, effort and usage of the latest run. Null from an older runner. */
+    model?: string | null;
+    effort?: string | null;
+    usage?: RunUsage | null;
   } | null;
   planning: FeedPlanning;
   branch?: string | null;

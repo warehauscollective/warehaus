@@ -30,7 +30,9 @@ import {
 } from './agentRun';
 import { classifyClaimable } from './milestoneTaskSet';
 import * as agentModule from '../agent';
-import { claimNext, completeTask, releaseRun, releaseStuckRuns, reportBuild, touchRunner, writePlannedTasks } from '../agent';
+import { claimNext, completeTask, failPlanning, milestoneUsage, releaseRun, releaseStuckRuns, reportBuild, touchRunner, writePlannedTasks } from '../agent';
+import { runnerUsage } from '../runners';
+import { RUN_AGENT_INVALID, RUNNER_USAGE_RUNS, USAGE_RUN_SCAN, runAgentPatch } from './agentRun';
 import crons from '../crons';
 import { create as createStaffMilestone, createFromAi, listForClientProject, listForProject, setStatus } from '../milestones';
 import { createMilestone, listOpenAsks, updateMilestone } from '../portalApi';
@@ -451,7 +453,7 @@ describe('who can read agent tables', () => {
     assert.equal(agent.includes('clientMutation'), false);
   });
 
-  it('exposes nine staff functions and keeps every other function internal', async () => {
+  it('exposes ten staff functions and keeps every other function internal', async () => {
     type Registered = { _handler?: unknown; isPublic?: boolean; isInternal?: boolean };
     const functions = Object.entries(agentModule as Record<string, unknown>).filter(
       ([, value]) => typeof (value as Registered | null)?._handler === 'function',
@@ -461,6 +463,7 @@ describe('who can read agent tables', () => {
       'answerAndRerun',
       'buildingProgress',
       'feedForMilestone',
+      'milestoneUsage',
       'regeneratePlan',
       'rerunTask',
       'retryBlocked',
@@ -1259,5 +1262,197 @@ describe('Figma frame links from a design task', () => {
     assert.equal(kept?.length, FIGMA_FRAME_URL_LIMIT);
     assert.equal(kept?.at(-1), many[24]);
     assert.equal(kept?.includes(FRAME_A), false);
+  });
+});
+
+describe('run usage (protocol 7)', () => {
+  const AGENT = {
+    model: 'claude-opus-5-5',
+    effort: 'high',
+    usage: {
+      model: 'claude-opus-5-5[1m]',
+      inputTokens: 1200,
+      outputTokens: 340,
+      cacheReadInputTokens: 50_000,
+      cacheCreationInputTokens: 4000,
+      costUsd: 0.42,
+      durationMs: 61_000,
+      numTurns: 9,
+    },
+  };
+  const STORED = {
+    inputTokens: 1200,
+    outputTokens: 340,
+    cacheReadTokens: 50_000,
+    cacheWriteTokens: 4000,
+    costUsd: 0.42,
+    durationMs: 61_000,
+    turns: 9,
+  };
+  type Result = { ok: boolean; status?: number; error?: string };
+
+  it('stores model, effort and usage in the patch that closes a task run', async () => {
+    const t = memoryCtx();
+    building(t, ['Only task']);
+    const run = await claim(t);
+    const done = await t.call<Result>(completeTask, { runnerId: RUNNER, runId: run.runId, status: 'done', commitSha: SHA, agent: AGENT });
+    assert.equal(done.ok, true);
+    const row = t.row(run.runId);
+    assert.equal(row?.status, 'succeeded');
+    // The model Claude reported using wins over the one the run started with.
+    assert.equal(row?.model, 'claude-opus-5-5[1m]');
+    assert.equal(row?.effort, 'high');
+    assert.deepEqual(row?.usage, STORED);
+  });
+
+  it('stores usage on a release and a failed plan too', async () => {
+    const t = memoryCtx();
+    building(t, ['Board columns']);
+    const run = await claim(t);
+    await t.call(releaseRun, { runnerId: RUNNER, runId: run.runId, reason: 'Claude usage limit', agent: { model: 'opus', effort: 'low' } });
+    assert.equal(t.row(run.runId)?.model, 'opus');
+    assert.equal(t.row(run.runId)?.usage, undefined);
+    const plan = memoryCtx();
+    const world = seedMilestoneWorld(plan, { status: 'Planning', planning: 'running' }, { agentRepo: REPO });
+    const runId = plan.seed('agentRuns', {
+      orgId: world.orgId,
+      milestoneId: world.milestoneId,
+      kind: 'planning',
+      runnerId: RUNNER,
+      tool: 'claude_code',
+      mode: 'headless',
+      status: 'running',
+      startedAt: Date.now(),
+    });
+    const failed = await plan.call<Result>(failPlanning, { runnerId: RUNNER, runId, reason: 'No JSON', agent: AGENT });
+    assert.equal(failed.ok, true);
+    assert.equal(plan.row(runId)?.status, 'failed');
+    assert.deepEqual(plan.row(runId)?.usage, STORED);
+  });
+
+  it('refuses bad values and leaves the run open', async () => {
+    const bad: unknown[] = [
+      'claude-opus-5-5',
+      [AGENT],
+      { model: 'claude opus; rm -rf' },
+      { model: 'x'.repeat(101) },
+      { model: 42 },
+      { effort: '' },
+      { usage: 'lots' },
+      { usage: { inputTokens: -1 } },
+      { usage: { outputTokens: 1.5 } },
+      { usage: { costUsd: '0.40' } },
+      { usage: { costUsd: 10_001 } },
+      { usage: { inputTokens: 2_000_000_000 } },
+      { usage: { durationMs: Number.POSITIVE_INFINITY } },
+      { usage: { model: 'bad model' } },
+    ];
+    for (const agent of bad) assert.deepEqual(runAgentPatch(agent), { ok: false, reason: RUN_AGENT_INVALID }, JSON.stringify(agent));
+    const t = memoryCtx();
+    const { taskIds } = building(t, ['Only task']);
+    const run = await claim(t);
+    const refused = await t.call<Result>(completeTask, {
+      runnerId: RUNNER,
+      runId: run.runId,
+      status: 'done',
+      commitSha: SHA,
+      agent: { model: 'claude-opus-5-5', usage: { inputTokens: -5 } },
+    });
+    assert.deepEqual(refused, { ok: false, status: 400, error: RUN_AGENT_INVALID });
+    assert.equal(t.row(run.runId)?.status, 'running');
+    assert.equal(t.row(run.runId)?.usage, undefined);
+    assert.equal(t.row(taskIds[0] as string)?.isDone, false);
+  });
+
+  it('an older runner that sends no agent still completes, and stores nothing new', async () => {
+    assert.deepEqual(runAgentPatch(undefined), { ok: true, patch: {} });
+    const t = memoryCtx();
+    building(t, ['Only task']);
+    const run = await claim(t);
+    const done = await t.call<Result>(completeTask, { runnerId: RUNNER, runId: run.runId, status: 'done', commitSha: SHA });
+    assert.equal(done.ok, true);
+    const row = t.row(run.runId);
+    assert.equal(row?.status, 'succeeded');
+    assert.equal('model' in (row ?? {}), false);
+    assert.equal('effort' in (row ?? {}), false);
+    assert.equal('usage' in (row ?? {}), false);
+  });
+
+  it('milestoneUsage totals runs by kind with one bounded, indexed read, staff only', async () => {
+    const t = memoryCtx();
+    const { orgId, milestoneId } = building(t, []);
+    const usage = (n: number) => ({ inputTokens: n, outputTokens: n, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: n / 100, durationMs: n * 10, turns: 1 });
+    seedRun(t, { orgId, milestoneId }, { kind: 'planning', status: 'succeeded', model: 'claude-opus-5-5', usage: usage(100) });
+    seedRun(t, { orgId, milestoneId }, { kind: 'task', status: 'succeeded', model: 'claude-sonnet-5-5', usage: usage(200) });
+    seedRun(t, { orgId, milestoneId }, { kind: 'task', status: 'failed', usage: usage(400) });
+    // A run from an older runner counts as a run with no usage.
+    seedRun(t, { orgId, milestoneId }, { kind: 'task', status: 'succeeded' });
+    t.reads.reset();
+    type View = {
+      total: { runs: number; measured: number; inputTokens: number; costUsd: number };
+      averages: { inputTokens: number } | null;
+      byKind: Record<string, { runs: number; measured: number; inputTokens: number }>;
+      models: string[];
+      truncated: boolean;
+    };
+    const view = await t.call<View>(milestoneUsage, { milestoneId }, { as: 'staff' });
+    assert.equal(view.total.runs, 4);
+    assert.equal(view.total.measured, 3);
+    assert.equal(view.total.inputTokens, 700);
+    assert.ok(Math.abs(view.total.costUsd - 7) < 1e-9);
+    assert.ok(Math.abs((view.averages?.inputTokens ?? 0) - 700 / 3) < 1e-9);
+    assert.deepEqual([view.byKind.planning?.runs, view.byKind.planning?.inputTokens], [1, 100]);
+    assert.deepEqual([view.byKind.task?.runs, view.byKind.task?.measured, view.byKind.task?.inputTokens], [3, 2, 600]);
+    assert.deepEqual(view.models, ['claude-opus-5-5', 'claude-sonnet-5-5']);
+    assert.equal(view.truncated, false);
+    assert.deepEqual(t.reads.unbounded(), []);
+    assert.deepEqual(t.reads.unindexed(), []);
+    const runRead = t.reads.all.find((read) => read.table === 'agentRuns');
+    assert.deepEqual([runRead?.index, runRead?.limit], ['by_milestone', USAGE_RUN_SCAN + 1]);
+    await assert.rejects(t.call(milestoneUsage, { milestoneId }, { as: 'client' }), PortalAuthError);
+    await assert.rejects(t.call(milestoneUsage, { milestoneId }), PortalAuthError);
+  });
+
+  it('runnerUsage returns a runner\'s last 20 runs with averages, from indexed capped reads, staff only', async () => {
+    const t = memoryCtx();
+    const { orgId, milestoneId } = building(t, []);
+    const start = Date.now() - 1_000_000;
+    for (let i = 0; i < 25; i += 1) {
+      const status = (['succeeded', 'failed', 'cancelled'] as const)[i % 3];
+      seedRun(t, { orgId, milestoneId }, {
+        runnerId: RUNNER,
+        status,
+        startedAt: start + i * 1000,
+        model: 'claude-opus-5-5',
+        effort: 'high',
+        usage: i % 5 === 0 ? undefined : { inputTokens: 10, outputTokens: 20, costUsd: 0.1, durationMs: 1000 },
+      });
+    }
+    seedRun(t, { orgId, milestoneId }, { runnerId: OTHER_RUNNER, status: 'succeeded', startedAt: start + 99_000, usage: { inputTokens: 999 } });
+    t.reads.reset();
+    type View = {
+      runnerId: string;
+      runs: Array<{ startedAt: number; model: string | null; effort: string | null; usage: { inputTokens?: number } | null }>;
+      total: { runs: number; measured: number; inputTokens: number };
+      averages: { inputTokens: number; costUsd: number } | null;
+    };
+    const view = await t.call<View>(runnerUsage, { runnerId: RUNNER }, { as: 'staff' });
+    assert.equal(view.runs.length, RUNNER_USAGE_RUNS);
+    assert.equal(view.runs[0]?.startedAt, start + 24_000);
+    assert.equal(view.runs.at(-1)?.startedAt, start + 5000);
+    assert.equal(view.runs[0]?.model, 'claude-opus-5-5');
+    assert.equal(view.runs[0]?.effort, 'high');
+    // Runs 5 to 24; 5, 10, 15 and 20 reported no usage.
+    assert.equal(view.total.runs, 20);
+    assert.equal(view.total.measured, 16);
+    assert.equal(view.total.inputTokens, 160);
+    assert.equal(view.averages?.inputTokens, 10);
+    assert.deepEqual(t.reads.unbounded(), []);
+    assert.deepEqual(t.reads.unindexed(), []);
+    for (const read of t.reads.all.filter((row) => row.table === 'agentRuns')) {
+      assert.deepEqual([read.index, read.limit], ['by_runner_status', RUNNER_USAGE_RUNS]);
+    }
+    await assert.rejects(t.call(runnerUsage, { runnerId: RUNNER }, { as: 'client' }), PortalAuthError);
+    await assert.rejects(t.call(runnerUsage, { runnerId: RUNNER }), PortalAuthError);
   });
 });

@@ -260,19 +260,20 @@ describe('runner health with registrations', () => {
 });
 
 describe('who can pair and revoke', () => {
-  it('exposes three staff functions and keeps the rest internal', async () => {
+  it('exposes four staff functions and keeps the rest internal', async () => {
     type Registered = { _handler?: unknown; isPublic?: boolean; isInternal?: boolean };
     const functions = Object.entries(runnersModule as Record<string, unknown>).filter(
       ([, value]) => typeof (value as Registered | null)?._handler === 'function',
     ) as Array<[string, Registered]>;
     const publicNames = functions.filter(([, fn]) => fn.isPublic).map(([name]) => name).sort();
-    assert.deepEqual(publicNames, ['confirmPairing', 'findPairing', 'revokeRunner']);
+    assert.deepEqual(publicNames, ['confirmPairing', 'findPairing', 'revokeRunner', 'runnerUsage']);
     for (const [name, fn] of functions) assert.equal(fn.isPublic === true || fn.isInternal === true, true, name);
     const t = memoryCtx();
     const args: Record<string, Record<string, string>> = {
       confirmPairing: { code: 'K7QM-4XPA', runnerId: 'x1' },
       findPairing: { code: 'K7QM-4XPA' },
       revokeRunner: { runnerId: 'x1' },
+      runnerUsage: { runnerId: 'x1' },
     };
     for (const name of publicNames) {
       const fn = (runnersModule as Record<string, unknown>)[name];

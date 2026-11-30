@@ -664,3 +664,140 @@ export function openRunDecision(input: { open: string[]; held: string[]; slots: 
   const inUse = input.open.filter((id) => held.has(id)).length;
   return { resume, full: inUse >= input.slots };
 }
+
+/**
+ * A model or effort name, as the runner checks `RUNNER_MODEL` (its
+ * MODEL_PATTERN in tools/runner/src/lib.mjs): `claude-opus-5-5`, `opus`,
+ * `claude-opus-5-5[1m]`.
+ */
+export const RUN_MODEL_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:[\]-]{0,99}$/;
+export const RUN_AGENT_INVALID =
+  'agent has to be { model, effort, usage } with a model name and usage counts of zero or more within bounds';
+
+/** What a closed run keeps of its agent. Staff only: no client query reads it. */
+export type RunUsage = {
+  inputTokens?: number;
+  outputTokens?: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
+  costUsd?: number;
+  durationMs?: number;
+  turns?: number;
+};
+export type RunAgentPatch = { model?: string; effort?: string; usage?: RunUsage };
+
+const TOKEN_MAX = 1_000_000_000;
+/** The wire name (runner protocol 7), the stored name, its upper bound, and whether it is a whole number. */
+const USAGE_FIELDS: ReadonlyArray<readonly [string, keyof RunUsage, number, boolean]> = [
+  ['inputTokens', 'inputTokens', TOKEN_MAX, true],
+  ['outputTokens', 'outputTokens', TOKEN_MAX, true],
+  ['cacheReadInputTokens', 'cacheReadTokens', TOKEN_MAX, true],
+  ['cacheCreationInputTokens', 'cacheWriteTokens', TOKEN_MAX, true],
+  ['costUsd', 'costUsd', 10_000, false],
+  // A run never lasts a week.
+  ['durationMs', 'durationMs', 7 * 24 * 60 * 60 * 1000, false],
+  ['numTurns', 'turns', 100_000, true],
+];
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value != null && typeof value === 'object' && !Array.isArray(value);
+}
+
+/**
+ * Checks the `agent` a run's result carries (protocol 7) and turns it into
+ * the fields written in the same patch that closes the run. Absent is fine
+ * (an older runner sends nothing) and writes nothing. A model or effort that
+ * is not a name, or a count that is not a number from zero to its bound, is
+ * refused. The stored model is the one Claude reported using, else the one
+ * the run was started with.
+ */
+export function runAgentPatch(agent: unknown): { ok: true; patch: RunAgentPatch } | { ok: false; reason: string } {
+  if (agent === undefined || agent === null) return { ok: true, patch: {} };
+  if (!isPlainObject(agent)) return { ok: false, reason: RUN_AGENT_INVALID };
+  const name = (value: unknown): { ok: boolean; value?: string } => {
+    if (value === undefined) return { ok: true };
+    return typeof value === 'string' && RUN_MODEL_PATTERN.test(value) ? { ok: true, value } : { ok: false };
+  };
+  const model = name(agent.model);
+  const effort = name(agent.effort);
+  if (!model.ok || !effort.ok) return { ok: false, reason: RUN_AGENT_INVALID };
+  let usedModel: string | undefined;
+  let usage: RunUsage | undefined;
+  if (agent.usage !== undefined) {
+    if (!isPlainObject(agent.usage)) return { ok: false, reason: RUN_AGENT_INVALID };
+    const used = name(agent.usage.model);
+    if (!used.ok) return { ok: false, reason: RUN_AGENT_INVALID };
+    usedModel = used.value;
+    const counts: RunUsage = {};
+    for (const [wire, stored, max, whole] of USAGE_FIELDS) {
+      const value = agent.usage[wire];
+      if (value === undefined) continue;
+      if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > max || (whole && !Number.isInteger(value))) {
+        return { ok: false, reason: RUN_AGENT_INVALID };
+      }
+      counts[stored] = value;
+    }
+    if (Object.keys(counts).length) usage = counts;
+  }
+  const storedModel = usedModel ?? model.value;
+  return {
+    ok: true,
+    patch: {
+      ...(storedModel ? { model: storedModel } : {}),
+      ...(effort.value ? { effort: effort.value } : {}),
+      ...(usage ? { usage } : {}),
+    },
+  };
+}
+
+/** Runs one usage total reads. A milestone rarely has more; the total says when it was cut. */
+export const USAGE_RUN_SCAN = 200;
+/** A runner's recent runs on its usage card. */
+export const RUNNER_USAGE_RUNS = 20;
+
+export type UsageTotals = {
+  runs: number;
+  /** Runs that reported usage: the averages divide by this. */
+  measured: number;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  costUsd: number;
+  durationMs: number;
+  turns: number;
+};
+
+export function emptyUsageTotals(): UsageTotals {
+  return { runs: 0, measured: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0, durationMs: 0, turns: 0 };
+}
+
+/** Adds one run to a total. A run with no usage counts as a run only. */
+export function addUsage(total: UsageTotals, usage: RunUsage | undefined): UsageTotals {
+  total.runs += 1;
+  if (!usage) return total;
+  total.measured += 1;
+  total.inputTokens += usage.inputTokens ?? 0;
+  total.outputTokens += usage.outputTokens ?? 0;
+  total.cacheReadTokens += usage.cacheReadTokens ?? 0;
+  total.cacheWriteTokens += usage.cacheWriteTokens ?? 0;
+  total.costUsd += usage.costUsd ?? 0;
+  total.durationMs += usage.durationMs ?? 0;
+  total.turns += usage.turns ?? 0;
+  return total;
+}
+
+/** Per-run averages over the runs that reported usage. Null when none did. */
+export function usageAverages(total: UsageTotals): Omit<UsageTotals, 'runs' | 'measured'> | null {
+  if (total.measured === 0) return null;
+  const n = total.measured;
+  return {
+    inputTokens: total.inputTokens / n,
+    outputTokens: total.outputTokens / n,
+    cacheReadTokens: total.cacheReadTokens / n,
+    cacheWriteTokens: total.cacheWriteTokens / n,
+    costUsd: total.costUsd / n,
+    durationMs: total.durationMs / n,
+    turns: total.turns / n,
+  };
+}
