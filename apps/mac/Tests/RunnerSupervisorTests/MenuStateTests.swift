@@ -178,6 +178,7 @@ final class MenuStateTests: XCTestCase {
     func testWorkLines() {
         XCTAssertEqual(MenuState.workLine(WorkInfo(kind: .planning, milestone: "Launch")), "Launch · planning")
         XCTAssertEqual(MenuState.workLine(WorkInfo(kind: .build, milestone: "Launch")), "Launch · Cursor build")
+        XCTAssertEqual(MenuState.workLine(WorkInfo(kind: .designCheck, milestone: "Launch")), "Launch · design check")
         XCTAssertEqual(MenuState.workLine(WorkInfo(kind: .task, milestone: "Launch")), "Launch")
         // Without a milestone id there is no milestone link: Open Portal instead.
         let menu = MenuState.from(snapshot([started, .working(WorkInfo(kind: .build, milestone: "Launch"))]), pauseRequested: false, now: now)

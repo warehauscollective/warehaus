@@ -16,6 +16,8 @@
  *   an open pull request, as `set` is.
  * - `merge`: a merged pull request. Ships only when `canShip`.
  * - `request_changes`: a review asking for changes. Ready to Ship to Building.
+ * - `design_check_fail`: the Product Design Lead check failed (decision 0021).
+ *   Ready to Ship to Building, after its findings became iteration tasks.
  *
  * Locks (ADR-0009 decision 13 and amendment A4):
  * - A milestone with a merge time cannot leave Shipped.
@@ -27,7 +29,10 @@
  * - Entering Ready to Ship from an earlier status: store the local preview
  *   link if missing, close the old approval Ask, write a new approval Ask
  *   waiting on Peter, add a feed line, and start the Vercel branch preview
- *   once per iteration. Coming back from Shipped is a reopen: none of it.
+ *   once per iteration. A visual milestone (one with a design task) gets a
+ *   new design check instead of the Ask, which opens when the check passes
+ *   (`designCheckStore`, decision 0021). Coming back from Shipped is a
+ *   reopen: none of it.
  * - Leaving Ready to Ship: close the open approval Ask.
  * - Entering Shipped: the preview ends (ADR-0009 decision 6). The link and the
  *   backend fields leave the milestone. Shared dev also deletes the Vercel
@@ -41,9 +46,10 @@ import { syncDesignAsk } from './designGateStore';
 import type { Doc } from '../_generated/dataModel';
 import type { MutationCtx } from '../_generated/server';
 import { queuePlanning } from '../planningQueue';
-import { closeAsksOnMilestone, openAsk } from './askStore';
+import { closeAsksOnMilestone } from './askStore';
 import { queueBranchCleanup } from './branchCleanupStore';
-import { LOCAL_PREVIEW_DEFAULT, approvalNote, eventType, milestoneBranch } from './agentRun';
+import { enterDesignCheck } from './designCheckStore';
+import { LOCAL_PREVIEW_DEFAULT, eventType } from './agentRun';
 import { parsePullRequestRef } from './githubPull';
 import { detailActivitySummary } from './milestoneDetails';
 import { currentIteration } from './milestoneReview';
@@ -53,7 +59,7 @@ import { SHIPPED_NEEDS_DONE, STATUS_ACTIVITY, transitionMilestone, type Mileston
 import { loadMilestoneTaskSet } from './milestoneTaskSet';
 import { SHIP_MERGED_LOCKED, SHIP_ONLY_PETER, SHIP_RUNNING, hasOpenPull, mergeRunActive } from './shipMerge';
 
-export type StatusChangeCause = 'set' | 'advance' | 'complete' | 'merge' | 'request_changes';
+export type StatusChangeCause = 'set' | 'advance' | 'complete' | 'merge' | 'request_changes' | 'design_check_fail';
 
 export type StatusChangeInput = {
   cause: StatusChangeCause;
@@ -86,6 +92,7 @@ const TRANSITION_CAUSE = {
   complete: 'set',
   merge: 'merge',
   request_changes: 'request_changes',
+  design_check_fail: 'request_changes',
 } as const;
 
 /** The Shipped gate for this cause, from the task set. Null when it passes. */
@@ -106,11 +113,6 @@ async function shippedGate(
 
 async function closeApprovalNotes(ctx: MutationCtx, milestone: Doc<'milestones'>) {
   await closeAsksOnMilestone(ctx, milestone._id, (ask) => ask.reason === 'approval');
-}
-
-function openCountLine(open: number): string | null {
-  if (open <= 0) return null;
-  return `Heads up: ${open === 1 ? '1 task is' : `${open} tasks are`} still open.`;
 }
 
 /**
@@ -139,24 +141,12 @@ async function enterReadyToShip(ctx: MutationCtx, milestone: Doc<'milestones'>, 
   const localPreviewUrl = milestone.localPreviewUrl ?? LOCAL_PREVIEW_DEFAULT;
   if (!milestone.localPreviewUrl) await ctx.db.patch(milestone._id, { localPreviewUrl });
   await closeApprovalNotes(ctx, milestone);
-  const loaded = await loadMilestoneTaskSet(ctx, milestone);
-  const open = loaded.ok ? loaded.set.open.length : 0;
-  const body = approvalNote({
-    milestoneName: milestone.name,
-    iteration: currentIteration(milestone.iteration),
-    branch: milestone.branch ?? milestoneBranch(milestone.name),
-    prUrl: input.prUrl ?? milestone.prUrl ?? null,
-    prNumber: milestone.previewPrNumber ?? null,
-    localPreviewUrl,
-  });
-  const heads = openCountLine(open);
-  // An approval Ask always waits on Peter, the only approver.
-  await openAsk(ctx, milestone, {
-    reason: 'approval',
-    body: heads ? `${body}\n${heads}` : body,
-    addedBy: input.noteAuthor ?? input.actorName,
-    at: input.at,
-  });
+  // A visual milestone waits for its design check: the approval Ask opens on a pass (decision 0021).
+  await enterDesignCheck(
+    ctx,
+    { ...milestone, localPreviewUrl },
+    { addedBy: input.noteAuthor ?? input.actorName, at: input.at, prUrl: input.prUrl },
+  );
   await ctx.db.insert('agentEvents', {
     orgId: milestone.orgId,
     milestoneId: milestone._id,
@@ -200,7 +190,7 @@ export async function changeMilestoneStatus(
   const moved = transitionMilestone({
     from: milestone.status,
     cause: TRANSITION_CAUSE[input.cause],
-    to: input.cause === 'complete' ? 'Shipped' : input.to,
+    to: input.cause === 'complete' ? 'Shipped' : input.cause === 'design_check_fail' ? 'Building' : input.to,
     expected: input.expected,
     actor: input.actor,
     approval: milestone.approval,

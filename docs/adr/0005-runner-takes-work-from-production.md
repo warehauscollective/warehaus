@@ -143,3 +143,67 @@ ADR-0009 decision 2, first part of the Portal milestone "Preview link on the til
 Not built yet, from the same milestone's goals: the backend push to shared dev and "Backend push failed" (decisions 3 and 4), the Notion warning on the tile (decision 5), deleting the preview at Shipped and pushing shared dev back to `main` (decision 6), and Retry on production. A failed preview can be retried on shared dev only: `retryReviewPreview` and `dispatchReviewPreview` still refuse any other deployment. Until those are built, Peter still approves from the local preview.
 
 Tests: `apps/portal/convex/_lib/milestoneFlow.test.ts` (the start on each path, once per iteration), `apps/portal/convex/_lib/previewLinkRoute.test.ts` (the route on each deployment, where the workflow stores the link, and the shared-dev guard on the dispatch and the build).
+
+## Amendment, 2026-11-29: design check job (protocol 6)
+
+Portal decision 0021, milestone "Product Design Lead check", task 02. This is the job kind and the wire. Recording pass or fail, the screenshots and findings, the approval Ask waiting for a pass, and the override are the milestone's later tasks.
+
+- `RUNNER_PROTOCOL_VERSION` is 6, and `DESIGN_CHECK_PROTOCOL` is 6. A claim can now answer with a fourth job kind, `design_check`, beside `planning`, `task` and `build` (`RUN_KINDS`). The claim request is unchanged; the answer is new, so the version is. The Portal offers a design check only to a claim from a protocol 6 runner. An older runner never gets one, and otherwise works as before.
+- A milestone is due a check when it is at Ready to Ship, not archived, its `designCheck` is pending (or not set), it is visual (it has a design task that is not Parked or archived), and no run is going on it. The claim decides this each time from the milestone row, its newest 5 runs and its linked tasks; nothing is queued on entering Ready to Ship. A milestone that already has a result costs no read beyond the row.
+- Order in one claim: a planning job, then a design check, then build work. The check is short and Peter's approval waits on it.
+- The answer is `{ kind: 'design_check', driver: 'claude_code', runId, milestone, check }`. `check` has the `iteration`, the four `frames` (`DESIGN_CHECK_FRAMES`: 1440 Dark, 1440 Light, 390 Dark, 390 Light), the milestone's `figmaFrameUrls`, and the Vercel `previewUrl` and `commit` when a preview is attached. The run is an `agentRuns` row with kind `design_check` and no task, and the feed gets "Design check started on <runner>". It gets signs of life and resumes like any other run.
+- A check that could not run ends through `POST /agent/complete` with `kind: 'design_check'` and a reason (`failDesignCheck`), the way a failed plan does. The run is failed, the feed says "Design check could not run · <reason>", and no result is recorded: `designCheck` stays pending. It opens no Ask. The check is not handed out again until the milestone next enters Ready to Ship, so a check that cannot run does not start over on every claim.
+- `POST /agent/release` takes a design check back for the usage limit. The stuck sweep closes a silent one. Both leave the run cancelled, with no Ask, and the next claim starts the check again.
+- A lost check whose milestone has left Ready to Ship, or has since got a result, is closed instead of resumed.
+- The runner (`tools/runner`) accepts the kind and the Mac app shows "<milestone> · design check". At task 02 the step that takes the screenshots and compares them with Figma was still to build, and the runner ended each check as could not run. See the next amendment.
+- Not settled: whether a check that could not run should open an Ask. The design leaves the card on Running until a staff member presses Mark as pass (`docs/design/product-design-lead-check.md`, open question 4).
+
+## Amendment, 2026-11-29: the design check's steps and its report
+
+Portal decision 0021, milestone "Product Design Lead check", task 03. This is the runner's side. The Portal recording the result and storing the screenshots is task 04.
+
+- The step that was still to build is built: the runner starts the branch's build against shared dev, screenshots it in a headless Chrome, and has Claude Code compare the screenshots with Figma, read-only. `tools/runner/README.md`, "The design check", has the steps and the setup file.
+- The build's environment comes from a file on the runner's machine, `~/warehaus-runner/design-check/<owner>/<name>.env`, never from the Portal. A file that points at production is refused. A runner with no file ends the check as could not run.
+- The report is `POST /agent/complete` with `kind: 'design_check'` and a `result` of `pass` or `fail`, with `commit`, `screens` (`{ screen, path, figma }`), `findings` (`{ frame, screen, text }`, at most 20, one line of at most 200 characters each) and `screenshots` (`{ screen, frame, storageId }`, four per screen, at most 6 screens). `designCheckReport` in `packages/runner-protocol` checks it on both sides. Without `result` the call is still "could not run".
+- Each screenshot is sent first, as the raw PNG, to `POST /agent/design-check/screenshot?runId=…&screen=…&frame=…` (`DESIGN_CHECK_SCREENSHOT_PATH`), which answers `{ storageId }`. The route was built in task 04 (next amendment); a Portal that predates it answers 404 and the runner reports without the images.
+- Not settled: a check that could not run for a reason on the runner (no setup file, port in use) is not started again until the milestone next enters Ready to Ship, as above. Whether those should be handed back instead is open.
+
+
+## Amendment, 2026-11-29: the Portal records the design check and the approval Ask waits for it
+
+Portal decision 0021, milestone "Product Design Lead check", task 04. This is the Portal's side of the amendment above.
+
+- **One writer.** `apps/portal/convex/_lib/designCheckStore.ts` is the only code that writes a milestone's `designCheck`. The staff mutation `setReviewBuild`, which no caller used, is removed. The stored values stay `pending`, `pass` and `fixes`; a failed check is stored as `fixes`.
+- **The Ask waits.** On entering Ready to Ship, a visual milestone (one with a design task) has its design check set back to `pending` and gets no approval Ask. The Ask opens when the check is written as `pass`. A milestone with no design task gets the Ask on entry, as before, and its design check is not touched. A milestone with too many tasks to read is treated as not visual, the same as the runner's claim.
+- **The screenshot route is built.** `POST /agent/design-check/screenshot` takes a PNG of at most 5 MB for a running design check of the calling runner, stores it in Convex file storage and answers `{ storageId }`. A second file for the same screen and frame replaces the first.
+- **The result.** A report with a `result` lands on `agent.reportDesignCheck`. It is checked with `designCheckReport`, stored as one row in the new `designChecks` table (iteration, result, commit, screens, findings, screenshots), the run ends as succeeded, and the feed says "Design check passed · the build matches Figma" or "Design check failed · N findings". Only files the run itself sent are named in the row: a `storageId` in the report is ignored.
+- **A late result.** If the milestone left Ready to Ship, or already has a result, nothing is recorded: the run is cancelled and its screenshots are deleted. Screenshots of a check that could not run, was handed back, or was closed by the stuck sweep are deleted too.
+- **Staff read.** `milestones.designCheckResult` returns the newest recorded check with a link to each screenshot. Staff only.
+- Not in this task: a fail adds no iteration tasks and does not move the milestone yet (task 05), there is no override yet (task 06), and Approve itself is not refused while the check is pending. Until the override is built, a visual milestone whose check cannot run has no approval Ask.
+
+
+## Amendment, 2026-11-29: a failed design check adds iteration tasks and goes back to Building
+
+Portal decision 0021, milestone "Product Design Lead check", task 05.
+
+- **One task per finding.** A fail adds one iteration task per finding: top level, a build task, origin review, in the next iteration, named "Iteration N: <finding>". Its detail has the finding, the frame, the screen with its path and Figma link, and the task it revises. `addFindingTasks` in `apps/portal/convex/_lib/designCheckStore.ts` writes them. Each finding on the `designChecks` row then carries `taskId`, the task made from it, for the "Open task" link.
+- **Linked, not nested.** The new task field `revisesTaskId` names the task the iteration task revises. The task stays top level: it has no parent.
+- **Which task.** The Portal cannot tell from a finding which task built the thing, so the runner says. The check's payload has `check.tasks`, the milestone's top-level tasks that are not archived or Parked (`{ number, title, kind, commit }`, at most 40), and the prompt shows them. A finding can carry `task`, a task number. `designCheckReport` keeps a whole number from 1 to 999 and drops anything else. The Portal links the one task with that number. A finding with no number, a number no task has, or a number two tasks share gets a task with no link. The Portal never guesses.
+- **Next iteration.** The milestone's iteration moves on by one, as after a change request, so the fail card reads the new iteration and the Vercel branch preview starts again on the next entry into Ready to Ship. The `designChecks` row keeps the iteration it checked. Approval is not touched: Peter reviewed nothing.
+- **Back to Building.** `reportDesignCheck` moves the milestone through `changeMilestoneStatus()` with the new cause `design_check_fail` (Ready to Ship to Building). The activity row names "Product Design Lead check". The design check stays `fixes` while the milestone builds and goes back to `pending` when it next enters Ready to Ship, which starts a new check.
+- **No protocol bump.** `task` and `check.tasks` are optional. An older runner sends findings with no task, and an older Portal drops the field.
+- A milestone with too many tasks to read gets no iteration tasks and keeps its iteration, and still goes back to Building. Such a milestone is not handed a check in the first place.
+- Not in this task: there is no override yet (task 06), no screen shows the result or the link yet, and nothing is decided about the iteration tasks when a fail is overridden (open question 2 in `docs/design/product-design-lead-check.md`).
+
+## Amendment, 2026-11-29: staff override of the design check
+
+Portal decision 0021, milestone "Product Design Lead check", task 06.
+
+- **The mutation.** `milestones.overrideDesignCheck` takes a milestone, `pass` or `fail`, and a reason (required, 500 characters at most). Any Warehaus staff member can call it; a client cannot. The rules are `overrideDecision` in `apps/portal/convex/_lib/designCheckOverride.ts`, and the writes go through `designCheckStore` and `changeMilestoneStatus()`.
+- **Who and when.** The milestone keeps `designCheckOverride` (`result`, `reason`, `contactId`, `name`, `at`, and `was`, the value it replaced) until the check is written again: the next entry into Ready to Ship or a change request clears it. The lasting record is one staff-only Activity row, type `milestone.design_check_overridden`: "<name> passed the design check by hand · <reason> · <date and time> ET". The run feed gets "Design check marked as pass by <name>". The runner's own result stays in `designChecks`.
+- **Pass at Ready to Ship.** The check reads `pass` and Peter's approval Ask opens. A check still running records nothing when it reports: its run is cancelled, as for any result that is no longer wanted.
+- **Pass after a fail.** The milestone is in Building with the check at `fixes`. It goes back to Ready to Ship through the lifecycle module, then the check reads `pass` and the Ask opens. The iteration tasks the fail added are left as they are, open, and the Ask says how many tasks are still open. Open tasks still block Shipped, so staff park or finish them. This is the position the design frames take on open question 2; Peter has not answered it.
+- **Fail at Ready to Ship.** As a runner's fail: one top-level iteration task named "Iteration N: <reason>", the next iteration, and back to Building with the cause `design_check_fail`. It can take back a pass, which closes the approval Ask.
+- **Refused.** No reason, a milestone with no design task, an archived milestone, a pass on a check that already passed, a fail on one that already failed, and any other status. A refusal writes nothing.
+- **Differs from the design note.** `docs/design/product-design-lead-check.md` draws the override one way, to pass, with no reason field (open question 1). The task asks for pass or fail with a reason, so the mutation takes both. The confirm frame needs a reason field, and a "Mark as fail" control if staff are to fail a check from the card, before the button is built.
+- Not in this task: no button, confirm or card state in the Portal, and nothing in the staff API or MCP. Not run against shared dev: the new milestone field needs a Convex push, which this task does not do.

@@ -531,6 +531,13 @@ export function memoryCtx() {
         storage.deleted.push(id);
       },
       generateUploadUrl: async () => 'https://storage.test/upload',
+      /** An action storing a file: a `_storage` row with its size and type. */
+      store: async (blob: Blob) => {
+        const id = `_storage:${store.next}`;
+        rowsOf(store, '_storage').push({ _id: id, _creationTime: store.next, size: blob.size, contentType: blob.type });
+        store.next += 1;
+        return id;
+      },
     };
     if (kind === 'query') return { db: readOnly, auth, storage: storageApi };
     if (kind === 'mutation') return { db: writer, auth, scheduler, storage: storageApi, runQuery: run('query'), runMutation: run('mutation') };

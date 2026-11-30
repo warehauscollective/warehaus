@@ -2,7 +2,17 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   BLOCKED_CAUSES,
+  DESIGN_CHECK_FINDING_MAX,
+  DESIGN_CHECK_FRAMES,
+  DESIGN_CHECK_KIND,
+  DESIGN_CHECK_MAX_FINDINGS,
+  DESIGN_CHECK_MAX_SCREENS,
+  DESIGN_CHECK_PROTOCOL,
+  DESIGN_CHECK_RESULTS,
+  DESIGN_CHECK_SCREENSHOT_PATH,
+  designCheckReport,
   FAILURE_OUTPUT_BYTES,
+  RUN_KINDS,
   RUNNER_PATHS,
   RUNNER_PROTOCOL_HEADER,
   RUNNER_PROTOCOL_VERSION,
@@ -10,6 +20,7 @@ import {
   STOP_RUN_PROTOCOL,
   cleanupRequests,
   isMilestoneBranch,
+  isRunKind,
   outputTail,
   runnerClient,
   stopRequests,
@@ -18,7 +29,8 @@ import {
 function recorder(status = 200, body = { ok: true }) {
   const seen = [];
   const fetch = async (url, init) => {
-    seen.push({ url, init, body: JSON.parse(init.body) });
+    // A screenshot travels as bytes, not JSON.
+    seen.push({ url, init, body: typeof init.body === 'string' ? JSON.parse(init.body) : null });
     return new Response(JSON.stringify(body), { status });
   };
   return { seen, fetch };
@@ -173,6 +185,148 @@ describe('run troubleshooting contract', () => {
       { milestoneId: 'm1', status: 'cleaned' },
       { milestoneId: 'm1', status: 'kept', reason: 'The worktree has uncommitted changes' },
     ]);
+  });
+});
+
+// The contract for the design check job (protocol 6): a new kind of answer to
+// a claim, and how the runner ends one that could not run.
+describe('design check contract', () => {
+  const api = (fetch) => runnerClient({ url: 'u', token: 't', runnerId: 'r', fetch });
+
+  it('speaks a version that takes design checks', async () => {
+    const { seen, fetch } = recorder();
+    await api(fetch).claim({ mode: 'headless', repos: [] });
+    assert.equal(DESIGN_CHECK_PROTOCOL, 6);
+    assert.ok(RUNNER_PROTOCOL_VERSION >= DESIGN_CHECK_PROTOCOL);
+    assert.equal(seen[0].init.headers[RUNNER_PROTOCOL_HEADER], String(RUNNER_PROTOCOL_VERSION));
+    // The claim request itself is unchanged: the version alone says the runner takes the new kind.
+    assert.deepEqual(seen[0].body, { mode: 'headless', repos: [] });
+  });
+
+  it('names the job kinds, and tells a job from nothing to do', () => {
+    assert.deepEqual([...RUN_KINDS], ['planning', 'task', 'build', 'design_check']);
+    assert.equal(DESIGN_CHECK_KIND, 'design_check');
+    for (const kind of RUN_KINDS) assert.equal(isRunKind(kind), true);
+    for (const kind of ['none', 'deploy', '', null, undefined, 7]) assert.equal(isRunKind(kind), false);
+  });
+
+  it('checks Dark and Light at 1440 and 390, in the order the Portal shows them', () => {
+    assert.deepEqual(
+      DESIGN_CHECK_FRAMES.map((frame) => [frame.id, frame.width, frame.theme, frame.label]),
+      [
+        ['1440-dark', 1440, 'dark', '1440 Dark'],
+        ['1440-light', 1440, 'light', '1440 Light'],
+        ['390-dark', 390, 'dark', '390 Dark'],
+        ['390-light', 390, 'light', '390 Light'],
+      ],
+    );
+    assert.throws(() => DESIGN_CHECK_FRAMES.push({}));
+  });
+
+  it('ends a check that could not run through /agent/complete, like a failed plan', async () => {
+    const { seen, fetch } = recorder();
+    await api(fetch).failDesignCheck({ runId: 'r1', reason: 'The build did not start' });
+    assert.equal(seen[0].url, `u${RUNNER_PATHS.complete}`);
+    assert.deepEqual(seen[0].body, { runId: 'r1', kind: 'design_check', reason: 'The build did not start' });
+  });
+
+  const shots = (screen, ids = {}) =>
+    DESIGN_CHECK_FRAMES.map((frame) => ({ screen, frame: frame.id, ...(ids[frame.id] ? { storageId: ids[frame.id] } : {}) }));
+
+  it('accepts a pass with no findings and a fail with some', () => {
+    const pass = designCheckReport({
+      result: 'pass',
+      commit: 'ABC1234',
+      screens: [{ screen: 'milestone-overview', path: '/projects/p1/milestones/m1', figma: 'https://www.figma.com/design/k/f?node-id=1-2' }],
+      findings: [],
+      screenshots: shots('milestone-overview', { '1440-dark': 'st1' }),
+    });
+    assert.equal(pass.ok, true);
+    assert.equal(pass.report.commit, 'abc1234');
+    assert.deepEqual(pass.report.screenshots[0], { screen: 'milestone-overview', frame: '1440-dark', storageId: 'st1' });
+    assert.deepEqual(pass.report.screenshots.map((shot) => shot.frame), ['1440-dark', '1440-light', '390-dark', '390-light']);
+
+    const failed = designCheckReport({
+      result: 'fail',
+      screens: [{ screen: 'review-card' }],
+      findings: [{ frame: '390-light', screen: 'review-card', text: '  Sheet corner radius is 12,\n Figma has 18 ' }],
+      screenshots: shots('review-card'),
+    });
+    assert.equal(failed.ok, true);
+    assert.deepEqual(failed.report.findings, [{ frame: '390-light', screen: 'review-card', text: 'Sheet corner radius is 12, Figma has 18' }]);
+    assert.equal('commit' in failed.report, false);
+  });
+
+  it('keeps the task a finding revises, and drops anything that is not a task number', () => {
+    const finding = { frame: '390-light', screen: 'a', text: 'Wrong radius' };
+    const tasks = [4, 0, 1.5, '4', 1000, undefined].map((task) => {
+      const checked = designCheckReport({ result: 'fail', screens: [{ screen: 'a' }], findings: [{ ...finding, task }], screenshots: shots('a') });
+      assert.equal(checked.ok, true);
+      return checked.report.findings[0].task;
+    });
+    assert.deepEqual(tasks, [4, undefined, undefined, undefined, undefined, undefined]);
+  });
+
+  it('refuses a report that does not hold together', () => {
+    const base = { result: 'pass', screens: [{ screen: 'a' }], findings: [], screenshots: shots('a') };
+    const finding = { frame: '1440-dark', screen: 'a', text: 'Focus ring is missing on the Approve button' };
+    const bad = [
+      null,
+      { ...base, result: 'maybe' },
+      { ...base, screens: [] },
+      { ...base, screens: [{ screen: 'Not A Slug' }] },
+      { ...base, screens: [{ screen: 'a' }, { screen: 'a' }] },
+      { ...base, screens: Array.from({ length: DESIGN_CHECK_MAX_SCREENS + 1 }, (_, n) => ({ screen: `s${n}` })) },
+      // The result and the findings disagree.
+      { ...base, findings: [finding] },
+      { ...base, result: 'fail' },
+      { ...base, result: 'fail', findings: [{ ...finding, frame: '1024-dark' }] },
+      { ...base, result: 'fail', findings: [{ ...finding, screen: 'b' }] },
+      { ...base, result: 'fail', findings: [{ ...finding, text: ' ' }] },
+      { ...base, result: 'fail', findings: [{ ...finding, text: 'x'.repeat(DESIGN_CHECK_FINDING_MAX + 1) }] },
+      { ...base, result: 'fail', findings: Array.from({ length: DESIGN_CHECK_MAX_FINDINGS + 1 }, () => finding) },
+      // One of the four frames has no screenshot.
+      { ...base, screenshots: shots('a').slice(1) },
+      { ...base, screenshots: 'none' },
+    ];
+    for (const report of bad) assert.equal(designCheckReport(report).ok, false, JSON.stringify(report)?.slice(0, 80));
+    assert.deepEqual([...DESIGN_CHECK_RESULTS], ['pass', 'fail']);
+  });
+
+  it('sends each screenshot as the raw PNG, named by run, screen and frame', async () => {
+    const { seen, fetch } = recorder(200, { storageId: 'st1' });
+    const bytes = new Uint8Array([137, 80, 78, 71]);
+    const answer = await api(fetch).uploadDesignCheckScreenshot({ runId: 'r1', screen: 'review-card', frame: '390-dark', bytes });
+    assert.equal(answer.storageId, 'st1');
+    assert.equal(seen[0].url, `u${DESIGN_CHECK_SCREENSHOT_PATH}?runId=r1&screen=review-card&frame=390-dark`);
+    assert.equal(seen[0].init.headers['content-type'], 'image/png');
+    assert.equal(seen[0].init.headers.authorization, 'Bearer t');
+    assert.equal(seen[0].init.body, bytes);
+  });
+
+  it('ends a check that ran through /agent/complete, with its result', async () => {
+    const { seen, fetch } = recorder();
+    await api(fetch).reportDesignCheck({
+      runId: 'r1',
+      result: 'fail',
+      commit: 'abc1234',
+      screens: [{ screen: 'review-card' }],
+      findings: [{ frame: '1440-dark', screen: 'review-card', text: 'Focus ring is missing on the Approve button' }],
+      screenshots: shots('review-card'),
+    });
+    assert.equal(seen[0].url, `u${RUNNER_PATHS.complete}`);
+    assert.deepEqual(seen[0].body, {
+      runId: 'r1',
+      kind: 'design_check',
+      result: 'fail',
+      commit: 'abc1234',
+      screens: [{ screen: 'review-card' }],
+      findings: [{ frame: '1440-dark', screen: 'review-card', text: 'Focus ring is missing on the Approve button' }],
+      screenshots: shots('review-card'),
+    });
+    // A report that is not well formed never leaves the runner.
+    assert.throws(() => api(fetch).reportDesignCheck({ runId: 'r2', result: 'pass', screens: [], findings: [], screenshots: [] }));
+    assert.equal(seen.length, 1);
   });
 });
 

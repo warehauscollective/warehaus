@@ -18,6 +18,10 @@ final class RunnerEventTests: XCTestCase {
             RunnerEvent.parse(line: #"@@warehaus {"type":"finished","kind":"planning","milestoneId":null,"milestone":"Launch","status":"done","at":1}"#),
             .finished(WorkInfo(kind: .planning, milestone: "Launch"), status: "done")
         )
+        XCTAssertEqual(
+            RunnerEvent.parse(line: #"@@warehaus {"type":"working","runId":"r7","kind":"design_check","milestoneId":"m1","milestone":"Launch","at":1}"#),
+            .working(WorkInfo(runId: "r7", kind: .designCheck, milestoneId: "m1", milestone: "Launch"))
+        )
         XCTAssertEqual(RunnerEvent.parse(line: #"@@warehaus {"type":"attention","reason":"github","at":1}"#), .attention(.github))
         XCTAssertEqual(RunnerEvent.parse(line: #"@@warehaus {"type":"attention","reason":"out_of_date","at":1}"#), .attention(.outOfDate))
         XCTAssertEqual(

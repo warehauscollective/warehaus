@@ -148,6 +148,6 @@ Peter never gets a deck of state screens. For a cleanup or restructure task, the
 ## Agents working in the file
 
 - Read this doc and the page's sections before editing.
-- Product Design Lead checks the build against the canonical screen, swapping variants for the states the task touches.
+- The Product Design Lead check compares the build with the canonical screen in its four frames (1440 and 390, Dark and Light). It is a runner job at Ready to Ship, not a step an agent does by hand: `AGENTS.md`, "Work".
 - Do not start a new page or a new file, do not publish the library, and do not detach instances.
 - Update `docs/design/figma-id-map.md` in the same pull request as any move or renumber.

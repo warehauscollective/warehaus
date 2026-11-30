@@ -181,6 +181,8 @@ public struct MenuState: Equatable, Sendable {
             return "\(work.milestone) · planning"
         case .build:
             return "\(work.milestone) · Cursor build"
+        case .designCheck:
+            return "\(work.milestone) · design check"
         }
     }
 

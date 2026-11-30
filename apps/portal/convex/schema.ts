@@ -194,6 +194,12 @@ export default defineSchema({
     /** Review iteration that asked for this task. Set with origin review. Staff only. */
     round: v.optional(v.number()),
     /**
+     * The task this iteration task revises. The task stays top level: this is
+     * a link, not a parent. Set on a task made from a design check finding
+     * that named its task (decision 0021). Staff only.
+     */
+    revisesTaskId: v.optional(v.id('tasks')),
+    /**
      * Design or Build (`_lib/designGate.ts`). Missing reads as build. A
      * milestone with a design task holds its build tasks until Peter
      * approves the designs. Staff only.
@@ -348,6 +354,21 @@ export default defineSchema({
     previewDeploymentId: v.optional(v.string()),
     designCheck: v.optional(v.union(v.literal('pass'), v.literal('fixes'), v.literal('pending'))),
     designCheckNote: v.optional(v.string()),
+    /**
+     * Set when staff marked this iteration's design check passed or failed by
+     * hand (decision 0021). Cleared when the check is written again. `was` is
+     * the value the hand result replaced. The Activity row keeps who and when.
+     */
+    designCheckOverride: v.optional(
+      v.object({
+        result: v.union(v.literal('pass'), v.literal('fail')),
+        reason: v.string(),
+        contactId: v.id('contacts'),
+        name: v.string(),
+        at: v.number(),
+        was: v.union(v.literal('pass'), v.literal('fixes'), v.literal('pending')),
+      }),
+    ),
     /** Preview build for this iteration. Absent once a preview URL is stored. */
     previewBuild: v.optional(v.union(v.literal('building'), v.literal('failed'))),
     previewBuildAttempt: v.optional(v.number()),
@@ -520,15 +541,59 @@ export default defineSchema({
     .index('by_milestone_iteration', ['milestoneId', 'iteration']),
 
   /**
+   * One Product Design Lead check on a milestone (decision 0021): the row is
+   * made when the runner sends the first screenshot of a `design_check` run,
+   * and gets its result when the runner reports. A row with no `result` is a
+   * check still running; it is deleted with its screenshots when the run ends
+   * without a report. Staff only. No client query reads this table.
+   */
+  designChecks: defineTable({
+    orgId: v.id('clients'),
+    milestoneId: v.id('milestones'),
+    runId: v.id('agentRuns'),
+    runnerId: v.string(),
+    /** The review iteration the check looked at. */
+    iteration: v.number(),
+    /** Absent while the check is running. */
+    result: v.optional(v.union(v.literal('pass'), v.literal('fail'))),
+    checkedAt: v.optional(v.number()),
+    /** The commit the runner built. */
+    commit: v.optional(v.string()),
+    screens: v.optional(
+      v.array(v.object({ screen: v.string(), path: v.optional(v.string()), figma: v.optional(v.string()) })),
+    ),
+    /**
+     * `task` is the number of the task the finding revises, as the runner
+     * reported it. `taskId` is the iteration task made from the finding.
+     */
+    findings: v.optional(
+      v.array(
+        v.object({
+          frame: v.string(),
+          screen: v.string(),
+          text: v.string(),
+          task: v.optional(v.number()),
+          taskId: v.optional(v.id('tasks')),
+        }),
+      ),
+    ),
+    /** One per screen and frame. Only a file this run sent is ever named here. */
+    screenshots: v.array(v.object({ screen: v.string(), frame: v.string(), storageId: v.id('_storage') })),
+  })
+    .index('by_run', ['runId'])
+    .index('by_milestone', ['milestoneId']),
+
+  /**
    * One piece of runner work on a milestone: a task, or a planning run.
    * Staff only. No client query reads this table.
    */
   agentRuns: defineTable({
     orgId: v.id('clients'),
     milestoneId: v.id('milestones'),
-    /** Absent on a planning run. */
+    /** Absent on a planning run and on a design check. */
     taskId: v.optional(v.id('tasks')),
-    kind: v.union(v.literal('planning'), v.literal('task'), v.literal('build')),
+    /** `design_check` is the Product Design Lead check on a visual milestone at Ready to Ship (decision 0021). */
+    kind: v.union(v.literal('planning'), v.literal('task'), v.literal('build'), v.literal('design_check')),
     runnerId: v.string(),
     tool: v.union(v.literal('claude_code'), v.literal('cursor')),
     mode: v.union(v.literal('interactive'), v.literal('headless')),

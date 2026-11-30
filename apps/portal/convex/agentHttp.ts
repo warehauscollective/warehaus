@@ -3,11 +3,12 @@
  * as the bearer token and its id in `X-Runner-Id`. Only a registered runner
  * is let in: its secret is checked against the stored hash (ADR-0005).
  *
- *   POST /agent/claim     next planning job, task, or Cursor build
+ *   POST /agent/claim     next planning job, design check (protocol 6), task, or Cursor build
  *   POST /agent/events    one short line for the run feed
  *   POST /agent/tasks     the task list from a planning run
- *   POST /agent/complete  end a task run, or a planning run that failed
- *   POST /agent/release   hand a task or planning run back untouched (Claude hit its usage limit)
+ *   POST /agent/complete  end a task run, a planning run that failed, or a design check: its result, or that it could not run
+ *   POST /agent/design-check/screenshot  one screenshot of a running design check, as the raw PNG (protocol 6)
+ *   POST /agent/release   hand a task, planning or design check run back untouched (Claude hit its usage limit)
  *   POST /agent/build     progress from the one Cursor agent on a milestone
  *   POST /agent/ping      the runner saying it is alive, with the runs it holds (protocol 4). Hands out nothing.
  *                         Its answer, and a claim's, names held runs staff stopped (protocol 5)
@@ -25,9 +26,19 @@
  * the run: a retry returns the same run or the stored outcome.
  */
 
-import { RUNNER_APP_RELEASE_PATH, RUNNER_PAIR_PATHS, RUNNER_PATHS, RUNNER_PROTOCOL_HEADER } from '@warehaus/runner-protocol';
+import {
+  DESIGN_CHECK_FRAMES,
+  DESIGN_CHECK_KIND,
+  DESIGN_CHECK_SCREEN,
+  DESIGN_CHECK_SCREENSHOT_MAX_BYTES,
+  DESIGN_CHECK_SCREENSHOT_PATH,
+  RUNNER_APP_RELEASE_PATH,
+  RUNNER_PAIR_PATHS,
+  RUNNER_PATHS,
+  RUNNER_PROTOCOL_HEADER,
+} from '@warehaus/runner-protocol';
 import { internal } from './_generated/api';
-import { httpAction } from './_generated/server';
+import { httpAction, type ActionCtx } from './_generated/server';
 import { heldRunIds, RUNNER_ID_INVALID, RUNNER_ID_PATTERN, RUNNER_UNAUTHORIZED, runnerRepos, runnerSlots } from './_lib/agentRun';
 import {
   PAIRING_BAD_REQUEST,
@@ -39,6 +50,8 @@ import {
 } from './_lib/runnerRegistry';
 import { sha256Hex } from './_lib/tokenCrypto';
 import { SIGN_OF_LIFE_PROTOCOL } from './_lib/buildRun';
+import { runnerTakesDesignChecks } from './_lib/designCheckRun';
+import { DESIGN_CHECK_SCREENSHOT_INVALID } from './_lib/designCheckStore';
 
 export const AGENT_ROUTES = [
   '/agent/claim',
@@ -49,6 +62,7 @@ export const AGENT_ROUTES = [
   '/agent/build',
   '/agent/ping',
   '/agent/unpair',
+  DESIGN_CHECK_SCREENSHOT_PATH,
   RUNNER_PATHS.branchCleanup,
   RUNNER_APP_RELEASE_PATH,
 ] as const;
@@ -80,6 +94,36 @@ async function readBody(request: Request): Promise<{ ok: true; body: Record<stri
   }
 }
 
+const PNG_MAGIC = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+
+/**
+ * One screenshot of a running design check. Checked before it is stored: a
+ * known screen name and frame, a PNG, and no larger than the runner's own
+ * limit. The file is deleted again when the run does not take it.
+ */
+async function designCheckScreenshot(ctx: ActionCtx, request: Request, runnerId: string): Promise<Response> {
+  const query = new URL(request.url).searchParams;
+  const runId = (query.get('runId') ?? '').trim();
+  const screen = query.get('screen') ?? '';
+  const frame = query.get('frame') ?? '';
+  if (!runId || !DESIGN_CHECK_SCREEN.test(screen) || !DESIGN_CHECK_FRAMES.some((known) => known.id === frame)) {
+    return json({ error: DESIGN_CHECK_SCREENSHOT_INVALID }, 400);
+  }
+  if (Number(request.headers.get('content-length') ?? 0) > DESIGN_CHECK_SCREENSHOT_MAX_BYTES) {
+    return json({ error: 'The screenshot is too large' }, 413);
+  }
+  const bytes = new Uint8Array(await request.arrayBuffer());
+  if (bytes.byteLength > DESIGN_CHECK_SCREENSHOT_MAX_BYTES) return json({ error: 'The screenshot is too large' }, 413);
+  if (!PNG_MAGIC.every((byte, index) => bytes[index] === byte)) return json({ error: 'A screenshot is a PNG' }, 400);
+  const storageId = await ctx.storage.store(new Blob([bytes], { type: 'image/png' }));
+  const result = await ctx.runMutation(internal.agent.saveDesignCheckScreenshot, { runnerId, runId, screen, frame, storageId });
+  if (!result.ok) {
+    await ctx.storage.delete(storageId);
+    return json({ error: result.error }, result.status);
+  }
+  return json({ ok: true, storageId }, 200);
+}
+
 export const agentHttp = httpAction(async (ctx, request) => {
   const runnerId = (request.headers.get('x-runner-id') ?? '').trim().toLowerCase();
   if (!RUNNER_ID_PATTERN.test(runnerId)) return json({ error: RUNNER_ID_INVALID }, 400);
@@ -87,9 +131,11 @@ export const agentHttp = httpAction(async (ctx, request) => {
   if (!bearer) return json({ error: RUNNER_UNAUTHORIZED }, 401);
   const protocolVersion = runnerProtocolVersion(request.headers.get(RUNNER_PROTOCOL_HEADER));
 
-  const read = await readBody(request);
+  const path = new URL(request.url).pathname;
+  // A screenshot is the raw PNG, not JSON: its body is read after the runner is let in.
+  const read = path === DESIGN_CHECK_SCREENSHOT_PATH ? { ok: true as const, body: {} } : await readBody(request);
   if (!read.ok) return read.response;
-  const body = read.body;
+  const body: Record<string, unknown> = read.body;
 
   // The runner app sends `paused` on every call; an older runner sends nothing.
   const paused = typeof body.paused === 'boolean' ? body.paused : undefined;
@@ -105,7 +151,6 @@ export const agentHttp = httpAction(async (ctx, request) => {
   });
   if (!alive.ok) return json({ error: alive.error }, alive.status);
 
-  const path = new URL(request.url).pathname;
   // The touch above is the whole heartbeat: at most one write a minute.
   // Protocol 5: runs staff stopped that this runner still holds. It ends each one and reports nothing further.
   const stop = 'stop' in alive && alive.stop?.length ? { stop: alive.stop } : {};
@@ -147,6 +192,8 @@ export const agentHttp = httpAction(async (ctx, request) => {
       ...(typeof body.slots === 'number' ? { slots: runnerSlots(body.slots) } : {}),
       ...(Array.isArray(body.held) ? { held: heldRunIds(body.held) } : {}),
       ...(signsOfLife ? { signsOfLife: true } : {}),
+      // Protocol 6: a design check is a new kind of answer. An older runner would not know what to do with it.
+      ...(runnerTakesDesignChecks(protocolVersion) ? { designChecks: true } : {}),
     });
     return json({ ...result, ...stop, ...cleanup }, 200);
   }
@@ -169,9 +216,28 @@ export const agentHttp = httpAction(async (ctx, request) => {
     });
     return result.ok ? json(result, 200) : json({ error: result.error }, result.status);
   }
+  if (path === DESIGN_CHECK_SCREENSHOT_PATH) return designCheckScreenshot(ctx, request, runnerId);
   if (path === '/agent/complete') {
     if (body.kind === 'planning') {
       const result = await ctx.runMutation(internal.agent.failPlanning, {
+        runnerId,
+        runId: field(body, 'runId'),
+        ...(body.reason !== undefined ? { reason: body.reason } : {}),
+      });
+      return result.ok ? json(result, 200) : json({ error: result.error }, result.status);
+    }
+    if (body.kind === DESIGN_CHECK_KIND && body.result !== undefined) {
+      // The check ran: pass or fail, with its screens, findings and screenshots.
+      const result = await ctx.runMutation(internal.agent.reportDesignCheck, {
+        runnerId,
+        runId: field(body, 'runId'),
+        // Checked and cut down to the report's own fields by designCheckReport.
+        report: body,
+      });
+      return result.ok ? json(result, 200) : json({ error: result.error }, result.status);
+    }
+    if (body.kind === DESIGN_CHECK_KIND) {
+      const result = await ctx.runMutation(internal.agent.failDesignCheck, {
         runnerId,
         runId: field(body, 'runId'),
         ...(body.reason !== undefined ? { reason: body.reason } : {}),

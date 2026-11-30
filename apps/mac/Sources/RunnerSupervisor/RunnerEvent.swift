@@ -40,6 +40,8 @@ public enum WaitReason: String, Codable, Sendable, CaseIterable {
 
 public enum RunKind: String, Codable, Sendable {
     case task, planning, build
+    /// The Product Design Lead check on a visual milestone at Ready to Ship (protocol 6).
+    case designCheck = "design_check"
 }
 
 /// The piece of work a `working` or `finished` line is about.

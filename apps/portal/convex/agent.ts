@@ -66,10 +66,28 @@ import { proposedTasksDecision } from './_lib/milestoneBot';
 import { changeMilestoneStatus } from './_lib/milestoneLifecycle';
 import type { MilestoneStatus } from './_lib/milestoneStatus';
 import { PORTAL_MILESTONE_TASK_SOURCE, plannerDraftToArchive, stageForNewMilestoneTask } from './_lib/milestoneTasks';
-import { taskKind } from './_lib/designGate';
+import { isVisualMilestone, taskKind } from './_lib/designGate';
+import {
+  DESIGN_CHECK_ACTOR,
+  DESIGN_CHECK_NOT_A_CHECK,
+  DESIGN_CHECK_NOT_WANTED,
+  DESIGN_CHECK_RUN_SCAN,
+  designCheckClaim,
+  designCheckFailureReason,
+  designCheckPayload,
+  designCheckPending,
+  designCheckStartedLine,
+} from './_lib/designCheckRun';
+import {
+  addFindingTasks,
+  designCheckResultLine,
+  dropDesignCheckDraft,
+  recordDesignCheck,
+  saveDesignCheckScreenshot as keepDesignCheckScreenshot,
+} from './_lib/designCheckStore';
 import { figmaFrameUrlsAfter } from './_lib/tileLinks';
 import { syncDesignAsk } from './_lib/designGateStore';
-import { loadClaimableTasks, loadMilestoneTaskSet, type LoadedTask } from './_lib/milestoneTaskSet';
+import { loadClaimableTasks, loadLinkedTasks, loadMilestoneTaskSet, loadedTask, type LoadedTask } from './_lib/milestoneTaskSet';
 import { PortalAuthError } from './_lib/identity';
 import { adminMutation, adminQuery } from './_lib/wrappers';
 import { RUNNER_READY_WITHIN_MS, type RunnerHealthView } from './_lib/runnerHealth';
@@ -83,7 +101,7 @@ import {
   runnerPausePatch,
 } from './_lib/runnerRegistry';
 import { registeredRunners, sweepExpiredPairings } from './_lib/runnerRegistryStore';
-import { RUNNER_PROTOCOL_MIN, STOP_RUN_PROTOCOL } from '@warehaus/runner-protocol';
+import { RUNNER_PROTOCOL_MIN, STOP_RUN_PROTOCOL, designCheckReport } from '@warehaus/runner-protocol';
 import { aliveWriteDue } from './_lib/buildRun';
 import { PRODUCTION_DEPLOYMENT } from './_lib/reviewPreview';
 import { uniqueMilestoneBranch } from './_lib/milestoneBranchStore';
@@ -332,6 +350,12 @@ async function settleIdleRunner(ctx: MutationCtx, runnerId: string, held: Readon
   }
 }
 
+/** The milestone's tasks for a design check, so a finding can name the one it revises. None when there are too many to read. */
+async function designCheckTasks(ctx: MutationCtx, milestone: Doc<'milestones'>) {
+  const linked = await loadLinkedTasks(ctx, milestone);
+  return linked.ok ? linked.rows : [];
+}
+
 async function runPayload(ctx: MutationCtx, run: Doc<'agentRuns'>) {
   const milestone = await ctx.db.get(run.milestoneId);
   if (!milestone) return null;
@@ -342,6 +366,17 @@ async function runPayload(ctx: MutationCtx, run: Doc<'agentRuns'>) {
       driver: 'claude_code' as const,
       runId: run._id,
       milestone: await milestoneContext(ctx, milestone, branch),
+    };
+  }
+  if (run.kind === 'design_check') {
+    // The milestone left Ready to Ship, or the check got its result another way. Nothing to resume.
+    if (!designCheckPending(milestone)) return null;
+    return {
+      kind: 'design_check' as const,
+      driver: 'claude_code' as const,
+      runId: run._id,
+      milestone: await milestoneContext(ctx, milestone, branch),
+      check: designCheckPayload(milestone, await designCheckTasks(ctx, milestone)),
     };
   }
   if (run.kind === 'build') {
@@ -391,7 +426,10 @@ function buildTaskPayload({ doc: task }: LoadedTask) {
 
 /**
  * Hands the runner its next piece of work in one transaction: a planning job
- * first, else the lowest-order To do task on the oldest Building milestone.
+ * first, then a design check on a visual milestone at Ready to Ship (protocol
+ * 6 runners only), else the lowest-order To do task on the oldest Building
+ * milestone. The check comes before build work because it is short and Peter's
+ * approval waits on it.
  * A runner works up to `slots` runs at once, each on a different milestone,
  * and lists the runs it holds. An open run it does not list comes back to it,
  * so a repeated call never claims twice.
@@ -414,6 +452,8 @@ export const claimNext = internalMutation({
     held: v.optional(v.array(v.string())),
     /** Protocol 4: the runner sends a sign of life for each run, so a new run starts with one. */
     signsOfLife: v.optional(v.boolean()),
+    /** Protocol 6: the runner can run a design check. Absent for an older runner, which is never handed one. */
+    designChecks: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const repos = runnerRepos(args.repos);
@@ -495,6 +535,52 @@ export const claimNext = internalMutation({
         runId,
         milestone: await milestoneContext(ctx, planning, await branchFor(ctx, planning)),
       };
+    }
+
+    if (args.designChecks === true) {
+      // Its own count per project: milestones waiting at Ready to Ship do not use up the Building scan.
+      const checked = new Map<string, number>();
+      const ready = await ctx.db
+        .query('milestones')
+        .withIndex('by_status', (q) => q.eq('status', 'Ready to Ship'))
+        .take(CLAIM_MILESTONE_SCAN);
+      for (const milestone of ready) {
+        // From the row alone, before any other read: most milestones here already have a result.
+        if (!designCheckPending(milestone)) continue;
+        if ((checked.get(milestone.projectId) ?? 0) >= CLAIM_PER_PROJECT) continue;
+        if (!(await served(milestone.projectId))) continue;
+        checked.set(milestone.projectId, (checked.get(milestone.projectId) ?? 0) + 1);
+        const runs = await ctx.db
+          .query('agentRuns')
+          .withIndex('by_milestone', (q) => q.eq('milestoneId', milestone._id))
+          .order('desc')
+          .take(DESIGN_CHECK_RUN_SCAN);
+        // Decide from the runs first: a milestone with a run going, or a check that could not run, reads no tasks.
+        if (!designCheckClaim({ milestone, visual: true, runs }).claim) continue;
+        const linked = await loadLinkedTasks(ctx, milestone);
+        if (!linked.ok || !isVisualMilestone(linked.rows.map(loadedTask))) continue;
+        const runId = await ctx.db.insert('agentRuns', {
+          orgId: milestone.orgId,
+          milestoneId: milestone._id,
+          kind: 'design_check',
+          runnerId: args.runnerId,
+          tool: 'claude_code',
+          mode,
+          status: 'running',
+          startedAt: now,
+          ...(args.signsOfLife ? { aliveAt: now } : {}),
+        });
+        await writeEvent(ctx, {
+          orgId: milestone.orgId,
+          milestoneId: milestone._id,
+          runId,
+          type: 'run',
+          summary: designCheckStartedLine(args.runnerId),
+          at: now,
+        });
+        const payload = await runPayload(ctx, (await ctx.db.get(runId)) as Doc<'agentRuns'>);
+        if (payload) return { ok: true as const, resumed: false, ...payload };
+      }
     }
 
     const building = await ctx.db
@@ -956,10 +1042,152 @@ export const failPlanning = internalMutation({
 });
 
 /**
+ * Ends a design check that could not run (protocol 6): the build would not
+ * start, a screenshot failed, Figma could not be read. No result is recorded,
+ * so the milestone's design check stays pending and staff can still pass it
+ * by hand. The run is failed with its reason and the feed says why. It is not
+ * taken again during this stay at Ready to Ship (`designCheckClaim`), so a
+ * check that cannot run does not start over on every claim. A repeat for a
+ * run that already ended writes nothing.
+ */
+export const failDesignCheck = internalMutation({
+  args: { runnerId: v.string(), runId: v.string(), reason: v.optional(v.any()) },
+  handler: async (ctx, args) => {
+    const owned = await ownedRun(ctx, args.runnerId, args.runId);
+    if (!owned.ok) return owned;
+    const { run } = owned;
+    if (run.kind !== 'design_check') return failure(400, DESIGN_CHECK_NOT_A_CHECK);
+    if (run.status !== 'running') {
+      await settleRun(ctx, run, Date.now());
+      return { ok: true as const, duplicate: true };
+    }
+    const now = Date.now();
+    const why = designCheckFailureReason(args.reason);
+    await ctx.db.patch(run._id, { status: 'failed', endedAt: now, blockedReason: why, settledAt: now });
+    await dropDesignCheckDraft(ctx, run._id);
+    await writeEvent(ctx, {
+      orgId: run.orgId,
+      milestoneId: run.milestoneId,
+      runId: run._id,
+      type: 'failed',
+      summary: `Design check could not run · ${why}`,
+      at: now,
+    });
+    return { ok: true as const, duplicate: false };
+  },
+});
+
+/**
+ * Keeps one screenshot of a running design check (protocol 6). The file is
+ * already in storage; this ties it to the run, so the report can only name
+ * files its own run sent. Refused for a run that is not this runner's, not a
+ * design check, or over: the caller then deletes the file.
+ */
+export const saveDesignCheckScreenshot = internalMutation({
+  args: { runnerId: v.string(), runId: v.string(), screen: v.string(), frame: v.string(), storageId: v.id('_storage') },
+  handler: async (ctx, args) => {
+    const owned = await ownedRun(ctx, args.runnerId, args.runId);
+    if (!owned.ok) return owned;
+    const { run } = owned;
+    if (run.kind !== 'design_check') return failure(400, DESIGN_CHECK_NOT_A_CHECK);
+    if (run.status !== 'running') return failure(409, RUN_ENDED);
+    const milestone = await ctx.db.get(run.milestoneId);
+    if (!milestone) return failure(404, 'Milestone not found');
+    const saved = await keepDesignCheckScreenshot(ctx, {
+      run,
+      milestone,
+      screen: args.screen,
+      frame: args.frame,
+      storageId: args.storageId,
+    });
+    if (!saved.ok) return failure(400, saved.error);
+    if (saved.replaced) await ctx.storage.delete(saved.replaced);
+    return { ok: true as const, storageId: args.storageId };
+  },
+});
+
+/**
+ * Ends a design check that ran, with its result (protocol 6). The one way a
+ * runner writes a milestone's design check: the report is checked, stored
+ * with the screenshots this run sent, and the milestone reads pass or fixes.
+ * A pass opens Peter's approval Ask. A fail adds one top-level iteration task
+ * per finding, starts the next iteration and moves the milestone back to
+ * Building through the lifecycle module. A milestone that left Ready to Ship, or
+ * got its result another way while the check ran, records nothing: the run is
+ * cancelled and its screenshots are deleted. A repeat for a run that already
+ * ended writes nothing.
+ */
+export const reportDesignCheck = internalMutation({
+  args: { runnerId: v.string(), runId: v.string(), report: v.any() },
+  handler: async (ctx, args) => {
+    const owned = await ownedRun(ctx, args.runnerId, args.runId);
+    if (!owned.ok) return owned;
+    const { run } = owned;
+    if (run.kind !== 'design_check') return failure(400, DESIGN_CHECK_NOT_A_CHECK);
+    if (run.status !== 'running') {
+      await settleRun(ctx, run, Date.now());
+      return { ok: true as const, duplicate: true };
+    }
+    const checked = designCheckReport(args.report);
+    if (!checked.ok) return failure(400, checked.error);
+    const now = Date.now();
+    const milestone = await ctx.db.get(run.milestoneId);
+    if (!milestone || !designCheckPending(milestone)) {
+      await ctx.db.patch(run._id, { status: 'cancelled', endedAt: now, settledAt: now, blockedReason: DESIGN_CHECK_NOT_WANTED });
+      await dropDesignCheckDraft(ctx, run._id);
+      await writeEvent(ctx, {
+        orgId: run.orgId,
+        milestoneId: run.milestoneId,
+        runId: run._id,
+        type: 'note',
+        summary: `Design check result not recorded · ${DESIGN_CHECK_NOT_WANTED}`,
+        at: now,
+      });
+      return { ok: true as const, duplicate: false, recorded: false };
+    }
+    await ctx.db.patch(run._id, { status: 'succeeded', endedAt: now, settledAt: now });
+    const { checkId, stored } = await recordDesignCheck(ctx, { run, milestone, report: checked.report, at: now });
+    await writeEvent(ctx, {
+      orgId: run.orgId,
+      milestoneId: run.milestoneId,
+      runId: run._id,
+      type: checked.report.result === 'pass' ? 'run' : 'failed',
+      summary: designCheckResultLine(checked.report),
+      at: now,
+    });
+    if (checked.report.result !== 'fail') {
+      return { ok: true as const, duplicate: false, recorded: true, result: checked.report.result, checkId, screenshots: stored };
+    }
+    // A fail is work: each finding becomes an iteration task, and the milestone goes back to Building.
+    const added = await addFindingTasks(ctx, { milestone, checkId, at: now });
+    const failed = (await ctx.db.get(milestone._id)) ?? milestone;
+    const moved = await changeMilestoneStatus(ctx, failed, {
+      cause: 'design_check_fail',
+      actorName: DESIGN_CHECK_ACTOR,
+      noteAuthor: `runner:${run.runnerId}`,
+      at: now,
+    });
+    if (!moved.ok) throw new Error(moved.reason);
+    return {
+      ok: true as const,
+      duplicate: false,
+      recorded: true,
+      result: checked.report.result,
+      checkId,
+      screenshots: stored,
+      taskIds: added.taskIds,
+      iteration: added.iteration,
+      milestoneStatus: moved.status,
+    };
+  },
+});
+
+/**
  * The runner hands a run back untouched, because Claude hit the account usage
  * limit. The run is cancelled and settled, so it holds nothing. A task goes
  * back to To do and a plan back to the queue, with no Ask: the
- * runner takes new work again once the limit resets. Idempotent on the run.
+ * runner takes new work again once the limit resets. A design check is taken
+ * again on the next claim. Idempotent on the run.
  */
 export const releaseRun = internalMutation({
   args: { runnerId: v.string(), runId: v.string(), reason: v.optional(v.any()) },
@@ -967,7 +1195,7 @@ export const releaseRun = internalMutation({
     const owned = await ownedRun(ctx, args.runnerId, args.runId);
     if (!owned.ok) return owned;
     const { run } = owned;
-    if (run.kind !== 'task' && run.kind !== 'planning') return failure(400, RELEASE_KIND_INVALID);
+    if (run.kind !== 'task' && run.kind !== 'planning' && run.kind !== 'design_check') return failure(400, RELEASE_KIND_INVALID);
     if (run.status !== 'running') {
       await settleRun(ctx, run, Date.now());
       return { ok: true as const, duplicate: true };
@@ -994,6 +1222,9 @@ export const releaseRun = internalMutation({
     } else if (run.kind === 'planning') {
       if (milestone?.planning === 'running') await ctx.db.patch(milestone._id, { planning: 'queued', loopChangedAt: now });
       summary = `Planning went back to the queue · ${why}`;
+    } else if (run.kind === 'design_check') {
+      await dropDesignCheckDraft(ctx, run._id);
+      summary = `Design check handed back · ${why}`;
     }
     await writeEvent(ctx, {
       orgId: run.orgId,
@@ -1047,6 +1278,7 @@ export const releaseStuckRuns = internalMutation({
         continue;
       }
       await ctx.db.patch(run._id, { status: 'cancelled', endedAt: now, blockedReason: why });
+      if (run.kind === 'design_check') await dropDesignCheckDraft(ctx, run._id);
       if (run.kind === 'task' && run.taskId) {
         const task = await ctx.db.get(run.taskId);
         if (task && !task.isDone && task.claimedBy === run.runnerId) {

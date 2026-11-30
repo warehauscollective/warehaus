@@ -19,7 +19,41 @@ export declare const RUNNER_PAIR_PATHS: Readonly<{
 export declare const RUNNER_PROTOCOL_VERSION: number;
 export declare const RUNNER_PROTOCOL_MIN: number;
 export declare const STOP_RUN_PROTOCOL: number;
+export declare const DESIGN_CHECK_PROTOCOL: number;
 export declare const RUNNER_PROTOCOL_HEADER: 'x-runner-protocol';
+export declare const RUN_KINDS: readonly ['planning', 'task', 'build', 'design_check'];
+export type RunKind = (typeof RUN_KINDS)[number];
+export declare const DESIGN_CHECK_KIND: 'design_check';
+export declare function isRunKind(value: unknown): value is RunKind;
+export type DesignCheckFrame = {
+  id: '1440-dark' | '1440-light' | '390-dark' | '390-light';
+  width: 1440 | 390;
+  theme: 'dark' | 'light';
+  label: string;
+};
+export declare const DESIGN_CHECK_FRAMES: readonly DesignCheckFrame[];
+export declare const DESIGN_CHECK_RESULTS: readonly ['pass', 'fail'];
+export type DesignCheckResult = (typeof DESIGN_CHECK_RESULTS)[number];
+export declare const DESIGN_CHECK_MAX_SCREENS: 6;
+export declare const DESIGN_CHECK_MAX_FINDINGS: 20;
+export declare const DESIGN_CHECK_FINDING_MAX: 200;
+export declare const DESIGN_CHECK_TASK_NUMBER_MAX: 999;
+export declare const DESIGN_CHECK_SCREEN: RegExp;
+export declare const DESIGN_CHECK_SCREENSHOT_MAX_BYTES: number;
+export declare const DESIGN_CHECK_SCREENSHOT_PATH: '/agent/design-check/screenshot';
+export type DesignCheckScreen = { screen: string; path?: string; figma?: string };
+/** `task` is the number of the milestone task the finding revises, when the check could tell. */
+export type DesignCheckFinding = { frame: DesignCheckFrame['id']; screen: string; text: string; task?: number };
+export type DesignCheckScreenshot = { screen: string; frame: DesignCheckFrame['id']; storageId?: string };
+export type DesignCheckReport = {
+  result: DesignCheckResult;
+  commit?: string;
+  screens: DesignCheckScreen[];
+  findings: DesignCheckFinding[];
+  screenshots: DesignCheckScreenshot[];
+};
+/** Checks and tidies a design check report. The runner calls it before sending, the Portal before storing. */
+export declare function designCheckReport(input: unknown): { ok: true; report: DesignCheckReport } | { ok: false; error: string };
 export declare const PLAN_TASKS_MIN: 3;
 export declare const PLAN_TASKS_MAX: 10;
 export declare const COMPLETE_STATUSES: readonly ['done', 'blocked', 'failed'];
@@ -56,6 +90,17 @@ export type RunnerClient = {
     output?: string;
   }): Promise<Record<string, unknown>>;
   failPlanning(input: { runId: string; reason: string }): Promise<Record<string, unknown>>;
+  /** Ends a design check that could not run. No result is recorded. */
+  failDesignCheck(input: { runId: string; reason: string }): Promise<Record<string, unknown>>;
+  /** Sends one screenshot of a design check as the raw PNG. The answer carries its `storageId`. */
+  uploadDesignCheckScreenshot(input: {
+    runId: string;
+    screen: string;
+    frame: DesignCheckFrame['id'];
+    bytes: Uint8Array;
+  }): Promise<Record<string, unknown>>;
+  /** Ends a design check that ran, with its result. Throws when the report is not well formed. */
+  reportDesignCheck(input: { runId: string } & DesignCheckReport): Promise<Record<string, unknown>>;
   release(input: { runId: string; reason?: string; until?: number }): Promise<Record<string, unknown>>;
   reportBuild(body: Record<string, unknown>): Promise<Record<string, unknown>>;
   branchCleanup(input: { milestoneId: string; status: 'cleaned' | 'kept'; removed?: boolean; reason?: string }): Promise<Record<string, unknown>>;
