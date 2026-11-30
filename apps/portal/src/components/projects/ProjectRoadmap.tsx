@@ -81,6 +81,7 @@ import {
 import { CreateMilestone } from './MilestoneForms';
 import { MilestoneDetail } from './MilestoneDetailView';
 import { RunnerHealth } from './RunnerStatus';
+import { DeployLog, useDeploysTab } from './DeployLog';
 import { DeployToMain } from './DeployToMain';
 
 export { lastReviewLabel, AWAITING_MERGE_LINE, clientTileDate, milestoneTileDate, milestoneTileHeadline, milestoneTileStatus, tileProgressLabel, tileMetaLine, resourceAudienceLine, milestoneDetachOptions, inclusiveProgressCopy } from './milestoneTile';
@@ -95,7 +96,7 @@ const APPROVAL_LABEL = {
   changes_requested: 'Changes requested',
 } as const;
 
-type ProjectTab = 'milestones' | 'resources' | 'activity' | 'details';
+type ProjectTab = 'milestones' | 'resources' | 'activity' | 'details' | 'deploys';
 
 function mergePatch(milestone: MilestoneRoadmapView, patch: FixturePatch | undefined): MilestoneRoadmapView {
   if (!patch) return milestone;
@@ -327,6 +328,7 @@ export function ProjectRoadmap({
     if (params.get('create') === 'milestone') setCreateOpen(true);
     const pane = params.get('pane') ?? params.get('tab');
     if (pane === 'details' || pane === 'milestones' || pane === 'resources' || pane === 'activity') setProjectTab(pane);
+    else if (pane === 'deploys' && staff) setProjectTab(pane);
     setLoopPreview(params.get('loop'));
     if (params.get('tiles')) {
       window.setTimeout(() => {
@@ -340,6 +342,7 @@ export function ProjectRoadmap({
     setOpenMilestoneId((current) => current ?? previewMilestoneId);
   }, [detailsPreview, loopPreview, previewMilestoneId]);
 
+  const deploysTab = useDeploysTab({ projectId: project.id, staff, fixtures, live, hostSlug, page: Boolean(onBackToProjects) });
   const milestoneApi = milestoneQueryAvailability({ fixtures, error: query.error });
   if (milestoneApi === 'fallback') {
     if (!onBackToProjects && !details) return null;
@@ -685,6 +688,7 @@ export function ProjectRoadmap({
                 { id: 'resources', label: 'Context' },
                 { id: 'activity', label: 'Activity' },
                 { id: 'details', label: 'Project details' },
+                ...(deploysTab ? [{ id: 'deploys', label: 'Deploys' }] : []),
               ]}
             />
           ) : null}
@@ -707,6 +711,16 @@ export function ProjectRoadmap({
             <ActivityList items={projectActivity} empty="No activity on this project yet." error={activityError} />
           ) : null}
           {projectTab === 'details' && page ? details : null}
+          {projectTab === 'deploys' && page && staff ? (
+            <DeployLog
+              projectId={project.id}
+              staff={staff}
+              fixtures={fixtures}
+              live={live}
+              hostSlug={hostSlug}
+              onOpenMilestone={setOpenMilestoneId}
+            />
+          ) : null}
 
           {projectTab === 'milestones' || !page ? (
             <div className="flex flex-col gap-6">

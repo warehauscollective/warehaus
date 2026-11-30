@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
 import {
   DEPLOY_COMMIT_LIMIT,
+  DEPLOY_LOG_FIXTURE_STATES,
   DEPLOY_RUN_PATH,
   DEPLOY_TARGETS,
   applyDeployReport,
@@ -12,6 +13,9 @@ import {
   deployFailureLine,
   deployFixture,
   deployFixtureState,
+  deployLogFixture,
+  deployLogFixtureState,
+  deployLogRowCopy,
   deployMark,
   deployReportUrl,
   deployRunActive,
@@ -21,6 +25,7 @@ import {
   pullNumberFromTitle,
   readCompare,
   shortSha,
+  type DeployLogRow,
 } from './deploy';
 
 const A = 'a'.repeat(40);
@@ -203,16 +208,35 @@ describe('counter and button', () => {
     });
   });
 
-  it('hides when nothing waits, and on a project with no deploy set up', () => {
-    const idle = { ...deployFixture('ready')!, waiting: 0, ahead: false, sha: null, milestones: [], loose: [], commitTotal: 0 };
-    assert.equal(deployChipCopy(idle), null);
+  it('reads 0 to deploy with a disabled button for Peter when nothing waits', () => {
+    assert.deepEqual(deployChipCopy(deployFixture('idle')), {
+      state: 'idle',
+      label: '0 to deploy',
+      button: { label: 'Deploy to main', disabled: true },
+    });
+  });
+
+  it('shows other staff the idle counter only', () => {
+    assert.deepEqual(deployChipCopy({ ...deployFixture('idle')!, isPeter: false }), { state: 'idle', label: '0 to deploy', button: null });
+  });
+
+  it('hides only on a project with no deploy set up', () => {
     assert.equal(deployChipCopy(null), null);
+    assert.equal(deployChipCopy(undefined), null);
     assert.equal(deployChipCopy(deployFixture('none')), null);
   });
 
-  it('hides the button until the secrets are set, and until main has been compared', () => {
+  it('hides the button until the secrets are set', () => {
     assert.equal(deployChipCopy({ ...deployFixture('ready')!, setUp: false })?.button, null);
-    assert.equal(deployChipCopy({ ...deployFixture('ready')!, sha: null })?.button, null);
+    assert.equal(deployChipCopy({ ...deployFixture('idle')!, setUp: false })?.button, null);
+  });
+
+  it('keeps the button, disabled, until main has been compared', () => {
+    assert.deepEqual(deployChipCopy({ ...deployFixture('ready')!, sha: null }), {
+      state: 'ready',
+      label: '2 to deploy',
+      button: { label: 'Deploy to main', disabled: true },
+    });
   });
 
   it('shows a run in hand, then a failure with Retry', () => {
@@ -320,5 +344,66 @@ describe('project page wiring', () => {
   it('the staff roadmap carries the mark and clients do not', () => {
     const milestones = read('../milestones.ts');
     assert.match(milestones, /\.\.\.\(audience === 'staff' \? roadmapDeployMark\(milestone\) : \{\}\)/);
+  });
+});
+
+describe('deploy log rows', () => {
+  const base: DeployLogRow = {
+    id: 'run-1',
+    status: 'done',
+    step: null,
+    convexDone: true,
+    sha: '37c0fcf',
+    attempt: 1,
+    startedAt: Date.UTC(2026, 10, 27, 20, 14),
+    finishedAt: Date.UTC(2026, 10, 27, 20, 18, 12),
+    startedBy: 'Peter',
+    workflowUrl: null,
+    looseCount: 1,
+    failure: null,
+    milestones: [
+      { id: 'a', name: 'Add filters' },
+      { id: 'b', name: 'Iconsax icons' },
+    ],
+  };
+  const now = Date.UTC(2026, 10, 30);
+
+  it('a finished run reads Done with its duration, start and summary', () => {
+    assert.deepEqual(deployLogRowCopy(base, now), {
+      status: 'Done',
+      tone: 'success',
+      duration: '4m 12s',
+      started: 'Nov 27 · 20:14 UTC',
+      summary: '2 milestones · 1 loose commit',
+    });
+  });
+
+  it('a failed run names the step that failed', () => {
+    const copy = deployLogRowCopy({ ...base, status: 'failed', step: 'vercel', finishedAt: base.startedAt + 52_000 }, now);
+    assert.equal(copy.status, 'Failed · Vercel');
+    assert.equal(copy.tone, 'danger');
+    assert.equal(copy.duration, '52s');
+    assert.equal(deployLogRowCopy({ ...base, status: 'failed', step: 'convex' }, now).status, 'Failed · Convex');
+    assert.equal(deployLogRowCopy({ ...base, status: 'failed', step: 'dispatch' }, now).status, 'Failed · Did not start');
+  });
+
+  it('a running run reads Deploying and Running…', () => {
+    const copy = deployLogRowCopy({ ...base, status: 'running', step: 'convex', finishedAt: null, milestones: [], looseCount: 3 }, now);
+    assert.equal(copy.status, 'Deploying');
+    assert.equal(copy.tone, 'info');
+    assert.equal(copy.duration, 'Running…');
+    assert.equal(copy.summary, '0 milestones · 3 loose commits');
+    assert.equal(deployLogRowCopy({ ...base, status: 'starting', finishedAt: null }, now).status, 'Deploying');
+  });
+
+  it('fixtures cover each state, newest first', () => {
+    assert.equal(deployLogFixtureState('nope'), 'list');
+    for (const state of DEPLOY_LOG_FIXTURE_STATES) {
+      const rows = deployLogFixture(state);
+      for (let i = 1; i < rows.length; i += 1) assert.ok(rows[i - 1]!.startedAt > rows[i]!.startedAt);
+    }
+    assert.deepEqual(deployLogFixture('empty'), []);
+    assert.equal(deployLogFixture('failed')[0]?.status, 'failed');
+    assert.equal(deployLogFixture('running')[0]?.finishedAt, null);
   });
 });

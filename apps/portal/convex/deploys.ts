@@ -6,6 +6,7 @@
  * commits, never one that can write to the repository or deploy.
  */
 
+import { paginationOptsValidator } from 'convex/server';
 import { v } from 'convex/values';
 import type { Doc, Id } from './_generated/dataModel';
 import type { MutationCtx, QueryCtx } from './_generated/server';
@@ -16,6 +17,7 @@ import {
   DEPLOY_CHECK_MIN_MS,
   DEPLOY_DID_NOT_START,
   DEPLOY_GITHUB_TOKEN_ENV,
+  DEPLOY_LOG_PAGE_SIZE,
   DEPLOY_NO_REPORT,
   DEPLOY_NO_TARGET,
   DEPLOY_NOT_SET_UP,
@@ -38,6 +40,7 @@ import {
   readCompare,
   shortSha,
   type DeployCommit,
+  type DeployLogRow,
   type DeployStep,
   type DeploySummary,
   type DeployTarget,
@@ -152,6 +155,50 @@ export const summary = adminQuery({
           }
         : null,
     };
+  },
+});
+
+/**
+ * The Deploys tab: Deploy to main runs for one project, newest first, at most
+ * `DEPLOY_LOG_PAGE_SIZE` a page. Null when the project has no deploy target.
+ * Staff only.
+ */
+export const history = adminQuery({
+  args: { projectId: v.id('projects'), paginationOpts: paginationOptsValidator },
+  handler: async (ctx, args): Promise<{ page: DeployLogRow[]; isDone: boolean; continueCursor: string } | null> => {
+    const project = await ctx.db.get(args.projectId);
+    if (!project || !deployTargetFor(project.agentRepo)) return null;
+    const numItems = Math.max(1, Math.min(Math.floor(args.paginationOpts.numItems), DEPLOY_LOG_PAGE_SIZE));
+    const result = await ctx.db
+      .query('deployRuns')
+      .withIndex('by_projectId', (q) => q.eq('projectId', project._id))
+      .order('desc')
+      .paginate({ ...args.paginationOpts, numItems });
+    const page: DeployLogRow[] = [];
+    for (const run of result.page) {
+      const starter = await ctx.db.get(run.startedBy);
+      const milestones: DeployLogRow['milestones'] = [];
+      for (const milestoneId of run.milestoneIds) {
+        const milestone = await ctx.db.get(milestoneId);
+        if (milestone) milestones.push({ id: milestone._id, name: milestone.name });
+      }
+      page.push({
+        id: run._id,
+        status: run.status,
+        step: run.step ?? null,
+        convexDone: run.convexDone === true,
+        sha: shortSha(run.sha),
+        attempt: run.attempt,
+        startedAt: run.startedAt,
+        finishedAt: run.finishedAt ?? null,
+        startedBy: starter?.name ?? null,
+        workflowUrl: run.workflowUrl ?? null,
+        looseCount: run.looseCount,
+        failure: run.status === 'failed' ? deployFailureLine(run.step, run.convexDone === true) : null,
+        milestones,
+      });
+    }
+    return { page, isDone: result.isDone, continueCursor: result.continueCursor };
   },
 });
 

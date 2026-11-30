@@ -146,8 +146,8 @@ export function DeployDialog({
  * milestones are not deployed, and for Peter the button that starts a deploy
  * run. One reactive query; on mount it asks the server to compare `main` once.
  * Fixture previews read `?deploy=` and `?deployModal=open` and make no query.
- * Renders nothing for a client, on a project with no deploy set up, or when
- * nothing waits.
+ * Renders nothing for a client or on a project with no deploy set up. With
+ * nothing waiting it stays: "0 to deploy" and, for Peter, a disabled button.
  */
 export function DeployToMain({
   projectId,
@@ -230,7 +230,14 @@ export function DeployToMain({
       <DeployCounter copy={chip} />
       {chip.button ? (
         <span style={{ opacity: chip.button.disabled ? 0.5 : 1 }}>
-          <MilestoneListButton tone="outline" onClick={() => setOpen(true)}>
+          <MilestoneListButton
+            tone="outline"
+            disabled={chip.button.disabled}
+            onClick={() => {
+              if (chip.button?.disabled) return;
+              setOpen(true);
+            }}
+          >
             {chip.button.label}
           </MilestoneListButton>
         </span>
