@@ -143,6 +143,8 @@ A design task's approval request links to:
 1. the component set or sets that changed, in their library or Local components section, and
 2. the one canonical screen that uses them (the 1440 Dark frame; the others follow).
 
+A design task does its work inside the screen's section, and its done note (`.runner/design-done.txt`) lists the URLs of the screen sections it changed, one per line, not frame URLs (ADR-0008, amendment of 2026-11-30).
+
 Peter never gets a deck of state screens. For a cleanup or restructure task, the request also carries before and after screenshots of the page. Peter approves in Grok Bot or the Portal, as the Milestone Build Protocol in `AGENTS.md` says.
 
 ## Agents working in the file

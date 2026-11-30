@@ -24,7 +24,7 @@ Staff never run any command on this page. These are for working on the runner it
 
 1. Calls `POST /agent/claim`. The Portal hands back one of:
    - a **planning job**: a milestone in Planning with no tasks, or one a staff member asked to regenerate
-   - a **design check** (protocol 6): the Product Design Lead check on a visual milestone at Ready to Ship whose check is still pending. It comes with the iteration, the four frames to screenshot (1440 Dark, 1440 Light, 390 Dark, 390 Light), the milestone's Figma frame links, and the Vercel preview when one is attached
+   - a **design check** (protocol 6): the Product Design Lead check on a visual milestone at Ready to Ship whose check is still pending. It comes with the iteration, the four frames to screenshot (1440 Dark, 1440 Light, 390 Dark, 390 Light), the milestone's Figma section links, and the Vercel preview when one is attached
    - a **build job**: one Cursor cloud agent for a whole milestone whose project uses Cursor
    - a **task**: the lowest-order To do task on the oldest Claude Code milestone whose status is Building
    - nothing

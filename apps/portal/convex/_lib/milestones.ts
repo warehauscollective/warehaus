@@ -668,7 +668,7 @@ export type MilestoneRoadmapView = {
   localPreviewUrl?: string | null;
   /** Staff-only Figma link on the tile. Absent for clients, including the key. */
   figmaUrl?: string | null;
-  /** Staff-only Figma frame links from finished design tasks. Absent for clients, including the key. */
+  /** Staff-only Figma section links from finished design tasks. Absent for clients, including the key. */
   figmaFrameUrls?: string[];
   /** Staff only. When Peter approved the design. Absent for clients and until he approves. */
   designApprovedAt?: number;

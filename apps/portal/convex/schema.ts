@@ -447,7 +447,7 @@ export default defineSchema({
      */
     figmaUrl: v.optional(v.string()),
     /**
-     * Staff-only Figma frame links reported by finished design tasks, oldest
+     * Staff-only Figma section links reported by finished design tasks, oldest
      * first, at most 20. figmaUrl stays the hand-set link. No index. Clients
      * never receive it.
      */
