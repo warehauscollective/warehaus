@@ -30,6 +30,8 @@ import { ConfirmFrame, PreviewLinkField } from './milestoneDetailsEdit';
 export const APPROVAL_SAVE_ERROR = 'Couldn’t save your approval. Nothing changed. Try again.';
 /** Figma ReviewCard 719:10269, approved. The same sentence as the task modal hint. */
 export const APPROVED_AWAITING = SHIPPED_HOW;
+/** Figma ReviewCard Approved 719:10263 / 719:10264: the helper line under "Approved by". */
+export const APPROVED_HELPER = `Approved · awaiting merge and deploy · ${APPROVED_AWAITING}`;
 export const APPROVED_DEPLOYING = 'Merging and deploying…';
 export const RECORDING_APPROVAL = 'Recording approval…';
 export const APPROVING_LABEL = 'Approving…';
@@ -50,11 +52,14 @@ export const BACKEND_PUSHING = 'Pushing this branch’s backend to shared dev…
 export const BACKEND_ON_BRANCH = 'Shared dev is running this branch’s backend';
 export const BACKEND_FAILED = 'Backend push failed';
 export const BACKEND_VIEW_LOG = 'View log';
+/** Figma 1359:10276 / 1359:10322, layer "fallback / log unavailable": a failed push whose log link is not an Actions run. */
+export const BACKEND_FAILED_NO_LOG = 'Backend push failed · log unavailable';
 /** Used when the store did not record which branch took over shared dev. */
-export const BACKEND_OTHER_BRANCH = 'another branch';
+export const BACKEND_REPLACED_UNKNOWN = 'Shared dev is now running the backend from another branch';
+/** Figma 1359:10186 / 1359:10231. */
 export function backendReplacedCopy(branch: string | null | undefined): string {
   const name = typeof branch === 'string' ? branch.trim() : '';
-  return `Shared dev is now running ${name || BACKEND_OTHER_BRANCH}’s backend`;
+  return name ? `Shared dev is now running the backend from ${name}` : BACKEND_REPLACED_UNKNOWN;
 }
 
 export type ReviewVisual =
@@ -171,7 +176,9 @@ export function previewBackendLine(
       return { kind: 'replaced', text: backendReplacedCopy(model.previewBackendBy), logHref: null };
     case 'failed': {
       const log = assertBackendLogUrl(model.previewBackendLogUrl);
-      return { kind: 'failed', text: BACKEND_FAILED, logHref: log.ok ? log.href : null };
+      return log.ok
+        ? { kind: 'failed', text: BACKEND_FAILED, logHref: log.href }
+        : { kind: 'failed', text: BACKEND_FAILED_NO_LOG, logHref: null };
     }
     default:
       return null;
@@ -289,16 +296,19 @@ function BackendLineRow({ line }: { line: BackendLine }) {
       data-backend-state={line.kind}
       role={line.kind === 'pushing' ? 'status' : undefined}
       className="flex w-full items-start"
-      style={{ gap: 8, paddingTop: 6, flexWrap: failed ? 'wrap' : 'nowrap' }}
+      style={{ gap: 8, paddingTop: 6, flexWrap: failed && line.logHref ? 'wrap' : 'nowrap' }}
     >
       {line.kind === 'pushing' ? (
         <span style={{ display: 'inline-flex', flex: '0 0 auto', color: 'var(--fg)' }}><Spinner /></span>
       ) : (
-        <span style={{ display: 'inline-flex', flex: '0 0 auto', color: failed ? 'var(--danger)' : 'var(--muted)' }}>
+        <span
+          data-testid="review-backend-icon"
+          style={{ display: 'inline-flex', flex: '0 0 auto', color: failed ? 'var(--danger)' : line.kind === 'replaced' ? 'var(--portal-warning)' : 'var(--muted)' }}
+        >
           <Icon name={line.kind === 'on-branch' ? 'Check' : 'Warning2'} style={{ flex: '0 0 auto' }} />
         </span>
       )}
-      <p className="ds-mono" style={failed ? backendTextStyle : { ...backendTextStyle, flex: '1 1 0', minWidth: 0 }}>{line.text}</p>
+      <p className="ds-mono" style={failed && line.logHref ? backendTextStyle : { ...backendTextStyle, flex: '1 1 0', minWidth: 0 }}>{line.text}</p>
       {failed && line.logHref ? (
         <a
           href={line.logHref}
@@ -1004,7 +1014,7 @@ export function MilestoneReviewSurface({
       <div className="flex min-w-0 flex-1 flex-col gap-1">
         <div className={phone ? 'flex flex-col items-start gap-2' : 'flex items-center justify-between gap-3'}>
           <div className="flex min-w-0 items-center gap-2">
-            <StatusDot color={visual === 'fixes' || visual === 'error' ? 'var(--danger)' : visual === 'approved' ? 'var(--success, var(--fg))' : 'var(--fg)'} />
+            <StatusDot color={visual === 'fixes' || visual === 'error' ? 'var(--danger)' : visual === 'approved' ? 'var(--muted)' : 'var(--fg)'} />
             <p className="ds-mono" style={{ ...eyebrowStyle, whiteSpace: 'nowrap' }}>{eyebrow}</p>
           </div>
           {visual === 'changes' ? null : <DesignCheckPill check={visual === 'waiting' || visual === 'building' || visual === 'preview-failed' ? 'pending' : model.designCheck} />}
@@ -1033,12 +1043,12 @@ export function MilestoneReviewSurface({
                 <p style={{ margin: 0, fontSize: 14, lineHeight: '21px', color: 'var(--fg)' }}>{`Approved by ${who}${stamp ? ` · ${stamp}` : ''}`}</p>
                 {model.deployFinishedAt ? (
                   <p className="ds-mono" style={{ margin: 0, fontSize: 12, lineHeight: '18px', color: 'var(--muted)', whiteSpace: 'normal', overflowWrap: 'break-word', maxWidth: '100%' }}>
-                    {APPROVED_AWAITING}
+                    {APPROVED_HELPER}
                   </p>
                 ) : model.deployStartedAt ? (
                   <p style={{ margin: 0, fontSize: 14, lineHeight: '21px' }}>{APPROVED_DEPLOYING}</p>
                 ) : (
-                  <p className="ds-mono" style={{ margin: 0, fontSize: 12, lineHeight: '18px', color: 'var(--muted)', whiteSpace: 'normal', overflowWrap: 'break-word', maxWidth: '100%' }}>{APPROVED_AWAITING}</p>
+                  <p className="ds-mono" style={{ margin: 0, fontSize: 12, lineHeight: '18px', color: 'var(--muted)', whiteSpace: 'normal', overflowWrap: 'break-word', maxWidth: '100%' }}>{APPROVED_HELPER}</p>
                 )}
               </div>
             </div>

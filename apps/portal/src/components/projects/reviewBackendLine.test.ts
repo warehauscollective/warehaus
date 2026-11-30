@@ -3,9 +3,13 @@ import { describe, it } from 'node:test';
 import React, { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import {
+  APPROVED_AWAITING,
+  APPROVED_HELPER,
   BACKEND_FAILED,
+  BACKEND_FAILED_NO_LOG,
   BACKEND_ON_BRANCH,
   BACKEND_PUSHING,
+  BACKEND_REPLACED_UNKNOWN,
   BACKEND_VIEW_LOG,
   MilestoneReviewSurface,
   backendReplacedCopy,
@@ -48,8 +52,12 @@ describe('backend state to copy', () => {
     assert.equal(BACKEND_ON_BRANCH, 'Shared dev is running this branch’s backend');
     assert.equal(
       backendReplacedCopy('milestone/project-page-milestone-filters'),
-      'Shared dev is now running milestone/project-page-milestone-filters’s backend',
+      'Shared dev is now running the backend from milestone/project-page-milestone-filters',
     );
+    assert.equal(backendReplacedCopy(null), 'Shared dev is now running the backend from another branch');
+    assert.equal(BACKEND_REPLACED_UNKNOWN, 'Shared dev is now running the backend from another branch');
+    assert.equal(BACKEND_FAILED_NO_LOG, 'Backend push failed · log unavailable');
+    assert.equal(APPROVED_HELPER, `Approved · awaiting merge and deploy · ${APPROVED_AWAITING}`);
     assert.equal(BACKEND_FAILED, 'Backend push failed');
     assert.equal(BACKEND_VIEW_LOG, 'View log');
   });
@@ -59,7 +67,7 @@ describe('backend state to copy', () => {
     assert.deepEqual(previewBackendLine({ previewBackend: 'pushed' }, staff), { kind: 'on-branch', text: BACKEND_ON_BRANCH, logHref: null });
     assert.deepEqual(previewBackendLine({ previewBackend: 'replaced', previewBackendBy: 'main' }, staff), {
       kind: 'replaced',
-      text: 'Shared dev is now running main’s backend',
+      text: 'Shared dev is now running the backend from main',
       logHref: null,
     });
     assert.deepEqual(previewBackendLine({ previewBackend: 'failed', previewBackendLogUrl: LOG }, staff), {
@@ -78,7 +86,7 @@ describe('backend state to copy', () => {
     for (const by of [undefined, null, '', '   ']) {
       assert.equal(
         previewBackendLine({ previewBackend: 'replaced', previewBackendBy: by }, staff)?.text,
-        'Shared dev is now running another branch’s backend',
+        'Shared dev is now running the backend from another branch',
       );
     }
   });
@@ -95,7 +103,7 @@ describe('backend state to copy', () => {
     ]) {
       assert.deepEqual(previewBackendLine({ previewBackend: 'failed', previewBackendLogUrl: url }, staff), {
         kind: 'failed',
-        text: BACKEND_FAILED,
+        text: BACKEND_FAILED_NO_LOG,
         logHref: null,
       });
     }
@@ -135,7 +143,33 @@ describe('backend line on the review card', () => {
     assert.ok(pushing.includes(BACKEND_PUSHING));
     const replaced = card({ ...base, previewBackend: 'replaced', previewBackendBy: 'milestone/project-page-milestone-filters' });
     assert.match(replaced, /data-backend-state="replaced"/);
-    assert.ok(replaced.includes('Shared dev is now running milestone/project-page-milestone-filters’s backend'));
+    assert.ok(replaced.includes('Shared dev is now running the backend from milestone/project-page-milestone-filters'));
+  });
+
+  it('colours the Replaced icon with portal-warning and keeps its words on fg', () => {
+    const html = card({ ...base, previewBackend: 'replaced', previewBackendBy: 'main' });
+    assert.match(html, /data-testid="review-backend-icon" style="[^"]*color:var\(--portal-warning\)/);
+    assert.match(html, /<p class="ds-mono" style="[^"]*color:var\(--fg\)[^"]*">Shared dev is now running the backend from main<\/p>/);
+  });
+
+  it('colours only the Failed icon with danger; the words stay on fg', () => {
+    const html = card({ ...base, previewBackend: 'failed', previewBackendLogUrl: LOG });
+    assert.match(html, /data-testid="review-backend-icon" style="[^"]*color:var\(--danger\)/);
+    assert.match(html, /<p class="ds-mono" style="[^"]*color:var\(--fg\)[^"]*">Backend push failed<\/p>/);
+  });
+
+  it('shows the Approved helper line and a muted eyebrow bullet', () => {
+    const html = card({
+      ...base,
+      approval: 'approved',
+      previewBackend: 'pushed',
+      history: [{ iteration: 2, decision: 'approve', notes: '', decidedByName: 'Peter', decidedAt: 1, source: 'portal', taskCount: 0 }],
+    });
+    assert.match(html, /data-review-state="approved"/);
+    assert.ok(html.includes(APPROVED_HELPER));
+    assert.match(html, /<svg[^>]*style="color:var\(--muted\)[^"]*"[^>]*><circle/);
+    assert.equal(html.includes('var(--success'), false);
+    assert.ok(html.includes(BACKEND_ON_BRANCH));
   });
 
   it('keeps the preview link on a failed push and opens the log in a new tab', () => {
@@ -149,9 +183,9 @@ describe('backend line on the review card', () => {
     assert.ok(link.includes('rel="noreferrer"'));
   });
 
-  it('shows Backend push failed with no link when the stored log link is not an Actions run', () => {
+  it('shows Backend push failed · log unavailable with no link when the stored log link is not an Actions run', () => {
     const html = card({ ...base, previewBackend: 'failed', previewBackendLogUrl: 'https://evil.example/log' });
-    assert.ok(html.includes(BACKEND_FAILED));
+    assert.ok(html.includes(BACKEND_FAILED_NO_LOG));
     assert.equal(html.includes('review-backend-log'), false);
     assert.equal(html.includes('evil.example'), false);
   });

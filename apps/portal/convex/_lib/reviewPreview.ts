@@ -382,8 +382,9 @@ export function previewBackendSetPatch(input: {
 /**
  * The backend fields the preview script adds to one build report, from the
  * backend job's result and the run that pushed (GITHUB_SERVER_URL,
- * GITHUB_REPOSITORY, GITHUB_RUN_ID). `building` says `pushing`; `ready` and
- * `failed` say what the push did, with the log link. A skipped push, or any
+ * GITHUB_REPOSITORY, GITHUB_RUN_ID). A failed push says `failed`, with the
+ * log link, in every phase. A landed push says `pushing` while the build is
+ * `building`, then `pushed` with the log link. A skipped push, or any
  * result that is not `pushed` or `failed`, adds nothing, so the tile shows
  * nothing new. A failed push whose log link cannot be built also adds
  * nothing: the store refuses `failed` without the link, and that refusal
@@ -409,6 +410,10 @@ export function backendReportFields(input: {
     backendBranch: branch,
     ...(shortSha(input.sha) ? { backendSha: input.sha.trim().toLowerCase() } : {}),
   };
+  // A failed push says failed in every phase, so the card never sits on
+  // Pushing… through the Vercel build, and the store never counts the branch
+  // as holding shared dev.
+  if (result === 'failed') return { backend: 'failed', ...pushed, ...(log.ok ? { backendLogUrl: log.href } : {}) };
   if (input.phase === 'building') return { backend: 'pushing', ...pushed };
   return { backend: result, ...pushed, ...(log.ok ? { backendLogUrl: log.href } : {}) };
 }

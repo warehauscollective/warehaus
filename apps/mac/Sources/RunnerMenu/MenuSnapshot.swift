@@ -29,9 +29,9 @@ enum MenuSnapshot {
             guard let fixture = FixtureControl(named: name) else { continue }
             let app = model(fixture)
             for dark in [true, false] {
+                // The menu draws its own Dark surface in both modes (Peter, 2026-11-29).
                 let view = RunnerMenuView(model: app)
-                    .background(Color(nsColor: .windowBackgroundColor))
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                    .clipShape(RoundedRectangle(cornerRadius: PortalSize.menuRadius))
                     .padding(20)
                 SetupSnapshot.write(view, dark: dark, to: out.appendingPathComponent("menu-\(name)-\(dark ? "dark" : "light").png"))
             }

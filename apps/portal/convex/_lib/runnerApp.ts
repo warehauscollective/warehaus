@@ -70,3 +70,88 @@ export function runnerAppNeedsUpdate(installedBuild: number | null | undefined, 
   if (!latest) return false;
   return installedBuild == null || latest.build > installedBuild;
 }
+
+/** A stored release as `recordRunnerAppRelease` sees it. */
+export type RunnerAppReleaseRow<RowId, StorageId> = {
+  _id: RowId;
+  build: number;
+  sha256: string;
+  storageId: StorageId;
+};
+
+/**
+ * What `recordRunnerAppRelease` needs from Convex. The mutation passes the real
+ * calls; tests pass fakes. `recent` reads newest first and at most `limit` rows.
+ */
+export type RunnerAppReleaseStore<RowId, StorageId> = {
+  latest(): Promise<RunnerAppReleaseRow<RowId, StorageId> | null>;
+  recent(limit: number): Promise<RunnerAppReleaseRow<RowId, StorageId>[]>;
+  insert(release: RunnerAppReleaseInput & { storageId: StorageId; publishedAt: number }): Promise<void>;
+  storageExists(id: StorageId): Promise<boolean>;
+  deleteStorage(id: StorageId): Promise<void>;
+  deleteRow(id: RowId): Promise<void>;
+};
+
+export type RunnerAppRecordResult =
+  | { ok: true; duplicate: boolean; build: number }
+  | { ok: false; status: 400 | 409; error: string };
+
+/**
+ * Deletes a stored zip only when it is still there. `ctx.storage.delete` throws
+ * on a missing file, and that throw would roll back the whole publish.
+ */
+export async function deleteStoredZipIfPresent<StorageId>(
+  store: Pick<RunnerAppReleaseStore<unknown, StorageId>, 'storageExists' | 'deleteStorage'>,
+  id: StorageId,
+): Promise<boolean> {
+  if (!(await store.storageExists(id))) return false;
+  await store.deleteStorage(id);
+  return true;
+}
+
+/**
+ * Records an uploaded zip as the latest build and prunes past RUNNER_APP_KEEP.
+ * A row whose zip is already gone is still pruned, without throwing.
+ */
+export async function recordRunnerAppRelease<RowId, StorageId>(
+  store: RunnerAppReleaseStore<RowId, StorageId>,
+  args: RunnerAppReleaseInput & { storageId: StorageId },
+  now: number,
+): Promise<RunnerAppRecordResult> {
+  const latest = await store.latest();
+  const decision = runnerAppPublishDecision(latest, args);
+  if (decision === 'same') {
+    // A retried publish: keep the stored zip, drop the duplicate upload.
+    if (latest && latest.storageId !== args.storageId) await deleteStoredZipIfPresent(store, args.storageId);
+    return { ok: true, duplicate: true, build: args.build };
+  }
+  if (decision === 'stale') {
+    await deleteStoredZipIfPresent(store, args.storageId);
+    return { ok: false, status: 409, error: `Build ${args.build} is not newer than build ${latest?.build}` };
+  }
+  if (!(await store.storageExists(args.storageId))) {
+    return { ok: false, status: 400, error: 'storageId does not match an uploaded file' };
+  }
+  await store.insert({ ...args, publishedAt: now });
+  const recent = await store.recent(RUNNER_APP_PRUNE_SCAN);
+  for (const old of recent.slice(RUNNER_APP_KEEP)) {
+    await deleteStoredZipIfPresent(store, old.storageId);
+    await store.deleteRow(old._id);
+  }
+  return { ok: true, duplicate: false, build: args.build };
+}
+
+/**
+ * The newest release whose zip still has a URL. A row with a missing zip is
+ * skipped instead of hiding every build behind it. `rows` are newest first.
+ */
+export async function firstDownloadableRelease<Row extends { storageId: unknown }>(
+  rows: Row[],
+  getUrl: (id: Row['storageId']) => Promise<string | null>,
+): Promise<{ row: Row; url: string } | null> {
+  for (const row of rows) {
+    const url = await getUrl(row.storageId);
+    if (url) return { row, url };
+  }
+  return null;
+}

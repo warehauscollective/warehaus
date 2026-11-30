@@ -9,7 +9,8 @@ import SwiftUI
 ///     -SetupSnapshot <folder>
 ///
 /// The window chrome is drawn here (title and traffic lights) so the shots
-/// line up with the Figma frames; no screen recording is needed.
+/// line up with the Figma frames (Projects / P07 · Runner app, 1164:30806);
+/// no screen recording is needed.
 @MainActor
 enum SetupSnapshot {
     /// True when asked: the shots are written on the next main-loop turn (not
@@ -63,16 +64,16 @@ private struct Chrome<Content: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
-                ForEach(0..<3, id: \.self) { _ in Circle().fill(Color.secondary.opacity(0.45)).frame(width: 12, height: 12) }
-                Text("Warehaus runner").font(.system(size: 13)).foregroundStyle(.secondary).padding(.leading, 4)
+                ForEach(0..<3, id: \.self) { _ in Circle().fill(PortalToken.border2.color).frame(width: 12, height: 12) }
+                Text("Warehaus runner").font(.system(size: 13)).foregroundStyle(PortalToken.faint.color).padding(.leading, 4)
             }
             .padding(.horizontal, 14)
             .frame(height: 40)
             content()
         }
-        .background(Color(nsColor: .windowBackgroundColor))
-        .clipShape(RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(SetupColors.cardBorder))
+        .background(PortalToken.surface.color)
+        .clipShape(RoundedRectangle(cornerRadius: PortalSize.windowRadius))
+        .overlay(RoundedRectangle(cornerRadius: PortalSize.windowRadius).strokeBorder(PortalToken.border2.color))
         .padding(20)
     }
 }
