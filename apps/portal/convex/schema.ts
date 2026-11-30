@@ -194,6 +194,12 @@ export default defineSchema({
     /** Review iteration that asked for this task. Set with origin review. Staff only. */
     round: v.optional(v.number()),
     /**
+     * The task this iteration task revises. The task stays top level: this is
+     * a link, not a parent. Set on a task made from a design check finding
+     * that named its task (decision 0021). Staff only.
+     */
+    revisesTaskId: v.optional(v.id('tasks')),
+    /**
      * Design or Build (`_lib/designGate.ts`). Missing reads as build. A
      * milestone with a design task holds its build tasks until Peter
      * approves the designs. Staff only.
@@ -502,7 +508,21 @@ export default defineSchema({
     screens: v.optional(
       v.array(v.object({ screen: v.string(), path: v.optional(v.string()), figma: v.optional(v.string()) })),
     ),
-    findings: v.optional(v.array(v.object({ frame: v.string(), screen: v.string(), text: v.string() }))),
+    /**
+     * `task` is the number of the task the finding revises, as the runner
+     * reported it. `taskId` is the iteration task made from the finding.
+     */
+    findings: v.optional(
+      v.array(
+        v.object({
+          frame: v.string(),
+          screen: v.string(),
+          text: v.string(),
+          task: v.optional(v.number()),
+          taskId: v.optional(v.id('tasks')),
+        }),
+      ),
+    ),
     /** One per screen and frame. Only a file this run sent is ever named here. */
     screenshots: v.array(v.object({ screen: v.string(), frame: v.string(), storageId: v.id('_storage') })),
   })

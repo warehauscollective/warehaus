@@ -36,11 +36,13 @@ export type DesignCheckResult = (typeof DESIGN_CHECK_RESULTS)[number];
 export declare const DESIGN_CHECK_MAX_SCREENS: 6;
 export declare const DESIGN_CHECK_MAX_FINDINGS: 20;
 export declare const DESIGN_CHECK_FINDING_MAX: 200;
+export declare const DESIGN_CHECK_TASK_NUMBER_MAX: 999;
 export declare const DESIGN_CHECK_SCREEN: RegExp;
 export declare const DESIGN_CHECK_SCREENSHOT_MAX_BYTES: number;
 export declare const DESIGN_CHECK_SCREENSHOT_PATH: '/agent/design-check/screenshot';
 export type DesignCheckScreen = { screen: string; path?: string; figma?: string };
-export type DesignCheckFinding = { frame: DesignCheckFrame['id']; screen: string; text: string };
+/** `task` is the number of the milestone task the finding revises, when the check could tell. */
+export type DesignCheckFinding = { frame: DesignCheckFrame['id']; screen: string; text: string; task?: number };
 export type DesignCheckScreenshot = { screen: string; frame: DesignCheckFrame['id']; storageId?: string };
 export type DesignCheckReport = {
   result: DesignCheckResult;

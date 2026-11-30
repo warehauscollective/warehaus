@@ -68,6 +68,7 @@ import type { MilestoneStatus } from './_lib/milestoneStatus';
 import { PORTAL_MILESTONE_TASK_SOURCE, plannerDraftToArchive, stageForNewMilestoneTask } from './_lib/milestoneTasks';
 import { isVisualMilestone, taskKind } from './_lib/designGate';
 import {
+  DESIGN_CHECK_ACTOR,
   DESIGN_CHECK_NOT_A_CHECK,
   DESIGN_CHECK_NOT_WANTED,
   DESIGN_CHECK_RUN_SCAN,
@@ -78,6 +79,7 @@ import {
   designCheckStartedLine,
 } from './_lib/designCheckRun';
 import {
+  addFindingTasks,
   designCheckResultLine,
   dropDesignCheckDraft,
   recordDesignCheck,
@@ -342,6 +344,12 @@ async function settleIdleRunner(ctx: MutationCtx, runnerId: string, held: Readon
   }
 }
 
+/** The milestone's tasks for a design check, so a finding can name the one it revises. None when there are too many to read. */
+async function designCheckTasks(ctx: MutationCtx, milestone: Doc<'milestones'>) {
+  const linked = await loadLinkedTasks(ctx, milestone);
+  return linked.ok ? linked.rows : [];
+}
+
 async function runPayload(ctx: MutationCtx, run: Doc<'agentRuns'>) {
   const milestone = await ctx.db.get(run.milestoneId);
   if (!milestone) return null;
@@ -362,7 +370,7 @@ async function runPayload(ctx: MutationCtx, run: Doc<'agentRuns'>) {
       driver: 'claude_code' as const,
       runId: run._id,
       milestone: await milestoneContext(ctx, milestone, branch),
-      check: designCheckPayload(milestone),
+      check: designCheckPayload(milestone, await designCheckTasks(ctx, milestone)),
     };
   }
   if (run.kind === 'build') {
@@ -1072,7 +1080,9 @@ export const saveDesignCheckScreenshot = internalMutation({
  * Ends a design check that ran, with its result (protocol 6). The one way a
  * runner writes a milestone's design check: the report is checked, stored
  * with the screenshots this run sent, and the milestone reads pass or fixes.
- * A pass opens Peter's approval Ask. A milestone that left Ready to Ship, or
+ * A pass opens Peter's approval Ask. A fail adds one top-level iteration task
+ * per finding, starts the next iteration and moves the milestone back to
+ * Building through the lifecycle module. A milestone that left Ready to Ship, or
  * got its result another way while the check ran, records nothing: the run is
  * cancelled and its screenshots are deleted. A repeat for a run that already
  * ended writes nothing.
@@ -1115,7 +1125,30 @@ export const reportDesignCheck = internalMutation({
       summary: designCheckResultLine(checked.report),
       at: now,
     });
-    return { ok: true as const, duplicate: false, recorded: true, result: checked.report.result, checkId, screenshots: stored };
+    if (checked.report.result !== 'fail') {
+      return { ok: true as const, duplicate: false, recorded: true, result: checked.report.result, checkId, screenshots: stored };
+    }
+    // A fail is work: each finding becomes an iteration task, and the milestone goes back to Building.
+    const added = await addFindingTasks(ctx, { milestone, checkId, at: now });
+    const failed = (await ctx.db.get(milestone._id)) ?? milestone;
+    const moved = await changeMilestoneStatus(ctx, failed, {
+      cause: 'design_check_fail',
+      actorName: DESIGN_CHECK_ACTOR,
+      noteAuthor: `runner:${run.runnerId}`,
+      at: now,
+    });
+    if (!moved.ok) throw new Error(moved.reason);
+    return {
+      ok: true as const,
+      duplicate: false,
+      recorded: true,
+      result: checked.report.result,
+      checkId,
+      screenshots: stored,
+      taskIds: added.taskIds,
+      iteration: added.iteration,
+      milestoneStatus: moved.status,
+    };
   },
 });
 

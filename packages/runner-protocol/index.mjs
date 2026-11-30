@@ -99,6 +99,8 @@ export const DESIGN_CHECK_RESULTS = Object.freeze(['pass', 'fail']);
 export const DESIGN_CHECK_MAX_SCREENS = 6;
 export const DESIGN_CHECK_MAX_FINDINGS = 20;
 export const DESIGN_CHECK_FINDING_MAX = 200;
+/** The highest task number a finding can name as the task it revises. */
+export const DESIGN_CHECK_TASK_NUMBER_MAX = 999;
 /** A screen's short name: lower case words joined by hyphens, as in `milestone-overview`. */
 export const DESIGN_CHECK_SCREEN = /^[a-z0-9][a-z0-9-]{0,39}$/;
 /** The largest screenshot the runner sends, in bytes. */
@@ -122,7 +124,7 @@ function oneLine(value) {
  * before it sends, the Portal before it stores.
  *
  *   { result, commit?, screens: [{ screen, path?, figma? }],
- *     findings: [{ frame, screen, text }],
+ *     findings: [{ frame, screen, text, task? }],
  *     screenshots: [{ screen, frame, storageId? }] }
  *
  * - `result` is `pass` or `fail`, and agrees with the findings: a pass has
@@ -130,6 +132,9 @@ function oneLine(value) {
  * - Every finding names one of the four frames and one of the report's
  *   screens, in one line of at most DESIGN_CHECK_FINDING_MAX characters. Each
  *   one becomes an iteration task, so the text reads as what is wrong.
+ *   `task` is the number of the milestone task the finding revises, from the
+ *   list the Portal sent with the check. Anything that is not a task number
+ *   is dropped: the iteration task is then linked to no task.
  * - Every screen has all four frames in `screenshots`. A screenshot the Portal
  *   stored carries its `storageId`.
  * Returns `{ ok: true, report }` or `{ ok: false, error }`.
@@ -163,7 +168,8 @@ export function designCheckReport(input) {
     if (text.length > DESIGN_CHECK_FINDING_MAX) return fail(`A finding has at most ${DESIGN_CHECK_FINDING_MAX} characters`);
     if (!frameIds.includes(row?.frame)) return fail('Every finding names the frame it was found on');
     if (!names.includes(row?.screen)) return fail('Every finding names one of the screens checked');
-    findings.push({ frame: row.frame, screen: row.screen, text });
+    const task = Number.isInteger(row.task) && row.task >= 1 && row.task <= DESIGN_CHECK_TASK_NUMBER_MAX ? row.task : null;
+    findings.push({ frame: row.frame, screen: row.screen, text, ...(task ? { task } : {}) });
   }
   if (input.result === 'pass' && findings.length > 0) return fail('A pass has no findings');
   if (input.result === 'fail' && findings.length === 0) return fail('A fail has at least one finding');

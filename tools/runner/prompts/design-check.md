@@ -16,6 +16,9 @@ Iteration under check: {{iteration}}. Branch: `{{branch}}`.
 Figma frames stored on the milestone:
 {{figmaLinks}}
 
+The milestone's tasks, by number, with the commit each one left:
+{{tasks}}
+
 ## 1. Find the screens
 
 - `git diff --stat origin/{{defaultBranch}}...HEAD` shows what the milestone changed. Read the changed pages and components, and any design note the milestone added under `docs/design/`, to learn which screens changed and which Figma frames show them.
@@ -67,10 +70,11 @@ Fail, with at most {{maxFindings}} findings, the most visible first:
 {
   "result": "fail",
   "screens": [{ "screen": "milestone-overview", "path": "/projects/abc/milestones/def", "figma": "https://www.figma.com/design/…?node-id=1166-14090" }],
-  "findings": [{ "frame": "390-light", "screen": "milestone-overview", "text": "Sheet corner radius is 12, Figma has 18" }]
+  "findings": [{ "frame": "390-light", "screen": "milestone-overview", "text": "Sheet corner radius is 12, Figma has 18", "task": 4 }]
 }
 ```
 
+- `task` is the number of the task that built what the finding is about, from the task list above. Each finding becomes a new task that revises it. Find it from the task titles and from `git log` (each task's commit is listed). Leave `task` out when you cannot tell which task it was. Do not guess.
 - `frame` is `1440-dark`, `1440-light`, `390-dark` or `390-light`.
 - Every screen in `screens` has its four screenshots in `{{outDir}}/`. The runner checks.
 - A pass has no findings. A fail has at least one.

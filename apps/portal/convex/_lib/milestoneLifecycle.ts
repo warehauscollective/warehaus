@@ -13,6 +13,8 @@
  *   Shipped. Needs no open task; an empty milestone may complete.
  * - `merge`: a merged pull request. Ships only when `canShip`.
  * - `request_changes`: a review asking for changes. Ready to Ship to Building.
+ * - `design_check_fail`: the Product Design Lead check failed (decision 0021).
+ *   Ready to Ship to Building, after its findings became iteration tasks.
  *
  * Effects:
  * - Entering Ready to Ship from an earlier status: store the local preview
@@ -41,7 +43,7 @@ import { writeMilestoneActivity } from './milestones';
 import { SHIPPED_NEEDS_DONE, STATUS_ACTIVITY, transitionMilestone, type MilestoneStatus, type TransitionFailure } from './milestoneStatus';
 import { loadMilestoneTaskSet } from './milestoneTaskSet';
 
-export type StatusChangeCause = 'set' | 'advance' | 'complete' | 'merge' | 'request_changes';
+export type StatusChangeCause = 'set' | 'advance' | 'complete' | 'merge' | 'request_changes' | 'design_check_fail';
 
 export type StatusChangeInput = {
   cause: StatusChangeCause;
@@ -74,6 +76,7 @@ const TRANSITION_CAUSE = {
   complete: 'set',
   merge: 'merge',
   request_changes: 'request_changes',
+  design_check_fail: 'request_changes',
 } as const;
 
 /** The Shipped gate for this cause, from the task set. Null when it passes. */
@@ -151,7 +154,7 @@ export async function changeMilestoneStatus(
   const moved = transitionMilestone({
     from: milestone.status,
     cause: TRANSITION_CAUSE[input.cause],
-    to: input.cause === 'complete' ? 'Shipped' : input.to,
+    to: input.cause === 'complete' ? 'Shipped' : input.cause === 'design_check_fail' ? 'Building' : input.to,
     expected: input.expected,
     actor: input.actor,
     approval: milestone.approval,

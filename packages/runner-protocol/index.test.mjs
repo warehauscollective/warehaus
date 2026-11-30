@@ -223,6 +223,16 @@ describe('design check contract', () => {
     assert.equal('commit' in failed.report, false);
   });
 
+  it('keeps the task a finding revises, and drops anything that is not a task number', () => {
+    const finding = { frame: '390-light', screen: 'a', text: 'Wrong radius' };
+    const tasks = [4, 0, 1.5, '4', 1000, undefined].map((task) => {
+      const checked = designCheckReport({ result: 'fail', screens: [{ screen: 'a' }], findings: [{ ...finding, task }], screenshots: shots('a') });
+      assert.equal(checked.ok, true);
+      return checked.report.findings[0].task;
+    });
+    assert.deepEqual(tasks, [4, undefined, undefined, undefined, undefined, undefined]);
+  });
+
   it('refuses a report that does not hold together', () => {
     const base = { result: 'pass', screens: [{ screen: 'a' }], findings: [], screenshots: shots('a') };
     const finding = { frame: '1440-dark', screen: 'a', text: 'Focus ring is missing on the Approve button' };

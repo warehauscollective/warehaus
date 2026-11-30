@@ -10,6 +10,9 @@
  *   Ask at once, as before.
  * - `saveDesignCheckScreenshot` and `recordDesignCheck` take what the runner
  *   sends. `dropDesignCheckDraft` clears a check that ended without a report.
+ * - `addFindingTasks` is what a fail asks for: one top-level iteration task
+ *   per finding and the next iteration. The caller then moves the milestone
+ *   to Building through the lifecycle module.
  *
  * Every read here is indexed and bounded.
  */
@@ -19,9 +22,12 @@ import type { Doc, Id } from '../_generated/dataModel';
 import type { MutationCtx, QueryCtx } from '../_generated/server';
 import { LOCAL_PREVIEW_DEFAULT, approvalNote, milestoneBranch } from './agentRun';
 import { closeAsksOnMilestone, openAsk } from './askStore';
+import { findingTaskDraft, revisedTask } from './designCheckRun';
 import { isVisualMilestone } from './designGate';
-import { currentIteration } from './milestoneReview';
-import { loadMilestoneTaskSet, loadedTask } from './milestoneTaskSet';
+import { NEW_ITERATION_TASK_DONE, currentIteration } from './milestoneReview';
+import { loadLinkedTasks, loadMilestoneTaskSet, loadedTask } from './milestoneTaskSet';
+import { PORTAL_REVIEW_TASK_SOURCE } from './milestoneTasks';
+import { nextMilestoneOrder } from './milestones';
 
 /** The stored value. `fixes` is a failed check: the name predates the runner job. */
 export type DesignCheckValue = 'pending' | 'pass' | 'fixes';
@@ -169,7 +175,7 @@ export async function dropDesignCheckDraft(ctx: MutationCtx, runId: Id<'agentRun
  * Records the result of a check that ran: the row with its screens, findings
  * and the screenshots this run sent, then the milestone's design check. A
  * pass opens Peter's approval Ask. A fail is stored as `fixes` and opens
- * nothing. A screenshot the report does not name is deleted; a storage id in
+ * nothing; `addFindingTasks` then turns its findings into tasks. A screenshot the report does not name is deleted; a storage id in
  * the report is never trusted, only the files this run sent.
  */
 export async function recordDesignCheck(
@@ -212,6 +218,75 @@ export async function recordDesignCheck(
     at,
   });
   return { checkId, stored: screenshots.length };
+}
+
+/**
+ * A failed check's findings become work (decision 0021): one top-level
+ * iteration task per finding, in the next iteration, each linked through
+ * `revisesTaskId` to the task its finding named. A finding that named no
+ * task, or one that is not on the milestone, gets a task with no link. Each
+ * finding on the check row then carries its task, for "Open task". The
+ * milestone's iteration moves on, as after a change request. Status is not
+ * written here: the caller moves the milestone to Building.
+ *
+ * A milestone with too many tasks to read gets no tasks, and its iteration
+ * stays: nothing is decided from part of the list.
+ */
+export async function addFindingTasks(
+  ctx: MutationCtx,
+  input: { milestone: Doc<'milestones'>; checkId: Id<'designChecks'>; at: number },
+): Promise<{ taskIds: Id<'tasks'>[]; iteration: number }> {
+  const { milestone, at } = input;
+  const checked = currentIteration(milestone.iteration);
+  const check = await ctx.db.get(input.checkId);
+  const findings = check?.findings ?? [];
+  if (!check || check.result !== 'fail' || findings.length === 0) return { taskIds: [], iteration: checked };
+  // A second call for the same check adds nothing.
+  if (findings.some((finding) => finding.taskId != null)) return { taskIds: [], iteration: checked };
+  const siblings = await loadLinkedTasks(ctx, milestone);
+  if (!siblings.ok) return { taskIds: [], iteration: checked };
+  const next = checked + 1;
+  let order = nextMilestoneOrder(siblings.rows.map((task) => task.milestoneOrder));
+  const taskIds: Id<'tasks'>[] = [];
+  for (const [index, finding] of findings.entries()) {
+    const revises = revisedTask(siblings.rows, finding.task);
+    const draft = findingTaskDraft({
+      finding: finding as Parameters<typeof findingTaskDraft>[0]['finding'],
+      checkedIteration: check.iteration,
+      nextIteration: next,
+      screens: check.screens ?? [],
+      revises,
+    });
+    const key = `${PORTAL_REVIEW_TASK_SOURCE}:${milestone._id}:${next}:check:${index}`;
+    taskIds.push(
+      await ctx.db.insert('tasks', {
+        orgId: milestone.orgId,
+        projectId: milestone.projectId,
+        notionPageId: key,
+        externalId: key,
+        lastSyncedAt: at,
+        name: draft.name,
+        description: draft.description,
+        descriptionSource: 'property',
+        status: 'To Do',
+        isDone: NEW_ITERATION_TASK_DONE,
+        stage: 'Building',
+        publishToWarehaus: false,
+        source: PORTAL_REVIEW_TASK_SOURCE,
+        origin: 'review',
+        round: next,
+        kind: 'build',
+        milestoneId: milestone._id,
+        milestoneOrder: order,
+        ...(revises ? { revisesTaskId: revises._id } : {}),
+        updatedAt: at,
+      }),
+    );
+    order += 1;
+  }
+  await ctx.db.patch(check._id, { findings: findings.map((finding, index) => ({ ...finding, taskId: taskIds[index] })) });
+  await ctx.db.patch(milestone._id, { iteration: next });
+  return { taskIds, iteration: next };
 }
 
 /** The feed line for a recorded result. */

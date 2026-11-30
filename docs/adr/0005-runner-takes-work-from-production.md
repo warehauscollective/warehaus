@@ -180,3 +180,17 @@ Portal decision 0021, milestone "Product Design Lead check", task 04. This is th
 - **A late result.** If the milestone left Ready to Ship, or already has a result, nothing is recorded: the run is cancelled and its screenshots are deleted. Screenshots of a check that could not run, was handed back, or was closed by the stuck sweep are deleted too.
 - **Staff read.** `milestones.designCheckResult` returns the newest recorded check with a link to each screenshot. Staff only.
 - Not in this task: a fail adds no iteration tasks and does not move the milestone yet (task 05), there is no override yet (task 06), and Approve itself is not refused while the check is pending. Until the override is built, a visual milestone whose check cannot run has no approval Ask.
+
+
+## Amendment, 2026-11-29: a failed design check adds iteration tasks and goes back to Building
+
+Portal decision 0021, milestone "Product Design Lead check", task 05.
+
+- **One task per finding.** A fail adds one iteration task per finding: top level, a build task, origin review, in the next iteration, named "Iteration N: <finding>". Its detail has the finding, the frame, the screen with its path and Figma link, and the task it revises. `addFindingTasks` in `apps/portal/convex/_lib/designCheckStore.ts` writes them. Each finding on the `designChecks` row then carries `taskId`, the task made from it, for the "Open task" link.
+- **Linked, not nested.** The new task field `revisesTaskId` names the task the iteration task revises. The task stays top level: it has no parent.
+- **Which task.** The Portal cannot tell from a finding which task built the thing, so the runner says. The check's payload has `check.tasks`, the milestone's top-level tasks that are not archived or Parked (`{ number, title, kind, commit }`, at most 40), and the prompt shows them. A finding can carry `task`, a task number. `designCheckReport` keeps a whole number from 1 to 999 and drops anything else. The Portal links the one task with that number. A finding with no number, a number no task has, or a number two tasks share gets a task with no link. The Portal never guesses.
+- **Next iteration.** The milestone's iteration moves on by one, as after a change request, so the fail card reads the new iteration and the Vercel branch preview starts again on the next entry into Ready to Ship. The `designChecks` row keeps the iteration it checked. Approval is not touched: Peter reviewed nothing.
+- **Back to Building.** `reportDesignCheck` moves the milestone through `changeMilestoneStatus()` with the new cause `design_check_fail` (Ready to Ship to Building). The activity row names "Product Design Lead check". The design check stays `fixes` while the milestone builds and goes back to `pending` when it next enters Ready to Ship, which starts a new check.
+- **No protocol bump.** `task` and `check.tasks` are optional. An older runner sends findings with no task, and an older Portal drops the field.
+- A milestone with too many tasks to read gets no iteration tasks and keeps its iteration, and still goes back to Building. Such a milestone is not handed a check in the first place.
+- Not in this task: there is no override yet (task 06), no screen shows the result or the link yet, and nothing is decided about the iteration tasks when a fail is overridden (open question 2 in `docs/design/product-design-lead-check.md`).

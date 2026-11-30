@@ -150,10 +150,22 @@ describe('the design check rule', () => {
   });
 
   it('tells the runner the iteration, the four frames, the Figma screens and the build', () => {
-    assert.deepEqual(designCheckPayload({ iteration: 3, figmaFrameUrls: [FIGMA], previewUrl: ' https://preview.test ', previewCommit: 'abc1234' }), {
+    // The tasks a finding can name, by number: top level, not archived, not Parked.
+    const tasks = [
+      { name: 'Build the card', milestoneOrder: 3, lastCommitSha: ' abc1234 ' },
+      { name: 'Design the card', milestoneOrder: 0, kind: 'design' },
+      { name: 'A subtask', milestoneOrder: 1, parentTaskId: 'task1' },
+      { name: 'Archived', milestoneOrder: 4, archivedAt: 5 },
+      { name: 'Parked', milestoneOrder: 5, stage: 'Parked' },
+    ];
+    assert.deepEqual(designCheckPayload({ iteration: 3, figmaFrameUrls: [FIGMA], previewUrl: ' https://preview.test ', previewCommit: 'abc1234' }, tasks), {
       iteration: 3,
       frames: DESIGN_CHECK_FRAMES.map((frame) => ({ ...frame })),
       figmaFrameUrls: [FIGMA],
+      tasks: [
+        { number: 1, title: 'Design the card', kind: 'design', commit: null },
+        { number: 4, title: 'Build the card', kind: 'build', commit: 'abc1234' },
+      ],
       previewUrl: 'https://preview.test',
       commit: 'abc1234',
     });
@@ -162,6 +174,7 @@ describe('the design check rule', () => {
       iteration: 1,
       frames: DESIGN_CHECK_FRAMES.map((frame) => ({ ...frame })),
       figmaFrameUrls: [],
+      tasks: [],
       previewUrl: null,
       commit: null,
     });
@@ -180,10 +193,12 @@ describe('claiming a design check', () => {
     assert.equal(work.milestone?.branch, 'milestone/review-card-1');
     assert.equal(work.milestone?.status, 'Ready to Ship');
     assert.equal(work.task, undefined);
+    assert.deepEqual(work.check?.tasks.map((task) => task.kind).sort(), ['build', 'design']);
     assert.deepEqual(work.check, {
       iteration: 2,
       frames: DESIGN_CHECK_FRAMES.map((frame) => ({ ...frame })),
       figmaFrameUrls: [FIGMA],
+      tasks: (work.check?.tasks ?? []).map((task) => ({ ...task })),
       previewUrl: 'https://preview.test',
       commit: 'abc1234',
     });

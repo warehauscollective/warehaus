@@ -228,13 +228,15 @@ describe('recording the result', () => {
     assert.equal(rowOf(t, runId).status, 'succeeded');
     const [check] = checks(t);
     assert.equal(check?.result, 'fail');
-    assert.deepEqual(check?.findings, [
-      { frame: '1440-dark', screen: SCREEN, text: 'Focus ring is missing on the Approve button' },
-      { frame: '390-light', screen: SCREEN, text: 'Sheet corner radius is 12, Figma has 18' },
-    ]);
-    assert.deepEqual(openAsks(t), []);
-    assert.equal(events(t).at(-1), 'Design check failed · 2 findings');
-    assert.equal((await claim(t)).kind, 'none');
+    assert.deepEqual(
+      (check?.findings as Array<Record<string, unknown>>).map(({ taskId: _taskId, ...finding }) => finding),
+      [
+        { frame: '1440-dark', screen: SCREEN, text: 'Focus ring is missing on the Approve button' },
+        { frame: '390-light', screen: SCREEN, text: 'Sheet corner radius is 12, Figma has 18' },
+      ],
+    );
+    assert.deepEqual(openAsks(t).filter((ask) => ask.reason === 'approval'), []);
+    assert.ok(events(t).includes('Design check failed · 2 findings'));
   });
 
   it('names only the files its own run sent, whatever storage id the report claims', async () => {
@@ -395,6 +397,108 @@ describe('the screenshots of a running check', () => {
     await t.call(releaseRun, { runnerId: RUNNER, runId: second, reason: 'Claude usage limit' });
     assert.deepEqual(checks(t), []);
     assert.deepEqual([...t.storage.deleted].sort(), [...Object.values(a), ...Object.values(b)].sort());
+  });
+});
+
+describe('a failed check', () => {
+  const tasksOf = (t: MemoryCtx, milestoneId: string) =>
+    (t.rows('tasks') as Row[]).filter((task) => task.milestoneId === milestoneId).sort((a, b) => Number(a.milestoneOrder) - Number(b.milestoneOrder));
+  const failing = (extra: Record<string, unknown>[] = [{}, {}]) => {
+    const base = report('fail');
+    return { ...base, findings: base.findings.map((finding, index) => ({ ...finding, ...extra[index] })) };
+  };
+
+  it('adds one top-level iteration task per finding, linked to the task it revises, and moves the milestone to Building', async () => {
+    const { t, milestone } = await world();
+    const milestoneId = milestone({ designApprovedAt: 500 });
+    const [, build] = tasksOf(t, milestoneId);
+    const first = await claim(t);
+    const runId = first.runId as string;
+    // The runner is told the tasks by number, so a finding can name one.
+    assert.deepEqual((first as unknown as { check: { tasks: unknown[] } }).check.tasks, [
+      { number: 1, title: 'design task 1', kind: 'design', commit: null },
+      { number: 2, title: 'build task 2', kind: 'build', commit: null },
+    ]);
+    await sendShots(t, runId);
+    const done = await t.call<Outcome & { taskIds: string[]; iteration: number; milestoneStatus: string }>(reportDesignCheck, {
+      runnerId: RUNNER,
+      runId,
+      report: failing([{ task: 2 }, {}]),
+    });
+    assert.equal(done.milestoneStatus, 'Building');
+    assert.equal(done.iteration, 3);
+    const after = rowOf(t, milestoneId);
+    assert.equal(after.status, 'Building');
+    assert.equal(after.iteration, 3);
+    assert.equal(after.designCheck, 'fixes');
+    const added = tasksOf(t, milestoneId).slice(2);
+    assert.deepEqual(added.map((task) => task._id), done.taskIds);
+    assert.deepEqual(
+      added.map((task) => [task.name, task.milestoneOrder, task.origin, task.round, task.kind, task.status, task.isDone, task.stage, task.parentTaskId]),
+      [
+        ['Iteration 3: Focus ring is missing on the Approve button', 2, 'review', 3, 'build', 'To Do', false, 'Building', undefined],
+        ['Iteration 3: Sheet corner radius is 12, Figma has 18', 3, 'review', 3, 'build', 'To Do', false, 'Building', undefined],
+      ],
+    );
+    // The link is on the task, not a parent: the first finding named task 2, the second named none.
+    assert.equal(added[0]?.revisesTaskId, build?._id);
+    assert.equal(added[1]?.revisesTaskId, undefined);
+    assert.equal(
+      added[0]?.description,
+      [
+        'The Product Design Lead check on iteration 2 found that the build does not match Figma.',
+        '',
+        'Finding: Focus ring is missing on the Approve button',
+        'Frame: 1440 Dark',
+        `Screen: ${SCREEN} (/projects/p1/milestones/m1)`,
+        'Revises: Task 02 · build task 2',
+      ].join('\n'),
+    );
+    // Each finding on the record opens its task.
+    const [check] = checks(t);
+    assert.equal(check?.iteration, 2);
+    assert.deepEqual((check?.findings as Array<{ taskId: string }>).map((finding) => finding.taskId), done.taskIds);
+    const activity = (t.rows('activity') as Row[]).map((row) => String(row.summary));
+    assert.ok(activity.some((line) => line.includes('Product Design Lead check') && line.includes('Building')), activity.join(' | '));
+    assert.deepEqual(openAsks(t), []);
+    assert.deepEqual(t.reads.unbounded(), []);
+    assert.deepEqual(t.reads.unindexed(), []);
+  });
+
+  it('links no task when the finding names one that is not on the milestone', async () => {
+    const { t, milestone } = await world();
+    const milestoneId = milestone({ designApprovedAt: 500 });
+    const runId = (await claim(t)).runId as string;
+    await t.call<Outcome>(reportDesignCheck, { runnerId: RUNNER, runId, report: failing([{ task: 9 }, { task: 'two' }]) });
+    const added = tasksOf(t, milestoneId).slice(2);
+    assert.equal(added.length, 2);
+    assert.deepEqual(added.map((task) => task.revisesTaskId), [undefined, undefined]);
+    assert.doesNotMatch(String(added[0]?.description), /Revises/);
+  });
+
+  it('hands the new tasks to the runner, and checks again when the milestone is back at Ready to Ship', async () => {
+    const { t, milestone } = await world();
+    const milestoneId = milestone({ designApprovedAt: 500 });
+    const runId = (await claim(t)).runId as string;
+    const done = await t.call<Outcome & { taskIds: string[] }>(reportDesignCheck, { runnerId: RUNNER, runId, report: failing() });
+    // No second check while it is Building: the runner takes the first iteration task.
+    const next = await claim(t);
+    assert.equal(next.kind, 'task');
+    assert.equal((next as unknown as { task: { id: string } }).task.id, done.taskIds[0]);
+    // A repeat of the report adds nothing.
+    await t.call<Outcome>(reportDesignCheck, { runnerId: RUNNER, runId, report: failing() });
+    assert.equal(tasksOf(t, milestoneId).length, 4);
+    assert.equal(rowOf(t, milestoneId).iteration, 3);
+  });
+
+  it('adds nothing and stays at Ready to Ship on a pass', async () => {
+    const { t, milestone } = await world();
+    const milestoneId = milestone();
+    const runId = (await claim(t)).runId as string;
+    await t.call<Outcome>(reportDesignCheck, { runnerId: RUNNER, runId, report: report('pass') });
+    assert.equal(tasksOf(t, milestoneId).length, 2);
+    assert.equal(rowOf(t, milestoneId).status, 'Ready to Ship');
+    assert.equal(rowOf(t, milestoneId).iteration, 2);
   });
 });
 

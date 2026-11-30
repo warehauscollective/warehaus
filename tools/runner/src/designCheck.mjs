@@ -234,11 +234,19 @@ function fill(template, values) {
 export function designCheckPrompt(template, work, { defaultBranch = 'main', signedIn = false } = {}) {
   const goals = work.milestone.goals?.length ? work.milestone.goals.map((goal) => `- ${goal}`).join('\n') : '- (none written)';
   const links = (work.check?.figmaFrameUrls ?? []).filter((url) => typeof url === 'string' && url.trim());
+  // A Portal that predates the task list sends none: findings then name no task.
+  const tasks = (Array.isArray(work.check?.tasks) ? work.check.tasks : [])
+    .filter((task) => Number.isInteger(task?.number) && typeof task?.title === 'string')
+    .map((task) => {
+      const commit = typeof task.commit === 'string' && /^[0-9a-f]{7,40}$/i.test(task.commit) ? ` · commit ${task.commit.slice(0, 12)}` : '';
+      return `${String(task.number).padStart(2, '0')} · ${task.kind === 'design' ? 'Design' : 'Build'} · ${task.title.replace(/\s+/g, ' ').trim()}${commit}`;
+    });
   return fill(template, {
     milestoneName: fenceUntrusted('NAME', work.milestone.name),
     objective: fenceUntrusted('OBJECTIVE', work.milestone.objective),
     goals: fenceUntrusted('GOALS', goals),
     figmaLinks: fenceUntrusted('FIGMA', links.length ? links.join('\n') : '(none stored on the milestone)'),
+    tasks: fenceUntrusted('TASKS', tasks.length ? tasks.join('\n') : '(none listed)'),
     iteration: String(work.check?.iteration ?? 1),
     branch: work.milestone.branch,
     defaultBranch,
