@@ -54,8 +54,8 @@ describe('backend state to copy', () => {
       backendReplacedCopy('milestone/project-page-milestone-filters'),
       'Shared dev is now running the backend from milestone/project-page-milestone-filters',
     );
-    assert.equal(backendReplacedCopy(null), 'Shared dev is now running another branch’s backend');
-    assert.equal(BACKEND_REPLACED_UNKNOWN, 'Shared dev is now running another branch’s backend');
+    assert.equal(backendReplacedCopy(null), 'Shared dev is now running the backend from another branch');
+    assert.equal(BACKEND_REPLACED_UNKNOWN, 'Shared dev is now running the backend from another branch');
     assert.equal(BACKEND_FAILED_NO_LOG, 'Backend push failed · log unavailable');
     assert.equal(APPROVED_HELPER, `Approved · awaiting merge and deploy · ${APPROVED_AWAITING}`);
     assert.equal(BACKEND_FAILED, 'Backend push failed');
@@ -86,7 +86,7 @@ describe('backend state to copy', () => {
     for (const by of [undefined, null, '', '   ']) {
       assert.equal(
         previewBackendLine({ previewBackend: 'replaced', previewBackendBy: by }, staff)?.text,
-        'Shared dev is now running another branch’s backend',
+        'Shared dev is now running the backend from another branch',
       );
     }
   });
@@ -146,9 +146,9 @@ describe('backend line on the review card', () => {
     assert.ok(replaced.includes('Shared dev is now running the backend from milestone/project-page-milestone-filters'));
   });
 
-  it('colours the Replaced icon amber and keeps its words on fg', () => {
+  it('colours the Replaced icon with portal-warning and keeps its words on fg', () => {
     const html = card({ ...base, previewBackend: 'replaced', previewBackendBy: 'main' });
-    assert.match(html, /data-testid="review-backend-icon" style="[^"]*color:var\(--warning\)/);
+    assert.match(html, /data-testid="review-backend-icon" style="[^"]*color:var\(--portal-warning\)/);
     assert.match(html, /<p class="ds-mono" style="[^"]*color:var\(--fg\)[^"]*">Shared dev is now running the backend from main<\/p>/);
   });
 

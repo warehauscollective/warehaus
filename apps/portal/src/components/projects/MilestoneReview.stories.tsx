@@ -5,7 +5,7 @@ import { MilestoneReviewSurface, type ReviewSurfaceModel } from './MilestoneRevi
 /**
  * Organism/ReviewCard backend states (Figma 719:10269, ADR-0009 decisions 3, 4 and 6):
  * backend-pushing 1359:10012 / 1359:10055, backend-on-branch 1359:10098 / 1359:10142,
- * backend-replaced 1359:10186 / 1359:10231, backend-failed 1359:10276 / 1359:10322
+ * backend-replaced 1359:10186 / 1359:10231 (ReplacedFallback: no branch recorded), backend-failed 1359:10276 / 1359:10322
  * (hidden layer "fallback / log unavailable" for FailedNoLog), Approved 719:10263 / 719:10264.
  * Chromatic takes each at 1440 and 390, in Dark and Light.
  */
@@ -40,6 +40,7 @@ const failed: ReviewSurfaceModel = {
   previewBackend: 'failed',
   previewBackendLogUrl: 'https://github.com/warehauscollective/warehaus/actions/runs/1234567890',
 };
+const replacedFallback: ReviewSurfaceModel = { ...ready, previewBackend: 'replaced', previewBackendBy: null };
 const failedNoLog: ReviewSurfaceModel = {
   ...ready,
   previewBackend: 'failed',
@@ -100,6 +101,7 @@ export const Pushing: Story = { args: { model: pushing } };
 export const OnBranch: Story = { args: { model: onBranch } };
 export const Replaced: Story = { args: { model: replaced } };
 export const Failed: Story = { args: { model: failed } };
+export const ReplacedFallback: Story = { args: { model: replacedFallback } };
 export const FailedNoLog: Story = { args: { model: failedNoLog } };
 export const Approved: Story = { args: { model: approved } };
 
@@ -107,6 +109,7 @@ export const PushingPhone: Story = { args: { model: pushing, phone: true }, para
 export const OnBranchPhone: Story = { args: { model: onBranch, phone: true }, parameters: phoneModes };
 export const ReplacedPhone: Story = { args: { model: replaced, phone: true }, parameters: phoneModes };
 export const FailedPhone: Story = { args: { model: failed, phone: true }, parameters: phoneModes };
+export const ReplacedFallbackPhone: Story = { args: { model: replacedFallback, phone: true }, parameters: phoneModes };
 export const FailedNoLogPhone: Story = { args: { model: failedNoLog, phone: true }, parameters: phoneModes };
 export const ApprovedPhone: Story = { args: { model: approved, phone: true }, parameters: phoneModes };
 

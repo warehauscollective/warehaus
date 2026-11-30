@@ -55,7 +55,7 @@ export const BACKEND_VIEW_LOG = 'View log';
 /** Figma 1359:10276 / 1359:10322, layer "fallback / log unavailable": a failed push whose log link is not an Actions run. */
 export const BACKEND_FAILED_NO_LOG = 'Backend push failed · log unavailable';
 /** Used when the store did not record which branch took over shared dev. */
-export const BACKEND_REPLACED_UNKNOWN = 'Shared dev is now running another branch’s backend';
+export const BACKEND_REPLACED_UNKNOWN = 'Shared dev is now running the backend from another branch';
 /** Figma 1359:10186 / 1359:10231. */
 export function backendReplacedCopy(branch: string | null | undefined): string {
   const name = typeof branch === 'string' ? branch.trim() : '';
@@ -303,7 +303,7 @@ function BackendLineRow({ line }: { line: BackendLine }) {
       ) : (
         <span
           data-testid="review-backend-icon"
-          style={{ display: 'inline-flex', flex: '0 0 auto', color: failed ? 'var(--danger)' : line.kind === 'replaced' ? 'var(--warning)' : 'var(--muted)' }}
+          style={{ display: 'inline-flex', flex: '0 0 auto', color: failed ? 'var(--danger)' : line.kind === 'replaced' ? 'var(--portal-warning)' : 'var(--muted)' }}
         >
           <Icon name={line.kind === 'on-branch' ? 'Check' : 'Warning2'} style={{ flex: '0 0 auto' }} />
         </span>
