@@ -357,11 +357,26 @@ export default defineSchema({
      * Ready to Ship. Keeps a second entry in the same iteration from starting another.
      */
     previewDispatchIteration: v.optional(v.number()),
-    /** After approve, removing the preview. `removed` means the Vercel build is gone. Absent until a delete is attempted. */
+    /** At Shipped, or when the pull request closes, removing the preview. `removed` means the Vercel build is gone. Absent until a delete is attempted. */
     previewDelete: v.optional(v.union(v.literal('removing'), v.literal('failed'), v.literal('removed'))),
     previewDeleteAttempt: v.optional(v.number()),
     /** Last delete attempt. When `previewDelete` is `removed`, this is the time the preview was deleted. */
     previewDeleteAt: v.optional(v.number()),
+    /**
+     * The branch's Convex code on shared dev graceful-mastiff-960 (ADR-0009
+     * decisions 3, 4 and 6). `pushed` marks the one milestone whose backend
+     * shared dev runs; `replaced` means another branch took its place. Staff
+     * only. Absent until the preview workflow reports a push.
+     */
+    previewBackend: v.optional(v.union(v.literal('pushing'), v.literal('pushed'), v.literal('failed'), v.literal('replaced'))),
+    previewBackendBranch: v.optional(v.string()),
+    previewBackendCommit: v.optional(v.string()),
+    /** The Actions run of a failed push. Only with `failed`. */
+    previewBackendLogUrl: v.optional(v.string()),
+    /** When `previewBackend` last changed. */
+    previewBackendAt: v.optional(v.number()),
+    /** The branch that replaced this one on shared dev. Only with `replaced`. */
+    previewBackendBy: v.optional(v.string()),
     /** Set only when a real production deploy finishes. Absent means it has not finished. */
     deployFinishedAt: v.optional(v.number()),
     /** When the milestone's pull request merged into the default branch. Set by the GitHub webhook. Staff only. */
@@ -449,6 +464,7 @@ export default defineSchema({
     .index('by_orgId_projectId', ['orgId', 'projectId'])
     .index('by_projectId', ['projectId'])
     .index('by_previewPrNumber', ['previewPrNumber'])
+    .index('by_previewBackend', ['previewBackend'])
     .index('by_status', ['status'])
     .index('by_planning', ['planning'])
     .index('by_branch', ['branch']),

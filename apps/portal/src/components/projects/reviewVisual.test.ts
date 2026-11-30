@@ -10,12 +10,10 @@ import {
   DEPLOY_FOOTER,
   STAFF_DELETE_LINE,
   MilestoneReviewSurface,
-  PREVIEW_REMOVED,
   RETRY_DISABLED_OPACITY,
   RETRY_FAILED,
   WAITING_COPY,
   deriveReviewVisual,
-  previewRemovalRecorded,
   reviewVisualForViewer,
   type ReviewSurfaceModel,
 } from './MilestoneReview';
@@ -130,7 +128,6 @@ describe('peter and staff preview visibility', () => {
       assert.equal(peter.includes('remove preview'), false);
       assert.equal(peter.includes('STAFF ONLY'), false);
       assert.equal(peter.includes('data-testid="review-retry"'), false);
-      assert.equal(peter.includes(PREVIEW_REMOVED), false);
       if (model.previewDelete === 'removing') {
         assert.match(staff, /data-review-state="delete-failed"/);
         assert.match(staff, /Removing preview/);
@@ -183,14 +180,19 @@ describe('peter and staff preview visibility', () => {
     assert.equal(errored.includes('aria-busy'), false);
   });
 
-  it('shows the removal line only after a recorded delete', () => {
-    assert.equal(previewRemovalRecorded(approved), false);
-    assert.equal(previewRemovalRecorded(removing), false);
-    assert.equal(previewRemovalRecorded({ ...removed, previewDeleteAt: null }), false);
-    assert.equal(previewRemovalRecorded(removed), true);
-    assert.equal(card(approved, { isPeter: true }).includes(PREVIEW_REMOVED), false);
-    const settled = card(removed, { isPeter: true });
-    assert.match(settled, new RegExp(PREVIEW_REMOVED.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  it('an approved card keeps the Vercel preview link until the preview is gone', () => {
+    const VERCEL = 'https://warehaus-portal-git-order-ahead-warehaus-collective.vercel.app';
+    const kept = card({ ...approved, previewUrl: VERCEL, previewBackend: 'pushed' }, { isPeter: true });
+    assert.match(kept, /data-review-state="approved"/);
+    assert.match(kept, /data-testid="review-preview-box"/);
+    assert.ok(kept.includes(VERCEL));
+    assert.ok(kept.indexOf('data-testid="review-approved-check"') < kept.indexOf('data-testid="review-preview-box"'));
+    assert.equal(kept.includes('data-testid="approve-deploy"'), false);
+    // Shipped cleared the link: the plain approved card, with no line about the preview.
+    const settled = card({ ...removed, previewUrl: null }, { isPeter: true });
+    assert.equal(settled.includes('data-testid="review-preview-box"'), false);
+    assert.equal(settled.includes('Preview removed'), false);
+    assert.equal(card({ ...approved, previewUrl: VERCEL }, { isPeter: true }).includes('Preview removed'), false);
     assert.match(settled, /data-testid="review-approved-check"/);
     assert.match(settled, shippedLinePattern());
     assert.equal(APPROVED_AWAITING, 'Shipped when Peter approves and it deploys, or when staff use Mark complete.');

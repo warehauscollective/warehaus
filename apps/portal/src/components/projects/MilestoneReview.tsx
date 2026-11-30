@@ -18,6 +18,7 @@ import {
   SHIPPED_HOW,
 } from '@convex/_lib/milestoneReview';
 import { userFacingErrorMessage } from '@convex/_lib/userFacingError';
+import { assertBackendLogUrl, type PreviewBackendState } from '@convex/_lib/reviewPreview';
 import { APPROVE_NOTE, assertStaffPreviewLink, reviewPreviews, reviewRetryLiveOnClient, staffMayAttachPreviewLink } from '@convex/_lib/previewLink';
 import { REVIEW_TASK_LIMIT } from '@convex/_lib/milestoneTasks';
 import { usePortalAuth } from '@/hooks/usePortalAuth';
@@ -35,7 +36,6 @@ export const APPROVING_LABEL = 'Approving…';
 export const SAVING_APPROVAL_COPY = 'Saving your approval in the Portal. Merge and deploy stay separate steps.';
 export const APPROVE_CONFIRM_COPY = 'This records the approval. Merge and deploy stay separate steps.';
 export const APPROVE_CONFIRM_TITLE = 'Approve this milestone?';
-export const PREVIEW_REMOVED = 'Preview removed after approval · Vercel build deleted';
 export const RETRY_FAILED = 'Retry didn’t start. Nothing changed.';
 export const STAFF_RETRY_LINE = 'STAFF ONLY · Peter and clients don’t see Retry.';
 export const STAFF_DELETE_LINE = 'STAFF ONLY · Peter and clients see the normal Approved card, with no preview line, until the delete succeeds';
@@ -45,6 +45,17 @@ export const WAITING_COPY = 'Staff attach a preview link when this is ready for 
 export const LOCAL_PREVIEW_NOTE = 'Your Mac · shared dev Convex · test data';
 export const VERCEL_PREVIEW_NOTE = 'Staff · protected Vercel preview · sign in';
 export const DEPLOY_FOOTER = `${APPROVE_NOTE} · Peter only`;
+/** Figma ReviewCard 719:10269, State=backend-pushing, backend-on-branch, backend-replaced, backend-failed. */
+export const BACKEND_PUSHING = 'Pushing this branch’s backend to shared dev…';
+export const BACKEND_ON_BRANCH = 'Shared dev is running this branch’s backend';
+export const BACKEND_FAILED = 'Backend push failed';
+export const BACKEND_VIEW_LOG = 'View log';
+/** Used when the store did not record which branch took over shared dev. */
+export const BACKEND_OTHER_BRANCH = 'another branch';
+export function backendReplacedCopy(branch: string | null | undefined): string {
+  const name = typeof branch === 'string' ? branch.trim() : '';
+  return `Shared dev is now running ${name || BACKEND_OTHER_BRANCH}’s backend`;
+}
 
 export type ReviewVisual =
   | 'ready'
@@ -83,6 +94,12 @@ export type ReviewSurfaceModel = {
   previewDelete?: PreviewDeleteStatus | null;
   previewDeleteAttempt?: number | null;
   previewDeleteAt?: number | null;
+  /** The branch's Convex code on shared dev. Staff only; a client payload never carries these. */
+  previewBackend?: PreviewBackendState | null;
+  /** The Actions run of a failed push. */
+  previewBackendLogUrl?: string | null;
+  /** The branch that replaced this one on shared dev. */
+  previewBackendBy?: string | null;
   /** Set only after a real production deploy. Absent means it has not started. */
   deployFinishedAt?: number | null;
   /** Set only once merge and deploy have actually started. Absent until #113. */
@@ -128,9 +145,37 @@ export function reviewVisualForViewer(visual: ReviewVisual, isPeter: boolean): R
   return visual;
 }
 
-/** The removal line needs a recorded delete, not approval by itself. */
-export function previewRemovalRecorded(model: Pick<ReviewSurfaceModel, 'previewDelete' | 'previewDeleteAt'>): boolean {
-  return model.previewDelete === 'removed' && typeof model.previewDeleteAt === 'number';
+export type BackendLineKind = 'pushing' | 'on-branch' | 'replaced' | 'failed';
+export type BackendLine = {
+  kind: BackendLineKind;
+  text: string;
+  /** Only on a failed push, and only an Actions run of this repository. */
+  logHref: string | null;
+};
+
+/**
+ * The one backend line under the Vercel preview link. Staff only: any other
+ * viewer gets nothing, whatever the model holds.
+ */
+export function previewBackendLine(
+  model: Pick<ReviewSurfaceModel, 'previewBackend' | 'previewBackendLogUrl' | 'previewBackendBy'>,
+  viewer: { staff: boolean },
+): BackendLine | null {
+  if (!viewer.staff) return null;
+  switch (model.previewBackend) {
+    case 'pushing':
+      return { kind: 'pushing', text: BACKEND_PUSHING, logHref: null };
+    case 'pushed':
+      return { kind: 'on-branch', text: BACKEND_ON_BRANCH, logHref: null };
+    case 'replaced':
+      return { kind: 'replaced', text: backendReplacedCopy(model.previewBackendBy), logHref: null };
+    case 'failed': {
+      const log = assertBackendLogUrl(model.previewBackendLogUrl);
+      return { kind: 'failed', text: BACKEND_FAILED, logHref: log.ok ? log.href : null };
+    }
+    default:
+      return null;
+  }
 }
 
 function designPillLabel(check: DesignCheck): string {
@@ -233,6 +278,43 @@ function previewHost(url: string): string {
   return url.replace(/^https?:\/\//i, '').replace(/\/$/, '');
 }
 
+const backendTextStyle = { margin: 0, fontSize: 12, lineHeight: '18px', color: 'var(--fg)', overflowWrap: 'anywhere' } as const;
+
+/** Figma "Backend · pushing / on-branch / replaced / failed": one line under the Vercel preview link. */
+function BackendLineRow({ line }: { line: BackendLine }) {
+  const failed = line.kind === 'failed';
+  return (
+    <div
+      data-testid="review-backend-line"
+      data-backend-state={line.kind}
+      role={line.kind === 'pushing' ? 'status' : undefined}
+      className="flex w-full items-start"
+      style={{ gap: 8, paddingTop: 6, flexWrap: failed ? 'wrap' : 'nowrap' }}
+    >
+      {line.kind === 'pushing' ? (
+        <span style={{ display: 'inline-flex', flex: '0 0 auto', color: 'var(--fg)' }}><Spinner /></span>
+      ) : (
+        <span style={{ display: 'inline-flex', flex: '0 0 auto', color: failed ? 'var(--danger)' : 'var(--muted)' }}>
+          <Icon name={line.kind === 'on-branch' ? 'Check' : 'Warning2'} style={{ flex: '0 0 auto' }} />
+        </span>
+      )}
+      <p className="ds-mono" style={failed ? backendTextStyle : { ...backendTextStyle, flex: '1 1 0', minWidth: 0 }}>{line.text}</p>
+      {failed && line.logHref ? (
+        <a
+          href={line.logHref}
+          target="_blank"
+          rel="noreferrer"
+          data-testid="review-backend-log"
+          className="ds-mono rounded-sm focus-visible:[--tw-outline-style:solid] focus-visible:outline-2 focus-visible:outline-[var(--info)] focus-visible:outline-offset-2"
+          style={{ fontSize: 12, lineHeight: '18px', color: 'var(--fg)', textDecoration: 'underline' }}
+        >
+          {BACKEND_VIEW_LOG}
+        </a>
+      ) : null}
+    </div>
+  );
+}
+
 /** One block per preview. Local is the build on Peter's Mac. Vercel is the staff link. */
 function PreviewBox({
   kind,
@@ -240,12 +322,15 @@ function PreviewBox({
   commit,
   iteration,
   branch,
+  backend = null,
 }: {
   kind: 'local' | 'vercel';
   url: string;
   commit: string | null;
   iteration: number;
   branch?: string | null;
+  /** The backend line. Only the Vercel block carries it. */
+  backend?: BackendLine | null;
 }) {
   const local = kind === 'local';
   return (
@@ -277,6 +362,7 @@ function PreviewBox({
         </p>
         <p className="ds-mono" style={{ margin: 0, fontSize: 12, lineHeight: '18px' }}>{`Built from ${commit ?? 'the latest commit'} · Iteration ${iteration}`}</p>
         <p className="ds-mono" style={{ margin: 0, fontSize: 12, lineHeight: '18px', color: 'var(--muted)' }}>{local ? LOCAL_PREVIEW_NOTE : VERCEL_PREVIEW_NOTE}</p>
+        {!local && backend ? <BackendLineRow line={backend} /> : null}
       </div>
     </div>
   );
@@ -660,6 +746,7 @@ function PreviewLifecycle({
   retrying = false,
   retryError = null,
   onRetry,
+  backend = null,
 }: {
   visual: ReviewVisual;
   model: ReviewSurfaceModel;
@@ -668,6 +755,8 @@ function PreviewLifecycle({
   retrying?: boolean;
   retryError?: string | null;
   onRetry?: () => void;
+  /** Shown while the Vercel build is still running or has failed, when there is no preview block yet. */
+  backend?: BackendLine | null;
 }) {
   const failedAt = visual === 'preview-failed' ? model.previewBuildAt : model.previewDeleteAt;
   const attempt = visual === 'preview-failed' ? model.previewBuildAttempt : model.previewDeleteAttempt;
@@ -700,6 +789,7 @@ function PreviewLifecycle({
             {STAFF_DELETE_LINE}
           </p>
         ) : null}
+        {backend ? <BackendLineRow line={backend} /> : null}
         {showRetry ? <RetryControl phone={phone} busy={retrying} onRetry={onRetry} error={retryError} /> : null}
       </div>
     </div>
@@ -725,6 +815,7 @@ export function MilestoneReviewSurface({
   onApprove,
   onRequestChanges,
   staffAttach = false,
+  staff = false,
   initialLink = null,
   initialLinkError = null,
   initialLinkUrl = '',
@@ -759,6 +850,8 @@ export function MilestoneReviewSurface({
   onRequestChanges?: (notes: string, taskIds: string[], newTasks: string[]) => Promise<void>;
   /** Staff only. Clients never receive this control. */
   staffAttach?: boolean;
+  /** Staff viewer. Only staff see which branch's backend shared dev runs. */
+  staff?: boolean;
   initialLink?: PreviewLinkMode | null;
   initialLinkError?: string | null;
   initialLinkUrl?: string;
@@ -775,6 +868,7 @@ export function MilestoneReviewSurface({
   const [selected, setSelected] = useState<string[]>([]);
   const [taskLines, setTaskLines] = useState<string[]>(['']);
   const previews = reviewPreviews(model);
+  const backend = previewBackendLine(model, { staff });
   const [busy, setBusy] = useState<'approve' | 'changes' | null>(null);
   const [failedKind, setFailedKind] = useState<ReviewDialogKind>('approve');
   useEffect(() => {
@@ -946,11 +1040,12 @@ export function MilestoneReviewSurface({
                 ) : (
                   <p className="ds-mono" style={{ margin: 0, fontSize: 12, lineHeight: '18px', color: 'var(--muted)', whiteSpace: 'normal', overflowWrap: 'break-word', maxWidth: '100%' }}>{APPROVED_AWAITING}</p>
                 )}
-                {visual === 'approved' && previewRemovalRecorded(model) ? (
-                  <p data-testid="preview-removed" className="ds-mono" style={{ margin: 0, fontSize: 12, lineHeight: '18px', color: 'var(--muted)' }}>{PREVIEW_REMOVED}</p>
-                ) : null}
               </div>
             </div>
+            {/* The preview lives until Shipped (ADR-0009 decision 6), so an approved card keeps its link. */}
+            {visual === 'approved' && previews.vercel ? (
+              <PreviewBox kind="vercel" url={previews.vercel} commit={model.commit} iteration={model.iteration} backend={backend} />
+            ) : null}
             {visual === 'delete-failed' || visual === 'couldnt-remove' ? (
               <PreviewLifecycle visual={visual} model={model} phone={phone} isPeter={isPeter} retrying={retryPending} retryError={retryMessage} onRetry={runRetry} />
             ) : null}
@@ -977,10 +1072,10 @@ export function MilestoneReviewSurface({
             {previews.any && visual !== 'building' && visual !== 'preview-failed' ? (
               <>
                 {previews.local ? <PreviewBox kind="local" url={previews.local} commit={model.commit} iteration={model.iteration} branch={model.branch} /> : null}
-                {previews.vercel ? <PreviewBox kind="vercel" url={previews.vercel} commit={model.commit} iteration={model.iteration} /> : null}
+                {previews.vercel ? <PreviewBox kind="vercel" url={previews.vercel} commit={model.commit} iteration={model.iteration} backend={backend} /> : null}
               </>
             ) : visual === 'building' || visual === 'preview-failed' ? (
-              <PreviewLifecycle visual={visual} model={model} phone={phone} isPeter={isPeter} retrying={retryPending} retryError={retryMessage} onRetry={runRetry} />
+              <PreviewLifecycle visual={visual} model={model} phone={phone} isPeter={isPeter} retrying={retryPending} retryError={retryMessage} onRetry={runRetry} backend={backend} />
             ) : (
               <div data-testid="review-waiting-box" className="flex items-start gap-3" style={{ border: '1px dashed var(--border-2)', borderRadius: 18, padding: 16 }}>
                 <Icon name="Clock" size="xs" />
@@ -1257,6 +1352,9 @@ export function reviewModelFromMilestone(
     previewDelete: milestone.review.previewDelete,
     previewDeleteAttempt: milestone.review.previewDeleteAttempt,
     previewDeleteAt: milestone.review.previewDeleteAt,
+    previewBackend: milestone.review.previewBackend ?? null,
+    previewBackendLogUrl: milestone.review.previewBackendLogUrl ?? null,
+    previewBackendBy: milestone.review.previewBackendBy ?? null,
     deployFinishedAt: milestone.review.deployFinishedAt,
     previewAttachedAt: milestone.review.previewAttachedAt,
     history: milestone.review.history,
@@ -1295,6 +1393,7 @@ export function MilestoneReviewLive({
       phone={phone}
       isPeter={peter}
       staffAttach
+      staff
       onAttach={async (url) => {
         const result = await attachPreviewLink({ milestoneId: model.milestoneId as Id<'milestones'>, url });
         if (!result.ok) throw new Error(result.reason);

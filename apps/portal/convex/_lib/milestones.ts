@@ -731,6 +731,15 @@ export type MilestoneReviewView = {
   previewDelete: 'removing' | 'failed' | 'removed' | null;
   previewDeleteAttempt: number | null;
   previewDeleteAt: number | null;
+  /** The branch's Convex code on shared dev. Absent on older payloads; null until a push is reported. */
+  previewBackend?: 'pushing' | 'pushed' | 'failed' | 'replaced' | null;
+  previewBackendBranch?: string | null;
+  previewBackendCommit?: string | null;
+  /** The Actions run of a failed push. */
+  previewBackendLogUrl?: string | null;
+  previewBackendAt?: number | null;
+  /** The branch that replaced this one on shared dev. */
+  previewBackendBy?: string | null;
   /** Absent until a production deploy finishes. Approval alone does not set it. */
   deployFinishedAt: number | null;
   history: MilestoneReviewHistoryItem[];

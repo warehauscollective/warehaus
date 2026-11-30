@@ -145,3 +145,19 @@ B5. **The first-run check (A10) is a milestone note Peter fills in.** Peter ship
 6. The runner removed its worktree and local branch, and the feed reads "Branch cleaned up · code is on main".
 
 When all six hold, that is the first successful merge from the Portal, and the rule in A11 takes effect from that date. `AGENTS.md`, `CLAUDE.md` and the Cursor rule are then edited to state it without the "until then" clause. If any fails, the rule does not change and the failure becomes a task on the milestone.
+
+## Amendment, 2026-11-29: Preview backend on shared dev is built
+
+Decisions 3, 4 and 6 were left out of "Preview link on the tile" (pull request 228) and split into the Portal milestone "Preview backend on shared dev" on Peter's "Yes to all" (Q9) on 2026-11-28. This records what that milestone built. It changes no decision.
+
+C1. **The preview workflow pushes the branch's Convex code to shared dev** (decision 3). `.github/workflows/portal-review-preview.yml` has a `backend` job that checks out the pull request head and runs `convex deploy` with `CONVEX_DEV_DEPLOY_KEY`, a GitHub repository secret. The job refuses any key that is not a dev key for `graceful-mastiff-960`, never passes `--prod`, and holds no other secret. Pushes run one at a time across every pull request.
+
+C2. **One branch's backend runs on shared dev at a time, and the review card says which** (decision 3). The milestone stores the push state. The card reads "Pushing this branch's backend to shared dev…", "Shared dev is running this branch's backend", or "Shared dev is now running <branch>'s backend" once a later preview replaces it. Staff only.
+
+C3. **A failed push does not stop the preview** (decision 4). The Vercel preview is still built against whatever backend shared dev runs, and the card says "Backend push failed" with View log, a link to the workflow run.
+
+C4. **The preview lives until Shipped** (decision 6). Approve no longer removes it. A move to Shipped drops the link and deletes the Vercel preview. When the pull request closes, the workflow's `restore-main` job asks the Portal whether shared dev still runs that branch, and only then pushes `main`'s Convex code to shared dev and clears the record.
+
+C5. **Without the key nothing changes.** Until Peter sets `CONVEX_DEV_DEPLOY_KEY` (`LOCAL_DEV.md`, "Set `CONVEX_DEV_DEPLOY_KEY`"), both jobs skip cleanly and the preview builds as it did after pull request 228.
+
+C6. **The approval rule does not change in this milestone.** Decision 5's Notion warning on the tile and Retry of a failed preview on production are still unbuilt. Until both are built Peter approves from the local preview, as `AGENTS.md` says.

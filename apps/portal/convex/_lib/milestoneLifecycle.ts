@@ -29,6 +29,10 @@
  *   waiting on Peter, add a feed line, and start the Vercel branch preview
  *   once per iteration. Coming back from Shipped is a reopen: none of it.
  * - Leaving Ready to Ship: close the open approval Ask.
+ * - Entering Shipped: the preview ends (ADR-0009 decision 6). The link and the
+ *   backend fields leave the milestone. Shared dev also deletes the Vercel
+ *   build; production makes no Vercel call and leaves that to the workflow's
+ *   `cleanup` job when the pull request closes.
  * - Entering Planning: queue planning. Leaving it: drop a queued plan.
  */
 
@@ -44,6 +48,7 @@ import { parsePullRequestRef } from './githubPull';
 import { detailActivitySummary } from './milestoneDetails';
 import { currentIteration } from './milestoneReview';
 import { writeMilestoneActivity } from './milestones';
+import { assertReviewConvexUrl, previewCleanupAtShipped } from './reviewPreview';
 import { SHIPPED_NEEDS_DONE, STATUS_ACTIVITY, transitionMilestone, type MilestoneStatus, type TransitionFailure } from './milestoneStatus';
 import { loadMilestoneTaskSet } from './milestoneTaskSet';
 import { SHIP_MERGED_LOCKED, SHIP_ONLY_PETER, SHIP_RUNNING, hasOpenPull, mergeRunActive } from './shipMerge';
@@ -163,6 +168,26 @@ async function enterReadyToShip(ctx: MutationCtx, milestone: Doc<'milestones'>, 
 }
 
 /**
+ * The preview lives until Shipped, not until approval (ADR-0009 decision 6).
+ * A milestone with nothing to drop is not written. Only shared dev holds
+ * VERCEL_TOKEN, so only there is the delete scheduled; `deleteReviewPreview`
+ * refuses to run anywhere else.
+ */
+async function endPreviewAtShipped(ctx: MutationCtx, milestone: Doc<'milestones'>) {
+  const sharedDev = assertReviewConvexUrl(process.env.CONVEX_CLOUD_URL).ok;
+  const cleanup = previewCleanupAtShipped(milestone, { sharedDev });
+  if (cleanup.patch) await ctx.db.patch(milestone._id, cleanup.patch as Partial<Doc<'milestones'>>);
+  if (cleanup.deploymentId) {
+    await ctx.scheduler.runAfter(0, internal.milestones.deleteReviewPreview, {
+      milestoneId: milestone._id,
+      deploymentId: cleanup.deploymentId,
+      sha: milestone.previewCommit ?? '',
+      scheduledAttempt: 0,
+    });
+  }
+}
+
+/**
  * Change a milestone's Status. `wrote: false` means nothing changed and
  * nothing was written. A refusal writes nothing.
  */
@@ -224,6 +249,7 @@ export async function changeMilestoneStatus(
     await syncDesignAsk(ctx, current, { addedBy: input.noteAuthor ?? input.actorName, at: input.at });
   }
   if (to === 'Ready to Ship' && from !== 'Shipped') await enterReadyToShip(ctx, current, input);
+  if (to === 'Shipped') await endPreviewAtShipped(ctx, current);
   // Merged and Shipped: the runners that worked it remove their copies of the branch.
   if (to === 'Shipped') await queueBranchCleanup(ctx, current, input.at);
   if (to === 'Planning') await queuePlanning(ctx, current);
