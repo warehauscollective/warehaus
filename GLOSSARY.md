@@ -35,7 +35,7 @@ The tasks a milestone is judged by: the same rows its roadmap shows, which are t
 _Avoid_: milestone tasks, linked tasks, close set
 
 **Status change**:
-A milestone moving from one Status to another. Every status change passes the same gate, writes one activity row, and runs what that status asks for on the way in and out, such as Peter's approval note on entering Ready to Ship. The cause says why it moved: set by a person or the staff API, play, Mark complete, a merge, or a review asking for changes.
+A milestone moving from one Status to another. Every status change passes the same gate, writes one activity row, and runs what that status asks for on the way in and out, such as Peter's approval Ask on entering Ready to Ship, or the design check on a visual milestone. The cause says why it moved: set by a person or the staff API, play, Mark complete, a merge, a review asking for changes, or a failed design check.
 _Avoid_: status write, transition, status update
 
 **Task board**:
@@ -89,7 +89,7 @@ Design or Build. A design task works in Figma and never changes code; a build ta
 _Avoid_: task type, design flag
 
 **Visual milestone**:
-A milestone with at least one design task that is top level, not archived and not Parked. Its build tasks wait for design approval.
+A milestone with at least one design task that is top level, not archived and not Parked. Its build tasks wait for design approval, and at Ready to Ship it gets a design check before Peter's approval Ask opens.
 _Avoid_: design milestone, UI milestone
 
 **Design approval**:
@@ -99,6 +99,10 @@ _Avoid_: design sign-off, design review
 **Building phase**:
 What Building shows after it on a visual milestone: Designs while a design task is open, Waiting on design approval once they are all done, then plain Build. Derived from the tasks and the approval, never stored.
 _Avoid_: build stage, design status
+
+**Iteration task**:
+A top-level task added to a milestone after its build was reviewed, named "Iteration N: …". It comes from Peter's requested changes or from a finding of a failed design check, and it can name the task it revises.
+_Avoid_: fix task, follow-up task, rework
 
 **Pending stage**:
 A task's stage that a task change moved and Notion has not confirmed yet. It stays pending until Notion confirms it, a newer Notion edit replaces it, or a move back onto the stage Notion has settles it. Only a stage can be pending; other fields are protected by their stamp.
@@ -127,6 +131,18 @@ _Avoid_: runner token, runner allowlist
 **Planning run**:
 A read-only run that reads a milestone and its repository and drafts 3 to 10 tasks for staff to review. It never changes code and always uses Claude Code.
 _Avoid_: planner job, auto-plan
+
+**Design check**:
+The Product Design Lead check as a runner job. When a visual milestone enters Ready to Ship, a runner screenshots the build's changed screens in Dark and Light at 1440 and 390, compares them with the Figma screens and records pass or fail with the screenshots and findings. A pass opens Peter's approval Ask. A fail adds one iteration task per finding and sends the milestone back to Building. A check that could not run records no result. Nobody does it by hand.
+_Avoid_: design review, design QA, visual check, Product Design Lead step
+
+**Design check finding**:
+One difference between the build and Figma that a failed design check reports. It names the frame and the screen, and can name the task it revises. Each finding becomes one iteration task.
+_Avoid_: fix, issue, defect
+
+**Design check override**:
+A staff member marking a milestone's design check passed or failed by hand, with a reason. It acts as the runner's result would, the runner's own result is kept, and who, when and why go on a staff-only Activity row. Any Warehaus staff member can do it; a client cannot.
+_Avoid_: manual check, bypass, skip check
 
 **Building indicator**:
 The mark beside a Building milestone's status. It pulses while a run is going; otherwise the status reads Building · Queued, Building · Blocked or, for staff, Building · Stalled. Clients see only the pulse.
