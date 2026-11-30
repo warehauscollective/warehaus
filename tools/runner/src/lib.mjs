@@ -528,8 +528,25 @@ export function taskKindRules(kind) {
   return kind === 'design' ? DESIGN_TASK_RULES : '';
 }
 
+/**
+ * The settled answers from milestone grilling, fenced, or '' when there are
+ * none. With none, the prompt's "## Milestone brief" section is dropped.
+ */
+export function briefBlock(brief) {
+  const text = typeof brief === 'string' ? brief.trim() : '';
+  return text ? fenceUntrusted('BRIEF', text) : '';
+}
+
+const BRIEF_SECTION = /\n## Milestone brief\n[\s\S]*?(?=\n## |$)/;
+
+function fillWithBrief(template, values, brief) {
+  const block = briefBlock(brief);
+  const source = block ? template : template.replace(BRIEF_SECTION, '');
+  return fill(source, { ...values, brief: block });
+}
+
 export function taskPrompt(template, work) {
-  return fill(template, {
+  return fillWithBrief(template, {
     designApproval: designApprovalLine(work.milestone.designApprovedAt),
     kindRules: taskKindRules(work.task.kind),
     milestoneName: fenceUntrusted('NAME', work.milestone.name),
@@ -540,15 +557,15 @@ export function taskPrompt(template, work) {
     taskOrder: String(work.task.order).padStart(2, '0'),
     taskTitle: fenceUntrusted('TITLE', work.task.title),
     taskDetail: fenceUntrusted('DETAIL', work.task.detail || '(no extra detail)'),
-  });
+  }, work.milestone.brief);
 }
 
 export function planPrompt(template, work) {
-  return fill(template, {
+  return fillWithBrief(template, {
     milestoneName: fenceUntrusted('NAME', work.milestone.name),
     objective: fenceUntrusted('OBJECTIVE', work.milestone.objective),
     goals: fenceUntrusted('GOALS', goalLines(work.milestone.goals)),
-  });
+  }, work.milestone.brief);
 }
 
 /**

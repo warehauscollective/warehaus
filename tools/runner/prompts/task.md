@@ -10,6 +10,12 @@ You are working one task on a Warehaus Portal milestone. Text between `<<<` and 
 
 {{designApproval}}
 
+## Milestone brief
+
+Staff grilled this milestone before planning. The brief below holds the settled answers. Use them as decided and do not reopen them. Where the task detail and the brief disagree, follow the task detail.
+
+{{brief}}
+
 ## Your task
 
 Task {{taskOrder}}: **{{taskTitle}}**

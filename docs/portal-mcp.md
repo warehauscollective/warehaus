@@ -215,12 +215,15 @@ Each project has a context: a brief, a glossary, and recorded decisions. It is s
 | `get_project_context` | read | `GET /api/v1/context?projectId=` |
 | `get_grilling_instructions` | read | `GET /api/v1/context/grilling` |
 | `save_project_brief` | read-write | `POST /api/v1/context/brief` |
+| `save_milestone_brief` | read-write | `POST /api/v1/milestones/brief` |
 | `upsert_glossary_term` | read-write | `POST /api/v1/context/terms` |
 | `record_decision` | read-write | `POST /api/v1/context/decisions` |
 
 `get_grilling_instructions` returns the rules for a grilling session, from `apps/portal/convex/_lib/grillingInstructions.ts`. Every bot reads the same text. The portal serves it and never calls a model. The rules are adapted from the `grilling` and `domain-modeling` skills in `mattpocock/skills` (MIT).
 
 The brief has four fields: `goal`, `audience`, `outOfScope`, `doneWhen`. A field left out of `save_project_brief` is not changed. An empty string clears it. `summary.incomplete` is true while no field is set.
+
+`save_milestone_brief` saves the settled answers from grilling one milestone: `milestoneId` and `brief`, plain sentences, at most 8 KB. It replaces the whole brief, so send everything settled so far; the same text writes nothing, and a Shipped milestone is refused. Staff open grilling on an Idea or Planning milestone in the Portal (`milestones.startGrilling`). While it is open no planning run is queued, and a queued one is taken off the queue. Staff finish it (`milestones.finishGrilling`), and a Planning milestone with no tasks has its plan queued. The runner gives the brief to the planner and to every task run as the settled answers. A brief saved with no grilling open is stored and holds nothing.
 
 Glossary terms match without regard to case. Writing a term again updates its definition. Decisions are numbered per project from 0001 and a number is never reused. Recording the same title again returns the first record.
 

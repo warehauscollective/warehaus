@@ -14,7 +14,18 @@ import { describe, it } from 'node:test';
 import { claimNext, completeTask, recordEvent, releaseStuckRuns, reportBuild, retryBlocked, writePlannedTasks } from '../agent';
 import { AGENT_DRIVER_LOCKED, setAgentDriver } from '../projects';
 import { PortalAuthError } from './identity';
-import { addTask, advance, listForClientProject, reviewForApi, setStatus, startReviewPreview } from '../milestones';
+import {
+  addTask,
+  advance,
+  finishGrilling,
+  listForClientProject,
+  reviewForApi,
+  saveMilestoneBrief,
+  setStatus,
+  startGrilling,
+  startReviewPreview,
+} from '../milestones';
+import { BRIEF_TOO_LONG, GRILL_NOT_OPEN, GRILL_WRONG_STATUS, MILESTONE_BRIEF_MAX_BYTES } from './milestoneGrill';
 import { CHAT_CHANGES_NOTE } from './milestoneReview';
 import { createMilestone, updateMilestone } from '../portalApi';
 import { applyInbound } from '../sync/inbound';
@@ -1225,5 +1236,119 @@ describe('milestone task reads are capped', () => {
     await assert.rejects(() => t.call(addTask, { milestoneId, title: 'One more' }, { as: 'staff' }), refusedWith(TOO_MANY_LINKED));
     assert.equal(t.rows('tasks').length, count);
     assertBounded(t);
+  });
+});
+
+describe('milestone grilling holds planning and hands its brief on', () => {
+  type GrillRow = Row & { grill?: { status: string; brief: string; by: string; updatedAt: number }; planning?: string };
+  type Briefed = Claim & { milestone?: { branch: string; brief: string | null } };
+
+  function world(status = 'Idea') {
+    const t = memoryCtx();
+    const orgId = seedOrg(t, { companyName: 'Warehaus' });
+    const projectId = seedProject(t, orgId, { name: 'Warehaus Portal', agentRepo: REPO });
+    const milestoneId = seedMilestone(t, orgId, projectId, { name: 'Runner visibility', status, createdVia: 'portal' });
+    const milestone = () => rowOf(t, milestoneId) as GrillRow;
+    return { t, orgId, projectId, milestoneId, milestone };
+  }
+
+  it('refuses a client for every grilling mutation', async () => {
+    const { t, milestoneId, milestone } = world();
+    await assert.rejects(t.call(startGrilling, { milestoneId }, { as: 'client' }), PortalAuthError);
+    await assert.rejects(t.call(saveMilestoneBrief, { milestoneId, brief: 'x' }, { as: 'client' }), PortalAuthError);
+    await assert.rejects(t.call(finishGrilling, { milestoneId }, { as: 'client' }), PortalAuthError);
+    assert.equal(milestone().grill, undefined);
+  });
+
+  it('starts only on Idea or Planning, saves the brief once, and refuses one over 8 KB', async () => {
+    const building = world('Building');
+    await assert.rejects(
+      building.t.call(startGrilling, { milestoneId: building.milestoneId }, { as: 'staff' }),
+      refusedWith(GRILL_WRONG_STATUS),
+    );
+
+    const { t, milestoneId, milestone } = world();
+    const started = await t.call<{ wrote: boolean }>(startGrilling, { milestoneId }, { as: 'staff' });
+    assert.equal(started.wrote, true);
+    assert.equal(milestone().grill?.status, 'open');
+    assert.equal(milestone().grill?.brief, '');
+    const twice = await t.call<{ wrote: boolean }>(startGrilling, { milestoneId }, { as: 'staff' });
+    assert.equal(twice.wrote, false);
+
+    const saved = await t.call<{ wrote: boolean }>(saveMilestoneBrief, { milestoneId, brief: '  Staff only. Show tokens per run.  ' }, { as: 'staff' });
+    assert.equal(saved.wrote, true);
+    assert.equal(milestone().grill?.brief, 'Staff only. Show tokens per run.');
+    const stamp = milestone().grill?.updatedAt;
+    const same = await t.call<{ wrote: boolean }>(saveMilestoneBrief, { milestoneId, brief: 'Staff only. Show tokens per run.' }, { as: 'staff' });
+    assert.equal(same.wrote, false);
+    assert.equal(milestone().grill?.updatedAt, stamp);
+    await assert.rejects(
+      t.call(saveMilestoneBrief, { milestoneId, brief: 'x'.repeat(MILESTONE_BRIEF_MAX_BYTES + 1) }, { as: 'staff' }),
+      refusedWith(BRIEF_TOO_LONG),
+    );
+    assert.equal(milestone().grill?.brief, 'Staff only. Show tokens per run.');
+    assertBounded(t);
+  });
+
+  it('holds planning while open, then queues it on finish and gives the planner the brief', async () => {
+    const { t, milestoneId, milestone } = world();
+    await t.call(startGrilling, { milestoneId }, { as: 'staff' });
+    await t.call(saveMilestoneBrief, { milestoneId, brief: 'Audience: staff. Out of scope: clients.' }, { as: 'staff' });
+
+    // Entering Planning with no tasks would queue a plan. Grilling holds it.
+    await t.call(setStatus, { milestoneId, status: 'Planning' }, { as: 'staff' });
+    assert.equal(milestone().status, 'Planning');
+    assert.equal(milestone().planning, undefined);
+    assert.equal((await claim(t)).kind, 'none');
+
+    const finished = await t.call<{ wrote: boolean; planningQueued: boolean }>(finishGrilling, { milestoneId }, { as: 'staff' });
+    assert.equal(finished.planningQueued, true);
+    assert.equal(milestone().grill?.status, 'done');
+    assert.equal(milestone().planning, 'queued');
+    await assert.rejects(t.call(finishGrilling, { milestoneId }, { as: 'staff' }), refusedWith(GRILL_NOT_OPEN));
+
+    const planning = await t.call<Briefed>(claimNext, { runnerId: RUNNER, repos: [REPO] });
+    assert.equal(planning.kind, 'planning');
+    assert.equal(planning.milestone?.brief, 'Audience: staff. Out of scope: clients.');
+    assertBounded(t);
+  });
+
+  it('takes a queued plan off the queue when grilling starts, and the claim skips a held one', async () => {
+    const { t, milestoneId, milestone } = world('Planning');
+    await t.db.patch(milestoneId as never, { planning: 'queued', planningIteration: 1 });
+    await t.call(startGrilling, { milestoneId }, { as: 'staff' });
+    assert.equal(milestone().planning, undefined);
+
+    // A plan queued by another path while grilling is open is never claimed.
+    await t.db.patch(milestoneId as never, { planning: 'queued' });
+    assert.equal((await claim(t)).kind, 'none');
+    assert.equal(milestone().planning, undefined);
+
+    // Finishing on a milestone that already has tasks queues nothing.
+    seedTask(t, rowOf(t, milestoneId).orgId as string, rowOf(t, milestoneId).projectId as string, { milestoneId });
+    const finished = await t.call<{ planningQueued: boolean }>(finishGrilling, { milestoneId }, { as: 'staff' });
+    assert.equal(finished.planningQueued, false);
+    assert.equal(milestone().planning, undefined);
+  });
+
+  it('gives a task run the brief, and null when there is none', async () => {
+    const { t, orgId, projectId, milestoneId } = world('Building');
+    seedTask(t, orgId, projectId, { milestoneId, name: 'Show tokens', source: 'portal-milestone', notionPageId: 'portal-milestone:a', milestoneOrder: 0 });
+    const none = await t.call<Briefed>(claimNext, { runnerId: RUNNER, repos: [REPO] });
+    assert.equal(none.kind, 'task');
+    assert.equal(none.milestone?.brief, null);
+
+    const second = world('Building');
+    await second.t.db.patch(second.milestoneId as never, { grill: { status: 'done', brief: 'Use the run feed.', updatedAt: 1, by: 'Peter' } });
+    seedTask(second.t, second.orgId, second.projectId, {
+      milestoneId: second.milestoneId,
+      name: 'Show tokens',
+      source: 'portal-milestone',
+      notionPageId: 'portal-milestone:b',
+      milestoneOrder: 0,
+    });
+    const briefed = await second.t.call<Briefed>(claimNext, { runnerId: RUNNER, repos: [REPO] });
+    assert.equal(briefed.kind, 'task');
+    assert.equal(briefed.milestone?.brief, 'Use the run feed.');
   });
 });

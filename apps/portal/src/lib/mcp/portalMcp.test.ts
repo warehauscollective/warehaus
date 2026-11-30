@@ -68,6 +68,7 @@ const samples: Record<string, Record<string, unknown>> = {
   },  get_project_context: { projectId: 'project-1' },
   get_grilling_instructions: {},
   save_project_brief: { projectId: 'project-1', goal: 'One portal for staff and clients.', idempotencyKey: 'brief-1' },
+  save_milestone_brief: { milestoneId: 'milestone-1', brief: 'Audience: staff only.', idempotencyKey: 'mbrief-1' },
   upsert_glossary_term: {
     projectId: 'project-1',
     term: 'Milestone',
@@ -117,6 +118,7 @@ const paths: Record<string, { method: 'GET' | 'POST'; path: string }> = {
   record_milestone_review: { method: 'POST', path: '/api/v1/milestones/milestone-1/review' },  get_project_context: { method: 'GET', path: '/api/v1/context' },
   get_grilling_instructions: { method: 'GET', path: '/api/v1/context/grilling' },
   save_project_brief: { method: 'POST', path: '/api/v1/context/brief' },
+  save_milestone_brief: { method: 'POST', path: '/api/v1/milestones/brief' },
   upsert_glossary_term: { method: 'POST', path: '/api/v1/context/terms' },
   record_decision: { method: 'POST', path: '/api/v1/context/decisions' },
   get_milestone_status: { method: 'GET', path: '/api/v1/milestones/item' },
@@ -602,6 +604,34 @@ describe('project context tools', () => {
       assert.equal(ok.status, 200, name);
     }
     assert.equal(called, 2);
+  });
+
+  it('saves a milestone brief next to the project brief, capped at 8 KB, and blocks a read token', async () => {
+    const names = portalTools.map((tool) => tool.name);
+    assert.equal(names.indexOf('save_milestone_brief'), names.indexOf('save_project_brief') + 1);
+    const planned = planToolCall('save_milestone_brief', samples.save_milestone_brief ?? {});
+    assert.equal(planned.ok, true);
+    if (planned.ok) {
+      assert.deepEqual(planned.call.body, { milestoneId: 'milestone-1', brief: 'Audience: staff only.' });
+      assert.equal(planned.call.idempotencyKey, 'mbrief-1');
+    }
+    assert.equal(planToolCall('save_milestone_brief', { milestoneId: 'm', brief: 'b'.repeat(8193), idempotencyKey: 'k' }).ok, false);
+    assert.equal(planToolCall('save_milestone_brief', { milestoneId: '', brief: 'b', idempotencyKey: 'k' }).ok, false);
+    let called = 0;
+    const denied = await runPortalTool({
+      name: 'save_milestone_brief',
+      args: samples.save_milestone_brief ?? {},
+      scope: 'read',
+      token: 't',
+      call: async () => {
+        called += 1;
+        return { status: 200, body: {} };
+      },
+    });
+    assert.equal(denied.status, 403);
+    assert.equal(called, 0);
+    const docs = readFileSync(new URL('../../../../../docs/portal-mcp.md', import.meta.url), 'utf8');
+    assert.match(docs, /\| `save_milestone_brief` \| read-write \| `POST \/api\/v1\/milestones\/brief` \|/);
   });
 
   it('exposes no tool that deletes context', () => {

@@ -166,6 +166,11 @@ import { latestDesignCheck, setDesignCheck } from './_lib/designCheckStore';
 import { DESIGN_CHECK_OVERRIDE_STAFF_ONLY, runDesignCheckOverride } from './_lib/designCheckOverride';
 import { uniqueMilestoneBranch } from './_lib/milestoneBranchStore';
 import { planningForNewMilestone } from './_lib/agentRun';
+import {
+  finishGrilling as finishGrillingWork,
+  saveMilestoneBrief as saveMilestoneBriefWork,
+  startGrilling as startGrillingWork,
+} from './_lib/milestoneGrillStore';
 import { milestoneBuildRun } from './_lib/buildRunRead';
 
 const statusArg = v.union(
@@ -966,6 +971,49 @@ export const setDueDate = adminMutation({
     if (!decision.wrote) return { ok: true as const, wrote: false as const };
     await ctx.db.patch(milestone._id, { dueDate: decision.dueDate ?? undefined });
     return { ok: true as const, wrote: true as const };
+  },
+});
+
+/**
+ * Open the optional grilling step on an Idea or Planning milestone. Staff
+ * only. While it is open no plan is queued; a queued plan is taken off the
+ * queue. Opening it twice writes once.
+ */
+export const startGrilling = adminMutation({
+  args: { milestoneId: v.id('milestones') },
+  handler: async (ctx, args) => {
+    const milestone = await loadMilestone(ctx, args.milestoneId);
+    const result = await startGrillingWork(ctx, milestone, ctx.identity.name, Date.now());
+    if (!result.ok) fail(result.reason);
+    return { ok: true as const, wrote: result.wrote };
+  },
+});
+
+/**
+ * Save the milestone brief: the settled answers from grilling, at most 8 KB.
+ * Staff only. The same text writes nothing.
+ */
+export const saveMilestoneBrief = adminMutation({
+  args: { milestoneId: v.id('milestones'), brief: v.string() },
+  handler: async (ctx, args) => {
+    const milestone = await loadMilestone(ctx, args.milestoneId);
+    const result = await saveMilestoneBriefWork(ctx, milestone, args.brief, ctx.identity.name, Date.now());
+    if (!result.ok) fail(result.reason);
+    return { ok: true as const, wrote: result.wrote };
+  },
+});
+
+/**
+ * Finish grilling. Staff only. A Planning milestone with no tasks has its
+ * plan queued, and the planner reads the brief.
+ */
+export const finishGrilling = adminMutation({
+  args: { milestoneId: v.id('milestones') },
+  handler: async (ctx, args) => {
+    const milestone = await loadMilestone(ctx, args.milestoneId);
+    const result = await finishGrillingWork(ctx, milestone, ctx.identity.name, Date.now());
+    if (!result.ok) fail(result.reason);
+    return { ok: true as const, wrote: result.wrote, planningQueued: result.planningQueued === true };
   },
 });
 

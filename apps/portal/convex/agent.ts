@@ -114,6 +114,7 @@ import { aliveWriteDue } from './_lib/buildRun';
 import { PRODUCTION_DEPLOYMENT } from './_lib/reviewPreview';
 import { uniqueMilestoneBranch } from './_lib/milestoneBranchStore';
 import { planningRunsInWindow, queuePlanning } from './planningQueue';
+import { grillHoldsPlanning, milestoneBrief } from './_lib/milestoneGrill';
 import { pendingBranchCleanups, reportBranchCleanup } from './_lib/branchCleanupStore';
 
 /** Building milestones looked at for one claim. Oldest first. */
@@ -210,6 +211,8 @@ async function milestoneContext(ctx: QueryCtx, milestone: Doc<'milestones'>, bra
     prUrl: milestone.prUrl ?? null,
     /** Set once Peter presses Approve designs. The task prompt says so. */
     designApprovedAt: milestone.designApprovedAt ?? null,
+    /** The settled answers from milestone grilling, or null. The planner and task prompts carry it. */
+    brief: milestoneBrief(milestone),
   };
 }
 
@@ -504,6 +507,11 @@ export const claimNext = internalMutation({
       noteProject(planning.projectId);
       if (planning.status !== 'Planning') {
         await ctx.db.patch(planning._id, { planning: undefined, planningReplace: undefined });
+        continue;
+      }
+      if (grillHoldsPlanning(planning)) {
+        // Grilling is open. Finishing it queues the plan again.
+        await ctx.db.patch(planning._id, { planning: undefined });
         continue;
       }
       const existing = await ctx.db
