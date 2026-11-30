@@ -213,6 +213,7 @@ export const agentHttp = httpAction(async (ctx, request) => {
       runnerId,
       runId: field(body, 'runId'),
       tasks: body.tasks ?? null,
+      ...(body.agent !== undefined ? { agent: body.agent } : {}),
     });
     return result.ok ? json(result, 200) : json({ error: result.error }, result.status);
   }
@@ -223,6 +224,7 @@ export const agentHttp = httpAction(async (ctx, request) => {
         runnerId,
         runId: field(body, 'runId'),
         ...(body.reason !== undefined ? { reason: body.reason } : {}),
+        ...(body.agent !== undefined ? { agent: body.agent } : {}),
       });
       return result.ok ? json(result, 200) : json({ error: result.error }, result.status);
     }
@@ -233,6 +235,8 @@ export const agentHttp = httpAction(async (ctx, request) => {
         runId: field(body, 'runId'),
         // Checked and cut down to the report's own fields by designCheckReport.
         report: body,
+        // Protocol 7: the model, effort and usage of the check. Written as the run closes.
+        ...(body.agent !== undefined ? { agent: body.agent } : {}),
       });
       return result.ok ? json(result, 200) : json({ error: result.error }, result.status);
     }
@@ -241,6 +245,7 @@ export const agentHttp = httpAction(async (ctx, request) => {
         runnerId,
         runId: field(body, 'runId'),
         ...(body.reason !== undefined ? { reason: body.reason } : {}),
+        ...(body.agent !== undefined ? { agent: body.agent } : {}),
       });
       return result.ok ? json(result, 200) : json({ error: result.error }, result.status);
     }
@@ -254,6 +259,7 @@ export const agentHttp = httpAction(async (ctx, request) => {
       ...(body.figmaFrameUrls !== undefined ? { figmaFrameUrls: body.figmaFrameUrls } : {}),
       ...(body.cause !== undefined ? { cause: body.cause } : {}),
       ...(body.output !== undefined ? { output: body.output } : {}),
+      ...(body.agent !== undefined ? { agent: body.agent } : {}),
     });
     return result.ok ? json(result, 200) : json({ error: result.error }, result.status);
   }
@@ -262,6 +268,7 @@ export const agentHttp = httpAction(async (ctx, request) => {
       runnerId,
       runId: field(body, 'runId'),
       ...(body.reason !== undefined ? { reason: body.reason } : {}),
+      ...(body.agent !== undefined ? { agent: body.agent } : {}),
     });
     return result.ok ? json(result, 200) : json({ error: result.error }, result.status);
   }

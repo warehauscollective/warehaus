@@ -46,6 +46,7 @@ import {
   attentionForStatus,
   branchCleanups,
   claudeArgs,
+  claudeText,
   clonePath,
   failureOutput,
   HEARTBEAT_MS,
@@ -57,6 +58,8 @@ import {
   parsePlanOutput,
   planPrompt,
   RELEASED,
+  runAgent,
+  streamLine,
   usageHold,
   usageLimitFrom,
   usageLimitReason,
@@ -213,10 +216,12 @@ function claudeEnv(config, runId, extra = {}) {
 const OUTPUT_TAIL = 8_000;
 
 /**
- * Starts the official `claude` CLI and waits for it to exit. Headless, its
- * output still reaches the log line for line; the runner keeps the tail so it
- * can tell a usage limit from a run that did nothing. Interactive runs keep
- * the terminal, so nothing is read from them.
+ * Starts the official `claude` CLI and waits for it to exit. Headless, Claude
+ * prints stream-json: the runner prints the assistant's text from each line so
+ * the log stays readable, keeps the tail of that text so it can tell a usage
+ * limit from a run that did nothing, and keeps the final result line, which
+ * carries the run's model, tokens, cost and time. Interactive runs keep the
+ * terminal, so nothing is read from them.
  */
 function runClaude(config, cwd, prompt, runId) {
   const headless = config.mode === 'headless';
@@ -229,20 +234,34 @@ function runClaude(config, cwd, prompt, runId) {
     });
     const unwatch = stops.watch(runId, () => endProcess(child));
     let tail = '';
-    const keep = (out) => (chunk) => {
-      out.write(chunk);
-      tail = (tail + String(chunk)).slice(-OUTPUT_TAIL);
+    let result = '';
+    let pending = '';
+    const print = (out, text) => {
+      if (!text) return;
+      out.write(text);
+      tail = (tail + text).slice(-OUTPUT_TAIL);
     };
-    child.stdout?.on('data', keep(process.stdout));
-    child.stderr?.on('data', keep(process.stderr));
+    const readLine = (line) => {
+      const read = streamLine(line);
+      if (read.result) result = read.result;
+      if (read.text) print(process.stdout, `${read.text}\n`);
+    };
+    child.stdout?.on('data', (chunk) => {
+      pending += String(chunk);
+      const lines = pending.split('\n');
+      pending = lines.pop() ?? '';
+      for (const line of lines) readLine(line);
+    });
+    child.stderr?.on('data', (chunk) => print(process.stderr, String(chunk)));
     child.on('error', (error) => {
       unwatch();
       say(`Could not start claude: ${error.message}`);
-      done({ code: 127, tail: '' });
+      done({ code: 127, tail: '', result: '' });
     });
     child.on('close', (code) => {
       unwatch();
-      done({ code: code ?? 1, tail });
+      if (pending) readLine(pending);
+      done({ code: code ?? 1, tail, result });
     });
   });
 }
@@ -303,9 +322,9 @@ function holdForUsage(limit) {
  * the call failed) stays open, and the first claim after the reset hands the
  * same run back to this runner, because an open run it does not list comes back.
  */
-async function releaseRun(config, runId, limit) {
+async function releaseRun(config, runId, limit, agent) {
   try {
-    await client(config).release({ runId, reason: usageLimitReason(limit), until: limit.until });
+    await client(config).release({ runId, reason: usageLimitReason(limit), until: limit.until, agent });
     say('Handed the run back to the Portal.');
   } catch (error) {
     say(
@@ -337,6 +356,7 @@ async function doTask(config, work) {
     return STOPPED;
   }
   const after = git(dir, ['rev-parse', 'HEAD']).out;
+  const agent = runAgent(config, ran.result);
   const limit = usageLimitFrom(ran.tail);
   const outcome = taskOutcome({
     before,
@@ -348,7 +368,7 @@ async function doTask(config, work) {
   if (outcome.status === RELEASED) {
     // The work so far stays in the worktree. The next run on this milestone carries on from it.
     holdForUsage(limit);
-    await releaseRun(config, work.runId, limit);
+    await releaseRun(config, work.runId, limit, agent);
     return RELEASED;
   }
   if (outcome.commitSha) {
@@ -361,6 +381,7 @@ async function doTask(config, work) {
         cause: 'failed',
         reason: 'The push to origin failed',
         output: failureOutput(`${ran.tail}\nPush failed: ${pushed.err}`),
+        agent,
       });
       return;
     }
@@ -373,6 +394,7 @@ async function doTask(config, work) {
     ...outcome,
     ...(prUrl ? { prUrl } : {}),
     ...(output ? { output } : {}),
+    agent,
   });
   if (result.milestoneStatus === 'Ready to Ship') markReadyForReview(dir, work.milestone.branch);
   say(`Reported ${outcome.status}${result.milestoneStatus ? ` · milestone is ${result.milestoneStatus}` : ''}`);
@@ -392,19 +414,20 @@ async function doPlanning(config, work) {
     say('Stopped. Nothing further is reported for this run.');
     return STOPPED;
   }
+  const agent = runAgent(config, planned.out);
   const plan = parsePlanOutput(planned.out);
-  const limit = plan.ok ? null : usageLimitFrom(`${planned.out}\n${planned.err}`);
+  const limit = plan.ok ? null : usageLimitFrom(`${claudeText(planned.out)}\n${planned.err}`);
   if (limit) {
     holdForUsage(limit);
-    await releaseRun(config, work.runId, limit);
+    await releaseRun(config, work.runId, limit, agent);
     return RELEASED;
   }
   if (!plan.ok) {
     say(`No usable plan: ${plan.error}`);
-    await client(config).failPlanning({ runId: work.runId, reason: plan.error });
+    await client(config).failPlanning({ runId: work.runId, reason: plan.error, agent });
     return 'failed';
   }
-  const result = await client(config).writeTasks({ runId: work.runId, tasks: plan.tasks });
+  const result = await client(config).writeTasks({ runId: work.runId, tasks: plan.tasks, agent });
   say(`Wrote ${plan.tasks.length} tasks${result.milestoneStatus ? ` · milestone is ${result.milestoneStatus}` : ''}`);
   return 'done';
 }
@@ -440,9 +463,10 @@ function countScreenshots(out) {
 async function doDesignCheck(config, work) {
   const api = client(config);
   say(`Design check · ${work.milestone.name} · iteration ${work.check?.iteration ?? 1} · ${agentLabel(config)}`);
-  const couldNotRun = async (reason) => {
+  // `agent` once Claude ran: its model, effort and usage go with the result.
+  const couldNotRun = async (reason, agent) => {
     say(`Design check could not run · ${reason}`);
-    await api.failDesignCheck({ runId: work.runId, reason });
+    await api.failDesignCheck({ runId: work.runId, reason, ...(agent ? { agent } : {}) });
     return 'failed';
   };
   const stopped = () => {
@@ -527,18 +551,19 @@ async function doDesignCheck(config, work) {
   }
   if (stopped()) return STOPPED;
 
+  const agent = runAgent(config, checked.out);
   const result = parseDesignCheckOutput(checked.out);
   if (!result.ok) {
-    const limit = usageLimitFrom(`${checked.out}\n${checked.err}`);
+    const limit = usageLimitFrom(`${claudeText(checked.out)}\n${checked.err}`);
     if (limit) {
       holdForUsage(limit);
-      await releaseRun(config, work.runId, limit);
+      await releaseRun(config, work.runId, limit, agent);
       return RELEASED;
     }
-    return couldNotRun(result.error);
+    return couldNotRun(result.error, agent);
   }
   const taken = designCheckShots(out, result.screens);
-  if (!taken.ok) return couldNotRun(taken.error);
+  if (!taken.ok) return couldNotRun(taken.error, agent);
 
   // Each screenshot goes up on its own. One the Portal did not take leaves the report without that image.
   const screenshots = [];
@@ -561,6 +586,7 @@ async function doDesignCheck(config, work) {
     screens: result.screens,
     findings: result.findings,
     screenshots,
+    agent,
   });
   for (const finding of result.findings) say(`  ${finding.frame} · ${finding.screen} · ${finding.text}`);
   say(`${resultLine(result.result, result.findings)}${reported.milestoneStatus ? ` · milestone is ${reported.milestoneStatus}` : ''}`);

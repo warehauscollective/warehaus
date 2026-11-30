@@ -20,6 +20,30 @@ export declare const RUNNER_PROTOCOL_VERSION: number;
 export declare const RUNNER_PROTOCOL_MIN: number;
 export declare const STOP_RUN_PROTOCOL: number;
 export declare const DESIGN_CHECK_PROTOCOL: number;
+export declare const RUN_USAGE_PROTOCOL: number;
+export declare const RUN_USAGE_COUNTS: readonly [
+  'inputTokens',
+  'outputTokens',
+  'cacheReadInputTokens',
+  'cacheCreationInputTokens',
+  'costUsd',
+  'durationMs',
+  'numTurns',
+];
+/** Model, tokens, cost and time of one Claude run, as Claude reported them. */
+export type RunUsage = {
+  model?: string;
+  inputTokens?: number;
+  outputTokens?: number;
+  cacheReadInputTokens?: number;
+  cacheCreationInputTokens?: number;
+  costUsd?: number;
+  durationMs?: number;
+  numTurns?: number;
+};
+/** What a run reports about its agent (protocol 7). */
+export type RunAgent = { model?: string; effort?: string; usage?: RunUsage };
+export declare function runAgent(input: unknown): RunAgent | null;
 export declare const RUNNER_PROTOCOL_HEADER: 'x-runner-protocol';
 export declare const RUN_KINDS: readonly ['planning', 'task', 'build', 'design_check'];
 export type RunKind = (typeof RUN_KINDS)[number];
@@ -77,7 +101,7 @@ export type RunnerClient = {
   appRelease(): Promise<Record<string, unknown>>;
   unpair(): Promise<Record<string, unknown>>;
   event(input: { runId: string; type: string; summary: string }): Promise<Record<string, unknown>>;
-  writeTasks(input: { runId: string; tasks: Array<{ title: string; detail?: string }> }): Promise<Record<string, unknown>>;
+  writeTasks(input: { runId: string; tasks: Array<{ title: string; detail?: string }>; agent?: RunAgent }): Promise<Record<string, unknown>>;
   completeTask(input: {
     runId: string;
     status: CompleteStatus;
@@ -88,10 +112,11 @@ export type RunnerClient = {
     figmaFrameUrls?: string[];
     cause?: RunCause;
     output?: string;
+    agent?: RunAgent;
   }): Promise<Record<string, unknown>>;
-  failPlanning(input: { runId: string; reason: string }): Promise<Record<string, unknown>>;
+  failPlanning(input: { runId: string; reason: string; agent?: RunAgent }): Promise<Record<string, unknown>>;
   /** Ends a design check that could not run. No result is recorded. */
-  failDesignCheck(input: { runId: string; reason: string }): Promise<Record<string, unknown>>;
+  failDesignCheck(input: { runId: string; reason: string; agent?: RunAgent }): Promise<Record<string, unknown>>;
   /** Sends one screenshot of a design check as the raw PNG. The answer carries its `storageId`. */
   uploadDesignCheckScreenshot(input: {
     runId: string;
@@ -100,8 +125,8 @@ export type RunnerClient = {
     bytes: Uint8Array;
   }): Promise<Record<string, unknown>>;
   /** Ends a design check that ran, with its result. Throws when the report is not well formed. */
-  reportDesignCheck(input: { runId: string } & DesignCheckReport): Promise<Record<string, unknown>>;
-  release(input: { runId: string; reason?: string; until?: number }): Promise<Record<string, unknown>>;
+  reportDesignCheck(input: { runId: string; agent?: RunAgent } & DesignCheckReport): Promise<Record<string, unknown>>;
+  release(input: { runId: string; reason?: string; until?: number; agent?: RunAgent }): Promise<Record<string, unknown>>;
   reportBuild(body: Record<string, unknown>): Promise<Record<string, unknown>>;
   branchCleanup(input: { milestoneId: string; status: 'cleaned' | 'kept'; removed?: boolean; reason?: string }): Promise<Record<string, unknown>>;
 };

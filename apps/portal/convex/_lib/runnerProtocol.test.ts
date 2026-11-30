@@ -55,6 +55,19 @@ describe('runner protocol', () => {
     assert.deepEqual((landed()[0]![1] as { repos: string[] }).repos, ['warehauscollective/warehaus']);
   });
 
+  it('carries the run\'s agent to every mutation that closes a run, and leaves it out for an older runner', async () => {
+    const { client, landed } = wired();
+    const agent = { model: 'claude-opus-5-5', effort: 'high', usage: { inputTokens: 10, outputTokens: 2, costUsd: 0.01, numTurns: 1 } };
+    await client.writeTasks({ runId: 'run1', tasks: [{ title: 'A' }, { title: 'B' }, { title: 'C' }], agent });
+    await client.completeTask({ runId: 'run2', status: 'done', commitSha: 'abc1234', agent });
+    await client.failPlanning({ runId: 'run3', reason: 'No JSON', agent });
+    await client.release({ runId: 'run4', reason: 'Claude usage limit', until: 1, agent });
+    for (const [name, args] of landed()) assert.deepEqual((args as { agent?: unknown }).agent, agent, String(name));
+    const older = wired();
+    await older.client.completeTask({ runId: 'run5', status: 'done', commitSha: 'abc1234' });
+    assert.equal('agent' in (older.landed()[0]![1] as Record<string, unknown>), false);
+  });
+
   it('throws the portal error text on a refused call', async () => {
     const client = runnerClient({
       url: 'https://portal.test',

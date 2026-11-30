@@ -981,15 +981,6 @@ body:has([data-dock-layer='task']):not(:has(.portal-modal-scrim:not([data-dock-l
   border-radius: 999px;
   background: var(--info);
 }
-.building-indicator[data-state='live']::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  border-radius: 999px;
-  background: var(--info);
-  opacity: 0.35;
-  animation: building-pulse 1.6s ease-out infinite;
-}
 .building-indicator[data-state='queued'] .building-indicator-dot {
   width: 100%;
   height: 100%;
@@ -1003,21 +994,68 @@ body:has([data-dock-layer='task']):not(:has(.portal-modal-scrim:not([data-dock-l
 .building-indicator[data-state='stalled'] .building-indicator-dot {
   background: var(--warning);
 }
-@keyframes building-pulse {
-  0% {
-    transform: scale(0.55);
-    opacity: 0.5;
-  }
+
+/*
+ * Drift TL (Dot Matrix dotm-3x3-3, see src/components/ui/DotMatrixDrift.tsx).
+ * A 3x3 grid; diagonal bands light from the top-left toward the bottom-right.
+ * Source timing: 1500ms cycle, ripple 0.68 of it, 0.19 of it between bands.
+ * Base opacity is raised from the source's 0.06 so the grid reads at 12px.
+ */
+.dmx-drift {
+  --dmx-cycle: 1500ms;
+  --dmx-opacity-base: 0.2;
+  --dmx-opacity-mid: 0.38;
+  --dmx-opacity-peak: 1;
+  display: inline-grid;
+  flex: 0 0 auto;
+  grid-template-columns: repeat(3, var(--dmx-dot));
+  grid-template-rows: repeat(3, var(--dmx-dot));
+  align-content: center;
+  justify-content: center;
+  vertical-align: middle;
+}
+.dmx-drift-dot {
+  width: var(--dmx-dot);
+  height: var(--dmx-dot);
+  border-radius: 999px;
+  background: currentColor;
+  opacity: var(--dmx-opacity-base);
+  animation: dmx-ripple-3 calc(0.68 * var(--dmx-cycle) * var(--dmx-speed, 1)) cubic-bezier(0.42, 0, 0.58, 1) infinite;
+  animation-delay: calc(var(--dmx-path, 0) * 0.19 * var(--dmx-cycle) * var(--dmx-speed, 1));
+  will-change: opacity;
+}
+.dmx-drift[data-still] .dmx-drift-dot {
+  animation: none;
+  opacity: var(--dmx-still);
+}
+@keyframes dmx-ripple-3 {
+  0%,
   100% {
-    transform: scale(1.25);
-    opacity: 0;
+    opacity: var(--dmx-opacity-base);
+  }
+  3% {
+    opacity: calc(0.62 * var(--dmx-opacity-mid) + 0.38 * var(--dmx-opacity-base));
+  }
+  6% {
+    opacity: calc(0.35 * var(--dmx-opacity-peak) + 0.65 * var(--dmx-opacity-mid));
+  }
+  10% {
+    opacity: var(--dmx-opacity-peak);
+  }
+  14% {
+    opacity: calc(0.35 * var(--dmx-opacity-peak) + 0.65 * var(--dmx-opacity-mid));
+  }
+  17% {
+    opacity: calc(0.62 * var(--dmx-opacity-mid) + 0.38 * var(--dmx-opacity-base));
+  }
+  20% {
+    opacity: var(--dmx-opacity-base);
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .building-indicator[data-state='live']::before {
+  .dmx-drift-dot {
     animation: none;
-    transform: scale(1);
-    opacity: 0.25;
+    opacity: var(--dmx-still);
   }
 }
 @media (max-width: 767px) {

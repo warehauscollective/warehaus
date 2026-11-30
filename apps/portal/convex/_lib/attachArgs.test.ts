@@ -36,6 +36,7 @@ const functions: Record<string, Registered> = {
   'portalApi:updateMilestone': portalApi.updateMilestone as unknown as Registered,
   'portalApi:addComment': portalApi.addComment as unknown as Registered,
   'portalApi:addMilestoneNote': portalApi.addMilestoneNote as unknown as Registered,
+  'portalApi:saveMilestoneBrief': portalApi.saveMilestoneBrief as unknown as Registered,
   'portalApi:rerunTask': portalApi.rerunTask as unknown as Registered,
   'portalApi:stopRun': portalApi.stopRun as unknown as Registered,
   'portalApi:requestDesignChanges': portalApi.requestDesignChanges as unknown as Registered,
@@ -256,6 +257,7 @@ const writeTools: Record<string, Record<string, unknown>> = {
   create_client: { companyName: 'Northwind', idempotencyKey: 'client-1' },
   create_project: { name: 'Website', clientId: 'clients:1', idempotencyKey: 'project-1' },
   save_project_brief: { projectId: 'projects:1', goal: 'One portal.', doneWhen: '', idempotencyKey: 'brief-1' },
+  save_milestone_brief: { milestoneId: 'milestones:1', brief: 'Audience: staff only.', idempotencyKey: 'mbrief-1' },
   upsert_glossary_term: {
     projectId: 'projects:1',
     term: 'Milestone',

@@ -59,7 +59,15 @@ import {
   stopRunDecision,
   stoppedReason,
   type BlockedCause,
+  runAgentPatch,
+  USAGE_RUN_SCAN,
+  addUsage,
+  emptyUsageTotals,
+  usageAverages,
+  type UsageTotals,
+  FEED_RUNS,
 } from './_lib/agentRun';
+import { runRows } from './_lib/runRows';
 import { TROUBLESHOOT_EVENTS, troubleshootView, type TroubleshootView } from './_lib/troubleshoot';
 import { closeAsk, closeAsksOnMilestone, openAsk, openAsks, openAsksOnMilestone, type AskReason } from './_lib/askStore';
 import { proposedTasksDecision } from './_lib/milestoneBot';
@@ -106,6 +114,7 @@ import { aliveWriteDue } from './_lib/buildRun';
 import { PRODUCTION_DEPLOYMENT } from './_lib/reviewPreview';
 import { uniqueMilestoneBranch } from './_lib/milestoneBranchStore';
 import { planningRunsInWindow, queuePlanning } from './planningQueue';
+import { grillHoldsPlanning, milestoneBrief } from './_lib/milestoneGrill';
 import { pendingBranchCleanups, reportBranchCleanup } from './_lib/branchCleanupStore';
 
 /** Building milestones looked at for one claim. Oldest first. */
@@ -202,6 +211,8 @@ async function milestoneContext(ctx: QueryCtx, milestone: Doc<'milestones'>, bra
     prUrl: milestone.prUrl ?? null,
     /** Set once Peter presses Approve designs. The task prompt says so. */
     designApprovedAt: milestone.designApprovedAt ?? null,
+    /** The settled answers from milestone grilling, or null. The planner and task prompts carry it. */
+    brief: milestoneBrief(milestone),
   };
 }
 
@@ -496,6 +507,11 @@ export const claimNext = internalMutation({
       noteProject(planning.projectId);
       if (planning.status !== 'Planning') {
         await ctx.db.patch(planning._id, { planning: undefined, planningReplace: undefined });
+        continue;
+      }
+      if (grillHoldsPlanning(planning)) {
+        // Grilling is open. Finishing it queues the plan again.
+        await ctx.db.patch(planning._id, { planning: undefined });
         continue;
       }
       const existing = await ctx.db
@@ -793,6 +809,8 @@ export const completeTask = internalMutation({
     cause: v.optional(v.any()),
     /** Protocol 5: the end of the agent's output. Kept on a failed run only. */
     output: v.optional(v.any()),
+    /** Protocol 7: `{ model, effort, usage }`. Written in the patch that closes the run. */
+    agent: v.optional(v.any()),
   },
   handler: async (ctx, args) => {
     const owned = await ownedRun(ctx, args.runnerId, args.runId);
@@ -811,6 +829,8 @@ export const completeTask = internalMutation({
     }
     const decision = completeDecision(args);
     if (!decision.ok) return failure(400, decision.reason);
+    const agent = runAgentPatch(args.agent);
+    if (!agent.ok) return failure(400, agent.reason);
     const task = await ctx.db.get(run.taskId);
     const now = Date.now();
     await ctx.db.patch(run._id, {
@@ -819,6 +839,7 @@ export const completeTask = internalMutation({
       settledAt: now,
       ...(decision.status !== 'done' && decision.reason ? { blockedReason: decision.reason } : {}),
       ...(decision.output ? { failureOutput: decision.output } : {}),
+      ...agent.patch,
     });
     if (!task || !milestone) return { ok: true as const, duplicate: false, run: decision.run, milestoneStatus: null };
 
@@ -924,7 +945,7 @@ async function markReady(
  * edit the draft. A repeat for a run that already ended writes nothing.
  */
 export const writePlannedTasks = internalMutation({
-  args: { runnerId: v.string(), runId: v.string(), tasks: v.any() },
+  args: { runnerId: v.string(), runId: v.string(), tasks: v.any(), agent: v.optional(v.any()) },
   handler: async (ctx, args) => {
     const owned = await ownedRun(ctx, args.runnerId, args.runId);
     if (!owned.ok) return owned;
@@ -936,9 +957,11 @@ export const writePlannedTasks = internalMutation({
       return { ok: true as const, duplicate: true, taskIds: [] as Id<'tasks'>[], milestoneStatus: milestone?.status ?? null };
     }
     if (!milestone) return failure(404, 'Milestone not found');
+    const agent = runAgentPatch(args.agent);
+    if (!agent.ok) return failure(400, agent.reason);
     if (milestone.status !== 'Planning') {
       const now = Date.now();
-      await ctx.db.patch(run._id, { status: 'cancelled', endedAt: now, settledAt: now });
+      await ctx.db.patch(run._id, { status: 'cancelled', endedAt: now, settledAt: now, ...agent.patch });
       await ctx.db.patch(milestone._id, { planning: undefined, planningReplace: undefined });
       return failure(409, 'Planning stopped because the milestone left Planning');
     }
@@ -980,7 +1003,7 @@ export const writePlannedTasks = internalMutation({
         }),
       );
     }
-    await ctx.db.patch(run._id, { status: 'succeeded', endedAt: now, settledAt: now });
+    await ctx.db.patch(run._id, { status: 'succeeded', endedAt: now, settledAt: now, ...agent.patch });
     await ctx.db.patch(milestone._id, {
       planning: undefined,
       planningReplace: undefined,
@@ -1005,7 +1028,7 @@ export const writePlannedTasks = internalMutation({
  * It is not put straight back in the queue (ADR-0001, amendment 2026-11-22).
  */
 export const failPlanning = internalMutation({
-  args: { runnerId: v.string(), runId: v.string(), reason: v.optional(v.any()) },
+  args: { runnerId: v.string(), runId: v.string(), reason: v.optional(v.any()), agent: v.optional(v.any()) },
   handler: async (ctx, args) => {
     const owned = await ownedRun(ctx, args.runnerId, args.runId);
     if (!owned.ok) return owned;
@@ -1015,10 +1038,12 @@ export const failPlanning = internalMutation({
       await settleRun(ctx, run, Date.now());
       return { ok: true as const, duplicate: true };
     }
+    const agent = runAgentPatch(args.agent);
+    if (!agent.ok) return failure(400, agent.reason);
     const now = Date.now();
     const reason = eventSummary(typeof args.reason === 'string' && args.reason.trim() ? args.reason : 'The planning run failed');
     const why = reason.ok ? reason.summary : 'The planning run failed';
-    await ctx.db.patch(run._id, { status: 'failed', endedAt: now, blockedReason: why, settledAt: now });
+    await ctx.db.patch(run._id, { status: 'failed', endedAt: now, blockedReason: why, settledAt: now, ...agent.patch });
     const milestone = await ctx.db.get(run.milestoneId);
     if (milestone?.planning === 'running') {
       await ctx.db.patch(milestone._id, { planning: 'blocked', planningBlockedReason: why, loopChangedAt: now });
@@ -1051,7 +1076,7 @@ export const failPlanning = internalMutation({
  * run that already ended writes nothing.
  */
 export const failDesignCheck = internalMutation({
-  args: { runnerId: v.string(), runId: v.string(), reason: v.optional(v.any()) },
+  args: { runnerId: v.string(), runId: v.string(), reason: v.optional(v.any()), agent: v.optional(v.any()) },
   handler: async (ctx, args) => {
     const owned = await ownedRun(ctx, args.runnerId, args.runId);
     if (!owned.ok) return owned;
@@ -1061,9 +1086,11 @@ export const failDesignCheck = internalMutation({
       await settleRun(ctx, run, Date.now());
       return { ok: true as const, duplicate: true };
     }
+    const agent = runAgentPatch(args.agent);
+    if (!agent.ok) return failure(400, agent.reason);
     const now = Date.now();
     const why = designCheckFailureReason(args.reason);
-    await ctx.db.patch(run._id, { status: 'failed', endedAt: now, blockedReason: why, settledAt: now });
+    await ctx.db.patch(run._id, { status: 'failed', endedAt: now, blockedReason: why, settledAt: now, ...agent.patch });
     await dropDesignCheckDraft(ctx, run._id);
     await writeEvent(ctx, {
       orgId: run.orgId,
@@ -1118,7 +1145,7 @@ export const saveDesignCheckScreenshot = internalMutation({
  * ended writes nothing.
  */
 export const reportDesignCheck = internalMutation({
-  args: { runnerId: v.string(), runId: v.string(), report: v.any() },
+  args: { runnerId: v.string(), runId: v.string(), report: v.any(), agent: v.optional(v.any()) },
   handler: async (ctx, args) => {
     const owned = await ownedRun(ctx, args.runnerId, args.runId);
     if (!owned.ok) return owned;
@@ -1130,10 +1157,12 @@ export const reportDesignCheck = internalMutation({
     }
     const checked = designCheckReport(args.report);
     if (!checked.ok) return failure(400, checked.error);
+    const agent = runAgentPatch(args.agent);
+    if (!agent.ok) return failure(400, agent.reason);
     const now = Date.now();
     const milestone = await ctx.db.get(run.milestoneId);
     if (!milestone || !designCheckPending(milestone)) {
-      await ctx.db.patch(run._id, { status: 'cancelled', endedAt: now, settledAt: now, blockedReason: DESIGN_CHECK_NOT_WANTED });
+      await ctx.db.patch(run._id, { status: 'cancelled', endedAt: now, settledAt: now, blockedReason: DESIGN_CHECK_NOT_WANTED, ...agent.patch });
       await dropDesignCheckDraft(ctx, run._id);
       await writeEvent(ctx, {
         orgId: run.orgId,
@@ -1145,7 +1174,7 @@ export const reportDesignCheck = internalMutation({
       });
       return { ok: true as const, duplicate: false, recorded: false };
     }
-    await ctx.db.patch(run._id, { status: 'succeeded', endedAt: now, settledAt: now });
+    await ctx.db.patch(run._id, { status: 'succeeded', endedAt: now, settledAt: now, ...agent.patch });
     const { checkId, stored } = await recordDesignCheck(ctx, { run, milestone, report: checked.report, at: now });
     await writeEvent(ctx, {
       orgId: run.orgId,
@@ -1190,7 +1219,7 @@ export const reportDesignCheck = internalMutation({
  * again on the next claim. Idempotent on the run.
  */
 export const releaseRun = internalMutation({
-  args: { runnerId: v.string(), runId: v.string(), reason: v.optional(v.any()) },
+  args: { runnerId: v.string(), runId: v.string(), reason: v.optional(v.any()), agent: v.optional(v.any()) },
   handler: async (ctx, args) => {
     const owned = await ownedRun(ctx, args.runnerId, args.runId);
     if (!owned.ok) return owned;
@@ -1200,9 +1229,11 @@ export const releaseRun = internalMutation({
       await settleRun(ctx, run, Date.now());
       return { ok: true as const, duplicate: true };
     }
+    const agent = runAgentPatch(args.agent);
+    if (!agent.ok) return failure(400, agent.reason);
     const now = Date.now();
     const why = releaseReason(args.reason);
-    await ctx.db.patch(run._id, { status: 'cancelled', endedAt: now, settledAt: now, blockedReason: why });
+    await ctx.db.patch(run._id, { status: 'cancelled', endedAt: now, settledAt: now, blockedReason: why, ...agent.patch });
     const milestone = await ctx.db.get(run.milestoneId);
     let summary = `Run handed back · ${why}`;
     if (run.kind === 'task' && run.taskId) {
@@ -1925,11 +1956,12 @@ export const feedForMilestone = adminQuery({
       .withIndex('by_milestone_time', (q) => q.eq('milestoneId', milestone._id))
       .order('desc')
       .take(limit + 1);
-    const latest = await ctx.db
+    const recent = await ctx.db
       .query('agentRuns')
       .withIndex('by_milestone', (q) => q.eq('milestoneId', milestone._id))
       .order('desc')
-      .first();
+      .take(FEED_RUNS);
+    const latest = recent[0] ?? null;
     const runner = latest
       ? await ctx.db
           .query('agentRunners')
@@ -1953,8 +1985,14 @@ export const feedForMilestone = adminQuery({
             kind: latest.kind,
             online: runnerOnline(runner?.lastSeenAt, Date.now()),
             lastSeenAt: runner?.lastSeenAt ?? null,
+            // Protocol 7. Staff only, like the rest of this feed.
+            model: latest.model ?? null,
+            effort: latest.effort ?? null,
+            usage: latest.usage ?? null,
           }
         : null,
+      // Protocol 7: the newest runs with their model and usage. Staff only.
+      runs: await runRows(ctx, recent),
       planning: milestone.planning ?? null,
       branch: milestone.branch ?? null,
       prUrl: milestone.prUrl ?? null,
@@ -1962,6 +2000,43 @@ export const feedForMilestone = adminQuery({
         milestone.status === 'Building'
           ? await waitingOnPersonNames(ctx, milestone)
           : [],
+    };
+  },
+});
+
+type RunKind = Doc<'agentRuns'>['kind'];
+
+/**
+ * Staff usage totals for one milestone: tokens, cost, time and turns over its
+ * newest runs, overall and split by kind, with the models used. One indexed
+ * read capped at 200 runs; `truncated` says the milestone had more. Runs from
+ * an older runner count as runs with no usage. Clients have no query here.
+ */
+export const milestoneUsage = adminQuery({
+  args: { milestoneId: v.id('milestones') },
+  handler: async (ctx, args) => {
+    const milestone = await ctx.db.get(args.milestoneId);
+    if (!milestone) return null;
+    const runs = await ctx.db
+      .query('agentRuns')
+      .withIndex('by_milestone', (q) => q.eq('milestoneId', milestone._id))
+      .order('desc')
+      .take(USAGE_RUN_SCAN + 1);
+    const counted = runs.slice(0, USAGE_RUN_SCAN);
+    const total = emptyUsageTotals();
+    const byKind: Partial<Record<RunKind, UsageTotals>> = {};
+    const models = new Set<string>();
+    for (const run of counted) {
+      addUsage(total, run.usage);
+      addUsage((byKind[run.kind] ??= emptyUsageTotals()), run.usage);
+      if (run.model) models.add(run.model);
+    }
+    return {
+      total,
+      averages: usageAverages(total),
+      byKind,
+      models: [...models].sort(),
+      truncated: runs.length > USAGE_RUN_SCAN,
     };
   },
 });

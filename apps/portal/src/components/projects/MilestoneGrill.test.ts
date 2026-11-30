@@ -1,0 +1,120 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import React, { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import type { MilestoneRoadmapView } from '@convex/_lib/milestones';
+import { PREVIEW_MILESTONE_BRIEF, withGrillFixture } from '@/lib/data/milestoneRoadmap';
+import { briefAnswers, briefMetaLine, grillCard, grillSavedLine } from './milestoneGrillView';
+
+Object.assign(globalThis, { React });
+const { MilestoneBriefSection, MilestoneGrillCard } = await import('./MilestoneGrill');
+
+const AT = Date.parse('2026-11-30T15:42:00Z');
+const base = {
+  id: 'm-1',
+  name: 'Optimize Runner Performance and Visibility',
+  objective: 'See token usage.',
+  goals: ['Every run shows its model'],
+  status: 'Planning',
+} as Pick<MilestoneRoadmapView, 'id' | 'name' | 'objective' | 'goals' | 'status' | 'planning' | 'grill'>;
+const open = { ...base, grill: { status: 'open' as const, brief: PREVIEW_MILESTONE_BRIEF.slice(0, 2).join('\n\n'), updatedAt: AT } };
+const done = { ...base, grill: { status: 'done' as const, brief: PREVIEW_MILESTONE_BRIEF.join('\n\n'), updatedAt: AT } };
+
+const brief = (milestone: Pick<MilestoneRoadmapView, 'status' | 'grill'>) =>
+  renderToStaticMarkup(createElement(MilestoneBriefSection, { milestone }));
+const card = (milestone: typeof base, modalOpen = false) =>
+  renderToStaticMarkup(
+    createElement(MilestoneGrillCard, {
+      milestone,
+      projectName: 'Warehaus Portal',
+      modalOpen,
+      onModal: () => undefined,
+      onStart: () => undefined,
+      onFinish: () => undefined,
+    }),
+  );
+
+describe('brief answers', () => {
+  it('reads question and answer blocks, and a block with no question', () => {
+    assert.deepEqual(briefAnswers('Who is it for?\nStaff.\n\nPlain note.'), [
+      { question: 'Who is it for?', answer: 'Staff.' },
+      { question: null, answer: 'Plain note.' },
+    ]);
+    assert.deepEqual(briefAnswers('## What is out?\nA: Billing.'), [{ question: 'What is out?', answer: 'Billing.' }]);
+    assert.deepEqual(briefAnswers('   '), []);
+  });
+
+  it('counts answers in the meta lines', () => {
+    assert.equal(briefMetaLine(undefined), 'Not grilled');
+    assert.equal(briefMetaLine(open.grill), 'Grilling · 2 answers so far');
+    assert.equal(briefMetaLine({ ...open.grill, brief: '' }), 'Grilling · No answers yet');
+    assert.equal(briefMetaLine(done.grill), 'From grilling · 4 answers · Nov 30, 10:42 AM');
+    assert.equal(grillSavedLine(done.grill), '4 answers saved to the Brief · last at 10:42 AM');
+    assert.equal(grillSavedLine({ ...open.grill, brief: '' }), 'No answers saved to the Brief yet');
+  });
+});
+
+describe('Brief section', () => {
+  it('grilled: every answer and the runner note', () => {
+    const html = brief(done);
+    assert.match(html, /data-brief="grilled"/);
+    assert.equal(html.match(/data-testid="milestone-brief-answer"/g)?.length, 4);
+    assert.match(html, /What did we decide\?/);
+    assert.match(html, /The runner reads the Brief when it plans and when it builds each task\./);
+  });
+
+  it('grilling: answers so far and the note that planning waits', () => {
+    const html = brief(open);
+    assert.match(html, /data-brief="grilling"/);
+    assert.equal(html.match(/data-testid="milestone-brief-answer"/g)?.length, 2);
+    assert.match(html, /Planning waits for Done grilling, plan now\./);
+  });
+
+  it('none: the empty line on Idea or Planning, nothing once building', () => {
+    const html = brief({ status: 'Planning' });
+    assert.match(html, /data-brief="none"/);
+    assert.match(html, /No grilled answers yet\./);
+    assert.equal(brief({ status: 'Building' }), '');
+    assert.match(brief({ status: 'Building', grill: done.grill }), /data-brief="grilled"/);
+  });
+});
+
+describe('Grill first card', () => {
+  it('offers Grill first on Idea or Planning, not while a plan is written or later', () => {
+    assert.equal(grillCard({ status: 'Idea' }), 'offer');
+    assert.equal(grillCard({ status: 'Planning', planning: 'queued' }), 'offer');
+    assert.equal(grillCard({ status: 'Planning', planning: 'running' }), null);
+    assert.equal(grillCard({ status: 'Building' }), null);
+    assert.equal(grillCard({ status: 'Planning', grill: open.grill }), 'hold');
+    const html = card({ ...base, planning: 'queued' });
+    assert.match(html, /data-grill="offer"/);
+    assert.match(html, /Waiting for a runner to plan/);
+    assert.match(html, />Grill first</);
+    assert.equal(card({ ...base, status: 'Building' }), '');
+  });
+
+  it('while open: on hold, Done grilling, plan now, and the saved line', () => {
+    const html = card(open);
+    assert.match(html, /PLANNING · ON HOLD/);
+    assert.match(html, /Done grilling, plan now/);
+    assert.match(html, /Copy grilling prompt/);
+    assert.match(html, /2 answers saved to the Brief · last at 10:42 AM/);
+  });
+
+  it('the modal carries the milestone prompt', () => {
+    const html = card(open, true);
+    assert.match(html, /Grill first/);
+    assert.match(html, /Milestone id: m-1/);
+    assert.match(html, /save_milestone_brief/);
+  });
+});
+
+describe('grill fixtures', () => {
+  const seed = { id: 'm-x', status: 'Building', rows: [], openCount: 1, doneCount: 0 } as unknown as MilestoneRoadmapView;
+  it('open, done and none', () => {
+    assert.equal(withGrillFixture(seed, 'open').grill?.status, 'open');
+    assert.equal(withGrillFixture(seed, 'done').grill?.status, 'done');
+    assert.equal(withGrillFixture(seed, 'none').grill, undefined);
+    assert.equal(withGrillFixture(seed, 'none').status, 'Planning');
+  });
+});

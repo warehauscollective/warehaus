@@ -476,6 +476,20 @@ export default defineSchema({
     statusChangedAt: v.optional(v.number()),
     /** Staff pressed Regenerate. The next plan replaces the drafted To do tasks. */
     planningReplace: v.optional(v.boolean()),
+    /**
+     * Optional grilling step before planning. While `open` no planning run is
+     * queued. `brief` holds the settled answers (at most 8 KB) and goes to the
+     * planner and every task run. `by` is the staff name or bot token that last
+     * changed it. Staff only.
+     */
+    grill: v.optional(
+      v.object({
+        status: v.union(v.literal('open'), v.literal('done')),
+        brief: v.string(),
+        updatedAt: v.number(),
+        by: v.string(),
+      }),
+    ),
     /** The milestone's one branch, `milestone/<slug>`. Set on create. Absent on older rows. Staff only. */
     branch: v.optional(v.string()),
     /** The milestone's one pull request. Set by the GitHub webhook or the runner. Staff only. */
@@ -632,6 +646,25 @@ export default defineSchema({
      * a run from an older runner, which never shows Stalled.
      */
     aliveAt: v.optional(v.number()),
+    /**
+     * Protocol 7: the model the run used (as Claude reported it, else the one
+     * it was started with) and its effort. Written in the patch that closes
+     * the run. Absent on a run from an older runner. Staff only.
+     */
+    model: v.optional(v.string()),
+    effort: v.optional(v.string()),
+    /** Protocol 7: tokens, cost and time Claude reported for the run. Staff only. */
+    usage: v.optional(
+      v.object({
+        inputTokens: v.optional(v.number()),
+        outputTokens: v.optional(v.number()),
+        cacheReadTokens: v.optional(v.number()),
+        cacheWriteTokens: v.optional(v.number()),
+        costUsd: v.optional(v.number()),
+        durationMs: v.optional(v.number()),
+        turns: v.optional(v.number()),
+      }),
+    ),
   })
     .index('by_milestone', ['milestoneId', 'startedAt'])
     .index('by_task', ['taskId'])

@@ -648,6 +648,23 @@ export const portalTools: PortalTool[] = [
     }),
   },
   {
+    name: 'save_milestone_brief',
+    description:
+      'Save a milestone brief: the settled answers from a grilling session about one milestone, in plain sentences, at most 8 KB. Replaces the whole brief, so send everything settled so far; the same text writes nothing. Staff open grilling on an Idea or Planning milestone in the Portal; while it is open no plan is written, and once they finish it the planner and every task run read this brief as settled answers. Call it as each point is settled. Send an idempotency key.',
+    write: true,
+    schema: {
+      milestoneId: z.string().min(1),
+      brief: z.string().max(8192),
+      idempotencyKey,
+    },
+    call: (args) => ({
+      method: 'POST',
+      path: '/api/v1/milestones/brief',
+      idempotencyKey: String(args.idempotencyKey),
+      body: { milestoneId: args.milestoneId, brief: args.brief },
+    }),
+  },
+  {
     name: 'upsert_glossary_term',
     description:
       'Add a term to a project\'s glossary, or change its definition. One call per term, as soon as its meaning is agreed. Terms match without regard to case, so the same term is updated, not added twice. The definition says what the thing is in one or two sentences, with no implementation detail. Send an idempotency key.',

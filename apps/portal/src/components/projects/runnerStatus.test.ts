@@ -18,6 +18,9 @@ import {
   runnerHealthFixture,
   runnerIdPrefill,
   runnerModalStep,
+  runnerUsageCopy,
+  runnerUsageFixture,
+  RUNNER_USAGE_ROWS,
 } from './RunnerStatus';
 
 // The test runner compiles JSX to React.createElement, so React has to be in scope.
@@ -73,8 +76,8 @@ describe('runner status chip', () => {
     for (const state of RUNNER_HEALTH_STATES) {
       const html = chip(state);
       assert.equal(html.includes('border:1px solid var(--warning)'), state === 'offline-building', state);
-      // Not set up is the ring alone: one circle. Every other dot has a core.
-      assert.equal((html.match(/<circle/g) ?? []).length, state === 'no-repo' || state === 'no-runner' ? 1 : 2, state);
+      // Not set up is the ring alone: one circle. Working is the Drift TL grid. Every other dot has a core.
+      assert.equal((html.match(/<circle/g) ?? []).length, state === 'no-repo' || state === 'no-runner' ? 1 : state === 'working' ? 0 : 2, state);
     }
   });
 
@@ -139,8 +142,10 @@ describe('runner status is staff only', () => {
 
   it('moves the relative times on a local clock, not a second query', () => {
     // The chip's one query, plus the pairing lookup that runs only while staff confirm a code.
-    // Health, the pairing lookup while confirming, and the download only while setting up.
-    assert.equal((source.match(/useSafeQuery</g) ?? []).length, 3);
+    // Health, the pairing lookup while confirming, the download only while setting up,
+    // and the runner's usage only while the modal shows its status.
+    assert.equal((source.match(/useSafeQuery</g) ?? []).length, 4);
+    assert.match(source, /querying && open && step === 'status' \? usageRunnerId/);
     assert.match(source, /querying && settingUp \? \{ hostSlug \} : 'skip'/);
     assert.match(source, /RUNNER_CLOCK_MS = 20_000/);
     assert.match(source, /window\.setInterval\(\(\) => setNow\(Date\.now\(\)\), intervalMs\)/);
@@ -296,5 +301,38 @@ describe('pairing link from the runner app', async () => {
     assert.equal((shell.match(/<RunnerPairLink \/>/g) ?? []).length, 1);
     const link = readFileSync(new URL('./RunnerPairLink.tsx', import.meta.url), 'utf8');
     assert.match(link, /data\.tenant\.mode === 'team'/);
+  });
+});
+
+describe('runner status modal usage', () => {
+  const usageBody = (state: 'ready' | 'working') => {
+    const copy = runnerHealthCopy(runnerHealthFixture(state, NOW), NOW);
+    return renderToStaticMarkup(createElement(RunnerStatusBody, { copy, usage: runnerUsageCopy(runnerUsageFixture(NOW), NOW) }));
+  };
+
+  it('shows the model, the LAST RUNS line and the newest runs, as on the Ready frame', () => {
+    const plain = text(usageBody('ready'));
+    assert.match(
+      plain,
+      /^Runner ready RUNNER peter-mbp-prod MODEL claude-opus-5-5 · medium effort LAST SEEN 4m ago MILESTONE — LAST RUNS Last 5 runs · 2\.0M tokens · \$11\.40 · average 6m 12s 10:58 AM BUILD Task 03 · Approve responsive layout claude-opus-5-5 · medium effort IN 18\.2k OUT 6\.4k CACHE 412k COST \$1\.84 TIME 7m 03s TURNS 38 Yesterday BUILD Task 02 · Interactive session claude-opus-5-5 · medium effort Usage not reported The runner will start an agent when a milestone moves to Building\.$/,
+    );
+  });
+
+  it('shows the same on the Working frame', () => {
+    assert.match(text(usageBody('working')), /MODEL claude-opus-5-5 · medium effort .* MILESTONE Client experience launch LAST RUNS Last 5 runs/);
+  });
+
+  it('lists at most the newest rows and adds up the last five runs', () => {
+    const copy = runnerUsageCopy(runnerUsageFixture(NOW), NOW)!;
+    assert.equal(copy.runs.length, RUNNER_USAGE_ROWS);
+    assert.equal(copy.summary, 'Last 5 runs · 2.0M tokens · $11.40 · average 6m 12s');
+  });
+
+  it('shows no usage for a runner with no runs, and a dash when no run named a model', () => {
+    assert.equal(runnerUsageCopy({ runnerId: 'peter-mbp-prod', runs: [] }, NOW), null);
+    assert.equal(runnerUsageCopy(null, NOW), null);
+    const fixture = runnerUsageFixture(NOW);
+    const unnamed = { ...fixture, runs: fixture.runs.map((run) => ({ ...run, model: null, effort: null })) };
+    assert.equal(runnerUsageCopy(unnamed, NOW)?.model, '—');
   });
 });

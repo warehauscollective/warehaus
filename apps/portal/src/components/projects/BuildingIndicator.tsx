@@ -9,6 +9,7 @@ import {
   type BuildRunState,
 } from '@convex/_lib/buildRun';
 import { BUILDING_PHASE_SUFFIX, type BuildingPhase } from '@convex/_lib/designGate';
+import { DotMatrixDrift } from '@/components/ui/DotMatrixDrift';
 
 /** How often a tile rechecks the clock, so a quiet run turns Stalled without a new query result. */
 export const BUILD_CLOCK_TICK_MS = 30_000;
@@ -51,11 +52,12 @@ const STATE_LABEL: Record<BuildRunState, string> = {
 };
 
 /**
- * Figma Atom/Indicator/Building (1302:28943). Live pulses in info blue, and
- * holds still under reduced motion. Queued is a dashed muted ring, Blocked a
- * danger dot, Stalled a warning dot.
+ * Figma Atom/Indicator/Building (1302:28943). Live runs the Drift TL dot grid
+ * in info blue, and holds a still grid under reduced motion (`still` forces
+ * it). Queued is a dashed muted ring, Blocked a danger dot, Stalled a warning
+ * dot.
  */
-export function BuildingIndicator({ state, size = 12 }: { state: BuildRunState; size?: number }) {
+export function BuildingIndicator({ state, size = 12, still = false }: { state: BuildRunState; size?: number; still?: boolean }) {
   return (
     <span
       className="building-indicator"
@@ -65,7 +67,7 @@ export function BuildingIndicator({ state, size = 12 }: { state: BuildRunState; 
       aria-label={STATE_LABEL[state]}
       style={{ width: size, height: size }}
     >
-      <span className="building-indicator-dot" />
+      {state === 'live' ? <DotMatrixDrift size={size} color="var(--info)" still={still} /> : <span className="building-indicator-dot" />}
     </span>
   );
 }

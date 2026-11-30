@@ -21,7 +21,7 @@ import {
   DESIGN_CHECK_SCREENSHOT_MAX_BYTES,
   designCheckReport,
 } from '../../../packages/runner-protocol/index.mjs';
-import { childEnv, cloneRepoName, DEFAULT_EFFORT, DEFAULT_MODEL, DEV_DEPLOYMENT, fenceUntrusted, parseConfigFile, PRODUCTION_DEPLOYMENT } from './lib.mjs';
+import { childEnv, claudeText, cloneRepoName, DEFAULT_EFFORT, DEFAULT_MODEL, DEV_DEPLOYMENT, fenceUntrusted, parseConfigFile, PLAN_OUTPUT_ARGS, PRODUCTION_DEPLOYMENT } from './lib.mjs';
 
 /** Why a check could not run. The Portal shows the line after "Design check could not run ·". */
 export const DESIGN_CHECK_REASONS = Object.freeze({
@@ -215,6 +215,7 @@ export function designCheckArgs({ model = DEFAULT_MODEL, effort = DEFAULT_EFFORT
     model,
     '--effort',
     effort,
+    ...PLAN_OUTPUT_ARGS,
     '--permission-mode',
     'dontAsk',
     '--tools',
@@ -264,7 +265,8 @@ function oneLine(value, max = 200) {
 }
 
 /**
- * Reads what the check printed: one JSON object, the last thing on stdout.
+ * Reads what the check printed: one JSON object, the last thing it said (the
+ * result's `result` text with `--output-format json`, else stdout as it is).
  *
  *   { "result": "pass" | "fail", "screens": [...], "findings": [...] }
  *   { "error": "why the comparison could not be made" }
@@ -274,7 +276,7 @@ function oneLine(value, max = 200) {
  * after, against the disk: see designCheckShots.
  */
 export function parseDesignCheckOutput(text) {
-  const raw = String(text ?? '');
+  const raw = claudeText(text);
   const start = raw.indexOf('{');
   const end = raw.lastIndexOf('}');
   if (start < 0 || end <= start) return { ok: false, error: DESIGN_CHECK_REASONS.noResult };

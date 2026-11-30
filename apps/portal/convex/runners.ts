@@ -30,6 +30,9 @@ import {
   proposedRunnerIdFrom,
 } from './_lib/runnerRegistry';
 import { adminMutation, adminQuery } from './_lib/wrappers';
+import { RUNNER_USAGE_RUNS, addUsage, emptyUsageTotals, usageAverages } from './_lib/agentRun';
+import type { Doc } from './_generated/dataModel';
+import { runRows } from './_lib/runRows';
 
 /** Runs one revoke releases. A runner holds one run at a time; this is a cap, not a page. */
 const REVOKE_RUN_SCAN = 5;
@@ -224,5 +227,43 @@ export const clearQueuedPlanning = internalMutation({
       await ctx.db.patch(milestone._id, { planning: undefined, planningReplace: undefined, loopChangedAt: now });
     }
     return { cleared: queued.length, names: queued.map((milestone) => milestone.name) };
+  },
+});
+
+const RUN_STATUSES: ReadonlyArray<Doc<'agentRuns'>['status']> = ['running', 'succeeded', 'failed', 'cancelled'];
+
+/**
+ * Staff usage card for one runner: its last 20 runs with model, effort,
+ * tokens, cost and duration, newest first, and per-run averages over the
+ * ones that reported usage. by_runner_status is keyed by status, so each
+ * status gives its newest 20 and the merge keeps the newest 20 overall: at
+ * most 80 indexed reads. Clients have no query here.
+ */
+export const runnerUsage = adminQuery({
+  args: { runnerId: v.string() },
+  handler: async (ctx, args) => {
+    const runnerId = normalizeRunnerId(args.runnerId);
+    if (!runnerId) return null;
+    const batches = await Promise.all(
+      RUN_STATUSES.map((status) =>
+        ctx.db
+          .query('agentRuns')
+          .withIndex('by_runner_status', (q) => q.eq('runnerId', runnerId).eq('status', status))
+          .order('desc')
+          .take(RUNNER_USAGE_RUNS),
+      ),
+    );
+    const runs = batches
+      .flat()
+      .sort((a, b) => b.startedAt - a.startedAt)
+      .slice(0, RUNNER_USAGE_RUNS);
+    const total = emptyUsageTotals();
+    for (const run of runs) addUsage(total, run.usage);
+    return {
+      runnerId,
+      runs: await runRows(ctx, runs),
+      total,
+      averages: usageAverages(total),
+    };
   },
 });

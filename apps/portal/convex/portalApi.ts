@@ -83,6 +83,7 @@ import { convexFailureText } from './_lib/userFacingError';
 import { applyTaskChanges, type TaskChange } from './_lib/taskChange';
 import { staffMayReadOrg, staffOrgs, staffTask } from './_lib/staffRead';
 import { insertMilestoneTask } from './_lib/milestoneTaskCreate';
+import { saveMilestoneBrief as saveMilestoneBriefWork } from './_lib/milestoneGrillStore';
 
 const PAGE_CAP = 50;
 
@@ -932,6 +933,26 @@ export const addMilestoneNote = internalMutation({
 });
 
 /**
+ * Save a milestone brief from a grilling session (`save_milestone_brief`).
+ * Any staff token. The same rule as the staff mutation: at most 8 KB, the
+ * same text writes nothing, a shipped milestone is refused.
+ */
+export const saveMilestoneBrief = internalMutation({
+  args: { ...idemArgs, tokenName: v.string(), milestoneId: v.id('milestones'), brief: v.string() },
+  handler: async (ctx, args): Promise<ApiResult> => {
+    const opened = await openIdempotency(ctx, args);
+    if (!('action' in opened)) return opened;
+    const milestone = await ctx.db.get(args.milestoneId);
+    if (!milestone || !(await staffMayReadOrg(ctx, milestone.orgId))) {
+      return finishIdempotency(ctx, opened.id, fail(404, 'Milestone not found'));
+    }
+    const result = await saveMilestoneBriefWork(ctx, milestone, args.brief, args.tokenName, Date.now());
+    if (!result.ok) return finishIdempotency(ctx, opened.id, fail(400, result.reason));
+    return finishIdempotency(ctx, opened.id, { status: 200, body: { id: milestone._id, wrote: result.wrote } });
+  },
+});
+
+/**
  * Rerun, and Answer and rerun, for a bot (decision 0013): the same rule as the
  * Portal's buttons (`rerunTaskWork`). Any staff token. With `answer` the task
  * must be Needs input. A Done task is never rerun.
@@ -1256,6 +1277,7 @@ const MILESTONE_CREATE_FIELDS = [
   'createdVia',
 ];
 const NOTE_FIELDS = ['milestoneId', 'body'];
+const MILESTONE_BRIEF_FIELDS = ['milestoneId', 'brief'];
 const RERUN_FIELDS = ['taskId', 'answer'];
 const STOP_RUN_FIELDS = ['taskId'];
 const MILESTONE_UPDATE_FIELDS = ['milestoneId', 'name', 'objective', 'goals', 'status', 'stage', 'workStatus'];
@@ -1548,6 +1570,8 @@ export const portalApiHttp = httpAction(async (ctx, request) => {
             ? MILESTONE_UPDATE_FIELDS
             : url.pathname === '/api/v1/milestones/note'
               ? NOTE_FIELDS
+            : url.pathname === '/api/v1/milestones/brief'
+              ? MILESTONE_BRIEF_FIELDS
             : url.pathname === '/api/v1/tasks/rerun'
               ? RERUN_FIELDS
             : url.pathname === '/api/v1/tasks/stop-run'
@@ -1727,6 +1751,13 @@ async function dispatchWrite(
       ...actor,
       taskId,
       ...(typeof body.answer === 'string' ? { answer: body.answer } : {}),
+    });
+  }
+  if (path === '/api/v1/milestones/brief') {
+    return ctx.runMutation(internal.portalApi.saveMilestoneBrief, {
+      ...actor,
+      milestoneId: body.milestoneId as Id<'milestones'>,
+      brief: typeof body.brief === 'string' ? body.brief : '',
     });
   }
   if (path === '/api/v1/milestones/note') {
