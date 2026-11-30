@@ -36,6 +36,8 @@ A good task:
 - comes after the tasks it depends on
 - has a `kind`: `design` or `build`
 
+Every task is done by an agent that cannot open, merge or close a pull request, change a milestone's or task's status, deploy, run `convex dev` or `convex deploy`, enter or read a secret, or touch production. Plan only tasks it can finish under those rules. A "done when" line that needs a person for any of these (a key or token entered, a pull request opened or shipped, a deploy, an end-to-end check on a real pull request or in production) is not a task of its own: write it as numbered steps for Peter in the detail of the last task, after its own work, starting "For Peter, after merge and deploy:". The task agent puts those steps in its commit message. It does not run them.
+
 Merge small related changes into one task: edits to the same files, or a change with its tests and docs, are one task, not several.
 
 Design tasks:
