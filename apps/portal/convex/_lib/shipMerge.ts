@@ -60,11 +60,20 @@ export function shipPullLabel(link: string | null | undefined): string {
 /**
  * What picking Shipped does for this person (decisions 8 and 12, A6). With no
  * open pull request it is the plain move for all staff. With one, Peter gets
- * the confirm step and other staff find the option disabled.
+ * the confirm step and other staff find the option disabled. Until the merge
+ * secrets are in place the merge stays hidden (decision 24): Peter gets no
+ * confirm step and no Retry, and the option is disabled with the reason.
  */
-export function shipPick(input: { status: string; prUrl?: string | null; isPeter: boolean }): 'plain' | 'confirm' | 'peter-only' {
+export function shipPick(input: {
+  status: string;
+  prUrl?: string | null;
+  isPeter: boolean;
+  /** True when the view says the merge secrets are missing (decision 24). */
+  notSetUp?: boolean;
+}): 'plain' | 'confirm' | 'peter-only' | 'not-set-up' {
   if (input.status === 'Shipped' || !input.prUrl?.trim()) return 'plain';
-  return input.isPeter ? 'confirm' : 'peter-only';
+  if (!input.isPeter) return 'peter-only';
+  return input.notSetUp ? 'not-set-up' : 'confirm';
 }
 
 export const MERGE_FAILED = 'Merge failed';

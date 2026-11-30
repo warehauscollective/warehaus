@@ -86,6 +86,11 @@ export type MilestoneInbound =
       sha: string;
       /** True only when the pull request merged into the default branch. */
       merged: boolean;
+      /**
+       * The milestone the title names, from a title ending "(Portal milestone: <name>)".
+       * Used only when no milestone owns the branch (ADR-0009 A7).
+       */
+      milestoneName?: string;
     }
   | { kind: 'deploy'; branch: string; url: string; sha: string; /** `owner/name`, when Vercel reports it. */ repo?: string };
 
@@ -102,12 +107,41 @@ export function inboundRepoMatches(projectRepo: string | null | undefined, deliv
   return given !== '' && given === wanted;
 }
 
+const TITLE_MARKER = '(Portal milestone: ';
+const TITLE_NAME_MAX = 200;
+
+/**
+ * The milestone a pull request title names: the text inside a closing
+ * "(Portal milestone: <name>)". The title has to end with it. Null otherwise.
+ */
+export function milestoneNameFromTitle(title: string | null | undefined): string | null {
+  const text = title?.replace(/\s+/g, ' ').trim() ?? '';
+  if (!text.endsWith(')')) return null;
+  const at = text.lastIndexOf(TITLE_MARKER);
+  if (at < 0) return null;
+  const name = text.slice(at + TITLE_MARKER.length, -1).trim();
+  return name && name.length <= TITLE_NAME_MAX ? name : null;
+}
+
+/**
+ * Which milestone a title links to, from the milestones with that name on the
+ * delivery's repository. One that already holds this pull request wins. Otherwise
+ * it has to be the only one with no pull request: a milestone that has its own
+ * pull request is never taken over, and two candidates link nothing.
+ */
+export function pickTitleMilestone<T extends { prUrl?: string | null }>(candidates: T[], prUrl: string): T | null {
+  const held = candidates.find((row) => row.prUrl === prUrl);
+  if (held) return held;
+  const free = candidates.filter((row) => !row.prUrl);
+  return free.length === 1 ? free[0] : null;
+}
+
 export type InboundPlan =
   | { action: 'ignore'; reason: string }
   | {
       action: 'apply';
       source: InboundSource;
-      /** Set when the delivery is for a `milestone/<slug>` branch. */
+      /** Set when the delivery is for a `milestone/<slug>` branch, or its title names a milestone. */
       milestone?: MilestoneInbound;
       deliveryId?: string;
       /** repo#number#sha#state, deploymentId#state, or check#sha#conclusion. */
@@ -324,6 +358,13 @@ function githubPullFields(body: Record<string, unknown>): {
   headRef: string | null;
   /** True when the pull request targets the repository's default branch. */
   intoDefault: boolean;
+  /** True when the pull request is open. */
+  open: boolean;
+  /**
+   * The milestone the title names. Only for a branch of this repository: a
+   * pull request from a fork cannot attach itself to a milestone by its title.
+   */
+  milestoneName: string | null;
 } | null {
   const repository = asRecord(body.repository);
   const pull = asRecord(body.pull_request);
@@ -335,6 +376,8 @@ function githubPullFields(body: Record<string, unknown>): {
   const title = cleanTitle(pull?.title);
   const baseRef = asNonEmpty(asRecord(pull?.base)?.ref);
   const defaultBranch = asNonEmpty(repository?.default_branch) ?? 'main';
+  const headRepo = asNonEmpty(asRecord(head?.repo)?.full_name);
+  const sameRepo = headRepo != null && headRepo.toLowerCase() === repo.toLowerCase();
   return {
     repo,
     number,
@@ -343,6 +386,8 @@ function githubPullFields(body: Record<string, unknown>): {
     merged: pull?.merged === true,
     headRef: asNonEmpty(head?.ref),
     intoDefault: baseRef != null && baseRef === defaultBranch,
+    open: asNonEmpty(pull?.state) === 'open',
+    milestoneName: sameRepo ? milestoneNameFromTitle(asNonEmpty(pull?.title)) : null,
   };
 }
 
@@ -366,19 +411,25 @@ function planGitHub(rawBody: string, eventHeader: string | null, deliveryHeader:
 
   if (event === 'pull_request') {
     const action = asNonEmpty(body.action);
-    if (action !== 'opened' && action !== 'synchronize' && action !== 'closed') {
+    // A retitle is how a pull request opened without the milestone in its title gets linked (A7).
+    const retitled = action === 'edited' && asRecord(body.changes)?.title != null;
+    if (action !== 'opened' && action !== 'synchronize' && action !== 'closed' && !retitled) {
       return { action: 'ignore', reason: 'event' };
     }
     const pull = githubPullFields(body);
+    if (retitled && !pull?.open) return { action: 'ignore', reason: 'event' };
+    const merged = action === 'closed' && pull != null && pull.merged;
     // A pull request from a milestone branch is matched by its branch. It needs no Portal-Task line.
     const onMilestone = pull != null && isMilestoneBranch(pull.headRef);
-    if (ids.length === 0 && !onMilestone) return { action: 'ignore', reason: 'no_portal_task' };
+    // Any other branch is matched by a title that names the milestone. A pull request closed
+    // without a merge links nothing new.
+    const titleName = pull != null && (action !== 'closed' || merged) ? pull.milestoneName : null;
+    if (ids.length === 0 && !onMilestone && !titleName) return { action: 'ignore', reason: 'no_portal_task' };
     if (!pull) return { action: 'ignore', reason: 'no_pull_request' };
-    const merged = action === 'closed' && pull.merged;
     const state = merged ? 'merged' : action === 'closed' ? 'closed' : 'open';
     const prUrl = pullUrl(pull.repo, pull.number);
     const milestone: MilestoneInbound | undefined =
-      onMilestone && pull.headRef && prUrl
+      (onMilestone || titleName) && pull.headRef && prUrl
         ? {
             kind: 'pull',
             branch: pull.headRef,
@@ -389,6 +440,7 @@ function planGitHub(rawBody: string, eventHeader: string | null, deliveryHeader:
             sha: pull.sha,
             // Only a merge into the default branch ships the milestone.
             merged: merged && pull.intoDefault,
+            ...(titleName ? { milestoneName: titleName } : {}),
           }
         : undefined;
     const items = itemsForPull({
@@ -407,7 +459,9 @@ function planGitHub(rawBody: string, eventHeader: string | null, deliveryHeader:
       ...(deliveryId ? { deliveryId } : {}),
       // State stays on the key so an open and a later merge of the same head sha
       // are not the same snapshot. A replay of the same state still no-ops.
-      contentKey: `${pull.repo}#${pull.number}#${pull.sha}#${state}`,
+      // A retitle carries no key: it has the open snapshot's commit and state, and
+      // its writes are skipped when nothing changed.
+      ...(retitled ? {} : { contentKey: `${pull.repo}#${pull.number}#${pull.sha}#${state}` }),
       ...(milestone ? { milestone } : {}),
       items,
     };

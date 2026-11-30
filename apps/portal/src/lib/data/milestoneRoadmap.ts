@@ -314,7 +314,7 @@ function previewMilestone(
  * `?gate=designs|waiting|build` turns the first tile into a visual milestone in each Building phase.
  * An empty search leaves the list alone.
  */
-export const SHIP_FIXTURE_STATES = ['confirm', 'locked', 'merging', 'merging-staff', 'failed', 'failed-staff', 'shipped', 'shipped-staff'] as const;
+export const SHIP_FIXTURE_STATES = ['confirm', 'not-set-up', 'locked', 'merging', 'merging-staff', 'failed', 'failed-staff', 'shipped', 'shipped-staff'] as const;
 const SHIP_FIXTURE_PULL = 'https://github.com/warehauscollective/warehaus/pull/212';
 const SHIP_FIXTURE_LOG = 'https://github.com/warehauscollective/warehaus/actions/runs/1';
 
@@ -327,6 +327,7 @@ export function shipPreviewIsPeter(state: string | null | undefined): boolean {
  * Fixture-only ship states on the first tile (Portal milestone Shipped status
  * trigger), so each screen opens without a real merge. Every state has an open
  * pull request and every task Done. `confirm` opens Peter's confirm step,
+ * `not-set-up` is Peter's menu while the merge secrets are missing,
  * `locked` is the menu other staff see, `merging` locks the status, `failed`
  * shows the reason, the log link and Retry, and `shipped` is on main and not
  * deployed. Add `-staff` to see a state as other staff. With `&details=ship`
@@ -344,6 +345,8 @@ export function withShipFixture(milestone: MilestoneRoadmapView, state: string):
   };
   delete base.mergeRun;
   delete base.deploy;
+  delete base.shipNotSetUp;
+  if (state === 'not-set-up') return { ...base, shipNotSetUp: true };
   if (kind === 'merging') return { ...base, mergeRun: { state: 'merging' } };
   if (kind === 'failed') {
     return { ...base, mergeRun: { state: 'failed', reason: mergeFailureLine('dispatch'), logUrl: SHIP_FIXTURE_LOG } };

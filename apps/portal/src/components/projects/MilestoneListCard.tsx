@@ -386,7 +386,7 @@ export function MilestoneListCard({
   };
   const pickStatus = (next: MilestoneStatus) => {
     if (statusOptionLock(next, canClose)) return;
-    if (next === 'Shipped' && ship.peterOnly) return;
+    if (next === 'Shipped' && ship.blocked) return;
     setStageMenuOpen(false);
     // Shipped on an open pull request is the merge: Peter confirms it first.
     if (next === 'Shipped' && next !== moves.shown && ship.open()) return;
@@ -594,7 +594,7 @@ export function MilestoneListCard({
           ) : stageTrigger}
           {staff && stageMenuOpen && !ship.locked && !phoneSheet ? (
             <TileStagePopover anchorRef={menuAnchorRef}>
-              <StatusMenu current={stage.label} canClose={canClose} openCount={openCount} onPick={pickStatus} onClose={closeStageMenu} buildState={buildState} phase={milestone.designGate?.phase} peterOnly={ship.peterOnly} />
+              <StatusMenu current={stage.label} canClose={canClose} openCount={openCount} onPick={pickStatus} onClose={closeStageMenu} buildState={buildState} phase={milestone.designGate?.phase} peterOnly={ship.peterOnly} notSetUp={ship.notSetUp} />
             </TileStagePopover>
           ) : null}
         </div>
@@ -818,7 +818,7 @@ export function MilestoneListCard({
           showFooter={false}
           cover={cover}
         >
-          <StatusMenu current={stage.label} canClose={canClose} openCount={openCount} onPick={pickStatus} onClose={closeStageMenu} buildState={buildState} phase={milestone.designGate?.phase} peterOnly={ship.peterOnly} sheet />
+          <StatusMenu current={stage.label} canClose={canClose} openCount={openCount} onPick={pickStatus} onClose={closeStageMenu} buildState={buildState} phase={milestone.designGate?.phase} peterOnly={ship.peterOnly} notSetUp={ship.notSetUp} sheet />
         </PortalModal>
       ) : null}
     </article>

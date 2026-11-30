@@ -550,6 +550,7 @@ const CLIENT_ROADMAP_OMIT = [
   'review',
   'updatedAt',
   'mergeRun',
+  'shipNotSetUp',
 ] as const;
 
 /**
@@ -689,6 +690,12 @@ export type MilestoneRoadmapView = {
   prUrl?: string;
   /** Staff only. The merge run: merging, failed, or merged and not deployed. Absent for clients, including the key. */
   mergeRun?: MergeRunView;
+  /**
+   * Staff only. True on a milestone with an open pull request while the merge
+   * secrets are not set: the merge stays hidden (ADR-0009 decision 24). Absent
+   * otherwise, and for clients.
+   */
+  shipNotSetUp?: true;
   /** Staff only, and only while Planning or Building. When the milestone last changed. */
   updatedAt?: number;
   /**

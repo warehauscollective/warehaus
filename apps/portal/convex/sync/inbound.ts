@@ -1,7 +1,8 @@
 /**
  * GitHub and Vercel webhooks. Signature checks happen before any read.
  * A delivery with no Portal-Task line reaches the mutation only when it is for
- * a `milestone/<slug>` branch. That one is matched to its milestone by branch.
+ * a `milestone/<slug>` branch, matched to its milestone by branch, or when its
+ * title ends "(Portal milestone: <name>)", matched by name when no branch does.
  * Check and workflow events match an existing pull-request link by head sha.
  *
  * Claims are inserted in this mutation before any link or stage write.
@@ -27,6 +28,7 @@ import {
   deliveryClaimId,
   linkWriteAction,
   notionIdVariants,
+  pickTitleMilestone,
   snapshotClaimId,
   stageMoveForMerge,
   type InboundItem,
@@ -37,7 +39,7 @@ import { deployTargetFor } from '../_lib/deploy';
 import { queueBranchCleanup } from '../_lib/branchCleanupStore';
 import { changeMilestoneStatus } from '../_lib/milestoneLifecycle';
 import { mergeRunActive, mergedByPortalLine, mergedOnGithubLine } from '../_lib/shipMerge';
-import { postMergedNote } from '../_lib/shipMergeStore';
+import { closeMergeAsks, postMergedNote } from '../_lib/shipMergeStore';
 import { assertStaffPreviewLink } from '../_lib/previewLink';
 import { processedSyncEventPatch } from '../_lib/syncEventRetention';
 import { applyTaskChanges } from '../_lib/taskChange';
@@ -62,6 +64,7 @@ const milestoneValidator = v.union(
     prTitle: v.optional(v.string()),
     sha: v.string(),
     merged: v.boolean(),
+    milestoneName: v.optional(v.string()),
   }),
   v.object({
     kind: v.literal('deploy'),
@@ -194,8 +197,47 @@ async function linkForTaskUrl(
     .first();
 }
 
+/** How many milestones of one name a title link reads. More than this share a name nowhere. */
+const TITLE_MATCH_READ = 20;
+
 /**
- * What a delivery for a `milestone/<slug>` branch writes on that milestone.
+ * The milestone a delivery is for. The branch decides: `milestone/<slug>` on the
+ * project's repository. When no milestone owns the branch, a pull request whose
+ * title ends "(Portal milestone: <name>)" links to the milestone of that name on
+ * a project of the same repository (ADR-0009 A7).
+ */
+async function milestoneForInbound(
+  ctx: MutationCtx,
+  inbound: MilestoneInbound,
+): Promise<{ milestone: Doc<'milestones'>; project: Doc<'projects'> | null; byTitle: boolean } | null> {
+  const onBranch = await ctx.db
+    .query('milestones')
+    .withIndex('by_branch', (q) => q.eq('branch', inbound.branch))
+    .first();
+  if (onBranch) {
+    // The same branch name in another repository is not this milestone.
+    const project = await ctx.db.get(onBranch.projectId);
+    if (inboundRepoMatches(project?.agentRepo, inbound.repo)) return { milestone: onBranch, project, byTitle: false };
+  }
+  if (inbound.kind !== 'pull' || !inbound.milestoneName) return null;
+  const named = await ctx.db
+    .query('milestones')
+    .withIndex('by_name', (q) => q.eq('name', inbound.milestoneName as string))
+    .take(TITLE_MATCH_READ);
+  const projects = new Map<string, Doc<'projects'> | null>();
+  const candidates: Doc<'milestones'>[] = [];
+  for (const row of named) {
+    if (!projects.has(row.projectId)) projects.set(row.projectId, await ctx.db.get(row.projectId));
+    if (inboundRepoMatches(projects.get(row.projectId)?.agentRepo, inbound.repo)) candidates.push(row);
+  }
+  const milestone = pickTitleMilestone(candidates, inbound.prUrl);
+  if (!milestone) return null;
+  return { milestone, project: projects.get(milestone.projectId) ?? null, byTitle: true };
+}
+
+/**
+ * What a delivery for a `milestone/<slug>` branch, or a pull request titled for
+ * a milestone, writes on that milestone.
  * A pull request stores its link, number, title and head commit. A merge into
  * the default branch moves Status to Shipped through the Status change (`changeMilestoneStatus`).
  * A finished Vercel build stores the branch preview. Every write is skipped
@@ -206,14 +248,9 @@ async function applyMilestoneInbound(
   inbound: MilestoneInbound,
   now: number,
 ): Promise<{ wrote: boolean; shipped: boolean }> {
-  const milestone = await ctx.db
-    .query('milestones')
-    .withIndex('by_branch', (q) => q.eq('branch', inbound.branch))
-    .first();
-  if (!milestone) return { wrote: false, shipped: false };
-  // The same branch name in another repository is not this milestone.
-  const project = await ctx.db.get(milestone.projectId);
-  if (!inboundRepoMatches(project?.agentRepo, inbound.repo)) return { wrote: false, shipped: false };
+  const found = await milestoneForInbound(ctx, inbound);
+  if (!found) return { wrote: false, shipped: false };
+  const { milestone, project } = found;
 
   if (inbound.kind === 'deploy') {
     const checked = assertStaffPreviewLink(inbound.url);
@@ -257,6 +294,17 @@ async function applyMilestoneInbound(
   if (inbound.merged && milestone.mergedAt == null) patch.mergedAt = now;
 
   if (Object.keys(patch).length > 0) await ctx.db.patch(milestone._id, patch);
+  // Linked by its title, not its branch: say so once, when the link is first stored.
+  if (found.byTitle && patch.prUrl !== undefined) {
+    await ctx.db.insert('agentEvents', {
+      orgId: milestone.orgId,
+      milestoneId: milestone._id,
+      type: 'note',
+      summary: `Pull request #${inbound.prNumber} linked by its title`,
+      key: `linked:${inbound.prNumber}`,
+      at: now,
+    });
+  }
   let shipped = false;
   if (inbound.merged) {
     // A merge made outside the Portal still ships the milestone (ADR-0009 decision 11),
@@ -277,6 +325,18 @@ async function applyMilestoneInbound(
       },
     });
     shipped = moved.ok && moved.wrote && moved.status === 'Shipped';
+    // Merged with a task still open: Status stays, but the pull request is on `main`, so the
+    // merge run is over. Clear it and close the Ask a failed run left on Peter: nothing is
+    // left to retry, and the timeout must not fail a run whose merge landed.
+    if (!shipped && current.mergeRunStatus != null) {
+      await ctx.db.patch(current._id, {
+        mergeRunStatus: undefined,
+        mergeRunStartedAt: undefined,
+        mergeRunFailureKind: undefined,
+        mergeRunFailureReason: undefined,
+      });
+      await closeMergeAsks(ctx, current);
+    }
     // Closed with Mark complete before the merge: it is Shipped already, so the cleanup is queued here.
     if (!shipped && current.status === 'Shipped') await queueBranchCleanup(ctx, current, now);
     // The Portal's merge, heard here before its report: leave the how-to-deploy note the report would.

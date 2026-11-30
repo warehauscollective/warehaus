@@ -8,7 +8,7 @@ import { userFacingErrorMessage } from '@convex/_lib/userFacingError';
 import { clientSeesDetailsRow, formatDueDate, textBlurSave } from '@convex/_lib/milestoneDetails';
 import { shippedLockedReason, shippedOpenTag } from '@convex/_lib/closeout';
 import { isPeterEmail } from '@convex/_lib/milestoneReview';
-import { SHIP_ONLY_PETER, SHIP_PETER_ONLY_TAG } from '@convex/_lib/shipMerge';
+import { SHIP_NOT_SET_UP, SHIP_ONLY_PETER, SHIP_PETER_ONLY_TAG } from '@convex/_lib/shipMerge';
 import { MILESTONE_STATUSES, nextStatus, statusOptionLock, type MilestoneStatus } from '@convex/_lib/milestoneStatus';
 import type { MilestoneRoadmapView } from '@convex/_lib/milestones';
 import { Icon } from '@/components/ui/Icon';
@@ -349,7 +349,7 @@ export function useMilestoneDetailEdits({
   const pickStatus = (status: MilestoneStatus) => {
     setOverlay(null);
     if (statusOptionLock(status, canClose) || status === statusNow) return;
-    if (status === 'Shipped' && ship.peterOnly) return;
+    if (status === 'Shipped' && ship.blocked) return;
     // Shipped on an open pull request is the merge: Peter confirms it first.
     if (status === 'Shipped' && ship.open()) return;
     pending.current.status = status;
@@ -532,7 +532,7 @@ export function useMilestoneDetailEdits({
           ) : null}
           {staff && shown?.kind === 'status' && !ship.locked && !phone ? (
             <Popover onClose={() => closeOverlay(true)}>
-              <StatusMenu current={statusNow} canClose={canClose} openCount={openCount} onPick={pickStatus} onClose={() => closeOverlay(true)} buildState={buildState} phase={milestone.designGate?.phase} peterOnly={ship.peterOnly} />
+              <StatusMenu current={statusNow} canClose={canClose} openCount={openCount} onPick={pickStatus} onClose={() => closeOverlay(true)} buildState={buildState} phase={milestone.designGate?.phase} peterOnly={ship.peterOnly} notSetUp={ship.notSetUp} />
             </Popover>
           ) : null}
           {ship.run ? (
@@ -755,7 +755,7 @@ export function useMilestoneDetailEdits({
       onClose={() => closeOverlay(true)}
     >
       {staff && shown.kind === 'status' && !ship.locked ? (
-        <StatusMenu current={statusNow} canClose={canClose} openCount={openCount} onPick={pickStatus} onClose={() => closeOverlay(true)} buildState={buildState} phase={milestone.designGate?.phase} peterOnly={ship.peterOnly} sheet />
+        <StatusMenu current={statusNow} canClose={canClose} openCount={openCount} onPick={pickStatus} onClose={() => closeOverlay(true)} buildState={buildState} phase={milestone.designGate?.phase} peterOnly={ship.peterOnly} notSetUp={ship.notSetUp} sheet />
       ) : null}
       {shown.kind === 'owner' ? (
         <OwnerMenu people={owners} currentId={milestone.ownerContactId ?? null} currentName={milestone.ownerName} onPick={pickOwner} onClose={() => closeOverlay(true)} sheet />
@@ -1281,10 +1281,13 @@ export function StatusMenu({
   buildState = null,
   phase = null,
   peterOnly = false,
+  notSetUp = false,
 }: {
   current: string;
   /** An open pull request and not Peter: Shipped is disabled with "Only Peter can ship" (ADR-0009 A6). */
   peterOnly?: boolean;
+  /** An open pull request, Peter, and the merge secrets not set: Shipped is disabled with the reason (decision 24). */
+  notSetUp?: boolean;
   onPick: (status: MilestoneStatus) => void;
   /** The milestone's Building indicator. The current Building option pulses only while a run is live. */
   buildState?: BuildRunState | null;
@@ -1297,6 +1300,7 @@ export function StatusMenu({
   openCount?: number;
 }) {
   const shipLocked = peterOnly && current !== 'Shipped';
+  const shipHidden = !shipLocked && notSetUp && current !== 'Shipped';
   const shippedLocked = statusOptionLock('Shipped', canClose) != null && current !== 'Shipped';
   return (
     <div
@@ -1308,7 +1312,7 @@ export function StatusMenu({
     >
       {sheet ? <SheetHeader title="Status" onClose={onClose} /> : null}
       {MILESTONE_STATUSES.map((status) => {
-        const lock = status === 'Shipped' && shipLocked ? 'peter' : statusOptionLock(status, canClose);
+        const lock = status === 'Shipped' && shipLocked ? 'peter' : status === 'Shipped' && shipHidden ? 'setup' : statusOptionLock(status, canClose);
         const selected = status === current;
         return (
           <button
@@ -1354,9 +1358,9 @@ export function StatusMenu({
           </button>
         );
       })}
-      {shipLocked && !sheet ? <div aria-hidden style={{ height: 1, margin: '2px 0', background: 'var(--border)' }} /> : null}
+      {(shipLocked || shipHidden) && !sheet ? <div aria-hidden style={{ height: 1, margin: '2px 0', background: 'var(--border)' }} /> : null}
       <p id={MILESTONE_STATUS_HINT_ID} data-testid="milestone-status-hint" style={{ margin: '8px 10px', fontFamily: 'var(--font-mono)', fontSize: 12, lineHeight: '18px', color: 'var(--muted)' }}>
-        {shipLocked ? SHIP_ONLY_PETER : shippedLocked ? shippedLockedReason(openCount) : MILESTONE_STATUS_HINT}
+        {shipLocked ? SHIP_ONLY_PETER : shipHidden ? SHIP_NOT_SET_UP : shippedLocked ? shippedLockedReason(openCount) : MILESTONE_STATUS_HINT}
       </p>
     </div>
   );
