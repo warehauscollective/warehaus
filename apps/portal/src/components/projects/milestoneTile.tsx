@@ -60,6 +60,7 @@ export type FixturePatch = Partial<
     | 'figmaUrl'
     | 'figmaFrameUrls'
     | 'mergeRun'
+    | 'shipNotSetUp'
   >
 > & {
   attachedIds?: string[];

@@ -18,6 +18,7 @@ import {
   SHIP_CONFIRM_TITLE,
   SHIP_DEPLOY_NOTE,
   SHIP_MERGING,
+  SHIP_NOT_SET_UP,
   SHIP_ON_MAIN_NOTE,
   SHIP_ONLY_PETER,
   SHIP_PETER_ONLY_TAG,
@@ -117,6 +118,9 @@ describe('ship fixtures', () => {
     }
     assert.equal(fixture('confirm').status, 'Ready to Ship');
     assert.equal(fixture('confirm').mergeRun, undefined);
+    assert.equal(fixture('confirm').shipNotSetUp, undefined);
+    assert.equal(fixture('not-set-up').shipNotSetUp, true);
+    assert.equal(shipPreviewIsPeter('not-set-up'), true);
     assert.deepEqual(fixture('merging').mergeRun, { state: 'merging' });
     assert.deepEqual(fixture('failed').mergeRun, { state: 'failed', reason: MERGE_DID_NOT_START, logUrl: LOG });
     assert.equal(fixture('shipped').status, 'Shipped');
@@ -235,6 +239,57 @@ describe('StatusMenu Shipped option', () => {
     assert.equal(/aria-disabled/.test(shipped(html)), false);
     assert.equal(html.includes(SHIP_PETER_ONLY_TAG), false);
     assert.equal(html.includes(SHIP_ONLY_PETER), false);
+  });
+});
+
+describe('StatusMenu Shipped option before the merge is set up', () => {
+  const menu = (props: Record<string, unknown>) =>
+    renderToStaticMarkup(createElement(StatusMenu, { current: 'Ready to Ship', canClose: true, onPick: noop, onClose: noop, ...props }));
+  const shipped = (html: string) => /<button[^>]*role="option"[^>]*>(?:(?!<\/button>).)*Shipped(?:(?!<\/button>).)*<\/button>/.exec(html)?.[0] ?? '';
+
+  it('is disabled for Peter with the reason and no PETER ONLY tag', () => {
+    for (const sheet of [false, true]) {
+      const html = menu({ notSetUp: true, sheet });
+      assert.match(shipped(html), /aria-disabled="true"/);
+      assert.ok(shipped(html).includes('data-icon="Lock"'));
+      assert.equal(html.includes(SHIP_PETER_ONLY_TAG), false);
+      assert.match(html, new RegExp(`data-testid="milestone-status-hint"[^>]*>${SHIP_NOT_SET_UP}<`));
+    }
+  });
+
+  it('still says Only Peter can ship to other staff', () => {
+    const html = menu({ peterOnly: true, notSetUp: true });
+    assert.ok(html.includes(SHIP_ONLY_PETER));
+    assert.equal(html.includes(SHIP_NOT_SET_UP), false);
+  });
+});
+
+describe('ship states before the merge is set up', () => {
+  it('never opens the confirm step on the tile or the page', () => {
+    assert.equal(tile(fixture('not-set-up'), { isPeter: true, shipPreview: 'confirm' }).includes('milestone-ship-confirm'), false);
+    assert.equal(page(fixture('not-set-up'), { isPeter: true, preview: 'ship-confirm' }).includes('milestone-ship-confirm'), false);
+  });
+
+  it('disables Shipped for Peter in the open menu with the reason', () => {
+    const html = tile(fixture('not-set-up'), { isPeter: true, stagePreview: 'menu' });
+    assert.ok(html.includes(SHIP_NOT_SET_UP));
+    assert.equal(html.includes(SHIP_PETER_ONLY_TAG), false);
+    const staff = tile(fixture('not-set-up'), { isPeter: false, stagePreview: 'menu' });
+    assert.ok(staff.includes(SHIP_ONLY_PETER));
+    assert.equal(staff.includes(SHIP_NOT_SET_UP), false);
+  });
+
+  it('shows a failed merge with no Retry', () => {
+    const failed = { ...fixture('failed'), shipNotSetUp: true as const };
+    for (const html of [tile(failed, { isPeter: true }), page(failed, { isPeter: true })]) {
+      assert.ok(html.includes(MERGE_DID_NOT_START));
+      assert.equal(html.includes('data-testid="ship-retry"'), false);
+    }
+  });
+
+  it('shows a client none of it', () => {
+    const html = tile(fixture('not-set-up'), { isPeter: false, staff: false, stagePreview: 'menu' });
+    assert.equal(html.includes(SHIP_NOT_SET_UP), false);
   });
 });
 

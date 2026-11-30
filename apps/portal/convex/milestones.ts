@@ -126,8 +126,8 @@ import {
   requestDesignChangesDecision,
 } from './_lib/designApproval';
 import { deployMark, deployTargetFor } from './_lib/deploy';
-import { SHIP_ONLY_PETER, shipActorError } from './_lib/shipMerge';
-import { startMergeRun } from './_lib/shipMergeStore';
+import { SHIP_ONLY_PETER, hasOpenPull, shipActorError } from './_lib/shipMerge';
+import { shipSetUp, startMergeRun } from './_lib/shipMergeStore';
 import { designGate, milestoneWorkType, taskKind, TASK_KIND_NEEDS_MILESTONE } from './_lib/designGate';
 import { stageForNewMilestoneTask } from './_lib/milestoneTasks';
 import { setTaskKind as writeTaskKind, syncDesignAsk } from './_lib/designGateStore';
@@ -412,6 +412,8 @@ async function toRoadmap(
   deployable = false,
 ): Promise<MilestoneRoadmapView> {
   const mergeRun = audience === 'staff' ? mergeRunView(milestone, deployable) : null;
+  // The merge stays hidden until its secrets are set (ADR-0009 decision 24).
+  const shipNotSetUp = audience === 'staff' && milestone.status !== 'Shipped' && hasOpenPull(milestone) && !shipSetUp();
   const inputs = await roadmapTasks(ctx, milestone.orgId, tasks, audience, orgVisible);
   const roadmap = buildRoadmap({
     audience,
@@ -455,6 +457,7 @@ async function toRoadmap(
     ...(audience === 'staff' && milestone.branch ? { branch: milestone.branch } : {}),
     ...(audience === 'staff' && milestone.prUrl ? { prUrl: milestone.prUrl } : {}),
     ...(mergeRun ? { mergeRun } : {}),
+    ...(shipNotSetUp ? { shipNotSetUp: true as const } : {}),
     ...(updatedAt != null ? { updatedAt } : {}),
     ...(buildRun ? { buildRun } : {}),
     resources: await milestoneResources(ctx, milestone, audience, orgVisible),

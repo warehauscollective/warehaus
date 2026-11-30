@@ -5,7 +5,8 @@
  */
 
 import assert from 'node:assert/strict';
-import { describe, it } from 'node:test';
+import { afterEach, beforeEach, describe, it } from 'node:test';
+import { DEPLOY_GITHUB_TOKEN_ENV, DEPLOY_REPORT_SECRET_ENV } from './deploy';
 import { memoryCtx } from './memoryCtx.testkit';
 import { mergeRunView, roadmapViewForAudience, type MilestoneRoadmapView } from './milestones';
 import { seedMilestone, seedOrg, seedProject, seedTask } from './seedRows.testkit';
@@ -72,6 +73,13 @@ describe('shipPick', () => {
 
   it('is plain once the milestone is Shipped', () => {
     assert.equal(shipPick({ status: 'Shipped', prUrl: PR, isPeter: false }), 'plain');
+    assert.equal(shipPick({ status: 'Shipped', prUrl: PR, isPeter: true, notSetUp: true }), 'plain');
+  });
+
+  it('hides the merge from Peter until its secrets are set', () => {
+    assert.equal(shipPick({ status: 'Ready to Ship', prUrl: PR, isPeter: true, notSetUp: true }), 'not-set-up');
+    assert.equal(shipPick({ status: 'Ready to Ship', prUrl: PR, isPeter: false, notSetUp: true }), 'peter-only');
+    assert.equal(shipPick({ status: 'Ready to Ship', isPeter: true, notSetUp: true }), 'plain');
   });
 
   it('writes the confirm copy from the milestone and its pull request', () => {
@@ -97,6 +105,45 @@ describe('the merge run in the milestone view', () => {
     return { t, projectId };
   }
   type View = MilestoneRoadmapView;
+  const SECRETS = [DEPLOY_GITHUB_TOKEN_ENV, DEPLOY_REPORT_SECRET_ENV];
+  const saved: Record<string, string | undefined> = {};
+  beforeEach(() => {
+    for (const name of SECRETS) {
+      saved[name] = process.env[name];
+      process.env[name] = 'set-for-test';
+    }
+  });
+  afterEach(() => {
+    for (const name of SECRETS) {
+      if (saved[name] === undefined) delete process.env[name];
+      else process.env[name] = saved[name];
+    }
+  });
+
+  it('says nothing about setup once both secrets are set', async () => {
+    const { t, projectId } = seed({});
+    const [view] = await t.call<View[]>(listForProject, { projectId }, { as: 'staff' });
+    assert.equal(view != null && 'shipNotSetUp' in view, false);
+  });
+
+  for (const missing of SECRETS) {
+    it(`hides the merge while ${missing} is not set`, async () => {
+      delete process.env[missing];
+      const { t, projectId } = seed({});
+      const [view] = await t.call<View[]>(listForProject, { projectId }, { as: 'staff' });
+      assert.equal(view?.shipNotSetUp, true);
+    });
+  }
+
+  it('keeps the plain move and a merged milestone clear of the setup mark', async () => {
+    for (const name of SECRETS) delete process.env[name];
+    const plain = seed({ prUrl: undefined });
+    const [noPull] = await plain.t.call<View[]>(listForProject, { projectId: plain.projectId }, { as: 'staff' });
+    assert.equal(noPull != null && 'shipNotSetUp' in noPull, false);
+    const merged = seed({ status: 'Shipped', mergedAt: 5 });
+    const [shipped] = await merged.t.call<View[]>(listForProject, { projectId: merged.projectId }, { as: 'staff' });
+    assert.equal(shipped != null && 'shipNotSetUp' in shipped, false);
+  });
 
   it('gives staff the merging run', async () => {
     const { t, projectId } = seed({ mergeRunStatus: 'running', mergeRunAttempt: 1, mergeRunStartedAt: 1 });
@@ -138,11 +185,14 @@ describe('the merge run in the milestone view', () => {
     );
     const views = await t.call<View[]>(listForClientProject, { projectId }, { as: 'client' });
     assert.equal(views.length, 1);
-    for (const view of views) {
+    for (const name of SECRETS) delete process.env[name];
+    const unset = await t.call<View[]>(listForClientProject, { projectId }, { as: 'client' });
+    for (const view of [...views, ...unset]) {
+      assert.equal('shipNotSetUp' in view, false);
       assert.equal('mergeRun' in view, false);
       assert.equal('prUrl' in view, false);
     }
-    const stripped = roadmapViewForAudience({ id: 'm', mergeRun: { state: 'merging' }, prUrl: PR }, 'client');
+    const stripped = roadmapViewForAudience({ id: 'm', mergeRun: { state: 'merging' }, prUrl: PR, shipNotSetUp: true }, 'client');
     assert.deepEqual(stripped, { id: 'm' });
   });
 });

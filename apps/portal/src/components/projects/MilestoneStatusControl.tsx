@@ -300,6 +300,7 @@ export type ShipMilestone = {
   status: MilestoneStatus;
   prUrl?: string | null;
   mergeRun?: MergeRunView | null;
+  shipNotSetUp?: boolean;
 };
 
 /**
@@ -330,7 +331,7 @@ export function useShip({
   const [retrying, setRetrying] = useState(false);
   const [retryError, setRetryError] = useState<string | null>(null);
   const run = staff ? milestone.mergeRun ?? null : null;
-  const pick = staff ? shipPick({ status: milestone.status, prUrl: milestone.prUrl, isPeter }) : 'plain';
+  const pick = staff ? shipPick({ status: milestone.status, prUrl: milestone.prUrl, isPeter, notSetUp: milestone.shipNotSetUp === true }) : 'plain';
   useEffect(() => {
     if (openConfirm) setConfirming(true);
   }, [openConfirm]);
@@ -364,6 +365,10 @@ export function useShip({
     pick,
     /** True when the Shipped option is disabled with "Only Peter can ship". */
     peterOnly: pick === 'peter-only',
+    /** True when the merge secrets are not set: Shipped is disabled for Peter with the reason, and there is no Retry. */
+    notSetUp: pick === 'not-set-up',
+    /** True when picking Shipped does nothing for this person. */
+    blocked: pick === 'peter-only' || pick === 'not-set-up',
     confirming: confirming && pick === 'confirm' && run?.state !== 'merging',
     busy,
     error,
@@ -381,7 +386,7 @@ export function useShip({
     retrying,
     retryError,
     /** Retry is Peter's alone, as the server's is. */
-    retry: isPeter && onRetry ? retry : undefined,
+    retry: isPeter && onRetry && pick !== 'not-set-up' ? retry : undefined,
   };
 }
 
