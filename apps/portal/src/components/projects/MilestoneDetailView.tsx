@@ -44,6 +44,7 @@ import { MilestoneTaskBoard, type MoveTaskStatus } from './MilestoneTaskBoard';
 import type { TaskCloseoutActions } from '@/components/closeout/closeoutActions';
 import type { ArchivedTask } from './ArchivedView';
 import { MilestoneRunFeedLive } from './MilestoneRunFeed';
+import { MilestoneBriefSection, MilestoneGrillCard } from './MilestoneGrill';
 
 type MilestoneTab = 'overview' | 'tasks' | 'activity' | 'reviews';
 
@@ -140,6 +141,9 @@ type MilestoneMutations = {
   /** Peter's Ship and Retry on a milestone with an open pull request. Absent in fixture previews. */
   ship?: (args: { hostSlug?: string; milestoneId: Id<'milestones'> }) => Promise<unknown>;
   retryShip?: (args: { hostSlug?: string; milestoneId: Id<'milestones'> }) => Promise<unknown>;
+  /** Staff Grill first and Done grilling, plan now. Absent in fixture previews. */
+  startGrilling?: (args: { hostSlug?: string; milestoneId: Id<'milestones'> }) => Promise<unknown>;
+  finishGrilling?: (args: { hostSlug?: string; milestoneId: Id<'milestones'> }) => Promise<unknown>;
 };
 
 export function MilestoneDetail(props: {
@@ -188,6 +192,8 @@ export function MilestoneDetail(props: {
   const rerunTask = useMutation(api.agent.rerunTask);
   const ship = useMutation(api.milestones.ship);
   const retryShip = useMutation(api.merges.retryShip);
+  const startGrilling = useMutation(api.milestones.startGrilling);
+  const finishGrilling = useMutation(api.milestones.finishGrilling);
   const [cursor, setCursor] = useState<string | null>(null);
   const [loadedTargets, setLoadedTargets] = useState<MoveTarget[]>([]);
   const [moveListOpen, setMoveListOpen] = useState(false);
@@ -268,7 +274,7 @@ export function MilestoneDetail(props: {
           />
         ) : null
       }
-      mutations={{ save, setPublish, setStatus, advance, setOwner, setDueDate, setTileLink, moveProject, attachTask, detachTask, attachPreviewLink, clearPreviewLink, tasks: { addTask, editTask, removeTask, reorderTasks }, moveTaskStatus, rerunTask, ship, retryShip }}
+      mutations={{ save, setPublish, setStatus, advance, setOwner, setDueDate, setTileLink, moveProject, attachTask, detachTask, attachPreviewLink, clearPreviewLink, tasks: { addTask, editTask, removeTask, reorderTasks }, moveTaskStatus, rerunTask, ship, retryShip, startGrilling, finishGrilling }}
     />
   );
 }
@@ -342,6 +348,9 @@ export function MilestoneDetailView({
   const [more, setMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [grillModal, setGrillModal] = useState(false);
+  const [grillBusy, setGrillBusy] = useState(false);
+  const [grillError, setGrillError] = useState<string | null>(null);
   // The review card has its own phone layout. It does not follow CSS breakpoints.
   const phone = useMaxWidth(767);
   const tasksPage = tab === 'tasks';
@@ -405,6 +414,26 @@ export function MilestoneDetailView({
       setError(userFacingErrorMessage(err, 'Could not save the milestone.'));
     } finally {
       setBusy(false);
+    }
+  };
+
+  const grillWrite = async (
+    write: ((args: { hostSlug?: string; milestoneId: Id<'milestones'> }) => Promise<unknown>) | undefined,
+    after?: () => void,
+  ) => {
+    if (fixtures || !write) {
+      after?.();
+      return;
+    }
+    setGrillBusy(true);
+    setGrillError(null);
+    try {
+      await write({ hostSlug, milestoneId: milestone.id as Id<'milestones'> });
+      after?.();
+    } catch (err) {
+      setGrillError(userFacingErrorMessage(err, 'Could not change grilling.'));
+    } finally {
+      setGrillBusy(false);
     }
   };
 
@@ -479,6 +508,18 @@ export function MilestoneDetailView({
       {tab === 'overview' ? (
         <div className="flex flex-col gap-6">
           {loop}
+          {staff ? (
+            <MilestoneGrillCard
+              milestone={milestone}
+              projectName={project.name}
+              busy={grillBusy}
+              error={grillError}
+              modalOpen={grillModal}
+              onModal={setGrillModal}
+              onStart={() => void grillWrite(mutations.startGrilling, () => setGrillModal(true))}
+              onFinish={() => void grillWrite(mutations.finishGrilling)}
+            />
+          ) : null}
           {staff && milestone.review && !loop ? (
             <MilestoneReviewLive milestone={milestone} hostSlug={hostSlug} isPeter={isPeter} phone={phone} />
           ) : null}
@@ -507,6 +548,7 @@ export function MilestoneDetailView({
                 </p>
               )}
             </Panel>
+            {staff ? <MilestoneBriefSection milestone={milestone} /> : null}
             {showsOverviewTasksPanel(milestone.status) ? (
             <Panel>
               <div className="flex flex-col items-start gap-4 md:flex-row md:items-center md:justify-between">

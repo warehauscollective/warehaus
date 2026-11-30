@@ -467,6 +467,9 @@ async function toRoadmap(
     ...(audience === 'staff' && milestone.planningBlockedReason
       ? { planningBlockedReason: milestone.planningBlockedReason }
       : {}),
+    ...(audience === 'staff' && milestone.grill
+      ? { grill: { status: milestone.grill.status, brief: milestone.grill.brief, updatedAt: milestone.grill.updatedAt } }
+      : {}),
     ...(audience === 'staff' && milestone.branch ? { branch: milestone.branch } : {}),
     ...(audience === 'staff' && milestone.prUrl ? { prUrl: milestone.prUrl } : {}),
     ...(mergeRun ? { mergeRun } : {}),

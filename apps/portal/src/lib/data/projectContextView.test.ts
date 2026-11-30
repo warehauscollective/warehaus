@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { buildContextView } from '@convex/_lib/projectContext';
-import { FIXTURE_PROJECT_CONTEXT, briefMeta, contextDate, contextSubTabs, countMeta, grillingPrompt } from './projectContextView';
+import { FIXTURE_PROJECT_CONTEXT, briefMeta, contextDate, contextSubTabs, countMeta, grillingPrompt, milestoneGrillingPrompt } from './projectContextView';
 
 describe('context sub-tabs', () => {
   it('lists four tabs in order, with counts once loaded', () => {
@@ -38,6 +38,40 @@ describe('grilling prompt', () => {
     assert.match(prompt, /"Warehaus Portal"/);
     assert.match(prompt, /Project id: project-1/);
     assert.ok(prompt.indexOf('get_grilling_instructions') < prompt.indexOf('get_project_context'));
+  });
+});
+
+describe('milestone grilling prompt', () => {
+  const milestone = {
+    id: 'milestone-7',
+    name: 'Optimize Runner Performance and Visibility',
+    objective: 'See token usage per run.',
+    goals: ['Every run shows its model', ' ', 'Totals per milestone'],
+    projectName: 'Warehaus Portal',
+  };
+
+  it('names the milestone, its id, objective and goals', () => {
+    const prompt = milestoneGrillingPrompt(milestone);
+    assert.match(prompt, /the Warehaus Portal milestone "Optimize Runner Performance and Visibility"/);
+    assert.match(prompt, /Milestone id: milestone-7/);
+    assert.match(prompt, /Objective: See token usage per run\./);
+    assert.match(prompt, /- Every run shows its model\n- Totals per milestone/);
+    assert.equal(prompt.includes('-  '), false);
+  });
+
+  it('runs /grill-with-docs, saves with save_milestone_brief, writes no tasks, then finishes', () => {
+    const prompt = milestoneGrillingPrompt(milestone);
+    assert.match(prompt, /\/grill-with-docs/);
+    assert.ok(prompt.indexOf('get_grilling_instructions') < prompt.indexOf('save_milestone_brief'));
+    assert.match(prompt, /Do not write tasks/);
+    assert.match(prompt, /Done grilling, plan now, and finish\.$/);
+  });
+
+  it('says so when objective and goals are empty', () => {
+    const prompt = milestoneGrillingPrompt({ id: 'm', name: 'M', objective: '', goals: [] });
+    assert.match(prompt, /the Warehaus milestone "M"/);
+    assert.match(prompt, /Objective: Not written yet\./);
+    assert.match(prompt, /Done when: not written yet\./);
   });
 });
 

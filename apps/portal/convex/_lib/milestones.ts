@@ -546,6 +546,7 @@ const CLIENT_ROADMAP_OMIT = [
   'createdVia',
   'planning',
   'planningBlockedReason',
+  'grill',
   'branch',
   'prUrl',
   'review',
@@ -623,6 +624,8 @@ export function roadmapViewForAudience<T extends object>(view: T, audience: 'sta
   return next;
 }
 
+export type MilestoneGrillView = { status: 'open' | 'done'; brief: string; updatedAt: number };
+
 /** Review surface for one milestone. `countIsDecision` is always false. */
 export type MilestoneRoadmapView = {
   id: string;
@@ -684,6 +687,11 @@ export type MilestoneRoadmapView = {
   planning?: 'queued' | 'running' | 'blocked';
   /** Staff only. Why a planning run is blocked. */
   planningBlockedReason?: string;
+  /**
+   * Staff only. The optional grilling step: open holds planning, done means the
+   * planner and task runs read the brief. Absent when grilling never started.
+   */
+  grill?: MilestoneGrillView;
   /** Staff only. The milestone's one branch. */
   branch?: string;
   /** Staff only. The milestone's one pull request. */

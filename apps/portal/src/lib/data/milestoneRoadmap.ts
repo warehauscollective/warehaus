@@ -211,6 +211,32 @@ const LOOP_TITLES = [
   'Outline run feed copy',
 ];
 
+/** Fixture brief, as a grilling session saves it: question, answer, blank line. */
+export const PREVIEW_MILESTONE_BRIEF = [
+  'Who is this for?\nStaff who run milestones on the Portal, Peter first. Clients never see run usage.',
+  'What does done look like?\nEvery run on the feed shows its model and effort, tokens, cost, duration and turns. The milestone shows totals for planning, build and the design check.',
+  'What is out of scope?\nBudgets, alerts and billing. How runs are charged does not change.',
+  'What did we decide?\nA design check run has its own line in the totals and does not count toward build.',
+];
+const PREVIEW_GRILL_AT = Date.parse('2026-11-30T15:42:00Z');
+
+/**
+ * `?grill=open|done|none&details=grill`: a Planning milestone grilling (two
+ * answers so far), grilled (four answers, plan queued), or never grilled.
+ */
+export function withGrillFixture(milestone: MilestoneRoadmapView, state: string): MilestoneRoadmapView {
+  const base: MilestoneRoadmapView = { ...milestone, status: 'Planning', rows: [], openCount: 0, doneCount: 0 };
+  delete base.grill;
+  delete base.planning;
+  if (state === 'open') {
+    return { ...base, grill: { status: 'open', brief: PREVIEW_MILESTONE_BRIEF.slice(0, 2).join('\n\n'), updatedAt: PREVIEW_GRILL_AT } };
+  }
+  if (state === 'done') {
+    return { ...base, planning: 'queued', grill: { status: 'done', brief: PREVIEW_MILESTONE_BRIEF.join('\n\n'), updatedAt: PREVIEW_GRILL_AT } };
+  }
+  return { ...base, planning: 'queued' };
+}
+
 function withLoopFixture(milestone: MilestoneRoadmapView, loop: string): MilestoneRoadmapView {
   const building = loop === 'building' || loop === 'cursor' || loop === 'blocked';
   const rows = loop === 'generating' || loop === 'empty' || loop === 'failed'
@@ -397,6 +423,8 @@ export function applyFixtureMilestonePreview(
   if (gatePhase && next[0]) next = [withDesignGateFixture(next[0], gatePhase), ...next.slice(1)];
   const loop = params.get('loop');
   if (loop && next[0]) next = [withLoopFixture(next[0], loop), ...next.slice(1)];
+  const grill = params.get('grill');
+  if (grill && next[0]) next = [withGrillFixture(next[0], grill), ...next.slice(1)];
   if (params.get('shipped') === '1' && !next.some((milestone) => milestone.id === 'm-preview-shipped')) {
     next = [
       ...next,
