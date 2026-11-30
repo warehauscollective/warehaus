@@ -354,6 +354,21 @@ export default defineSchema({
     previewDeploymentId: v.optional(v.string()),
     designCheck: v.optional(v.union(v.literal('pass'), v.literal('fixes'), v.literal('pending'))),
     designCheckNote: v.optional(v.string()),
+    /**
+     * Set when staff marked this iteration's design check passed or failed by
+     * hand (decision 0021). Cleared when the check is written again. `was` is
+     * the value the hand result replaced. The Activity row keeps who and when.
+     */
+    designCheckOverride: v.optional(
+      v.object({
+        result: v.union(v.literal('pass'), v.literal('fail')),
+        reason: v.string(),
+        contactId: v.id('contacts'),
+        name: v.string(),
+        at: v.number(),
+        was: v.union(v.literal('pass'), v.literal('fixes'), v.literal('pending')),
+      }),
+    ),
     /** Preview build for this iteration. Absent once a preview URL is stored. */
     previewBuild: v.optional(v.union(v.literal('building'), v.literal('failed'))),
     previewBuildAttempt: v.optional(v.number()),

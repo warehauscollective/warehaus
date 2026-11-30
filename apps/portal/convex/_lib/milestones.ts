@@ -25,6 +25,7 @@ export const MILESTONE_ACTIVITY = {
   approved: 'milestone.approved',
   designApproved: 'milestone.design_approved',
   designChangesRequested: 'milestone.design_changes_requested',
+  designCheckOverridden: 'milestone.design_check_overridden',
   changesRequested: 'milestone.changes_requested',
   status: 'milestone.status',
   publish: 'milestone.publish',
@@ -678,6 +679,14 @@ export type MilestoneReviewView = {
   builtAt: number | null;
   designCheck: 'pass' | 'fixes' | 'pending';
   designCheckNote: string | null;
+  /** A design check result staff set by hand on this iteration. Absent or null when there is none. */
+  designCheckOverride?: {
+    result: 'pass' | 'fail';
+    reason: string;
+    name: string;
+    at: number;
+    was: 'pass' | 'fixes' | 'pending';
+  } | null;
   previewBuild: 'building' | 'failed' | null;
   previewBuildAttempt: number | null;
   previewBuildAt: number | null;

@@ -5,6 +5,8 @@
  *
  * - `setDesignCheck` is the only write of `designCheck`. A pass at Ready to
  *   Ship opens Peter's approval Ask.
+ * - `addOverrideTask` is what a fail set by hand asks for: one iteration task
+ *   with the reason. `designCheckOverride.ts` decides and runs an override.
  * - `enterDesignCheck` is what entering Ready to Ship asks for: a visual
  *   milestone gets a new check and no Ask yet; any other milestone gets the
  *   Ask at once, as before.
@@ -31,6 +33,9 @@ import { nextMilestoneOrder } from './milestones';
 
 /** The stored value. `fixes` is a failed check: the name predates the runner job. */
 export type DesignCheckValue = 'pending' | 'pass' | 'fixes';
+
+/** A result staff set by hand, as kept on the milestone. */
+export type DesignCheckOverride = NonNullable<Doc<'milestones'>['designCheckOverride']>;
 
 export const DESIGN_CHECK_SCREENSHOT_INVALID = 'A screenshot names a screen and one of the four frames';
 export const DESIGN_CHECK_TOO_MANY_SCREENS = `A design check covers at most ${DESIGN_CHECK_MAX_SCREENS} screens`;
@@ -82,16 +87,22 @@ export async function openApprovalAsk(ctx: MutationCtx, milestone: Doc<'mileston
  * Writes the milestone's design check. Nothing is written when it already
  * holds that value. A change to pass on a milestone at Ready to Ship opens
  * Peter's approval Ask; nothing else here opens it.
+ * `override` is the record of a result staff set by hand; any other write
+ * clears the one before it.
  */
 export async function setDesignCheck(
   ctx: MutationCtx,
   milestone: Doc<'milestones'>,
   next: DesignCheckValue,
   input: AskInput,
+  override?: DesignCheckOverride,
 ): Promise<{ wrote: boolean }> {
   const current = milestone.designCheck ?? 'pending';
-  const wrote = current !== next || milestone.designCheckNote != null;
-  if (wrote) await ctx.db.patch(milestone._id, { designCheck: next, designCheckNote: undefined });
+  const wrote =
+    current !== next || milestone.designCheckNote != null || milestone.designCheckOverride != null || override != null;
+  if (wrote) {
+    await ctx.db.patch(milestone._id, { designCheck: next, designCheckNote: undefined, designCheckOverride: override });
+  }
   if (next === 'pass' && current !== 'pass' && milestone.status === 'Ready to Ship' && milestone.archivedAt == null) {
     await openApprovalAsk(ctx, milestone, input);
   }
@@ -287,6 +298,46 @@ export async function addFindingTasks(
   await ctx.db.patch(check._id, { findings: findings.map((finding, index) => ({ ...finding, taskId: taskIds[index] })) });
   await ctx.db.patch(milestone._id, { iteration: next });
   return { taskIds, iteration: next };
+}
+
+/**
+ * A check failed by hand becomes work, as a runner's fail does: one top-level
+ * iteration task that carries the reason, in the next iteration. Status is
+ * not written here.
+ */
+export async function addOverrideTask(
+  ctx: MutationCtx,
+  input: { milestone: Doc<'milestones'>; draft: (nextIteration: number) => { name: string; description: string }; at: number },
+): Promise<{ ok: true; taskId: Id<'tasks'>; iteration: number } | { ok: false; reason: string }> {
+  const { milestone, at } = input;
+  const siblings = await loadLinkedTasks(ctx, milestone);
+  if (!siblings.ok) return { ok: false, reason: siblings.reason };
+  const next = currentIteration(milestone.iteration) + 1;
+  const draft = input.draft(next);
+  const key = `${PORTAL_REVIEW_TASK_SOURCE}:${milestone._id}:${next}:override`;
+  const taskId = await ctx.db.insert('tasks', {
+    orgId: milestone.orgId,
+    projectId: milestone.projectId,
+    notionPageId: key,
+    externalId: key,
+    lastSyncedAt: at,
+    name: draft.name,
+    description: draft.description,
+    descriptionSource: 'property',
+    status: 'To Do',
+    isDone: NEW_ITERATION_TASK_DONE,
+    stage: 'Building',
+    publishToWarehaus: false,
+    source: PORTAL_REVIEW_TASK_SOURCE,
+    origin: 'review',
+    round: next,
+    kind: 'build',
+    milestoneId: milestone._id,
+    milestoneOrder: nextMilestoneOrder(siblings.rows.map((task) => task.milestoneOrder)),
+    updatedAt: at,
+  });
+  await ctx.db.patch(milestone._id, { iteration: next });
+  return { ok: true, taskId, iteration: next };
 }
 
 /** The feed line for a recorded result. */

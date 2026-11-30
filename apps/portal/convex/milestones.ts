@@ -150,6 +150,7 @@ import {
 } from './_lib/reviewPreview';
 import { adminMutation, adminQuery, clientMutation, clientQuery } from './_lib/wrappers';
 import { latestDesignCheck, setDesignCheck } from './_lib/designCheckStore';
+import { DESIGN_CHECK_OVERRIDE_STAFF_ONLY, runDesignCheckOverride } from './_lib/designCheckOverride';
 import { uniqueMilestoneBranch } from './_lib/milestoneBranchStore';
 import { planningForNewMilestone } from './_lib/agentRun';
 import { milestoneBuildRun } from './_lib/buildRunRead';
@@ -1207,6 +1208,15 @@ async function staffReview(
     builtAt: milestone.previewBuiltAt ?? null,
     designCheck: milestone.designCheck ?? 'pending',
     designCheckNote: milestone.designCheckNote ?? null,
+    designCheckOverride: milestone.designCheckOverride
+      ? {
+          result: milestone.designCheckOverride.result,
+          reason: milestone.designCheckOverride.reason,
+          name: milestone.designCheckOverride.name,
+          at: milestone.designCheckOverride.at,
+          was: milestone.designCheckOverride.was,
+        }
+      : null,
     previewBuild: milestone.previewBuild ?? null,
     previewBuildAttempt: milestone.previewBuildAttempt ?? null,
     previewBuildAt: milestone.previewBuildAt ?? null,
@@ -1628,6 +1638,31 @@ export const designCheckResult = adminQuery({
     const milestone = await ctx.db.get(args.milestoneId);
     if (!milestone) return null;
     return latestDesignCheck(ctx, milestone._id);
+  },
+});
+
+/**
+ * Staff override of the Product Design Lead check (decision 0021): any staff
+ * member marks the check passed or failed by hand, with a reason. Their name
+ * and the time go on the milestone and on one staff-only Activity row. The
+ * rules and effects are in `_lib/designCheckOverride.ts`.
+ */
+export const overrideDesignCheck = adminMutation({
+  args: { milestoneId: v.id('milestones'), result: v.union(v.literal('pass'), v.literal('fail')), reason: v.string() },
+  handler: async (ctx, args) => {
+    if (ctx.identity.role !== 'Warehaus Staff') fail(DESIGN_CHECK_OVERRIDE_STAFF_ONLY);
+    const milestone = await loadMilestone(ctx, args.milestoneId);
+    const done = await runDesignCheckOverride(ctx, {
+      milestone,
+      result: args.result,
+      reason: args.reason,
+      contactId: ctx.identity.contactId as Id<'contacts'>,
+      name: ctx.identity.name,
+      email: ctx.identity.email,
+      at: Date.now(),
+    });
+    if (!done.ok) fail(done.reason);
+    return done;
   },
 });
 

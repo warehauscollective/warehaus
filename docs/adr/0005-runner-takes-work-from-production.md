@@ -194,3 +194,16 @@ Portal decision 0021, milestone "Product Design Lead check", task 05.
 - **No protocol bump.** `task` and `check.tasks` are optional. An older runner sends findings with no task, and an older Portal drops the field.
 - A milestone with too many tasks to read gets no iteration tasks and keeps its iteration, and still goes back to Building. Such a milestone is not handed a check in the first place.
 - Not in this task: there is no override yet (task 06), no screen shows the result or the link yet, and nothing is decided about the iteration tasks when a fail is overridden (open question 2 in `docs/design/product-design-lead-check.md`).
+
+## Amendment, 2026-11-29: staff override of the design check
+
+Portal decision 0021, milestone "Product Design Lead check", task 06.
+
+- **The mutation.** `milestones.overrideDesignCheck` takes a milestone, `pass` or `fail`, and a reason (required, 500 characters at most). Any Warehaus staff member can call it; a client cannot. The rules are `overrideDecision` in `apps/portal/convex/_lib/designCheckOverride.ts`, and the writes go through `designCheckStore` and `changeMilestoneStatus()`.
+- **Who and when.** The milestone keeps `designCheckOverride` (`result`, `reason`, `contactId`, `name`, `at`, and `was`, the value it replaced) until the check is written again: the next entry into Ready to Ship or a change request clears it. The lasting record is one staff-only Activity row, type `milestone.design_check_overridden`: "<name> passed the design check by hand · <reason> · <date and time> ET". The run feed gets "Design check marked as pass by <name>". The runner's own result stays in `designChecks`.
+- **Pass at Ready to Ship.** The check reads `pass` and Peter's approval Ask opens. A check still running records nothing when it reports: its run is cancelled, as for any result that is no longer wanted.
+- **Pass after a fail.** The milestone is in Building with the check at `fixes`. It goes back to Ready to Ship through the lifecycle module, then the check reads `pass` and the Ask opens. The iteration tasks the fail added are left as they are, open, and the Ask says how many tasks are still open. Open tasks still block Shipped, so staff park or finish them. This is the position the design frames take on open question 2; Peter has not answered it.
+- **Fail at Ready to Ship.** As a runner's fail: one top-level iteration task named "Iteration N: <reason>", the next iteration, and back to Building with the cause `design_check_fail`. It can take back a pass, which closes the approval Ask.
+- **Refused.** No reason, a milestone with no design task, an archived milestone, a pass on a check that already passed, a fail on one that already failed, and any other status. A refusal writes nothing.
+- **Differs from the design note.** `docs/design/product-design-lead-check.md` draws the override one way, to pass, with no reason field (open question 1). The task asks for pass or fail with a reason, so the mutation takes both. The confirm frame needs a reason field, and a "Mark as fail" control if staff are to fail a check from the card, before the button is built.
+- Not in this task: no button, confirm or card state in the Portal, and nothing in the staff API or MCP. Not run against shared dev: the new milestone field needs a Convex push, which this task does not do.
