@@ -6,7 +6,7 @@
 
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { check, deployRunHttp, expire, report, retry, start, storePending, summary } from '../deploys';
+import { check, deployRunHttp, expire, history, report, retry, start, storePending, summary } from '../deploys';
 import {
   DEPLOY_GITHUB_TOKEN_ENV,
   DEPLOY_NOT_SET_UP,
@@ -15,10 +15,12 @@ import {
   DEPLOY_RUNNING,
   DEPLOY_STALE,
   DEPLOY_TARGETS,
+  type DeployLogRow,
   type DeploySummary,
 } from './deploy';
+import { PortalAuthError } from './identity';
 import { memoryCtx, type MemoryCtx } from './memoryCtx.testkit';
-import { seedMilestone, seedMilestoneWorld } from './seedRows.testkit';
+import { seedContact, seedMilestone, seedMilestoneWorld } from './seedRows.testkit';
 
 const REPO = 'warehauscollective/warehaus';
 const BASE = DEPLOY_TARGETS[0]!.baselineCommit;
@@ -262,5 +264,85 @@ describe('deploy to main', () => {
     assert.deepEqual(t.runs.map((call) => [call.name, call.args]), [
       ['deploys:report', { runId: 'deployRuns:1', sha: HEAD, event: 'failed', step: 'vercel', url: 'https://github.com/x/y/actions/runs/1' }],
     ]);
+  });
+});
+
+type HistoryPage = { page: DeployLogRow[]; isDone: boolean; continueCursor: string } | null;
+
+describe('deploy history', () => {
+  function seedRun(t: MemoryCtx, orgId: string, projectId: string, startedBy: string, fields: Row = {}) {
+    return t.seed('deployRuns', {
+      orgId,
+      projectId,
+      sha: HEAD,
+      status: 'done',
+      convexDone: true,
+      startedBy,
+      startedAt: 1000,
+      finishedAt: 2000,
+      attempt: 1,
+      milestoneIds: [],
+      looseCount: 0,
+      ...fields,
+    } as Parameters<MemoryCtx['seed']>[1]);
+  }
+
+  it('lists runs newest first with the starter and the milestone names', async () => {
+    const { t, orgId, projectId, milestoneId } = world();
+    const starter = seedContact(t, orgId, { name: 'Peter Roquemore', role: 'Warehaus Staff' });
+    const gone = seedMilestone(t, orgId, projectId, { name: 'Removed later' });
+    await t.db.delete(gone);
+    const old = seedRun(t, orgId, projectId, starter, { startedAt: 1000, looseCount: 2 });
+    const failed = seedRun(t, orgId, projectId, starter, {
+      status: 'failed',
+      step: 'vercel',
+      startedAt: 5000,
+      finishedAt: 9000,
+      attempt: 2,
+      milestoneIds: [milestoneId, gone],
+      looseCount: 1,
+      workflowUrl: 'https://github.com/warehauscollective/warehaus/actions/runs/9',
+    });
+    const result = await t.call<HistoryPage>(history, { projectId, paginationOpts: { numItems: 20, cursor: null } }, { as: 'staff' });
+    assert.deepEqual(result?.page.map((row) => row.id), [failed, old]);
+    assert.equal(result?.isDone, true);
+    const top = result!.page[0]!;
+    assert.equal(top.startedBy, 'Peter Roquemore');
+    assert.equal(top.status, 'failed');
+    assert.equal(top.step, 'vercel');
+    assert.equal(top.sha, HEAD.slice(0, 7));
+    assert.equal(top.attempt, 2);
+    assert.equal(top.looseCount, 1);
+    assert.match(String(top.failure), /Convex deployed, then Vercel failed/);
+    assert.deepEqual(top.milestones, [{ id: milestoneId, name: 'Add filters' }]);
+    assert.equal(top.workflowUrl, 'https://github.com/warehauscollective/warehaus/actions/runs/9');
+    assert.equal(result!.page[1]!.failure, null);
+    assert.equal(result!.page[1]!.finishedAt, 2000);
+    assert.deepEqual(t.reads.unindexed(), []);
+  });
+
+  it('reads at most 20 runs a page', async () => {
+    const { t, orgId, projectId } = world();
+    const starter = seedContact(t, orgId);
+    for (let i = 0; i < 25; i += 1) seedRun(t, orgId, projectId, starter, { startedAt: 1000 + i });
+    const first = await t.call<HistoryPage>(history, { projectId, paginationOpts: { numItems: 100, cursor: null } }, { as: 'staff' });
+    assert.equal(first?.page.length, 20);
+    assert.equal(first?.isDone, false);
+    assert.equal(first?.page[0]?.startedAt, 1024);
+    const second = await t.call<HistoryPage>(
+      history,
+      { projectId, paginationOpts: { numItems: 100, cursor: first!.continueCursor } },
+      { as: 'staff' },
+    );
+    assert.equal(second?.page.length, 5);
+    assert.equal(second?.isDone, true);
+  });
+
+  it('refuses a client and gives a project with no deploy target null', async () => {
+    const { t, projectId } = world();
+    await assert.rejects(t.call(history, { projectId, paginationOpts: { numItems: 20, cursor: null } }, { as: 'client' }), PortalAuthError);
+    const other = memoryCtx();
+    const plain = seedMilestoneWorld(other);
+    assert.equal(await other.call(history, { projectId: plain.projectId, paginationOpts: { numItems: 20, cursor: null } }, { as: 'staff' }), null);
   });
 });

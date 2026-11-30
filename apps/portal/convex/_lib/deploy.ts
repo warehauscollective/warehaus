@@ -427,3 +427,184 @@ export function deployFixture(state: DeployFixtureState): DeploySummary | null {
   }
   return base;
 }
+
+/** One Deploy to main run in the Deploys tab. Staff only. */
+export type DeployLogRow = {
+  id: string;
+  status: DeployRunStatus;
+  /** The step in hand, or the step that failed. */
+  step: DeployStep | null;
+  convexDone: boolean;
+  /** Short sha of the `main` commit the run deploys. */
+  sha: string;
+  /** Starts at 1. Retry adds one. */
+  attempt: number;
+  startedAt: number;
+  finishedAt: number | null;
+  /** The contact who pressed Deploy to main. Null when the contact is gone. */
+  startedBy: string | null;
+  workflowUrl: string | null;
+  /** Commits in the run that belong to no milestone. */
+  looseCount: number;
+  /** The failure line, when the run failed. */
+  failure: string | null;
+  /** The milestones the run released. Ones deleted since are left out. */
+  milestones: Array<{ id: string; name: string }>;
+};
+
+/** The most rows one page of the Deploys tab reads. */
+export const DEPLOY_LOG_PAGE_SIZE = 20;
+
+export type DeployLogTone = 'info' | 'success' | 'danger';
+
+export type DeployLogRowCopy = {
+  status: string;
+  tone: DeployLogTone;
+  /** "4m 12s", or "Running…" while the run is not finished. */
+  duration: string;
+  /** "Nov 27 · 20:14 UTC". */
+  started: string;
+  /** "2 milestones · 1 loose commit". */
+  summary: string;
+};
+
+function pad2(value: number): string {
+  return String(value).padStart(2, '0');
+}
+
+/** "4m 12s", "52s", "1h 3m". */
+export function deployDurationLabel(ms: number): string {
+  const seconds = Math.max(0, Math.round(ms / 1000));
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m ${seconds % 60}s`;
+  return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+}
+
+function failedStatusLabel(step: DeployStep | null): string {
+  if (step === 'vercel') return 'Failed · Vercel';
+  if (step === 'convex') return 'Failed · Convex';
+  return 'Failed · Did not start';
+}
+
+/**
+ * The words on one Deploys tab row. `now` is unused today and kept so a
+ * running row can show elapsed time without changing callers.
+ */
+export function deployLogRowCopy(row: DeployLogRow, now: number): DeployLogRowCopy {
+  void now;
+  const finished = row.status === 'done' || row.status === 'failed';
+  const status = row.status === 'done' ? 'Done' : row.status === 'failed' ? failedStatusLabel(row.step) : 'Deploying';
+  const tone: DeployLogTone = row.status === 'done' ? 'success' : row.status === 'failed' ? 'danger' : 'info';
+  const duration = finished && row.finishedAt != null ? deployDurationLabel(row.finishedAt - row.startedAt) : 'Running…';
+  const at = new Date(row.startedAt);
+  const started = `${mergedDayLabel(row.startedAt)} · ${pad2(at.getUTCHours())}:${pad2(at.getUTCMinutes())} UTC`;
+  const parts = [milestonesPhrase(row.milestones.length)];
+  if (row.looseCount > 0) parts.push(row.looseCount === 1 ? '1 loose commit' : `${row.looseCount} loose commits`);
+  return { status, tone, duration, started, summary: parts.join(' · ') };
+}
+
+export const DEPLOY_LOG_FIXTURE_STATES = ['list', 'empty', 'failed', 'running'] as const;
+export type DeployLogFixtureState = (typeof DEPLOY_LOG_FIXTURE_STATES)[number];
+
+export function deployLogFixtureState(value: string | null | undefined): DeployLogFixtureState {
+  return (DEPLOY_LOG_FIXTURE_STATES as readonly string[]).includes(value ?? '') ? (value as DeployLogFixtureState) : 'list';
+}
+
+const FIXTURE_WORKFLOW = 'https://github.com/warehauscollective/warehaus/actions/runs';
+
+/** Fixture previews of the Deploys tab, newest first. The copy matches the Figma frames. */
+export function deployLogFixture(state: DeployLogFixtureState): DeployLogRow[] {
+  if (state === 'empty') return [];
+  const done: DeployLogRow[] = [
+    {
+      id: 'fixture-log-3',
+      status: 'done',
+      step: null,
+      convexDone: true,
+      sha: '9c1d2e4',
+      attempt: 1,
+      startedAt: Date.UTC(2026, 10, 28, 15, 2),
+      finishedAt: Date.UTC(2026, 10, 28, 15, 6, 41),
+      startedBy: 'Peter',
+      workflowUrl: `${FIXTURE_WORKFLOW}/3`,
+      looseCount: 1,
+      failure: null,
+      milestones: [
+        { id: 'fixture-filters', name: 'Add filters in the project list' },
+        { id: 'fixture-iconsax', name: 'Iconsax icons across the Portal' },
+      ],
+    },
+    {
+      id: 'fixture-log-2',
+      status: 'done',
+      step: null,
+      convexDone: true,
+      sha: '6b0a7f3',
+      attempt: 2,
+      startedAt: Date.UTC(2026, 10, 27, 20, 14),
+      finishedAt: Date.UTC(2026, 10, 27, 20, 18, 12),
+      startedBy: 'Peter',
+      workflowUrl: `${FIXTURE_WORKFLOW}/2`,
+      looseCount: 0,
+      failure: null,
+      milestones: [{ id: 'fixture-building', name: 'Building indicator on the tile' }],
+    },
+    {
+      id: 'fixture-log-1',
+      status: 'done',
+      step: null,
+      convexDone: true,
+      sha: '37c0fcf',
+      attempt: 1,
+      startedAt: Date.UTC(2026, 10, 27, 14, 30),
+      finishedAt: Date.UTC(2026, 10, 27, 14, 33, 52),
+      startedBy: 'Peter',
+      workflowUrl: `${FIXTURE_WORKFLOW}/1`,
+      looseCount: 3,
+      failure: null,
+      milestones: [],
+    },
+  ];
+  if (state === 'failed') {
+    return [
+      {
+        id: 'fixture-log-4',
+        status: 'failed',
+        step: 'vercel',
+        convexDone: true,
+        sha: 'f44c86e',
+        attempt: 1,
+        startedAt: Date.UTC(2026, 10, 29, 16, 40),
+        finishedAt: Date.UTC(2026, 10, 29, 16, 45, 8),
+        startedBy: 'Peter',
+        workflowUrl: `${FIXTURE_WORKFLOW}/4`,
+        looseCount: 2,
+        failure: deployFailureLine('vercel', true),
+        milestones: [{ id: 'fixture-figma', name: 'Figma Link Update' }],
+      },
+      ...done,
+    ];
+  }
+  if (state === 'running') {
+    return [
+      {
+        id: 'fixture-log-4',
+        status: 'running',
+        step: 'vercel',
+        convexDone: true,
+        sha: 'f44c86e',
+        attempt: 1,
+        startedAt: Date.UTC(2026, 10, 29, 16, 40),
+        finishedAt: null,
+        startedBy: 'Peter',
+        workflowUrl: `${FIXTURE_WORKFLOW}/4`,
+        looseCount: 2,
+        failure: null,
+        milestones: [{ id: 'fixture-figma', name: 'Figma Link Update' }],
+      },
+      ...done,
+    ];
+  }
+  return done;
+}
