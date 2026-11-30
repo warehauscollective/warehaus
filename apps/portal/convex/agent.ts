@@ -65,7 +65,9 @@ import {
   emptyUsageTotals,
   usageAverages,
   type UsageTotals,
+  FEED_RUNS,
 } from './_lib/agentRun';
+import { runRows } from './_lib/runRows';
 import { TROUBLESHOOT_EVENTS, troubleshootView, type TroubleshootView } from './_lib/troubleshoot';
 import { closeAsk, closeAsksOnMilestone, openAsk, openAsks, openAsksOnMilestone, type AskReason } from './_lib/askStore';
 import { proposedTasksDecision } from './_lib/milestoneBot';
@@ -1946,11 +1948,12 @@ export const feedForMilestone = adminQuery({
       .withIndex('by_milestone_time', (q) => q.eq('milestoneId', milestone._id))
       .order('desc')
       .take(limit + 1);
-    const latest = await ctx.db
+    const recent = await ctx.db
       .query('agentRuns')
       .withIndex('by_milestone', (q) => q.eq('milestoneId', milestone._id))
       .order('desc')
-      .first();
+      .take(FEED_RUNS);
+    const latest = recent[0] ?? null;
     const runner = latest
       ? await ctx.db
           .query('agentRunners')
@@ -1980,6 +1983,8 @@ export const feedForMilestone = adminQuery({
             usage: latest.usage ?? null,
           }
         : null,
+      // Protocol 7: the newest runs with their model and usage. Staff only.
+      runs: await runRows(ctx, recent),
       planning: milestone.planning ?? null,
       branch: milestone.branch ?? null,
       prUrl: milestone.prUrl ?? null,

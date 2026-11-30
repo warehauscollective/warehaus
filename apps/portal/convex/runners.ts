@@ -32,6 +32,7 @@ import {
 import { adminMutation, adminQuery } from './_lib/wrappers';
 import { RUNNER_USAGE_RUNS, addUsage, emptyUsageTotals, usageAverages } from './_lib/agentRun';
 import type { Doc } from './_generated/dataModel';
+import { runRows } from './_lib/runRows';
 
 /** Runs one revoke releases. A runner holds one run at a time; this is a cap, not a page. */
 const REVOKE_RUN_SCAN = 5;
@@ -260,17 +261,7 @@ export const runnerUsage = adminQuery({
     for (const run of runs) addUsage(total, run.usage);
     return {
       runnerId,
-      runs: runs.map((run) => ({
-        runId: run._id,
-        milestoneId: run.milestoneId,
-        kind: run.kind,
-        status: run.status,
-        startedAt: run.startedAt,
-        endedAt: run.endedAt ?? null,
-        model: run.model ?? null,
-        effort: run.effort ?? null,
-        usage: run.usage ?? null,
-      })),
+      runs: await runRows(ctx, runs),
       total,
       averages: usageAverages(total),
     };

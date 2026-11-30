@@ -30,9 +30,9 @@ import {
 } from './agentRun';
 import { classifyClaimable } from './milestoneTaskSet';
 import * as agentModule from '../agent';
-import { claimNext, completeTask, failPlanning, milestoneUsage, releaseRun, releaseStuckRuns, reportBuild, touchRunner, writePlannedTasks } from '../agent';
+import { claimNext, completeTask, failPlanning, feedForMilestone, milestoneUsage, releaseRun, releaseStuckRuns, reportBuild, touchRunner, writePlannedTasks } from '../agent';
 import { runnerUsage } from '../runners';
-import { RUN_AGENT_INVALID, RUNNER_USAGE_RUNS, USAGE_RUN_SCAN, runAgentPatch } from './agentRun';
+import { FEED_RUNS, RUN_AGENT_INVALID, RUNNER_USAGE_RUNS, USAGE_RUN_SCAN, runAgentPatch, runTitle } from './agentRun';
 import crons from '../crons';
 import { create as createStaffMilestone, createFromAi, listForClientProject, listForProject, setStatus } from '../milestones';
 import { createMilestone, listOpenAsks, updateMilestone } from '../portalApi';
@@ -1454,5 +1454,48 @@ describe('run usage (protocol 7)', () => {
     }
     await assert.rejects(t.call(runnerUsage, { runnerId: RUNNER }, { as: 'client' }), PortalAuthError);
     await assert.rejects(t.call(runnerUsage, { runnerId: RUNNER }), PortalAuthError);
+  });
+
+  it('runTitle names the task, the plan or the design check', () => {
+    assert.equal(runTitle({ kind: 'task', task: { name: 'Build milestone overview', milestoneOrder: 3 } }), 'Task 04 · Build milestone overview');
+    assert.equal(runTitle({ kind: 'planning', milestoneName: 'Launch' }), 'Plan · Launch');
+    assert.equal(runTitle({ kind: 'design_check', milestoneName: 'Launch' }), 'Design check · Ready to Ship screens');
+    assert.equal(runTitle({ kind: 'build', milestoneName: 'Launch' }), 'Build · Launch');
+  });
+
+  it('feedForMilestone lists the newest runs with titles, model and usage, from one capped indexed read', async () => {
+    const t = memoryCtx();
+    const { orgId, milestoneId, taskIds } = building(t, ['First', 'Second']);
+    const start = Date.now() - 1_000_000;
+    seedRun(t, { orgId, milestoneId }, { kind: 'planning', status: 'succeeded', startedAt: start, model: 'claude-opus-5-5', effort: 'high', usage: { inputTokens: 5 } });
+    for (let i = 1; i <= FEED_RUNS + 1; i += 1) {
+      seedRun(t, { orgId, milestoneId }, { taskId: taskIds[i % 2], status: 'succeeded', startedAt: start + i * 1000 });
+    }
+    t.reads.reset();
+    type View = { runs: Array<{ title: string; kind: string; startedAt: number; model: string | null; usage: unknown }> };
+    const view = await t.call<View>(feedForMilestone, { milestoneId }, { as: 'staff' });
+    assert.equal(view.runs.length, FEED_RUNS);
+    assert.equal(view.runs[0]?.startedAt, start + (FEED_RUNS + 1) * 1000);
+    assert.equal(view.runs[0]?.title, 'Task 01 · First');
+    assert.equal(view.runs[1]?.title, 'Task 02 · Second');
+    assert.equal(view.runs[0]?.usage, null);
+    assert.deepEqual(t.reads.unbounded(), []);
+    assert.deepEqual(t.reads.unindexed(), []);
+    const runRead = t.reads.all.find((read) => read.table === 'agentRuns');
+    assert.deepEqual([runRead?.index, runRead?.limit], ['by_milestone', FEED_RUNS]);
+    // Two tasks, read once each.
+    assert.equal(t.reads.gets.filter((id) => taskIds.includes(id)).length, 2);
+    await assert.rejects(t.call(feedForMilestone, { milestoneId }, { as: 'client' }), PortalAuthError);
+  });
+
+  it('runnerUsage titles each run from its task or milestone', async () => {
+    const t = memoryCtx();
+    const { orgId, milestoneId, taskIds } = building(t, ['First']);
+    seedRun(t, { orgId, milestoneId }, { runnerId: RUNNER, kind: 'planning', status: 'succeeded', startedAt: Date.now() - 2000 });
+    seedRun(t, { orgId, milestoneId }, { runnerId: RUNNER, taskId: taskIds[0], status: 'succeeded', startedAt: Date.now() - 1000 });
+    type View = { runs: Array<{ title: string }> };
+    const view = await t.call<View>(runnerUsage, { runnerId: RUNNER }, { as: 'staff' });
+    const milestone = t.row(milestoneId) as unknown as { name: string };
+    assert.deepEqual(view.runs.map((run) => run.title), ['Task 01 · First', `Plan · ${milestone.name}`]);
   });
 });

@@ -22,6 +22,7 @@ import {
   RUNNER_SETUP_TITLE,
   agoLabel,
   agoLabelLong,
+  latestRunner,
   runnerHealthCopy,
   runnerOutOfDateCopy,
   runnerRevokeHelper,
@@ -31,10 +32,13 @@ import {
   type RunnerHealthState,
   type RunnerHealthView,
 } from '@convex/_lib/runnerHealth';
+import { addUsage, emptyUsageTotals, usageAverages, type RunRow } from '@convex/_lib/agentRun';
 import { PortalModal } from '@/components/ui/PortalModal';
 import { OutlineButton, PrimaryButton } from '@/components/ui/primitives';
 import { useSafeQuery } from '@/hooks/useSafeQuery';
 import { useMaxWidth } from '@/lib/design/useMaxWidth';
+import { RunUsageRow } from './RunUsageRow';
+import { lastRunsLine, modelLine } from './runUsageFormat';
 
 /** How often the relative times are recomputed. No Convex read: only the clock moves. */
 export const RUNNER_CLOCK_MS = 20_000;
@@ -65,6 +69,79 @@ export function runnerHealthFixture(state: RunnerHealthState, now: number): Runn
     ],
     working: state === 'working' ? FIXTURE_MILESTONE : null,
     building: state === 'offline-building' ? FIXTURE_MILESTONE : null,
+  };
+}
+
+/** Runs the LAST RUNS line adds up, and the rows the modal lists under it (Runner status frames). */
+export const RUNNER_SUMMARY_RUNS = 5;
+export const RUNNER_USAGE_ROWS = 2;
+
+/** What `runners.runnerUsage` returns. Staff only. */
+export type RunnerUsageView = { runnerId: string; runs: RunRow[] };
+
+/** The modal's MODEL field, LAST RUNS line and rows for one runner. */
+export type RunnerUsageCopy = { model: string; summary: string; runs: RunRow[]; now: number };
+
+/**
+ * The runner's model and effort (from its newest run that named one), the
+ * LAST RUNS line over its last five runs and the newest rows. Null when the
+ * runner has no runs yet.
+ */
+export function runnerUsageCopy(view: RunnerUsageView | null | undefined, now: number): RunnerUsageCopy | null {
+  if (!view || view.runs.length === 0) return null;
+  const named = view.runs.find((run) => run.model || run.effort);
+  const recent = view.runs.slice(0, RUNNER_SUMMARY_RUNS);
+  const total = emptyUsageTotals();
+  for (const run of recent) addUsage(total, run.usage ?? undefined);
+  const averages = usageAverages(total);
+  return {
+    model: modelLine(named?.model, named?.effort) ?? '—',
+    summary: lastRunsLine(total, averages ? averages.durationMs : null),
+    runs: view.runs.slice(0, RUNNER_USAGE_ROWS),
+    now,
+  };
+}
+
+/** 10:58 AM Eastern on the day of `now`, so the fixture row reads as on the frames. */
+function fixtureTodayAt(now: number, hour: number, minute: number): number {
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hour: 'numeric', minute: 'numeric', second: 'numeric', hourCycle: 'h23' })
+      .formatToParts(new Date(now))
+      .map((part) => [part.type, part.value]),
+  );
+  const sinceMidnight = (Number(parts.hour) * 3600 + Number(parts.minute) * 60 + Number(parts.second)) * 1000 + (now % 1000);
+  return now - sinceMidnight + (hour * 60 + minute) * 60_000;
+}
+
+/** Fixture runs for the Ready and Working frames: Task 03 today, Task 02 yesterday, three older runs. */
+export function runnerUsageFixture(now: number): RunnerUsageView {
+  const at = fixtureTodayAt(now, 10, 58);
+  const day = 24 * 60 * 60_000;
+  const base = { milestoneId: 'm-launch', status: 'succeeded', endedAt: null, model: 'claude-opus-5-5', effort: 'medium' };
+  const older = (index: number, costUsd: number): RunRow => ({
+    ...base,
+    runId: `fixture-run-${index}`,
+    kind: 'task',
+    title: `Task 0${index} · Earlier work`,
+    startedAt: at - (index + 1) * day,
+    usage: { inputTokens: 21_000, outputTokens: 8_000, cacheReadTokens: 460_000, cacheWriteTokens: 32_000, costUsd, durationMs: 355_000, turns: 30 },
+  });
+  return {
+    runnerId: 'peter-mbp-prod',
+    runs: [
+      {
+        ...base,
+        runId: 'fixture-run-3',
+        kind: 'task',
+        title: 'Task 03 · Approve responsive layout',
+        startedAt: at,
+        usage: { inputTokens: 18_200, outputTokens: 6_400, cacheReadTokens: 380_000, cacheWriteTokens: 32_000, costUsd: 1.84, durationMs: 423_000, turns: 38 },
+      },
+      { ...base, runId: 'fixture-run-2', kind: 'task', title: 'Task 02 · Interactive session', startedAt: at - day, usage: null },
+      older(1, 3.19),
+      older(0, 3.19),
+      { ...older(9, 3.18), runId: 'fixture-run-9' },
+    ],
   };
 }
 
@@ -559,7 +636,7 @@ export function RunnerOutOfDateBody({ view, now }: { view: RunnerHealthView; now
 }
 
 /** Modal content: status, the fields, what to do on the Mac while offline, and the helper line. */
-export function RunnerStatusBody({ copy, onManage }: { copy: RunnerHealthCopy; onManage?: () => void }) {
+export function RunnerStatusBody({ copy, usage, onManage }: { copy: RunnerHealthCopy; usage?: RunnerUsageCopy | null; onManage?: () => void }) {
   const tone = copy.warning ? 'var(--warning)' : undefined;
   return (
     <div data-testid="runner-status-body" data-runner-state={copy.state} className="flex flex-col" style={{ gap: 16, fontFamily: 'var(--font-geist), var(--font-body)' }}>
@@ -569,10 +646,21 @@ export function RunnerStatusBody({ copy, onManage }: { copy: RunnerHealthCopy; o
       </div>
       <div className="flex flex-col" style={{ gap: 12 }}>
         <Field label="RUNNER" value={copy.runner} />
+        {usage ? <Field label="MODEL" value={usage.model} /> : null}
         <Field label="LAST SEEN" value={copy.lastSeen} />
         <Field label="MILESTONE" value={copy.milestone} />
         {copy.onTheMac ? <Field label="ON THE MAC" value={copy.onTheMac} /> : null}
       </div>
+      {usage ? (
+        <div data-testid="runner-last-runs" className="flex flex-col" style={{ gap: 8 }}>
+          <Field label="LAST RUNS" value={usage.summary} />
+          <ol style={{ listStyle: 'none', margin: 0, padding: 0 }}>
+            {usage.runs.map((run) => (
+              <RunUsageRow key={run.runId} run={run} now={usage.now} layout="stacked" yesterday />
+            ))}
+          </ol>
+        </div>
+      ) : null}
       <p data-testid="runner-status-helper" style={{ margin: 0, fontSize: 14, lineHeight: 'normal', color: tone ?? 'var(--muted)' }}>
         {copy.helper}
       </p>
@@ -628,6 +716,11 @@ export function RunnerStatusModal({
       {children ?? <RunnerStatusBody copy={copy} />}
     </PortalModal>
   );
+}
+
+/** The runner whose usage the modal shows: the one its RUNNER field names. */
+function usageRunnerId(view: RunnerHealthView | null | undefined): string | null {
+  return view ? latestRunner(view.runners)?.id ?? null : null;
 }
 
 /** The clock, read after mount so the server and first client render match. */
@@ -785,6 +878,9 @@ export function RunnerHealth({
   const confirm = useMutation(api.runners.confirmPairing);
   const revoke = useMutation(api.runners.revokeRunner);
   const settingUp = open && (step === 'setup' || step === 'confirm');
+  // The usage read runs only while the modal shows a runner's status.
+  const usageFor = querying && open && step === 'status' ? usageRunnerId(query.data) : null;
+  const runnerUsage = useSafeQuery<RunnerUsageView | null>(api.runners.runnerUsage, usageFor ? { runnerId: usageFor, hostSlug } : 'skip');
   const release = useSafeQuery<RunnerDownload>(api.runnerApp.latestDownload, querying && settingUp ? { hostSlug } : 'skip');
   const fixtureStep = fixtures ? params.get('runnerModal') : null;
   useEffect(() => {
@@ -818,6 +914,10 @@ export function RunnerHealth({
   if (!view) return null;
   const copy = runnerHealthCopy(view, now);
   const download: RunnerDownload = fixtures ? FIXTURE_DOWNLOAD : release.data;
+  const usage =
+    copy.state === 'ready' || copy.state === 'working'
+      ? runnerUsageCopy(fixtures ? runnerUsageFixture(now) : runnerUsage.data, now)
+      : null;
   const close = () => {
     setOpen(false);
     setStep('status');
@@ -911,7 +1011,7 @@ export function RunnerHealth({
   } else if (runnerOutOfDateCopy(view, now)) {
     body = <RunnerOutOfDateBody view={view} now={now} />;
   } else if (registered.length > 0) {
-    body = <RunnerStatusBody copy={copy} onManage={() => go('runners')} />;
+    body = <RunnerStatusBody copy={copy} usage={usage} onManage={() => go('runners')} />;
   }
   return (
     <>
