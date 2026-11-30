@@ -521,7 +521,7 @@ export const DESIGN_TASK_RULES = [
   '',
   'Work in Figma, in the Warehaus Studio file, under `docs/design/figma-protocol.md`: change existing components and frames only, hand-build 1440 Dark and 390 Dark, make Light frames instances, and add a Changelog line for each edit. Never publish the library.',
   '',
-  'Do not change code and do not commit. When the Figma work is done, write the Figma URL of each frame you changed to `.runner/design-done.txt`, one https://www.figma.com/design/... link with its `node-id` per line and nothing else on the line, and exit. The Portal shows those links on the milestone. Peter approves the designs before any build task starts.',
+  'Do all design work inside the screen\'s section. Do not change code and do not commit. When the Figma work is done, write the Figma URL of each section you changed to `.runner/design-done.txt`, one https://www.figma.com/design/... link per line with the section\'s `node-id` (not a frame\'s) and nothing else on the line, and exit. The Portal shows those links on the milestone. Peter approves the designs before any build task starts.',
 ].join('\n');
 
 export function taskKindRules(kind) {
@@ -652,17 +652,18 @@ export function parseGitLog(text) {
  * on the account usage limit is released: the task goes back to To do, with
  * no Ask, and any commit it made stays in the worktree for the
  * next run. Otherwise no new commit means the run failed. A done design task
- * carries the Figma frame links from its done note.
+ * carries the Figma section links from its done note.
  * A result that is not done carries its cause: a blocked file is Claude asking
  * for something (needs_input); anything else is failed.
  */
-/** Most frame links one design task reports. The Portal caps the stored list too. */
+/** Most section links one design task reports. The Portal caps the stored list too. */
 export const FIGMA_FRAME_URL_LIMIT = 20;
 
 /**
- * The Figma frame links in a design task's done note: one URL per line. A
- * line that is not an https figma.com link is skipped, so an older note that
- * only names the frames still counts as done and sends no links.
+ * The Figma section links in a design task's done note: one URL per line, one
+ * per changed screen section. A line that is not an https figma.com link is
+ * skipped, so an older note that only names the frames still counts as done
+ * and sends no links. An older note with frame links parses the same way.
  */
 export function figmaFrameUrls(text) {
   const urls = [];

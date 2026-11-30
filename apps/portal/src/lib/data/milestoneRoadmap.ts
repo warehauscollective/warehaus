@@ -275,6 +275,12 @@ const GATE_TITLES: { name: string; kind?: 'design' }[] = [
   { name: 'Hold build tasks in the runner claim' },
 ];
 
+/** Section links the `?gate=waiting` tile carries, so Approve designs shows the Figma icon. */
+const GATE_FIGMA_SECTION_URLS = [
+  'https://www.figma.com/design/TS3DcaCgrIdYf0jhvnMy3k/Warehaus-Studio?node-id=1352-10004',
+  'https://www.figma.com/design/TS3DcaCgrIdYf0jhvnMy3k/Warehaus-Studio?node-id=1352-49584',
+];
+
 /**
  * `?gate=designs|waiting|build`: a visual milestone in Building, in each
  * phase of the design gate. Two design tasks, then three build tasks.
@@ -309,6 +315,9 @@ function withDesignGateFixture(milestone: MilestoneRoadmapView, phase: string): 
     designGate: { visual: gate.visual, buildLocked: gate.buildLocked, phase: gate.phase, doneDesign: gate.doneDesign },
     workType: milestoneWorkType(gateRows) ?? undefined,
     branch: 'milestone/design-gate-and-task-kinds',
+    // In design approval the Figma icon beside Approve designs opens the first section link.
+    figmaUrl: null,
+    figmaFrameUrls: gate.phase === 'design-approval' ? GATE_FIGMA_SECTION_URLS : [],
   };
 }
 

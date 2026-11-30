@@ -377,7 +377,7 @@ describe('milestone details panel', () => {
     assert.equal(approvalNeedsYou({ milestone: { ...waiting, review: decided }, viewerEmail: email }), null);
   });
 
-  it('lists the Figma frame links for staff and sends clients nothing', () => {
+  it('lists the Figma section links for staff and sends clients nothing', () => {
     const frames = [
       'https://www.figma.com/design/TS3DcaCgrIdYf0jhvnMy3k/Warehaus-Studio?node-id=1352-10004',
       'https://www.figma.com/design/TS3DcaCgrIdYf0jhvnMy3k/Warehaus-Studio',
@@ -388,9 +388,9 @@ describe('milestone details panel', () => {
     assert.match(first, /href="https:\/\/www\.figma\.com\/design\/TS3DcaCgrIdYf0jhvnMy3k\/Warehaus-Studio\?node-id=1352-10004"/);
     assert.match(first, /target="_blank"/);
     assert.match(first, /rel="noreferrer"/);
-    assert.match(first, />Frame 1352:10004</);
+    assert.match(first, />Section 1352:10004</);
     const second = staff.match(/<a [^>]*data-testid="milestone-figma-frame-link-1"[^>]*>[\s\S]*?<\/a>/)?.[0] ?? '';
-    assert.match(second, />Frame 2</);
+    assert.match(second, />Section 2</);
     assert.match(staff, /From finished design tasks/);
     // The hand-set link keeps its own edit and Clear.
     assert.match(staff, /data-testid="milestone-figma-edit"/);

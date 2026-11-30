@@ -321,7 +321,9 @@ describe('prompts', () => {
     assert.match(designPrompt, /## This is a design task/);
     assert.match(designPrompt, /docs\/design\/figma-protocol\.md/);
     assert.match(designPrompt, /\.runner\/design-done\.txt/);
-    assert.match(designPrompt, /one https:\/\/www\.figma\.com\/design\/\.\.\. link with its `node-id` per line/);
+    assert.match(designPrompt, /Do all design work inside the screen's section/);
+    assert.match(designPrompt, /write the Figma URL of each section you changed/);
+    assert.match(designPrompt, /one https:\/\/www\.figma\.com\/design\/\.\.\. link per line with the section's `node-id` \(not a frame's\)/);
     const buildPrompt = taskPrompt(read('../prompts/task.md'), { ...work, task: { ...work.task, kind: 'build' } });
     assert.equal(buildPrompt.includes('design task'), false);
     assert.equal(taskKindRules(undefined), '');
@@ -484,7 +486,7 @@ describe('task outcome', () => {
     assert.equal(taskOutcome({ before: 'aaa', after: 'aaa', blockedReason: '', designDone: '  ' }).status, 'failed');
   });
 
-  it('reads one Figma frame link per line from the done note', () => {
+  it('reads one Figma section link per line from the done note', () => {
     const a = 'https://www.figma.com/design/TS3DcaCgrIdYf0jhvnMy3k/Warehaus-Studio?node-id=689-31057';
     const b = 'https://figma.com/design/TS3DcaCgrIdYf0jhvnMy3k/Warehaus-Studio?node-id=1106-8680';
     const note = [a, '', `- ${b}`, 'Task card 1106:8680', 'http://www.figma.com/design/x', 'https://example.com/design/x', `see ${a}`, a, 'https://www.figma.com/'].join('\r\n');
@@ -495,7 +497,16 @@ describe('task outcome', () => {
     assert.equal(figmaFrameUrls(many).length, FIGMA_FRAME_URL_LIMIT);
   });
 
-  it('sends the frame links with a done design task, and with nothing else', () => {
+  it('keeps a section link from the done note and sends it with a done design task', () => {
+    const section = 'https://www.figma.com/design/TS3DcaCgrIdYf0jhvnMy3k/Warehaus-Studio?node-id=2001-145';
+    assert.deepEqual(figmaFrameUrls(`${section}\n`), [section]);
+    assert.deepEqual(taskOutcome({ before: 'aaa', after: 'aaa', blockedReason: '', designDone: `- ${section}\n` }), {
+      status: 'done',
+      figmaFrameUrls: [section],
+    });
+  });
+
+  it('sends the section links with a done design task, and with nothing else', () => {
     const a = 'https://www.figma.com/design/TS3DcaCgrIdYf0jhvnMy3k/Warehaus-Studio?node-id=689-31057';
     assert.deepEqual(taskOutcome({ before: 'aaa', after: 'aaa', blockedReason: '', designDone: `${a}\n` }), {
       status: 'done',

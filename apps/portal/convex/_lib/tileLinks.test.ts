@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { localPreviewHint, tileLinkChangeDecision } from './tileLinks';
+import { figmaFrameLabel, firstFigmaLink, localPreviewHint, tileLinkChangeDecision } from './tileLinks';
 
 describe('tile links', () => {
   it('stores a localhost preview and skips the same value', () => {
@@ -53,5 +53,26 @@ describe('tile links', () => {
     assert.equal(localPreviewHint('http://localhost:3200/path'), 'localhost:3200');
     assert.equal(localPreviewHint(null), 'preview not running');
     assert.equal(localPreviewHint(''), 'preview not running');
+  });
+
+  it('labels a stored Figma link by its section node id, or its place in the list', () => {
+    assert.equal(figmaFrameLabel('https://www.figma.com/design/TS3DcaCgrIdYf0jhvnMy3k/Warehaus-Studio?node-id=1352-49584', 0), 'Section 1352:49584');
+    assert.equal(figmaFrameLabel('https://www.figma.com/design/TS3DcaCgrIdYf0jhvnMy3k/Warehaus-Studio?node-id=689:31057', 3), 'Section 689:31057');
+    assert.equal(figmaFrameLabel('https://www.figma.com/design/TS3DcaCgrIdYf0jhvnMy3k/Warehaus-Studio', 1), 'Section 2');
+    assert.equal(figmaFrameLabel('not a url', 4), 'Section 5');
+  });
+
+  it('picks the hand-set Figma link first, then the first stored section link', () => {
+    const handSet = 'https://www.figma.com/design/TS3DcaCgrIdYf0jhvnMy3k/Portal';
+    const stored = [
+      'https://www.figma.com/design/TS3DcaCgrIdYf0jhvnMy3k/Warehaus-Studio?node-id=1352-10004',
+      'https://www.figma.com/design/TS3DcaCgrIdYf0jhvnMy3k/Warehaus-Studio?node-id=1352-49584',
+    ];
+    assert.equal(firstFigmaLink(handSet), handSet);
+    assert.equal(firstFigmaLink(null, stored), stored[0]);
+    assert.equal(firstFigmaLink(handSet, stored), handSet);
+    assert.equal(firstFigmaLink(null, []), null);
+    assert.equal(firstFigmaLink(undefined, undefined), null);
+    assert.equal(firstFigmaLink('  ', stored), stored[0]);
   });
 });

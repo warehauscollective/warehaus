@@ -1066,7 +1066,7 @@ function TileLinkRows({
 }
 
 /**
- * Frame links from finished design tasks, Figma Molecule/FigmaLinksRow
+ * Section links from finished design tasks, Figma Molecule/FigmaLinksRow
  * 1352:49584 (State=multiple). Staff only: the query sends clients no key.
  * Read-only; Set Figma link and Clear act on the hand-set link above.
  */

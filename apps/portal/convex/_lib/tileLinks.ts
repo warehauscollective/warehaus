@@ -82,13 +82,13 @@ export function localPreviewHint(url: string | null | undefined): string {
   }
 }
 
-/** Most Figma frame links a milestone keeps. */
+/** Most Figma section links a milestone keeps. */
 export const FIGMA_FRAME_URL_LIMIT = 20;
 /** Most entries read from one report, so a huge payload costs nothing. */
 const FIGMA_FRAME_URL_SCAN = 100;
 
 /**
- * The frame links a milestone stores after a design task reports some. Each
+ * The section links a milestone stores after a design task reports some. Each
  * one is cleaned with normalizeFigmaUrl(); invalid and duplicate links are
  * dropped. New links join the ones already stored, and past the limit the
  * oldest go. Returns null when the stored list would not change.
@@ -108,9 +108,9 @@ export function figmaFrameUrlsAfter(stored: readonly string[] | undefined, repor
 }
 
 /**
- * The label on one stored frame link in the Details panel. A stored link
- * carries no frame name, so the label is the frame's node id from the URL
- * ("Frame 1352:49584"), or its place in the list when the URL has none.
+ * The label on one stored section link in the Details panel. A stored link
+ * carries no section name, so the label is the section's node id from the URL
+ * ("Section 1352:49584"), or its place in the list when the URL has none.
  */
 export function figmaFrameLabel(url: string, index: number): string {
   let node: string | null = null;
@@ -120,5 +120,17 @@ export function figmaFrameLabel(url: string, index: number): string {
     node = null;
   }
   const match = node ? /^(\d+)[-:](\d+)$/.exec(node.trim()) : null;
-  return match ? `Frame ${match[1]}:${match[2]}` : `Frame ${index + 1}`;
+  return match ? `Section ${match[1]}:${match[2]}` : `Section ${index + 1}`;
+}
+
+/**
+ * The Figma link the tile's Status box opens beside Approve designs: the
+ * hand-set link first, else the first stored section link, else none. The
+ * Details panel lists them in the same order.
+ */
+export function firstFigmaLink(figmaUrl?: string | null, figmaFrameUrls?: readonly string[]): string | null {
+  const handSet = figmaUrl?.trim();
+  if (handSet) return handSet;
+  const stored = figmaFrameUrls?.find((url) => url.trim());
+  return stored ? stored.trim() : null;
 }
