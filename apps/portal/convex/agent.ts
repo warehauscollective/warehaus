@@ -69,6 +69,7 @@ import { PORTAL_MILESTONE_TASK_SOURCE, plannerDraftToArchive, stageForNewMilesto
 import { isVisualMilestone, taskKind } from './_lib/designGate';
 import {
   DESIGN_CHECK_NOT_A_CHECK,
+  DESIGN_CHECK_NOT_WANTED,
   DESIGN_CHECK_RUN_SCAN,
   designCheckClaim,
   designCheckFailureReason,
@@ -76,6 +77,12 @@ import {
   designCheckPending,
   designCheckStartedLine,
 } from './_lib/designCheckRun';
+import {
+  designCheckResultLine,
+  dropDesignCheckDraft,
+  recordDesignCheck,
+  saveDesignCheckScreenshot as keepDesignCheckScreenshot,
+} from './_lib/designCheckStore';
 import { figmaFrameUrlsAfter } from './_lib/tileLinks';
 import { syncDesignAsk } from './_lib/designGateStore';
 import { loadClaimableTasks, loadLinkedTasks, loadMilestoneTaskSet, loadedTask, type LoadedTask } from './_lib/milestoneTaskSet';
@@ -92,7 +99,7 @@ import {
   runnerPausePatch,
 } from './_lib/runnerRegistry';
 import { registeredRunners, sweepExpiredPairings } from './_lib/runnerRegistryStore';
-import { RUNNER_PROTOCOL_MIN, STOP_RUN_PROTOCOL } from '@warehaus/runner-protocol';
+import { RUNNER_PROTOCOL_MIN, STOP_RUN_PROTOCOL, designCheckReport } from '@warehaus/runner-protocol';
 import { aliveWriteDue } from './_lib/buildRun';
 import { PRODUCTION_DEPLOYMENT } from './_lib/reviewPreview';
 import { uniqueMilestoneBranch } from './_lib/milestoneBranchStore';
@@ -1019,6 +1026,7 @@ export const failDesignCheck = internalMutation({
     const now = Date.now();
     const why = designCheckFailureReason(args.reason);
     await ctx.db.patch(run._id, { status: 'failed', endedAt: now, blockedReason: why, settledAt: now });
+    await dropDesignCheckDraft(ctx, run._id);
     await writeEvent(ctx, {
       orgId: run.orgId,
       milestoneId: run.milestoneId,
@@ -1028,6 +1036,86 @@ export const failDesignCheck = internalMutation({
       at: now,
     });
     return { ok: true as const, duplicate: false };
+  },
+});
+
+/**
+ * Keeps one screenshot of a running design check (protocol 6). The file is
+ * already in storage; this ties it to the run, so the report can only name
+ * files its own run sent. Refused for a run that is not this runner's, not a
+ * design check, or over: the caller then deletes the file.
+ */
+export const saveDesignCheckScreenshot = internalMutation({
+  args: { runnerId: v.string(), runId: v.string(), screen: v.string(), frame: v.string(), storageId: v.id('_storage') },
+  handler: async (ctx, args) => {
+    const owned = await ownedRun(ctx, args.runnerId, args.runId);
+    if (!owned.ok) return owned;
+    const { run } = owned;
+    if (run.kind !== 'design_check') return failure(400, DESIGN_CHECK_NOT_A_CHECK);
+    if (run.status !== 'running') return failure(409, RUN_ENDED);
+    const milestone = await ctx.db.get(run.milestoneId);
+    if (!milestone) return failure(404, 'Milestone not found');
+    const saved = await keepDesignCheckScreenshot(ctx, {
+      run,
+      milestone,
+      screen: args.screen,
+      frame: args.frame,
+      storageId: args.storageId,
+    });
+    if (!saved.ok) return failure(400, saved.error);
+    if (saved.replaced) await ctx.storage.delete(saved.replaced);
+    return { ok: true as const, storageId: args.storageId };
+  },
+});
+
+/**
+ * Ends a design check that ran, with its result (protocol 6). The one way a
+ * runner writes a milestone's design check: the report is checked, stored
+ * with the screenshots this run sent, and the milestone reads pass or fixes.
+ * A pass opens Peter's approval Ask. A milestone that left Ready to Ship, or
+ * got its result another way while the check ran, records nothing: the run is
+ * cancelled and its screenshots are deleted. A repeat for a run that already
+ * ended writes nothing.
+ */
+export const reportDesignCheck = internalMutation({
+  args: { runnerId: v.string(), runId: v.string(), report: v.any() },
+  handler: async (ctx, args) => {
+    const owned = await ownedRun(ctx, args.runnerId, args.runId);
+    if (!owned.ok) return owned;
+    const { run } = owned;
+    if (run.kind !== 'design_check') return failure(400, DESIGN_CHECK_NOT_A_CHECK);
+    if (run.status !== 'running') {
+      await settleRun(ctx, run, Date.now());
+      return { ok: true as const, duplicate: true };
+    }
+    const checked = designCheckReport(args.report);
+    if (!checked.ok) return failure(400, checked.error);
+    const now = Date.now();
+    const milestone = await ctx.db.get(run.milestoneId);
+    if (!milestone || !designCheckPending(milestone)) {
+      await ctx.db.patch(run._id, { status: 'cancelled', endedAt: now, settledAt: now, blockedReason: DESIGN_CHECK_NOT_WANTED });
+      await dropDesignCheckDraft(ctx, run._id);
+      await writeEvent(ctx, {
+        orgId: run.orgId,
+        milestoneId: run.milestoneId,
+        runId: run._id,
+        type: 'note',
+        summary: `Design check result not recorded · ${DESIGN_CHECK_NOT_WANTED}`,
+        at: now,
+      });
+      return { ok: true as const, duplicate: false, recorded: false };
+    }
+    await ctx.db.patch(run._id, { status: 'succeeded', endedAt: now, settledAt: now });
+    const { checkId, stored } = await recordDesignCheck(ctx, { run, milestone, report: checked.report, at: now });
+    await writeEvent(ctx, {
+      orgId: run.orgId,
+      milestoneId: run.milestoneId,
+      runId: run._id,
+      type: checked.report.result === 'pass' ? 'run' : 'failed',
+      summary: designCheckResultLine(checked.report),
+      at: now,
+    });
+    return { ok: true as const, duplicate: false, recorded: true, result: checked.report.result, checkId, screenshots: stored };
   },
 });
 
@@ -1072,6 +1160,7 @@ export const releaseRun = internalMutation({
       if (milestone?.planning === 'running') await ctx.db.patch(milestone._id, { planning: 'queued', loopChangedAt: now });
       summary = `Planning went back to the queue · ${why}`;
     } else if (run.kind === 'design_check') {
+      await dropDesignCheckDraft(ctx, run._id);
       summary = `Design check handed back · ${why}`;
     }
     await writeEvent(ctx, {
@@ -1126,6 +1215,7 @@ export const releaseStuckRuns = internalMutation({
         continue;
       }
       await ctx.db.patch(run._id, { status: 'cancelled', endedAt: now, blockedReason: why });
+      if (run.kind === 'design_check') await dropDesignCheckDraft(ctx, run._id);
       if (run.kind === 'task' && run.taskId) {
         const task = await ctx.db.get(run.taskId);
         if (task && !task.isDone && task.claimedBy === run.runnerId) {

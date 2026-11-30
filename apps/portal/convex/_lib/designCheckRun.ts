@@ -13,6 +13,8 @@ import { eventSummary } from './agentRun';
 export const DESIGN_CHECK_RUN_SCAN = 5;
 
 export const DESIGN_CHECK_NOT_A_CHECK = 'That run is not a design check';
+/** A result that arrived after the milestone left Ready to Ship, or after the check got its result another way. */
+export const DESIGN_CHECK_NOT_WANTED = 'The milestone is no longer waiting for a design check';
 export const DESIGN_CHECK_DEFAULT_FAILURE = 'The design check could not run';
 
 /** Whether a runner on this protocol version is handed design checks. An older runner never is. */

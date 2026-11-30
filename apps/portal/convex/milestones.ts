@@ -86,7 +86,7 @@ import {
   taskOrigin,
   type MilestoneCreatedVia,
 } from './_lib/milestoneTasks';
-import { normalizeLocalPreviewUrl, tileLinkChangeDecision, type TileLinkField } from './_lib/tileLinks';
+import { tileLinkChangeDecision, type TileLinkField } from './_lib/tileLinks';
 import { closeAsksOnMilestone, peterContactId } from './_lib/askStore';
 import {
   MILESTONE_ONE_NAME,
@@ -101,13 +101,11 @@ import {
   historyPageLimit,
   isPeterEmail,
   NEW_ITERATION_TASK_DONE,
-  normalizeLocalPreview,
   planReview,
   requestChangesTarget,
   CHAT_CHANGES_NOTE,
   previewStatusPatch,
   RETRY_WAITS_ON_TOKENS,
-  reviewChatLine,
   roadmapReviewForAudience,
   reviewForAudience,
   type ReviewSource,
@@ -151,6 +149,7 @@ import {
   type ReviewPreviewState,
 } from './_lib/reviewPreview';
 import { adminMutation, adminQuery, clientMutation, clientQuery } from './_lib/wrappers';
+import { latestDesignCheck, setDesignCheck } from './_lib/designCheckStore';
 import { uniqueMilestoneBranch } from './_lib/milestoneBranchStore';
 import { planningForNewMilestone } from './_lib/agentRun';
 import { milestoneBuildRun } from './_lib/buildRunRead';
@@ -1368,8 +1367,6 @@ async function applyMilestoneReview(
     decidedAt,
     iteration: planned.nextIteration,
     previewUrl: '',
-    designCheck: 'pending',
-    designCheckNote: undefined,
     previewBuild: undefined,
     previewBuildAttempt: undefined,
     previewBuildAt: undefined,
@@ -1378,6 +1375,8 @@ async function applyMilestoneReview(
     ...(milestone.previewDeleteAttempt != null ? { previewDeleteAttempt: undefined } : {}),
     ...(milestone.previewDeleteAt != null ? { previewDeleteAt: undefined } : {}),
   });
+  // The next iteration gets its own design check.
+  await setDesignCheck(ctx, milestone, 'pending', { addedBy: args.actorEmail ?? 'Portal', at: decidedAt });
   await ctx.db.insert('milestoneReviews', {
     orgId: milestone.orgId,
     milestoneId: milestone._id,
@@ -1618,53 +1617,17 @@ export const requestChanges = adminMutation({
   },
 });
 
-/** Staff posts the localhost preview. Does not write Notion and does not approve. */
-export const setReviewBuild = adminMutation({
-  args: {
-    milestoneId: v.id('milestones'),
-    previewUrl: v.string(),
-    prNumber: v.number(),
-    prTitle: v.string(),
-    branch: v.string(),
-    commit: v.string(),
-    builtAt: v.optional(v.number()),
-    designCheck: v.optional(v.union(v.literal('pass'), v.literal('fixes'), v.literal('pending'))),
-    designCheckNote: v.optional(v.string()),
-  },
+/**
+ * The newest recorded Product Design Lead check on a milestone: pass or fail,
+ * its findings, and a link to each screenshot. Staff only. Null when no check
+ * has a result yet.
+ */
+export const designCheckResult = adminQuery({
+  args: { milestoneId: v.id('milestones') },
   handler: async (ctx, args) => {
-    const milestone = await loadMilestone(ctx, args.milestoneId);
-    const previewUrl = normalizeLocalPreview(args.previewUrl);
-    if (!previewUrl) fail('Preview must be a localhost:3100 link');
-    // The local build has its own field. previewUrl is the Vercel link.
-    const localPreviewUrl = normalizeLocalPreviewUrl(`http://${previewUrl}`);
-    if (!localPreviewUrl) fail('Preview must be a localhost:3100 link');
-    const next = {
-      localPreviewUrl,
-      previewPrNumber: args.prNumber,
-      previewPrTitle: args.prTitle.trim(),
-      previewBranch: args.branch.trim(),
-      previewCommit: args.commit.trim(),
-      previewBuiltAt: args.builtAt ?? Date.now(),
-      designCheck: args.designCheck ?? 'pending',
-      designCheckNote: args.designCheckNote?.trim() || undefined,
-    };
-    const clearBuild = previewStatusPatch(milestone, { build: 'ready' });
-    const unchanged =
-      milestone.localPreviewUrl === next.localPreviewUrl &&
-      milestone.previewPrNumber === next.previewPrNumber &&
-      milestone.previewPrTitle === next.previewPrTitle &&
-      milestone.previewBranch === next.previewBranch &&
-      milestone.previewCommit === next.previewCommit &&
-      milestone.designCheck === next.designCheck &&
-      (milestone.designCheckNote ?? undefined) === next.designCheckNote &&
-      clearBuild == null;
-    if (!unchanged) await ctx.db.patch(milestone._id, { ...next, ...clearBuild });
-    const iteration = currentIteration(milestone.iteration);
-    return {
-      ok: true as const,
-      wrote: !unchanged,
-      chat: reviewChatLine({ prNumber: args.prNumber, iteration, previewUrl }),
-    };
+    const milestone = await ctx.db.get(args.milestoneId);
+    if (!milestone) return null;
+    return latestDesignCheck(ctx, milestone._id);
   },
 });
 

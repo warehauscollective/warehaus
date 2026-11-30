@@ -481,6 +481,35 @@ export default defineSchema({
     .index('by_milestone_iteration', ['milestoneId', 'iteration']),
 
   /**
+   * One Product Design Lead check on a milestone (decision 0021): the row is
+   * made when the runner sends the first screenshot of a `design_check` run,
+   * and gets its result when the runner reports. A row with no `result` is a
+   * check still running; it is deleted with its screenshots when the run ends
+   * without a report. Staff only. No client query reads this table.
+   */
+  designChecks: defineTable({
+    orgId: v.id('clients'),
+    milestoneId: v.id('milestones'),
+    runId: v.id('agentRuns'),
+    runnerId: v.string(),
+    /** The review iteration the check looked at. */
+    iteration: v.number(),
+    /** Absent while the check is running. */
+    result: v.optional(v.union(v.literal('pass'), v.literal('fail'))),
+    checkedAt: v.optional(v.number()),
+    /** The commit the runner built. */
+    commit: v.optional(v.string()),
+    screens: v.optional(
+      v.array(v.object({ screen: v.string(), path: v.optional(v.string()), figma: v.optional(v.string()) })),
+    ),
+    findings: v.optional(v.array(v.object({ frame: v.string(), screen: v.string(), text: v.string() }))),
+    /** One per screen and frame. Only a file this run sent is ever named here. */
+    screenshots: v.array(v.object({ screen: v.string(), frame: v.string(), storageId: v.id('_storage') })),
+  })
+    .index('by_run', ['runId'])
+    .index('by_milestone', ['milestoneId']),
+
+  /**
    * One piece of runner work on a milestone: a task, or a planning run.
    * Staff only. No client query reads this table.
    */
