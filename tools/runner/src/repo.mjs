@@ -62,13 +62,17 @@ export function repoTools({ exec = spawnSync, say = () => {} } = {}) {
    * the branch is new. For the runner's own clone (<home>/repos/<owner>/<name>)
    * it goes in <home>/worktrees/<owner>/<name>; for any other checkout, beside it.
    */
+  /** Where a milestone branch's worktree lives for this checkout. See ensureWorktree. */
+  function worktreeDir(repo, branch) {
+    const owner = dirname(repo);
+    return basename(dirname(owner)) === 'repos'
+      ? cloneWorktreePath(dirname(dirname(owner)), `${basename(owner)}/${basename(repo)}`, branch)
+      : resolve(repo, '..', 'warehaus-runner', worktreeName(branch));
+  }
+
   function ensureWorktree(repo, branch) {
     if (!isMilestoneBranch(branch)) throw new Error(`Refusing branch ${branch}. Only milestone/<slug> is used.`);
-    const owner = dirname(repo);
-    const dir =
-      basename(dirname(owner)) === 'repos'
-        ? cloneWorktreePath(dirname(dirname(owner)), `${basename(owner)}/${basename(repo)}`, branch)
-        : resolve(repo, '..', 'warehaus-runner', worktreeName(branch));
+    const dir = worktreeDir(repo, branch);
     if (existsSync(join(dir, '.git'))) {
       const current = git(dir, ['branch', '--show-current']);
       if (current.out !== branch) throw new Error(`${dir} is on ${current.out || 'no branch'}, not ${branch}.`);
@@ -85,6 +89,85 @@ export function repoTools({ exec = spawnSync, say = () => {} } = {}) {
         : git(repo, ['worktree', 'add', '-b', branch, dir, `origin/${defaultBranch(repo)}`]);
     if (!added.ok) throw new Error(`Could not create the worktree: ${added.err}`);
     return dir;
+  }
+
+  /**
+   * Removes this checkout's copies of a milestone branch once its pull request
+   * is merged: the worktree and the local branch. The merge workflow deleted
+   * the branch on GitHub; this never deletes anything there.
+   *
+   * It acts only when all of these hold, and otherwise leaves everything in
+   * place and returns `kept` with the reason:
+   *   - the name is `milestone/<slug>`
+   *   - the Portal recorded the merge (`mergedAt` is a time)
+   *   - no run is held on the branch
+   *   - the worktree has no uncommitted or untracked changes
+   *   - origin no longer has the branch
+   *   - every local commit reached origin before the merge
+   *
+   * Nothing is forced: `git worktree remove` and `git branch -d` both refuse
+   * to drop work, and their refusal is the reason returned. The last check
+   * leans on the remote-tracking ref, which is why the pruning fetch runs
+   * after the branch is deleted and not before: a squash merge leaves the
+   * branch outside the default branch, so its own upstream is the only proof
+   * that nothing local is unpushed.
+   *
+   * Returns `{ status: 'cleaned', removed }` (`removed` false when there was
+   * nothing left, so a second cleanup is a no-op) or `{ status: 'kept', reason }`.
+   *
+   * @param {string} repo  the checkout that owns the worktree
+   * @param {string} branch
+   * @param {{ mergedAt?: number | null, held?: boolean }} [state]
+   */
+  function cleanupMilestoneBranch(repo, branch, { mergedAt = null, held = false } = {}) {
+    const kept = (reason) => ({ status: 'kept', reason });
+    if (!isMilestoneBranch(branch)) return kept('Not a milestone branch');
+    if (typeof mergedAt !== 'number' || !Number.isFinite(mergedAt) || mergedAt <= 0) return kept('The milestone has no recorded merge');
+    if (held) return kept('A run is still using the branch');
+    if (!existsSync(join(repo, '.git'))) return { status: 'cleaned', removed: false };
+
+    const dir = worktreeDir(repo, branch);
+    const hasWorktree = existsSync(join(dir, '.git'));
+    if (hasWorktree) {
+      const current = git(dir, ['branch', '--show-current']);
+      if (current.out !== branch) return kept(`The worktree is on ${current.out || 'no branch'}`);
+      const status = git(dir, ['status', '--porcelain']);
+      if (!status.ok) return kept('The worktree could not be read');
+      if (status.out) return kept('The worktree has uncommitted changes');
+    }
+    const local = git(repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]).ok;
+    if (!hasWorktree && !local) return { status: 'cleaned', removed: false };
+
+    // `ls-remote --exit-code` answers 2 when origin has no such branch, 0 when it does.
+    const remote = exec('git', ['ls-remote', '--exit-code', '--heads', 'origin', `refs/heads/${branch}`], { cwd: repo, encoding: 'utf8' });
+    if (remote.status === 0) return kept('The branch is still on origin');
+    if (remote.status !== 2) return kept('Origin could not be reached');
+
+    // Dry run of the delete: the branch has to be merged into its upstream, or into the default branch.
+    if (local && !branchFullyPushed(repo, branch)) return kept('The local branch has commits that never reached origin');
+
+    if (hasWorktree) {
+      const removed = git(repo, ['worktree', 'remove', dir]);
+      if (!removed.ok) return kept(`The worktree could not be removed: ${removed.err.split('\n')[0] || 'git refused'}`);
+    }
+    if (local) {
+      // Drops the record of a worktree folder that is already gone. It removes no files.
+      git(repo, ['worktree', 'prune']);
+      const deleted = git(repo, ['branch', '-d', branch]);
+      if (!deleted.ok) return kept(`The local branch could not be deleted: ${deleted.err.split('\n')[0] || 'git refused'}`);
+    }
+    git(repo, ['fetch', '--prune', 'origin', '--quiet']);
+    return { status: 'cleaned', removed: true };
+  }
+
+  /**
+   * What `git branch -d` checks, asked before the worktree goes: the branch is
+   * contained in its upstream as last fetched, or in the default branch.
+   */
+  function branchFullyPushed(repo, branch) {
+    const upstream = git(repo, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${branch}`]);
+    if (upstream.ok && git(repo, ['merge-base', '--is-ancestor', `refs/heads/${branch}`, `refs/remotes/origin/${branch}`]).ok) return true;
+    return git(repo, ['merge-base', '--is-ancestor', `refs/heads/${branch}`, `refs/remotes/origin/${defaultBranch(repo)}`]).ok;
   }
 
   /**
@@ -138,5 +221,5 @@ export function repoTools({ exec = spawnSync, say = () => {} } = {}) {
     return { ok: true };
   }
 
-  return { git, gh, defaultBranch, ensureClone, ensureWorktree, ensurePullRequest, markReadyForReview, milestoneBranchOnOrigin, publishMilestoneBranch };
+  return { git, gh, defaultBranch, ensureClone, ensureWorktree, cleanupMilestoneBranch, ensurePullRequest, markReadyForReview, milestoneBranchOnOrigin, publishMilestoneBranch };
 }

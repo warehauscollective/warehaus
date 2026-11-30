@@ -59,6 +59,7 @@ export type FixturePatch = Partial<
     | 'localPreviewUrl'
     | 'figmaUrl'
     | 'figmaFrameUrls'
+    | 'mergeRun'
   >
 > & {
   attachedIds?: string[];

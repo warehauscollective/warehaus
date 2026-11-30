@@ -27,7 +27,7 @@ Cursor posts its agent URL with `add_task_link` and kind `agent`. That kind stay
 
 `move_task_stage` and `update_task` can set stage Shipped. The portal reads the public GitHub pull request once on that write, with no token, and accepts it only for `warehauscollective/warehaus` when that pull request is merged into main. A rate limit or a failed read is rejected. The stage write still uses the task-stage outbox.
 
-`create_milestone` takes `projectId`, `name`, and `objective`. The objective is at most 2000 characters: it is the short brief on the card, and a note can be longer. `goals` and `status` are optional. A new milestone cannot start at Shipped or Building. `update_milestone` sends only the fields that change: `name`, `objective`, `goals`, `status`, or `stage`. `status` and `stage` are the one field: Idea, Planning, Awaiting Go, Ready to Ship, Shipped, or Parked. Building is set in the Portal, by the play button or a request for changes, and the API rejects it. Shipped is allowed when every task the milestone shows that is not Parked is Done, including a subtask that has no milestone of its own. Archived tasks do not count. `detach_task_from_milestone` removes one task from a milestone and leaves the task on the project. These three use the same bearer token, idempotency key, and activity log as the other write tools.
+`create_milestone` takes `projectId`, `name`, and `objective`. The objective is at most 2000 characters: it is the short brief on the card, and a note can be longer. `goals` and `status` are optional. A new milestone cannot start at Shipped or Building. `update_milestone` sends only the fields that change: `name`, `objective`, `goals`, `status`, or `stage`. `status` and `stage` are the one field: Idea, Planning, Awaiting Go, Ready to Ship, Shipped, or Parked. Building is set in the Portal, by the play button or a request for changes, and the API rejects it. Shipped is allowed when every task the milestone shows that is not Parked is Done, including a subtask that has no milestone of its own. Archived tasks do not count. A milestone with an open pull request is the exception: Shipped is refused with "Only Peter can ship" (see [Only Peter can ship](#only-peter-can-ship)). `detach_task_from_milestone` removes one task from a milestone and leaves the task on the project. These three use the same bearer token, idempotency key, and activity log as the other write tools.
 
 ## Claude Code and Claude Desktop
 
@@ -54,11 +54,21 @@ Claude Desktop uses that block. Claude Code uses the same URL and the same `Auth
 
 A milestone has one field, `status`: `Idea`, `Planning`, `Awaiting Go`, `Building`, `Ready to Ship`, `Shipped`, or `Parked`. Approval is the separate review result in `approval`.
 
-`GET /api/v1/milestones` and `list_milestones` return `status`. `POST /api/v1/milestones` and `POST /api/v1/milestones/update` accept `status`. `stage` and `workStatus` are aliases of that field for one release. A new milestone is `Planning` unless `status` says otherwise. Building cannot be set through the API. Staff can set Shipped when every task that is not Parked is Done. A new milestone cannot start at Shipped or Building. Sending the stored status again writes nothing. A merge ships the milestone through that same task check.
+`GET /api/v1/milestones` and `list_milestones` return `status`. `POST /api/v1/milestones` and `POST /api/v1/milestones/update` accept `status`. `stage` and `workStatus` are aliases of that field for one release. A new milestone is `Planning` unless `status` says otherwise. Building cannot be set through the API. Staff can set Shipped when every task that is not Parked is Done, unless the milestone has an open pull request: that is refused with "Only Peter can ship". A new milestone cannot start at Shipped or Building. Sending the stored status again writes nothing. A merge ships the milestone.
 
 ## Milestones and their tasks
 
-`update_milestone` (`POST /api/v1/milestones/update`) sends only the fields that change, including Shipped when every task that is not Parked is Done. `create_milestone` cannot start a milestone at Shipped.
+`update_milestone` (`POST /api/v1/milestones/update`) sends only the fields that change, including Shipped when every task that is not Parked is Done and the milestone has no open pull request. `create_milestone` cannot start a milestone at Shipped.
+
+### Only Peter can ship
+
+A milestone with an open pull request (a pull request link is stored and no merge is recorded) cannot be set to Shipped through the staff API, MCP or AI. `update_milestone` with `status` or `stage` Shipped is refused with the words "Only Peter can ship", whichever token sends it and even when every task is Done. Nothing is written. Mark complete and the status menu give other staff the same refusal (ADR-0009, decision 8 and amendment A6).
+
+- Shipped on such a milestone is the merge. Peter picks Shipped in the Portal and confirms; the Portal starts `.github/workflows/portal-merge.yml`, and the milestone reads Shipped only when the merge succeeds. No tool starts a merge, retries one, or deploys.
+- While a merge runs, every status change on that milestone is refused with "A merge is already running".
+- A merged milestone cannot leave Shipped: a status change away from it is refused with "A merged milestone cannot leave Shipped".
+- A milestone with no pull request keeps the plain move to Shipped, through the task check above.
+- A bot asked to ship such a milestone says that Peter ships it from the Portal, and can leave a note or an Ask for him instead.
 
 A task only exists inside a milestone. `create_task` and `POST /api/v1/tasks` need `milestoneId`. A missing milestone, a milestone on another project, and a `Shipped` milestone are each a 400. The task is stored in the Portal only (no Notion page, no outbox row), so it is on the milestone at once, and the response carries its `id`.
 

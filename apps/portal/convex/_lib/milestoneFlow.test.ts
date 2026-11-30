@@ -915,7 +915,7 @@ describe('status change from the staff API and a merge', () => {
         .rows('agentEvents')
         .filter((event) => event.key === 'merged:142')
         .map((event) => event.summary),
-      ['Pull request #142 merged · milestone is Shipped'],
+      ['Merged on GitHub · pull request #142 · milestone is Shipped'],
     );
     assert.equal(run.t.rows('activity').filter((row) => row.type === 'milestone.status').length, 1);
     assertBounded(run.t);
@@ -1067,6 +1067,11 @@ describe('client host', () => {
       branch: 'milestone/launch',
       prUrl: 'https://github.com/warehauscollective/warehaus/pull/140',
       previewUrl: 'https://x.vercel.app',
+      previewBackend: 'replaced',
+      previewBackendBranch: 'milestone/backend-branch',
+      previewBackendCommit: 'd'.repeat(40),
+      previewBackendLogUrl: 'https://github.com/warehauscollective/warehaus/actions/runs/987654',
+      previewBackendBy: 'milestone/took-over',
     };
     const published = seedMilestone(t, orgId, projectId, { name: 'Launch', publishToWarehaus: true, approval: 'approved', ...staffFields });
     seedMilestone(t, orgId, projectId, { name: 'Draft', publishToWarehaus: false, ...staffFields });
@@ -1090,6 +1095,7 @@ describe('client host', () => {
     for (const value of [...Object.values(staffFields), RUNNER, SHA, 'needs Figma frame']) {
       assert.equal(text.includes(value), false, `client view carries ${value}`);
     }
+    assert.equal(text.includes('previewBackend'), false);
   });
 
   it('receives no staff field on a milestone or its tasks', () => {
@@ -1171,6 +1177,44 @@ describe('milestone task reads are capped', () => {
     });
     assert.deepEqual([changes.ok, changes.status, changes.error], [false, 409, TOO_MANY_LINKED]);
     assert.equal(JSON.stringify([t.rows('tasks'), t.rows('milestones'), t.rows('milestoneReviews'), t.rows('milestoneNotes')]), before);
+    assertBounded(t);
+  });
+
+  it('a request for changes clears the backend push with the preview fields', async () => {
+    const t = memoryCtx();
+    const orgId = seedOrg(t);
+    const projectId = seedProject(t, orgId);
+    const milestoneId = seedMilestone(t, orgId, projectId, {
+      status: 'Ready to Ship',
+      publishToWarehaus: true,
+      localPreviewUrl: 'http://localhost:3100/',
+      previewUrl: 'https://warehaus-portal-git-milestone-x-warehaus.vercel.app',
+      previewBackend: 'failed',
+      previewBackendBranch: 'milestone/x',
+      previewBackendCommit: SHA,
+      previewBackendLogUrl: 'https://github.com/warehauscollective/warehaus/actions/runs/987654',
+      previewBackendAt: 1,
+      previewBackendBy: 'milestone/y',
+    });
+    t.actor('peter');
+    t.reads.reset();
+    const changes = await t.call<{ ok: boolean; status: number; error?: string }>(reviewForApi, {
+      milestoneId,
+      iteration: 1,
+      decision: 'request_changes',
+      notes: 'More space.',
+      taskIds: [],
+      newTasks: ['Give it more space'],
+      tokenName: 'grok-bot',
+    });
+    assert.equal(changes.ok, true, JSON.stringify(changes));
+    const row = rowOf(t, milestoneId);
+    assert.equal(row.iteration, 2);
+    assert.equal(row.previewUrl, '');
+    assert.deepEqual(
+      Object.keys(row).filter((key) => key.startsWith('previewBackend')),
+      [],
+    );
     assertBounded(t);
   });
 

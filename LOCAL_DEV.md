@@ -49,9 +49,9 @@ npm run dev:portal
 
 That runs the preflight, then the portal on port 3100. It does not run `convex dev`.
 
-`convex dev` pushes functions to the shared dev deployment. Cloud agents do not run `npm run dev:local`, `npm run dev:convex`, `npx convex dev`, or `npx convex deploy`. They do not push functions unless a PR changes files under `convex/` and Peter has supplied a dev deploy key. A PR that changes `convex/` still does not update the shared dev deployment until Peter pulls that branch and runs `npx convex dev` himself. Production `unique-turtle-383` is never the target. Do not pass `--prod`.
+`convex dev` pushes functions to the shared dev deployment. Cloud agents do not run `npm run dev:local`, `npm run dev:convex`, `npx convex dev`, or `npx convex deploy`. They do not push functions themselves. Two things push a branch's `convex/` code to the shared dev deployment: Peter running `npx convex dev` on that branch, and the Vercel preview workflow (`.github/workflows/portal-review-preview.yml`) when the branch's milestone enters Ready to Ship, once Peter has set `CONVEX_DEV_DEPLOY_KEY` in GitHub ("Review preview secrets" below). One branch's backend runs on shared dev at a time: a later preview replaces it, and the Portal review card says which branch shared dev runs. A failed push leaves shared dev as it was, and the card says "Backend push failed" with the log link. The preview lives until the milestone is Shipped; when the pull request closes, the workflow pushes `main`'s backend back to shared dev if that branch still held it. Production `unique-turtle-383` is never the target. Do not pass `--prod`.
 
-The dev deploy key name is `CONVEX_DEPLOY_KEY`, scoped to the shared dev deployment, not production. Peter creates that key. Do not create a key in a PR. Do not put the value in the repo, a doc, or chat.
+On a cloud agent the dev deploy key name is `CONVEX_DEPLOY_KEY`, scoped to the shared dev deployment, not production. In GitHub Actions the dev key is `CONVEX_DEV_DEPLOY_KEY`, because `CONVEX_DEPLOY_KEY` there is the production key in the `production` environment. Peter creates each key. Do not create a key in a PR. Do not put the value in the repo, a doc, or chat.
 
 ## Write-back in dev only
 
@@ -108,15 +108,28 @@ The only approved Vercel production path is a manual `vercel deploy --prod` from
 
 ## Review preview secrets
 
-Three names. No values belong in the repo, a doc, or chat. `VERCEL_TOKEN` is never set on production `unique-turtle-383`. `REVIEW_PREVIEW_SECRET` and `REVIEW_PREVIEW_GITHUB_TOKEN` are also set there by Peter, so a production milestone can start its preview and receive the link (ADR-0009 decision 2). Without `VERCEL_TOKEN` and `REVIEW_PREVIEW_SECRET`, the preview workflow and the close job do nothing and exit cleanly.
+Four names. No values belong in the repo, a doc, or chat. `VERCEL_TOKEN` is never set on production `unique-turtle-383`. `REVIEW_PREVIEW_SECRET` and `REVIEW_PREVIEW_GITHUB_TOKEN` are also set there by Peter, so a production milestone can start its preview and receive the link (ADR-0009 decision 2). Without `VERCEL_TOKEN` and `REVIEW_PREVIEW_SECRET`, the preview workflow and the close job do nothing and exit cleanly. Without `CONVEX_DEV_DEPLOY_KEY`, the backend push to shared dev is skipped cleanly and the rest of the preview still runs.
 
 | Name | Where it goes | Minimal scope |
 | --- | --- | --- |
 | `VERCEL_TOKEN` | GitHub Actions secret on `warehauscollective/warehaus`, read by `.github/workflows/portal-review-preview.yml`, and Convex env on the shared dev deployment only | Create and delete deployments on Vercel project `warehaus-portal` only. The workflow uses the GitHub secret. Retry and the scheduled delete read the Convex env. A missing Convex value is a terminal delete failure and does not retry. Not a production deploy, and not a token for any other project. |
 | `REVIEW_PREVIEW_SECRET` | The same GitHub Actions secret, and Convex env on shared dev (`npx convex env set` from `apps/portal`) and on production (set by Peter) | Bearer shared by that workflow and the `/review-preview` HTTP action. It authorizes preview state writes. The workflow always builds against shared dev and posts the link to production, unless shared dev started the run (dispatch input `store: dev`); the close is recorded on shared dev. Shared dev takes every write. Production takes the preview link only (building, ready with its URL, failed) for the milestone's current iteration, and refuses the local preview and the close with 403. While it is unset on a deployment the route answers 503. It is not a Notion token and not a user password. |
 | `REVIEW_PREVIEW_GITHUB_TOKEN` | Convex env on shared dev and on production (set by Peter) | Fine-grained GitHub token that can dispatch `portal-review-preview.yml` on this repo (`actions: write`). No contents write, no other repos. |
+| `CONVEX_DEV_DEPLOY_KEY` | GitHub Actions repository secret on `warehauscollective/warehaus`, read by `.github/workflows/portal-review-preview.yml`. Not in the `production` environment, and not in Convex env. Set by Peter (steps below) | Dev deploy key for shared dev `graceful-mastiff-960` only. It starts with `dev:`. It lets the preview workflow push the branch's Convex code to shared dev (ADR-0009 decisions 3, 4 and 6). It cannot deploy production `unique-turtle-383`. It is not `CONVEX_DEPLOY_KEY`: in GitHub that name is the production key in the `production` environment, used by `.github/workflows/portal-deploy.yml`. |
 
-The workflow's built-in `GITHUB_TOKEN` is separate. It only reads the pull request. It is not one of these three.
+The workflow's built-in `GITHUB_TOKEN` is separate. It only reads the pull request. It is not one of these four.
+
+### Set `CONVEX_DEV_DEPLOY_KEY`
+
+One-time setup. Peter does these steps himself. No agent creates, reads or pastes this key, and its value never goes in the repo, a doc or chat. Until it is set, the preview workflow skips the backend push cleanly: the Vercel preview is still built and shared dev keeps the backend it already runs.
+
+1. Open the Convex dashboard and choose the shared dev deployment `graceful-mastiff-960`. Check the name before going on. Never production `unique-turtle-383`.
+2. Settings, then Deploy keys. Generate a dev deploy key. It starts with `dev:`. A key that starts with `prod:` is the wrong one: delete it and start again.
+3. In the `warehauscollective/warehaus` repository on GitHub: Settings, then Secrets and variables, then Actions, then the Secrets tab.
+4. Under Repository secrets, press New repository secret. Name it `CONVEX_DEV_DEPLOY_KEY` and paste the key as the value. Do not add it under Environment secrets, and do not put it in the `production` environment: that environment holds `CONVEX_DEPLOY_KEY`, the production key, and is limited to `main`.
+5. Check it: the Repository secrets list shows `CONVEX_DEV_DEPLOY_KEY`. GitHub never shows the value again. Confirm to the agent by name only.
+
+To turn the backend push off, delete the secret. The workflow goes back to skipping that step.
 
 ## Preview a pull request on Peter's Mac
 
@@ -128,7 +141,7 @@ npm run preview:pr -- <branch>
 
 The portal is [http://localhost:3100](http://localhost:3100) unless `PORTAL_PORT` is set. The command reads `apps/portal/.env.local` and refuses to start unless `CONVEX_DEPLOYMENT` is `dev:graceful-mastiff-960` and the Convex URL is that shared dev host. Production `unique-turtle-383`, a `prod:` deployment, a Vercel host, and any other Convex host are refused. Nothing from the env file is printed.
 
-This does not run `convex dev` and does not push functions. Day-to-day function pushes stay on `npm run dev:local`, which is a different command.
+This does not run `convex dev` and does not push functions. Day-to-day function pushes stay on `npm run dev:local`, which is a different command. The local preview runs against whichever branch's backend shared dev holds: the branch whose Vercel preview was pushed last, or `main`. The review card on the milestone says which.
 
 Open item: shared dev still uses the production Notion token, so a local preview that writes can touch the real Warehaus Notion. The test Notion spec is coming.
 

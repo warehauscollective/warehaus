@@ -5,19 +5,33 @@ import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { isClientVisibleActivityType } from '@warehaus/portal-sync';
 import {
+  DEPLOY_KEY_MISSING,
+  DEPLOY_KEY_NOT_SHARED_DEV,
+  DEPLOY_KEY_PRODUCTION,
+  PREVIEW_BACKEND_STATES,
   PROTECTED_PREVIEW_LINE,
-  REMOVED_AFTER_APPROVAL_LINE,
+  assertBackendLogUrl,
   assertPreviewAppUrl,
   assertPreviewNotionFlags,
   assertReviewConvexUrl,
+  assertSharedDevDeployKey,
   authorizeReviewPreview,
+  backendReportFields,
   blankPreviewNotionEnv,
   builtFromLine,
-  clearPreviewOnApprove,
+  previewCleanupAtShipped,
+  sharedDevHolderBranch,
+  backendAfterMainRestored,
+  isBackendHolderOp,
+  askSharedDevHolder,
   deleteVercelDeployment,
   deleteVercelResult,
   ignoreBuildExitCode,
   isPeterEmail,
+  isPreviewBackendState,
+  isPreviewLinkWrite,
+  isReportedBackendState,
+  previewBackendSetPatch,
   previewDeleteAfterFailure,
   previewDeletedActivity,
   previewProtectionCoversPreviews,
@@ -111,23 +125,158 @@ describe('set preview', () => {
   });
 });
 
-describe('clear on approve', () => {
-  it('clears the stored url when Peter approves and leaves other decisions alone', () => {
-    const approved = clearPreviewOnApprove({
-      decision: 'approved',
-      record: { state: 'ready', url: READY_URL, deploymentId: 'dpl_1', sha: SHA },
+describe('the preview ends at Shipped', () => {
+  const live = {
+    previewUrl: READY_URL,
+    previewDeploymentId: 'dpl_1',
+    previewCommit: SHA,
+    previewPrNumber: 108,
+    previewBranch: 'milestone/x',
+    previewAttachedAt: 4,
+    previewBuildAt: 3,
+    previewDispatchIteration: 2,
+  };
+
+  it('on production drops the link and the deployment id and asks for no delete', () => {
+    const cleanup = previewCleanupAtShipped(live, { sharedDev: false });
+    assert.equal(cleanup.deploymentId, null);
+    assert.deepEqual(cleanup.patch, {
+      previewUrl: undefined,
+      previewAttachedAt: undefined,
+      previewBuildAt: undefined,
+      previewDispatchIteration: undefined,
+      previewDeploymentId: undefined,
     });
-    assert.ok(approved.patch);
-    assert.equal(approved.deploymentId, 'dpl_1');
-    const changes = clearPreviewOnApprove({
-      decision: 'changes_requested',
-      record: { state: 'ready', url: READY_URL, deploymentId: 'dpl_1' },
-    });
-    assert.equal(changes.patch, null);
-    const empty = clearPreviewOnApprove({ decision: 'approved', record: {} });
-    assert.equal(empty.patch, null);
+    // The pull request, branch and commit stay as the record of what was reviewed.
+    for (const kept of ['previewCommit', 'previewPrNumber', 'previewBranch']) assert.equal(kept in (cleanup.patch ?? {}), false);
   });
 
+  it('on shared dev keeps the deployment id until the delete reports', () => {
+    const cleanup = previewCleanupAtShipped({ ...live, previewDelete: 'failed', previewDeleteAttempt: 3, previewDeleteAt: 9 }, { sharedDev: true });
+    assert.equal(cleanup.deploymentId, 'dpl_1');
+    assert.equal(cleanup.patch?.previewDelete, 'removing');
+    assert.equal('previewDeploymentId' in (cleanup.patch ?? {}), false);
+    assert.equal('previewDeleteAttempt' in (cleanup.patch ?? {}), true);
+    // No deployment: nothing to delete, on shared dev as anywhere.
+    assert.equal(previewCleanupAtShipped({ previewUrl: READY_URL }, { sharedDev: true }).deploymentId, null);
+  });
+
+  it('writes nothing for a milestone with no preview', () => {
+    assert.deepEqual(previewCleanupAtShipped({}, { sharedDev: false }), { patch: null, deploymentId: null });
+    assert.deepEqual(previewCleanupAtShipped({ previewCommit: SHA, previewPrNumber: 108 } as never, { sharedDev: true }), {
+      patch: null,
+      deploymentId: null,
+    });
+  });
+
+  it('drops the backend fields, except while shared dev still runs the branch', () => {
+    const backend = { previewBackendBranch: 'milestone/x', previewBackendCommit: SHA, previewBackendAt: 5 };
+    for (const state of ['failed', 'replaced'] as const) {
+      const cleanup = previewCleanupAtShipped({ previewBackend: state, previewBackendBy: 'main', ...backend }, { sharedDev: false });
+      assert.deepEqual(Object.keys(cleanup.patch ?? {}).sort(), [
+        'previewBackend',
+        'previewBackendAt',
+        'previewBackendBranch',
+        'previewBackendBy',
+        'previewBackendCommit',
+      ]);
+    }
+    for (const state of ['pushing', 'pushed'] as const) {
+      assert.equal(previewCleanupAtShipped({ previewBackend: state, ...backend }, { sharedDev: false }).patch, null);
+    }
+  });
+});
+
+describe('which branch shared dev runs', () => {
+  it('is the branch whose push landed or started last', () => {
+    assert.equal(sharedDevHolderBranch([]), null);
+    assert.equal(sharedDevHolderBranch([{ previewBackend: 'failed', previewBackendBranch: 'milestone/x', previewBackendAt: 9 }]), null);
+    assert.equal(sharedDevHolderBranch([{ previewBackend: 'replaced', previewBackendBranch: 'milestone/x', previewBackendAt: 9 }]), null);
+    assert.equal(sharedDevHolderBranch([{ previewBackend: 'pushed', previewBackendBranch: 'milestone/x', previewBackendAt: 1 }]), 'milestone/x');
+    // A branch taking shared dev over already holds it, so the older one is not pushed back to main.
+    assert.equal(
+      sharedDevHolderBranch([
+        { previewBackend: 'pushed', previewBackendBranch: 'milestone/x', previewBackendAt: 1 },
+        { previewBackend: 'pushing', previewBackendBranch: 'milestone/y', previewBackendAt: 2 },
+      ]),
+      'milestone/y',
+    );
+    assert.equal(sharedDevHolderBranch([{ previewBackend: 'pushed', previewBackendBranch: ' ', previewBackendAt: 1 }]), null);
+  });
+
+  it('a holder question is exactly an op and a branch', () => {
+    assert.equal(isBackendHolderOp({ op: 'backend-holder', branch: 'milestone/x' }), true);
+    assert.equal(isBackendHolderOp({ op: 'backend-restored', branch: 'milestone/x' }), true);
+    for (const body of [
+      null,
+      'backend-holder',
+      [],
+      {},
+      { op: 'backend-holder' },
+      { op: 'backend-holder', branch: '' },
+      { op: 'backend-holder', branch: 7 },
+      { op: 'backend-holder', branch: 'milestone x' },
+      { op: 'backend-holder', branch: 'milestone/x\n' },
+      { op: 'backend-holder', branch: 'x'.repeat(256) },
+      { op: 'backend-holder', branch: 'milestone/x', milestoneId: 'm1' },
+      { op: 'backend-restored', branch: 'milestone/x', state: 'ready' },
+      { op: 'backend-restored', branch: 'milestone/x', backend: 'pushed' },
+      { op: 'close', branch: 'milestone/x' },
+      { op: 'local', branch: 'milestone/x' },
+      { branch: 'milestone/x' },
+    ]) {
+      assert.equal(isBackendHolderOp(body), false, JSON.stringify(body));
+    }
+  });
+
+  it('main going back clears a Shipped holder and marks any other replaced by main', () => {
+    const held = { previewBackend: 'pushed', previewBackendBranch: 'milestone/x', previewBackendCommit: SHA, previewBackendAt: 1 };
+    assert.deepEqual(backendAfterMainRestored({ ...held, status: 'Shipped' }, 9), {
+      previewBackend: undefined,
+      previewBackendBranch: undefined,
+      previewBackendCommit: undefined,
+      previewBackendAt: undefined,
+    });
+    assert.deepEqual(backendAfterMainRestored({ ...held, status: 'Ready to Ship' }, 9), {
+      previewBackend: 'replaced',
+      previewBackendBy: 'main',
+      previewBackendAt: 9,
+    });
+    for (const state of ['failed', 'replaced', undefined]) {
+      assert.equal(backendAfterMainRestored({ ...held, previewBackend: state, status: 'Shipped' }, 9), null);
+    }
+  });
+
+  it('asks production and shared dev, and only a yes pushes main', async () => {
+    const asked: Array<{ url: string; body: unknown }> = [];
+    const answers = (production: () => Response, dev: () => Response) =>
+      (async (url: unknown, init?: RequestInit) => {
+        asked.push({ url: String(url), body: JSON.parse(String(init?.body)) });
+        return String(url).includes('graceful-mastiff-960') ? dev() : production();
+      }) as typeof fetch;
+    const yes = () => Response.json({ ok: true, holder: true });
+    const no = () => Response.json({ ok: true, holder: false });
+    const old = () => new Response('Production stores the preview link only', { status: 403 });
+    const ask = (fetchImpl: typeof fetch) => askSharedDevHolder({ branch: 'milestone/x', secret: 'test-secret', fetchImpl });
+
+    assert.deepEqual(await ask(answers(yes, no)), { held: true, unanswered: [] });
+    assert.deepEqual(
+      asked.map((request) => [request.url, request.body]),
+      [
+        ['https://unique-turtle-383.convex.site/review-preview', { op: 'backend-holder', branch: 'milestone/x' }],
+        ['https://graceful-mastiff-960.convex.site/review-preview', { op: 'backend-holder', branch: 'milestone/x' }],
+      ],
+    );
+    assert.deepEqual(await ask(answers(no, yes)), { held: true, unanswered: [] });
+    assert.deepEqual(await ask(answers(no, no)), { held: false, unanswered: [] });
+    // A store that refuses, or answers something else, is a no.
+    assert.deepEqual(await ask(answers(old, no)), { held: false, unanswered: ['production'] });
+    assert.deepEqual(await ask(answers(old, () => Response.json({ ok: true }))), { held: false, unanswered: ['production', 'dev'] });
+    assert.deepEqual(await ask(answers(old, yes)), { held: true, unanswered: ['production'] });
+  });
+});
+
+describe('delete outcomes', () => {
   it('marks the preview removed only after the deployment delete succeeds', () => {
     const gone = removalAfterDelete({ outcome: 'deleted', record: { state: 'ready', url: READY_URL, deploymentId: 'dpl_1' }, removedAt: 50 });
     assert.equal(gone.patch && 'previewDelete' in gone.patch ? gone.patch.previewDelete : null, 'removed');
@@ -159,7 +308,6 @@ describe('preview copy and delete', () => {
     assert.equal(builtFromLine(SHA, 2), 'Built from aacb3e7 · Iteration 2');
     assert.equal(shortSha('nope'), null);
     assert.equal(PROTECTED_PREVIEW_LINE, 'Protected Vercel preview · test data · sign in');
-    assert.equal(REMOVED_AFTER_APPROVAL_LINE, 'Preview removed after approval · Vercel build deleted');
   });
 
   it('treats a missing deployment as already gone and logs every delete outcome', async () => {
@@ -306,11 +454,337 @@ describe('peter and delete retry', () => {
   it('checks the workflow out from the default branch and skips when secrets are unset', () => {
     const workflow = readFileSync(new URL('../../../../.github/workflows/portal-review-preview.yml', import.meta.url), 'utf8');
     const pins = workflow.match(/ref: \$\{\{ github\.event\.repository\.default_branch \}\}/g) ?? [];
-    assert.equal(pins.length, 2);
-    assert.equal((workflow.match(/uses: actions\/checkout@v4/g) ?? []).length, 2);
+    assert.equal(pins.length, 3);
+    // The fourth checkout is the backend job's, the only one of the pull request head.
+    assert.equal((workflow.match(/uses: actions\/checkout@v4/g) ?? []).length, 4);
     assert.match(workflow, /untrusted code/);
     assert.match(workflow, /workflow_dispatch/);
     assert.equal((workflow.match(/secrets are unset/g) ?? []).length, 2);
     assert.match(workflow, /steps\.gate\.outputs\.skip != 'true'/);
+  });
+
+  it('runs branch code only in the backend job, which holds no Vercel or report secret', () => {
+    const workflow = readFileSync(new URL('../../../../.github/workflows/portal-review-preview.yml', import.meta.url), 'utf8');
+    const at = (job: string) => workflow.indexOf(`\n  ${job}:\n`);
+    assert.ok(at('backend') > 0 && at('backend') < at('preview') && at('preview') < at('cleanup') && at('cleanup') < at('restore-main'));
+    const backend = workflow.slice(at('backend'), at('preview'));
+    const preview = workflow.slice(at('preview'), at('cleanup'));
+    // The comment block above restore-main names the dev key, so the cleanup job ends before it.
+    const cleanup = workflow.slice(at('cleanup'), workflow.lastIndexOf('\n\n', at('restore-main')));
+
+    // The backend job: the pull request head, the dev key, and nothing else.
+    assert.equal((backend.match(/uses: actions\/checkout@v4/g) ?? []).length, 1);
+    assert.match(backend, /ref: \$\{\{ steps\.head\.outputs\.sha \}\}/);
+    assert.match(backend, /persist-credentials: false/);
+    assert.deepEqual([...new Set(backend.match(/secrets\.[A-Z_]+/g) ?? [])], ['secrets.CONVEX_DEV_DEPLOY_KEY']);
+    assert.doesNotMatch(backend, /VERCEL_TOKEN: |REVIEW_PREVIEW_SECRET: |cache: npm/);
+    assert.doesNotMatch(backend, /: write/);
+    assert.match(backend, /npm ci --ignore-scripts/);
+    assert.match(backend, /convex deploy --yes/);
+    const backendCode = backend
+      .split('\n')
+      .filter((line) => !line.trim().startsWith('#'))
+      .join('\n');
+    assert.doesNotMatch(backendCode, /--prod|convex dev|unique-turtle-383/);
+    assert.match(backend, /group: portal-shared-dev-backend/);
+    assert.match(backend, /cancel-in-progress: false/);
+    assert.equal((backend.match(/^      [a-z]+: \$\{\{ steps\./gm) ?? []).length, 1);
+    assert.match(backend, /result: \$\{\{ steps\.result\.outputs\.result \}\}/);
+
+    // The key is checked before the checkout and again in the push step.
+    const guard = /'dev:graceful-mastiff-960\|'\*\) ;;/g;
+    assert.equal((backend.match(guard) ?? []).length, 2);
+    assert.ok(backend.search(guard) < backend.indexOf('uses: actions/checkout@v4'));
+    assert.ok(backend.lastIndexOf("'dev:graceful-mastiff-960|'*) ;;") < backend.indexOf('convex deploy --yes'));
+
+    // The jobs that hold the Vercel and report secrets never see the head or the dev key.
+    for (const job of [preview, cleanup]) {
+      assert.equal((job.match(/uses: actions\/checkout@v4/g) ?? []).length, 1);
+      assert.match(job, /ref: \$\{\{ github\.event\.repository\.default_branch \}\}/);
+      assert.doesNotMatch(job, /CONVEX_DEV_DEPLOY_KEY|steps\.head|convex deploy/);
+    }
+
+    // A failed push never stops the Vercel build.
+    assert.match(preview, /needs: backend\n    if: always\(\) && \(/);
+  });
+
+  it('puts main back from the default branch only, and never with branch code, a Vercel token or --prod', () => {
+    const workflow = readFileSync(new URL('../../../../.github/workflows/portal-review-preview.yml', import.meta.url), 'utf8');
+    const restore = workflow.slice(workflow.indexOf('\n  restore-main:\n'));
+    const code = restore
+      .split('\n')
+      .filter((line) => !line.trim().startsWith('#'))
+      .join('\n');
+    assert.doesNotMatch(code, /--prod|convex dev|unique-turtle-383|VERCEL_TOKEN|GITHUB_TOKEN|github\.token|cache: npm|: write/);
+    assert.doesNotMatch(code, /head\.sha|steps\.head|refs\/pull/);
+    assert.equal((code.match(/uses: actions\/checkout@v4/g) ?? []).length, 1);
+    assert.equal((code.match(/ref: \$\{\{ github\.event\.repository\.default_branch \}\}/g) ?? []).length, 1);
+    // A closed pull request of this repository only, in the group the branch pushes use.
+    assert.match(code, /if: github\.event_name == 'pull_request' && github\.event\.action == 'closed' && github\.event\.pull_request\.head\.repo\.full_name == github\.repository\n/);
+    assert.match(code, /group: portal-shared-dev-backend\n      cancel-in-progress: false/);
+    // The key is checked before the checkout and again in the push step, and the push waits for a yes.
+    const guard = "'dev:graceful-mastiff-960|'*) ;;";
+    assert.equal(code.split(guard).length - 1, 2);
+    assert.ok(code.indexOf(guard) < code.indexOf('uses: actions/checkout@v4'));
+    assert.ok(code.lastIndexOf(guard) < code.indexOf('convex deploy --yes'));
+    const steps = code.split('\n      - ').slice(1);
+    const push = steps.find((step) => step.includes('convex deploy --yes')) ?? '';
+    const report = steps.find((step) => step.includes('review-preview.ts restored')) ?? '';
+    for (const step of [push, report]) assert.match(step, /if: steps\.gate\.outputs\.skip != 'true' && steps\.holder\.outputs\.held == 'true'/);
+    // Each secret reaches only the step that uses it.
+    assert.doesNotMatch(push, /REVIEW_PREVIEW_SECRET/);
+    for (const step of steps.filter((entry) => entry.includes('review-preview.ts'))) assert.doesNotMatch(step, /CONVEX_DEV_DEPLOY_KEY|CONVEX_DEPLOY_KEY/);
+    assert.doesNotMatch(steps.find((step) => step.includes('npm ci')) ?? 'secrets.', /secrets\./);
+    assert.ok(code.indexOf('convex deploy --yes') < code.indexOf('review-preview.ts restored'));
+  });
+});
+
+describe('backend push to shared dev', () => {
+  const TOKEN = 'test-token-value-0123456789';
+  const LOG = 'https://github.com/warehauscollective/warehaus/actions/runs/19234567890';
+  const BRANCH = 'milestone/x';
+  const COMMIT = 'a'.repeat(40);
+
+  it('accepts only a dev deploy key for graceful-mastiff-960', () => {
+    assert.deepEqual(assertSharedDevDeployKey(`dev:graceful-mastiff-960|${TOKEN}`), { ok: true, deployment: 'graceful-mastiff-960' });
+    assert.deepEqual(assertSharedDevDeployKey(` dev:graceful-mastiff-960|${TOKEN}\n`), { ok: true, deployment: 'graceful-mastiff-960' });
+  });
+
+  it('refuses prod keys, unique-turtle-383 and every other deployment, and never gives the key back', () => {
+    const refused: Array<[string | null | undefined, string]> = [
+      [undefined, DEPLOY_KEY_MISSING],
+      [null, DEPLOY_KEY_MISSING],
+      ['  ', DEPLOY_KEY_MISSING],
+      [`prod:unique-turtle-383|${TOKEN}`, DEPLOY_KEY_PRODUCTION],
+      [`prod:graceful-mastiff-960|${TOKEN}`, DEPLOY_KEY_PRODUCTION],
+      [`dev:unique-turtle-383|${TOKEN}`, DEPLOY_KEY_PRODUCTION],
+      [`dev:other-animal-1|${TOKEN}`, DEPLOY_KEY_NOT_SHARED_DEV],
+      [`dev:graceful-mastiff-9600|${TOKEN}`, DEPLOY_KEY_NOT_SHARED_DEV],
+      [`dev:graceful-mastiff-960.evil|${TOKEN}`, DEPLOY_KEY_NOT_SHARED_DEV],
+      [`DEV:graceful-mastiff-960|${TOKEN}`, DEPLOY_KEY_NOT_SHARED_DEV],
+      [`preview:warehaus:portal|${TOKEN}`, DEPLOY_KEY_NOT_SHARED_DEV],
+      [`project:warehaus:portal|${TOKEN}`, DEPLOY_KEY_NOT_SHARED_DEV],
+      [`graceful-mastiff-960|${TOKEN}`, DEPLOY_KEY_NOT_SHARED_DEV],
+      ['dev:graceful-mastiff-960', DEPLOY_KEY_NOT_SHARED_DEV],
+      ['dev:graceful-mastiff-960|', DEPLOY_KEY_NOT_SHARED_DEV],
+      [`dev:graceful-mastiff-960|${TOKEN}|prod:unique-turtle-383`, DEPLOY_KEY_NOT_SHARED_DEV],
+      [`dev:graceful-mastiff-960|${TOKEN} extra`, DEPLOY_KEY_NOT_SHARED_DEV],
+      [TOKEN, DEPLOY_KEY_NOT_SHARED_DEV],
+    ];
+    for (const [key, reason] of refused) {
+      const result = assertSharedDevDeployKey(key);
+      assert.deepEqual(result, { ok: false, reason }, reason);
+    }
+    for (const key of [`dev:graceful-mastiff-960|${TOKEN}`, `prod:unique-turtle-383|${TOKEN}`, `dev:other-animal-1|${TOKEN}`]) {
+      assert.equal(JSON.stringify(assertSharedDevDeployKey(key)).includes(TOKEN), false);
+    }
+  });
+
+  it('the deploy key guard does not log or throw', () => {
+    const source = readFileSync(new URL('./reviewPreview.ts', import.meta.url), 'utf8');
+    const start = source.indexOf('export function assertSharedDevDeployKey');
+    const guard = source.slice(start, source.indexOf('\n}\n', start));
+    assert.ok(start > 0 && guard.length > 0);
+    assert.equal(/console\.|throw |\$\{/.test(guard.replace('`dev:${SHARED_DEV_DEPLOYMENT}`', '')), false);
+  });
+
+  it('names the four backend states, and the workflow reports three', () => {
+    assert.deepEqual([...PREVIEW_BACKEND_STATES], ['pushing', 'pushed', 'failed', 'replaced']);
+    for (const state of PREVIEW_BACKEND_STATES) assert.equal(isPreviewBackendState(state), true);
+    assert.equal(isPreviewBackendState('ready'), false);
+    assert.equal(isPreviewBackendState(''), false);
+    assert.equal(isReportedBackendState('pushing'), true);
+    assert.equal(isReportedBackendState('pushed'), true);
+    assert.equal(isReportedBackendState('failed'), true);
+    assert.equal(isReportedBackendState('replaced'), false);
+  });
+
+  it('builds the backend fields for each report from the backend job result', () => {
+    const SHA = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678';
+    const run = { serverUrl: 'https://github.com', repository: 'warehauscollective/warehaus', runId: '19234567890' };
+    const on = { branch: 'milestone/x', sha: SHA, ...run };
+    const pushed = { backendBranch: 'milestone/x', backendSha: SHA };
+
+    assert.deepEqual(backendReportFields({ phase: 'building', result: 'pushed', ...on }), { backend: 'pushing', ...pushed });
+    assert.deepEqual(backendReportFields({ phase: 'building', result: 'failed', ...on }), { backend: 'pushing', ...pushed });
+    assert.deepEqual(backendReportFields({ phase: 'ready', result: 'pushed', ...on }), {
+      backend: 'pushed',
+      ...pushed,
+      backendLogUrl: LOG,
+    });
+    // A failed push still rides on a ready report, so the preview link is kept.
+    assert.deepEqual(backendReportFields({ phase: 'ready', result: 'failed', ...on }), {
+      backend: 'failed',
+      ...pushed,
+      backendLogUrl: LOG,
+    });
+    assert.deepEqual(backendReportFields({ phase: 'failed', result: 'failed', ...on }), {
+      backend: 'failed',
+      ...pushed,
+      backendLogUrl: LOG,
+    });
+    assert.deepEqual(backendReportFields({ phase: 'failed', result: 'pushed', ...on }), {
+      backend: 'pushed',
+      ...pushed,
+      backendLogUrl: LOG,
+    });
+
+    // Skipped, unset or unknown: no backend fields on any report.
+    for (const result of ['skipped', '', undefined, null, 'cancelled', 'replaced', 'pushing']) {
+      for (const phase of ['building', 'ready', 'failed'] as const) {
+        assert.deepEqual(backendReportFields({ phase, result, ...on }), {});
+      }
+    }
+
+    // A run that is not this repository's: pushed goes without a link, failed says nothing.
+    for (const bad of [
+      { ...run, repository: 'someone/else' },
+      { ...run, serverUrl: 'https://example.com' },
+      { ...run, runId: '' },
+      { serverUrl: undefined, repository: undefined, runId: undefined },
+    ]) {
+      const input = { branch: 'milestone/x', sha: SHA, ...bad };
+      assert.deepEqual(backendReportFields({ phase: 'ready', result: 'pushed', ...input }), { backend: 'pushed', ...pushed });
+      for (const phase of ['building', 'ready', 'failed'] as const) {
+        assert.deepEqual(backendReportFields({ phase, result: 'failed', ...input }), {});
+      }
+    }
+
+    // Every report it builds is one the store accepts as a link write.
+    for (const result of ['pushed', 'failed', 'skipped']) {
+      for (const phase of ['building', 'ready', 'failed'] as const) {
+        assert.equal(isPreviewLinkWrite({ state: phase, ...backendReportFields({ phase, result, ...on }) }), true);
+      }
+    }
+    assert.deepEqual(backendReportFields({ phase: 'ready', result: 'pushed', ...on, sha: 'not-a-sha' }), {
+      backend: 'pushed',
+      backendBranch: 'milestone/x',
+      backendLogUrl: LOG,
+    });
+    assert.deepEqual(backendReportFields({ phase: 'ready', result: 'pushed', ...on, branch: ' ' }), {});
+  });
+
+  it('the preview script reports the backend result and never holds the dev key', () => {
+    const script = readFileSync(new URL('../../scripts/review-preview.ts', import.meta.url), 'utf8');
+    assert.equal((script.match(/\.\.\.backend\('building'\)/g) ?? []).length, 1);
+    assert.equal((script.match(/\.\.\.backend\('ready'\)/g) ?? []).length, 1);
+    assert.equal((script.match(/\.\.\.backend\('failed'\)/g) ?? []).length, 2);
+    for (const name of ['BACKEND_RESULT', 'GITHUB_SERVER_URL', 'GITHUB_REPOSITORY', 'GITHUB_RUN_ID']) {
+      assert.ok(script.includes(`process.env.${name}`), name);
+    }
+    assert.doesNotMatch(script, /CONVEX_DEV_DEPLOY_KEY|CONVEX_DEPLOY_KEY/);
+    assert.equal((script.match(/console\.(log|error)\(/g) ?? []).length, 2);
+    assert.equal((script.match(/console\.(log|error)\(redactSecrets\(/g) ?? []).length, 2);
+
+    const workflow = readFileSync(new URL('../../../../.github/workflows/portal-review-preview.yml', import.meta.url), 'utf8');
+    const preview = workflow.slice(workflow.indexOf('\n  preview:\n'), workflow.indexOf('\n  cleanup:\n'));
+    assert.match(preview, /BACKEND_RESULT: \$\{\{ needs\.backend\.outputs\.result \}\}/);
+    assert.doesNotMatch(preview, /CONVEX_DEV_DEPLOY_KEY: |CONVEX_DEPLOY_KEY: /);
+  });
+
+  it('takes only an Actions run of this repository as the log link', () => {
+    assert.deepEqual(assertBackendLogUrl(LOG), { ok: true, href: LOG, runId: '19234567890' });
+    for (const url of [
+      undefined,
+      null,
+      '',
+      'http://github.com/warehauscollective/warehaus/actions/runs/1',
+      'https://github.com/warehauscollective/warehaus/actions/runs/',
+      'https://github.com/warehauscollective/warehaus/actions/runs/abc',
+      'https://github.com/warehauscollective/warehaus/actions/runs/0',
+      'https://github.com/warehauscollective/warehaus/actions/runs/1/',
+      'https://github.com/warehauscollective/warehaus/actions/runs/1/job/2',
+      'https://github.com/warehauscollective/warehaus/actions/runs/1?x=1',
+      'https://github.com/warehauscollective/warehaus/actions/runs/1#x',
+      'https://github.com/warehauscollective/other/actions/runs/1',
+      'https://github.com/someone/warehaus/actions/runs/1',
+      'https://github.com/warehauscollective/warehaus/pull/1',
+      'https://github.com.example.test/warehauscollective/warehaus/actions/runs/1',
+      'https://user@github.com/warehauscollective/warehaus/actions/runs/1',
+      'https://GITHUB.com/warehauscollective/warehaus/actions/runs/1',
+      ' https://github.com/warehauscollective/warehaus/actions/runs/1',
+      'https://github.com/warehauscollective/warehaus/actions/runs/1\n',
+      'javascript:alert(1)',
+    ]) {
+      assert.equal(assertBackendLogUrl(url).ok, false, String(url));
+    }
+  });
+
+  it('stores a push and skips a no-op write', () => {
+    const pushing = previewBackendSetPatch({ current: {}, next: { state: 'pushing', branch: ` ${BRANCH} `, sha: COMMIT.toUpperCase() } });
+    assert.deepEqual(pushing, {
+      ok: true,
+      patch: { previewBackend: 'pushing', previewBackendBranch: BRANCH, previewBackendCommit: COMMIT },
+      clearCommit: false,
+      clearLogUrl: false,
+    });
+    const current = { state: 'pushing' as const, branch: BRANCH, sha: COMMIT };
+    assert.deepEqual(previewBackendSetPatch({ current, next: { state: 'pushing', branch: BRANCH, sha: COMMIT } }), { ok: true, patch: null });
+    assert.deepEqual(previewBackendSetPatch({ current, next: { state: 'pushing' } }), { ok: true, patch: null });
+    // The branch and commit carry over when the report leaves them out.
+    assert.deepEqual(previewBackendSetPatch({ current, next: { state: 'pushed' } }), {
+      ok: true,
+      patch: { previewBackend: 'pushed', previewBackendBranch: BRANCH, previewBackendCommit: COMMIT },
+      clearCommit: false,
+      clearLogUrl: false,
+    });
+  });
+
+  it('a failed push needs the log link, and a later push drops it', () => {
+    const current = { state: 'pushing' as const, branch: BRANCH, sha: COMMIT };
+    assert.deepEqual(previewBackendSetPatch({ current, next: { state: 'failed' } }), { ok: false, reason: 'Backend log link is missing' });
+    assert.equal(previewBackendSetPatch({ current, next: { state: 'failed', logUrl: 'https://example.test/log' } }).ok, false);
+    assert.equal(previewBackendSetPatch({ current, next: { state: 'pushed', logUrl: 'https://example.test/log' } }).ok, false);
+    const failed = previewBackendSetPatch({ current, next: { state: 'failed', logUrl: LOG } });
+    assert.deepEqual(failed, {
+      ok: true,
+      patch: { previewBackend: 'failed', previewBackendBranch: BRANCH, previewBackendCommit: COMMIT, previewBackendLogUrl: LOG },
+      clearCommit: false,
+      clearLogUrl: false,
+    });
+    const stored = { state: 'failed' as const, branch: BRANCH, sha: COMMIT, logUrl: LOG };
+    assert.deepEqual(previewBackendSetPatch({ current: stored, next: { state: 'failed', logUrl: LOG } }), { ok: true, patch: null });
+    assert.deepEqual(previewBackendSetPatch({ current: stored, next: { state: 'pushing' } }), {
+      ok: true,
+      patch: { previewBackend: 'pushing', previewBackendBranch: BRANCH, previewBackendCommit: COMMIT },
+      clearCommit: false,
+      clearLogUrl: true,
+    });
+  });
+
+  it('a push of another branch does not keep the old commit', () => {
+    const result = previewBackendSetPatch({
+      current: { state: 'pushed', branch: BRANCH, sha: COMMIT },
+      next: { state: 'pushing', branch: 'milestone/y' },
+    });
+    assert.deepEqual(result, {
+      ok: true,
+      patch: { previewBackend: 'pushing', previewBackendBranch: 'milestone/y' },
+      clearCommit: true,
+      clearLogUrl: false,
+    });
+  });
+
+  it('replaced marks only a backend that was on shared dev', () => {
+    const pushed = { state: 'pushed' as const, branch: BRANCH, sha: COMMIT };
+    assert.deepEqual(previewBackendSetPatch({ current: pushed, next: { state: 'replaced', branch: 'milestone/y', sha: 'bbbbbbb' } }), {
+      ok: true,
+      patch: { previewBackend: 'replaced', previewBackendBranch: BRANCH, previewBackendCommit: COMMIT },
+      clearCommit: false,
+      clearLogUrl: false,
+    });
+    for (const current of [{}, { state: 'failed' as const, branch: BRANCH, logUrl: LOG }, { state: 'replaced' as const, branch: BRANCH, sha: COMMIT }]) {
+      assert.deepEqual(previewBackendSetPatch({ current, next: { state: 'replaced' } }), { ok: true, patch: null });
+    }
+  });
+
+  it('refuses an unknown state, a push with no branch and a bad sha', () => {
+    assert.equal(previewBackendSetPatch({ current: {}, next: {} }).ok, false);
+    assert.equal(previewBackendSetPatch({ current: {}, next: { state: 'ready' as never, branch: BRANCH } }).ok, false);
+    assert.deepEqual(previewBackendSetPatch({ current: {}, next: { state: 'pushing' } }), { ok: false, reason: 'Backend branch is missing' });
+    assert.deepEqual(previewBackendSetPatch({ current: {}, next: { state: 'pushed', branch: BRANCH, sha: 'not a sha' } }), {
+      ok: false,
+      reason: 'Backend sha is not a commit',
+    });
   });
 });

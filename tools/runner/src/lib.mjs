@@ -1,6 +1,6 @@
 // Pure helpers for the runner. No network, no child processes, no file writes.
 // RUNNER_ID_PATTERN and the deployment names must match apps/portal/convex/_lib/agentRun.ts.
-import { COMPLETE_STATUSES, PLAN_TASKS_MAX, PLAN_TASKS_MIN, RUN_CAUSES, isMilestoneBranch, outputTail } from '../../../packages/runner-protocol/index.mjs';
+import { COMPLETE_STATUSES, PLAN_TASKS_MAX, PLAN_TASKS_MIN, RUN_CAUSES, cleanupRequests, isMilestoneBranch, outputTail } from '../../../packages/runner-protocol/index.mjs';
 
 export const RUNNER_ID_PATTERN = /^[a-z0-9][a-z0-9-]{1,39}$/;
 export const PRODUCTION_DEPLOYMENT = 'unique-turtle-383';
@@ -545,6 +545,93 @@ export function taskOutcome({ before, after, blockedReason, usageLimit = null, d
   if ((!after || after === before) && designNote) return { status: done, ...links };
   if (!after || after === before) return { status: failed, cause: runFailed, reason: 'The run ended with no new commit' };
   return { status: done, commitSha: after, ...links };
+}
+
+/** The feed line once the runner's copies of a merged milestone branch are gone. The Portal writes the same words. */
+export const BRANCH_CLEANED_LINE = 'Branch cleaned up · code is on main';
+/** How long a branch the runner left in place waits before it is looked at again. */
+export const CLEANUP_RETRY_MS = 10 * 60_000;
+
+/**
+ * Branch cleanup after a merge. `run(reply)` takes the Portal's answer to a
+ * claim or a ping, and for each merged milestone branch it names asks `clean`
+ * to remove this Mac's copies, then tells the Portal with `report`:
+ *
+ *   - cleaned: the Portal drops the branch from the list and, when something
+ *     was removed, posts "Branch cleaned up · code is on main" to the feed.
+ *   - kept: everything stays in place and the reason goes to the feed. The
+ *     branch is tried again after `retryMs`, not on every ping.
+ *
+ * Only what `cleanupRequests` lets through is acted on: a milestone branch
+ * with a recorded merge. `held(item)` is true while a run uses that branch.
+ * One pass runs at a time, and nothing here throws: a report that fails is
+ * sent again when the Portal next lists the branch.
+ *
+ * @param {{
+ *   clean: (item: { milestoneId: string, repo: string, branch: string, mergedAt: number }, state: { held: boolean }) =>
+ *     { status: 'cleaned', removed: boolean } | { status: 'kept', reason: string },
+ *   report: (body: { milestoneId: string, status: 'cleaned' | 'kept', removed?: boolean, reason?: string }) => Promise<unknown>,
+ *   held?: (item: { repo: string, branch: string }) => boolean,
+ *   say?: (message: string) => void,
+ *   clock?: () => number,
+ *   retryMs?: number,
+ * }} options
+ */
+export function branchCleanups({ clean, report, held = () => false, say = () => {}, clock = () => Date.now(), retryMs = CLEANUP_RETRY_MS }) {
+  /** Branches left in place: when, so the next look waits. */
+  const keptAt = new Map();
+  /** Branches removed whose report did not reach the Portal yet. */
+  const removed = new Set();
+  let working = false;
+
+  async function one(item) {
+    const last = keptAt.get(item.milestoneId);
+    if (last != null && clock() - last < retryMs) return 'waiting';
+    let result;
+    try {
+      result = clean(item, { held: held(item) === true });
+    } catch (error) {
+      result = { status: 'kept', reason: `Cleanup failed: ${error?.message ?? 'unknown error'}` };
+    }
+    if (result?.status === 'cleaned') {
+      keptAt.delete(item.milestoneId);
+      if (result.removed) {
+        removed.add(item.milestoneId);
+        say(`${BRANCH_CLEANED_LINE} · ${item.branch}`);
+      }
+      await report({ milestoneId: item.milestoneId, status: 'cleaned', removed: removed.has(item.milestoneId) });
+      removed.delete(item.milestoneId);
+      return 'cleaned';
+    }
+    const reason = String(result?.reason ?? '').trim() || 'The branch was left in place';
+    keptAt.set(item.milestoneId, clock());
+    say(`Branch kept · ${item.branch} · ${reason}`);
+    await report({ milestoneId: item.milestoneId, status: 'kept', reason });
+    return 'kept';
+  }
+
+  return {
+    /** Works the `cleanup` list of one answer. Returns what happened to each branch it looked at. */
+    async run(reply) {
+      const items = cleanupRequests(reply);
+      if (working || items.length === 0) return [];
+      working = true;
+      const outcomes = [];
+      try {
+        for (const item of items) {
+          try {
+            outcomes.push({ milestoneId: item.milestoneId, branch: item.branch, outcome: await one(item) });
+          } catch (error) {
+            say(`Branch cleanup not reported · ${item.branch} · ${error?.message ?? 'unknown error'}`);
+            outcomes.push({ milestoneId: item.milestoneId, branch: item.branch, outcome: 'unreported' });
+          }
+        }
+      } finally {
+        working = false;
+      }
+      return outcomes;
+    },
+  };
 }
 
 /** A run staff stopped from the Portal. Never sent: the runner reports nothing on a stopped run. */

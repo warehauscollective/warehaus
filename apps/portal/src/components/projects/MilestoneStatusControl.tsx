@@ -11,6 +11,28 @@ import { BuildingIndicator, BuildingPhaseSuffix, BuildRunSuffix } from './Buildi
 import type { BuildingPhase } from '@convex/_lib/designGate';
 import type { DeployMark } from '@convex/_lib/deploy';
 import { DeploySuffix } from './DeploySuffix';
+import type { MergeRunView } from '@convex/_lib/milestones';
+import {
+  MERGE_FAILED,
+  SHIP_BUTTON,
+  SHIP_CONFIRM_CHECKS,
+  SHIP_CONFIRM_CHECKS_LINE,
+  SHIP_CONFIRM_MERGES,
+  SHIP_CONFIRM_MERGES_TAIL,
+  SHIP_CONFIRM_NOTE,
+  SHIP_CONFIRM_TITLE,
+  SHIP_DEPLOY_NOTE,
+  SHIP_FAILED,
+  SHIP_MERGING,
+  SHIP_ON_MAIN_NOTE,
+  SHIP_RETRY,
+  SHIP_VIEW_LOG,
+  shipConfirmLead,
+  shipPick,
+  shipPullLabel,
+} from '@convex/_lib/shipMerge';
+import { PortalModal } from '@/components/ui/PortalModal';
+import { OutlineButton, PrimaryButton } from '@/components/ui/primitives';
 
 /** Shown on the control after a failed save. The status has already rolled back. */
 export const STATUS_SAVE_ERROR = 'Couldn’t save. Nothing changed.';
@@ -204,7 +226,10 @@ export function TileStatusControl({
   buildState = null,
   phase = null,
   deploy = null,
+  locked = false,
 }: {
+  /** A merge is running: the status cannot change and the menu does not open. */
+  locked?: boolean;
   status: MilestoneStatus;
   saving?: boolean;
   open: boolean;
@@ -228,13 +253,14 @@ export function TileStatusControl({
       data-testid="milestone-status-control"
       data-status={status}
       data-build-state={indicator ?? undefined}
+      data-locked={locked ? 'true' : undefined}
       style={{
         boxSizing: 'border-box',
         display: 'flex',
         alignItems: 'center',
         gap: 8,
         height: 34,
-        padding: playTo ? '4px 6px 4px 12px' : '4px 12px',
+        padding: playTo && !locked ? '4px 6px 4px 12px' : '4px 12px',
         border: bare ? 0 : '1px solid var(--border-2)',
         borderRadius: bare ? 0 : 9,
         background: bare ? 'transparent' : 'var(--surface)',
@@ -248,8 +274,9 @@ export function TileStatusControl({
         data-milestone-status-trigger=""
         aria-haspopup="listbox"
         aria-expanded={open}
-        onClick={onToggle}
-        style={{ ...tileLabel, color: status === 'Parked' ? 'var(--muted)' : 'var(--fg)' }}
+        aria-disabled={locked ? true : undefined}
+        onClick={locked ? undefined : onToggle}
+        style={{ ...tileLabel, color: status === 'Parked' ? 'var(--muted)' : 'var(--fg)', cursor: locked ? 'default' : 'pointer' }}
       >
         {indicator ? <BuildingIndicator state={indicator} /> : <TaskGlyph src={milestoneStatusGlyph(status)} size={12} />}
         <span style={{ flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}>
@@ -262,7 +289,322 @@ export function TileStatusControl({
           <Icon name="ArrowDown2" size="xs" />
         </span>
       </button>
-      {playTo ? <StatusPlayButton next={playTo} onPlay={onPlay} /> : null}
+      {playTo && !locked ? <StatusPlayButton next={playTo} onPlay={onPlay} /> : null}
     </div>
+  );
+}
+
+/** The milestone fields the ship states read. All staff only: a client view carries none of them. */
+export type ShipMilestone = {
+  name: string;
+  status: MilestoneStatus;
+  prUrl?: string | null;
+  mergeRun?: MergeRunView | null;
+};
+
+/**
+ * Ship from the status control (ADR-0009 decision 8, A1, A6 and A8). Picking
+ * Shipped on a milestone with an open pull request opens the confirm step for
+ * Peter; other staff find the option disabled. While the merge runs the
+ * status is locked. `onShip` and `onRetry` reject when the server refuses.
+ */
+export function useShip({
+  milestone,
+  staff,
+  isPeter,
+  onShip,
+  onRetry,
+  openConfirm = false,
+}: {
+  milestone: ShipMilestone;
+  staff: boolean;
+  isPeter: boolean;
+  onShip?: () => void | Promise<unknown>;
+  onRetry?: () => void | Promise<unknown>;
+  /** Fixture QA opens the confirm step without a click. */
+  openConfirm?: boolean;
+}) {
+  const [confirming, setConfirming] = useState(openConfirm);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [retrying, setRetrying] = useState(false);
+  const [retryError, setRetryError] = useState<string | null>(null);
+  const run = staff ? milestone.mergeRun ?? null : null;
+  const pick = staff ? shipPick({ status: milestone.status, prUrl: milestone.prUrl, isPeter }) : 'plain';
+  useEffect(() => {
+    if (openConfirm) setConfirming(true);
+  }, [openConfirm]);
+
+  const confirm = () => {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    void Promise.resolve()
+      .then(() => onShip?.())
+      .then(() => setConfirming(false))
+      .catch((err) => setError(userFacingErrorMessage(err, SHIP_FAILED)))
+      .finally(() => setBusy(false));
+  };
+  const retry = () => {
+    if (retrying) return;
+    setRetrying(true);
+    setRetryError(null);
+    void Promise.resolve()
+      .then(() => onRetry?.())
+      .catch((err) => setRetryError(userFacingErrorMessage(err, SHIP_FAILED)))
+      .finally(() => setRetrying(false));
+  };
+
+  return {
+    /** The merge run to draw under the status. Null for clients. */
+    run,
+    /** True while the merge runs: no menu, no play, no status change. */
+    locked: run?.state === 'merging',
+    /** What picking Shipped does for this person. */
+    pick,
+    /** True when the Shipped option is disabled with "Only Peter can ship". */
+    peterOnly: pick === 'peter-only',
+    confirming: confirming && pick === 'confirm' && run?.state !== 'merging',
+    busy,
+    error,
+    /** Opens the confirm step. False when Shipped is the plain move, so the caller saves it as before. */
+    open: () => {
+      if (pick !== 'confirm') return false;
+      setError(null);
+      setConfirming(true);
+      return true;
+    },
+    close: () => {
+      if (!busy) setConfirming(false);
+    },
+    confirm,
+    retrying,
+    retryError,
+    /** Retry is Peter's alone, as the server's is. */
+    retry: isPeter && onRetry ? retry : undefined,
+  };
+}
+
+const shipNoteText: CSSProperties = {
+  margin: 0,
+  width: '100%',
+  fontFamily: 'var(--font-mono), ui-monospace, monospace',
+  fontSize: 12,
+  fontWeight: 400,
+  lineHeight: 1.4,
+  letterSpacing: '0.48px',
+  overflowWrap: 'anywhere',
+};
+
+const shipNoteBox: CSSProperties = {
+  boxSizing: 'border-box',
+  display: 'flex',
+  flexDirection: 'column',
+  alignItems: 'flex-start',
+  gap: 6,
+  width: '100%',
+  padding: 12,
+  background: 'var(--surface-2)',
+  color: 'var(--fg)',
+};
+
+/**
+ * What sits under the status while a merge is in hand (Figma 1357:9811,
+ * 1357:9826 and State=merging): "Merging…", the failed merge with its reason,
+ * the log link and Retry, or the on-main line that points to Deploy to main.
+ * Staff only. Retry shows for Peter alone.
+ */
+export function ShipNote({
+  run,
+  onRetry,
+  retrying = false,
+  error = null,
+}: {
+  run: MergeRunView | null | undefined;
+  onRetry?: () => void;
+  retrying?: boolean;
+  error?: string | null;
+}) {
+  if (!run) return null;
+  return (
+    <div data-testid="ship-note" data-ship-state={run.state} style={{ display: 'flex', flexDirection: 'column', gap: 8, width: '100%' }}>
+      <div style={shipNoteBox}>
+        {run.state === 'merging' ? (
+          <p role="status" data-testid="ship-merging" style={shipNoteText}>
+            {SHIP_MERGING}
+          </p>
+        ) : null}
+        {run.state === 'failed' ? (
+          <>
+            <p data-testid="ship-failed" style={{ ...shipNoteText, color: 'var(--danger)' }}>
+              {MERGE_FAILED}
+            </p>
+            <p data-testid="ship-failed-reason" style={shipNoteText}>
+              {run.reason}
+            </p>
+            {run.logUrl ? (
+              <a
+                data-testid="ship-log"
+                href={run.logUrl}
+                target="_blank"
+                rel="noreferrer"
+                style={{ ...shipNoteText, color: 'var(--fg)', textDecoration: 'underline', textUnderlinePosition: 'from-font' }}
+              >
+                {SHIP_VIEW_LOG}
+              </a>
+            ) : null}
+          </>
+        ) : null}
+        {run.state === 'merged' ? (
+          <p data-testid="ship-on-main" style={shipNoteText}>
+            {run.deployable ? SHIP_DEPLOY_NOTE : SHIP_ON_MAIN_NOTE}
+          </p>
+        ) : null}
+      </div>
+      {run.state === 'failed' && onRetry ? (
+        <button
+          type="button"
+          data-testid="ship-retry"
+          disabled={retrying}
+          onClick={onRetry}
+          style={{
+            boxSizing: 'border-box',
+            width: '100%',
+            padding: '12px 16px',
+            border: '1px solid var(--border-2)',
+            borderRadius: 6,
+            background: 'transparent',
+            color: 'var(--fg)',
+            fontFamily: 'var(--font-geist), var(--font-body)',
+            fontSize: 14,
+            fontWeight: 500,
+            lineHeight: 'normal',
+            whiteSpace: 'nowrap',
+            cursor: retrying ? 'default' : 'pointer',
+            opacity: retrying ? 0.55 : 1,
+          }}
+        >
+          {SHIP_RETRY}
+        </button>
+      ) : null}
+      {run.state === 'failed' && error ? (
+        <p role="alert" data-testid="ship-retry-error" style={{ margin: 0, color: 'var(--danger-text)', fontSize: 13, lineHeight: '18px' }}>
+          {error}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+const shipSummaryLabel: CSSProperties = {
+  width: 120,
+  flex: '0 0 auto',
+  fontFamily: 'var(--font-mono), ui-monospace, monospace',
+  fontSize: 12,
+  lineHeight: '18px',
+  color: 'var(--muted)',
+};
+
+/**
+ * The confirm step (Figma 1306:32500, Organism/ConfirmFrame/Body Kind=ship):
+ * the milestone name, the pull request link, what the merge runs, and that it
+ * does not deploy and cannot be undone. Peter only.
+ */
+export function ShipConfirm({
+  milestoneName,
+  prUrl,
+  busy = false,
+  error = null,
+  onCancel,
+  onConfirm,
+  narrow = false,
+  cover = false,
+}: {
+  milestoneName: string;
+  prUrl: string | null | undefined;
+  busy?: boolean;
+  error?: string | null;
+  onCancel: () => void;
+  onConfirm: () => void;
+  /** The phone sheet. */
+  narrow?: boolean;
+  /** Fixture dialog stays inside its frame instead of covering the page. */
+  cover?: boolean;
+}) {
+  const inline = narrow ? 16 : 24;
+  return (
+    <PortalModal
+      testId="milestone-ship-confirm"
+      label={SHIP_CONFIRM_TITLE}
+      onClose={onCancel}
+      narrow={narrow}
+      sheet="bottom"
+      header="compact"
+      blueFocus
+      showFooter={false}
+      cover={cover}
+      focusCancel
+      locked={busy}
+      onConfirm={onConfirm}
+      confirmOnEnter
+    >
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 14, padding: `8px ${inline}px` }}>
+        <p data-testid="ship-confirm-lead" style={{ margin: 0, fontSize: 14, lineHeight: '21px' }}>
+          {shipConfirmLead(milestoneName)}
+        </p>
+        <div style={{ border: '1px solid var(--border)', borderRadius: 14, padding: '4px 16px' }}>
+          <div className="flex items-start gap-3 py-3">
+            <span style={shipSummaryLabel}>{SHIP_CONFIRM_MERGES}</span>
+            <span style={{ flex: '1 1 0', minWidth: 0, fontSize: 14, lineHeight: '21px' }}>
+              {prUrl ? (
+                <a
+                  data-testid="ship-confirm-pull"
+                  href={prUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  style={{ color: 'var(--fg)', textDecoration: 'underline', textUnderlinePosition: 'from-font' }}
+                >
+                  {shipPullLabel(prUrl)}
+                </a>
+              ) : (
+                shipPullLabel(prUrl)
+              )}
+              {SHIP_CONFIRM_MERGES_TAIL}
+            </span>
+          </div>
+          <div className="flex items-start gap-3 py-3" style={{ borderTop: '1px solid var(--border)' }}>
+            <span style={shipSummaryLabel}>{SHIP_CONFIRM_CHECKS}</span>
+            <span style={{ flex: '1 1 0', minWidth: 0, fontSize: 14, lineHeight: '21px' }}>{SHIP_CONFIRM_CHECKS_LINE}</span>
+          </div>
+        </div>
+        <div className="flex items-start gap-2" style={{ color: 'var(--muted)' }}>
+          <span style={{ display: 'inline-flex', paddingTop: 2 }}>
+            <Icon name="InfoCircle" size="sm" color="muted" />
+          </span>
+          <p
+            data-testid="ship-confirm-note"
+            style={{ margin: 0, flex: '1 1 0', minWidth: 0, fontFamily: 'var(--font-mono), ui-monospace, monospace', fontSize: 12, lineHeight: '18px' }}
+          >
+            {SHIP_CONFIRM_NOTE}
+          </p>
+        </div>
+        {error ? (
+          <p role="alert" data-testid="ship-confirm-error" style={{ margin: 0, color: 'var(--danger-text)', fontSize: 14, lineHeight: '21px' }}>
+            {error}
+          </p>
+        ) : null}
+      </div>
+      <div
+        className="flex flex-nowrap items-center justify-end gap-2"
+        style={{ marginTop: 8, borderTop: '1px solid var(--border)', padding: narrow ? `16px ${inline}px 24px` : `16px ${inline}px` }}
+      >
+        <OutlineButton nowrap height={42} paddingInline={16} disabled={busy} onClick={onCancel}>
+          Cancel
+        </OutlineButton>
+        <PrimaryButton testId="milestone-ship-submit" className="shrink-0" height={42} paddingInline={16} disabled={busy} onClick={onConfirm}>
+          {busy ? SHIP_MERGING : SHIP_BUTTON}
+        </PrimaryButton>
+      </div>
+    </PortalModal>
   );
 }

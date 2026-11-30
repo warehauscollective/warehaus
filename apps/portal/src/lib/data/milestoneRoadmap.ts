@@ -8,6 +8,7 @@ import {
 import { roadmapCounts } from '@convex/_lib/milestoneTaskSet';
 import type { PortalTask } from '@/lib/data/view-models';
 import { designGate, milestoneWorkType } from '@convex/_lib/designGate';
+import { mergeFailureLine } from '@convex/_lib/shipMerge';
 
 /**
  * A milestone with new rows, its counts worked out by the same rule the
@@ -313,6 +314,46 @@ function previewMilestone(
  * `?gate=designs|waiting|build` turns the first tile into a visual milestone in each Building phase.
  * An empty search leaves the list alone.
  */
+export const SHIP_FIXTURE_STATES = ['confirm', 'locked', 'merging', 'merging-staff', 'failed', 'failed-staff', 'shipped', 'shipped-staff'] as const;
+const SHIP_FIXTURE_PULL = 'https://github.com/warehauscollective/warehaus/pull/212';
+const SHIP_FIXTURE_LOG = 'https://github.com/warehauscollective/warehaus/actions/runs/1';
+
+/** Fixture QA: who looks at a `?ship=` state. `locked` and the `-staff` states are other staff; the rest are Peter. */
+export function shipPreviewIsPeter(state: string | null | undefined): boolean {
+  return Boolean(state) && state !== 'locked' && !state!.endsWith('-staff');
+}
+
+/**
+ * Fixture-only ship states on the first tile (Portal milestone Shipped status
+ * trigger), so each screen opens without a real merge. Every state has an open
+ * pull request and every task Done. `confirm` opens Peter's confirm step,
+ * `locked` is the menu other staff see, `merging` locks the status, `failed`
+ * shows the reason, the log link and Retry, and `shipped` is on main and not
+ * deployed. Add `-staff` to see a state as other staff. With `&details=ship`
+ * the milestone page opens on the same state (`details=ship-confirm` for the
+ * confirm step).
+ */
+export function withShipFixture(milestone: MilestoneRoadmapView, state: string): MilestoneRoadmapView {
+  const kind = state.replace(/-staff$/, '');
+  const base: MilestoneRoadmapView = {
+    ...withTasksDone(milestone),
+    status: 'Ready to Ship',
+    approval: 'unreviewed',
+    prUrl: SHIP_FIXTURE_PULL,
+    canClose: true,
+  };
+  delete base.mergeRun;
+  delete base.deploy;
+  if (kind === 'merging') return { ...base, mergeRun: { state: 'merging' } };
+  if (kind === 'failed') {
+    return { ...base, mergeRun: { state: 'failed', reason: mergeFailureLine('dispatch'), logUrl: SHIP_FIXTURE_LOG } };
+  }
+  if (kind === 'shipped') {
+    return { ...base, status: 'Shipped', deploy: 'not-deployed', mergeRun: { state: 'merged', deployable: true } };
+  }
+  return base;
+}
+
 export function applyFixtureMilestonePreview(
   milestones: readonly MilestoneRoadmapView[],
   search: string,
@@ -350,6 +391,8 @@ export function applyFixtureMilestonePreview(
       };
     });
   }
+  const ship = params.get('ship');
+  if (ship && next[0]) next = [withShipFixture(next[0], ship), ...next.slice(1)];
   const gatePhase = params.get('gate');
   if (gatePhase && next[0]) next = [withDesignGateFixture(next[0], gatePhase), ...next.slice(1)];
   const loop = params.get('loop');

@@ -137,6 +137,9 @@ type MilestoneMutations = {
   moveTaskStatus?: MoveTaskStatus;
   /** Rerun on a Blocked card (decision 0013). */
   rerunTask?: (args: { hostSlug?: string; taskId: Id<'tasks'> }) => Promise<unknown>;
+  /** Peter's Ship and Retry on a milestone with an open pull request. Absent in fixture previews. */
+  ship?: (args: { hostSlug?: string; milestoneId: Id<'milestones'> }) => Promise<unknown>;
+  retryShip?: (args: { hostSlug?: string; milestoneId: Id<'milestones'> }) => Promise<unknown>;
 };
 
 export function MilestoneDetail(props: {
@@ -183,6 +186,8 @@ export function MilestoneDetail(props: {
   const reorderTasks = useMutation(api.milestones.reorderTasks);
   const moveTaskStatus = useMutation(api.tasks.moveStatus);
   const rerunTask = useMutation(api.agent.rerunTask);
+  const ship = useMutation(api.milestones.ship);
+  const retryShip = useMutation(api.merges.retryShip);
   const [cursor, setCursor] = useState<string | null>(null);
   const [loadedTargets, setLoadedTargets] = useState<MoveTarget[]>([]);
   const [moveListOpen, setMoveListOpen] = useState(false);
@@ -263,7 +268,7 @@ export function MilestoneDetail(props: {
           />
         ) : null
       }
-      mutations={{ save, setPublish, setStatus, advance, setOwner, setDueDate, setTileLink, moveProject, attachTask, detachTask, attachPreviewLink, clearPreviewLink, tasks: { addTask, editTask, removeTask, reorderTasks }, moveTaskStatus, rerunTask }}
+      mutations={{ save, setPublish, setStatus, advance, setOwner, setDueDate, setTileLink, moveProject, attachTask, detachTask, attachPreviewLink, clearPreviewLink, tasks: { addTask, editTask, removeTask, reorderTasks }, moveTaskStatus, rerunTask, ship, retryShip }}
     />
   );
 }
@@ -362,6 +367,7 @@ export function MilestoneDetailView({
     fixtures,
     hostSlug,
     viewerEmail,
+    isPeter,
     moveTargets,
     preview,
     showFields: tab === 'overview',
@@ -383,6 +389,8 @@ export function MilestoneDetailView({
       setTileLink: mutations.setTileLink,
       setPublish,
       moveProject: mutations.moveProject ?? (async () => undefined),
+      ship: mutations.ship,
+      retryShip: mutations.retryShip,
       attachPreviewLink: mutations.attachPreviewLink,
       clearPreviewLink: mutations.clearPreviewLink,
     },

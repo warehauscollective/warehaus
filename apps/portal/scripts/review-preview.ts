@@ -4,13 +4,23 @@
  * graceful-mastiff-960 and never against production Convex. Production is
  * only told the finished link, through its signed /review-preview route, so
  * a real milestone's tile can show it (ADR-0009 decision 2).
+ * The backend job pushes the branch's Convex code; this script only reports
+ * that job's result and its log link. It never receives the dev deploy key.
+ * When a pull request closes, `holder` asks whether shared dev runs its
+ * branch and `restored` reports that main's backend is back (ADR-0009
+ * decision 6). The push itself is a workflow step, not this script.
  */
+import { appendFileSync } from 'node:fs';
 import {
+  BACKEND_RESTORED_OP,
   SHARED_DEV_CLOUD_HOST,
   VERCEL_PROJECT_ID,
   VERCEL_TEAM_ID,
+  askSharedDevHolder,
   assertReviewConvexUrl,
+  backendReportFields,
   deleteVercelDeployment,
+  isBackendBranchName,
   postReviewPreview,
   previewProtectionCoversPreviews,
   redactSecrets,
@@ -135,12 +145,24 @@ async function build(): Promise<void> {
     convexSite: convex.site,
   });
   if (!deployment.ok) fail(deployment.reason);
+  // What the backend job did, read from env the workflow sets. A skipped push adds no fields.
+  const backend = (phase: 'building' | 'ready' | 'failed') =>
+    backendReportFields({
+      phase,
+      result: process.env.BACKEND_RESULT,
+      branch: pull.ref,
+      sha: pull.sha,
+      serverUrl: process.env.GITHUB_SERVER_URL,
+      repository: process.env.GITHUB_REPOSITORY,
+      runId: process.env.GITHUB_RUN_ID,
+    });
   const started = await postConvex(store, {
     milestoneId,
     state: 'building',
     sha: pull.sha,
     prNumber,
     branch: pull.ref,
+    ...backend('building'),
   });
   if (started.ok === false) fail(started.reason ?? 'Could not store the preview');
   const created = await vercel(`/v13/deployments?teamId=${encodeURIComponent(VERCEL_TEAM_ID)}&forceNew=1`, {
@@ -148,7 +170,7 @@ async function build(): Promise<void> {
     body: JSON.stringify(deployment.body),
   });
   if (!created.ok) {
-    await postConvex(store, { milestoneId, state: 'failed', sha: pull.sha, prNumber, branch: pull.ref });
+    await postConvex(store, { milestoneId, state: 'failed', sha: pull.sha, prNumber, branch: pull.ref, ...backend('failed') });
     fail(`Vercel create deployment returned ${created.status}`);
   }
   const createdBody = (await created.json()) as { id?: string };
@@ -158,7 +180,7 @@ async function build(): Promise<void> {
     url = await pollReady(createdBody.id);
   } catch (error) {
     await deleteVercelDeployment({ token: process.env.VERCEL_TOKEN, teamId: VERCEL_TEAM_ID, deploymentId: createdBody.id });
-    await postConvex(store, { milestoneId, state: 'failed', sha: pull.sha, prNumber, branch: pull.ref });
+    await postConvex(store, { milestoneId, state: 'failed', sha: pull.sha, prNumber, branch: pull.ref, ...backend('failed') });
     fail(error instanceof Error ? error.message : 'Preview deployment failed');
   }
   const stored = await postConvex(store, {
@@ -170,6 +192,7 @@ async function build(): Promise<void> {
     prNumber,
     branch: pull.ref,
     builtAt: Date.now(),
+    ...backend('ready'),
   });
   if (stored.ok === false) {
     await deleteVercelDeployment({ token: process.env.VERCEL_TOKEN, teamId: VERCEL_TEAM_ID, deploymentId: createdBody.id });
@@ -204,14 +227,57 @@ async function close(): Promise<void> {
   say(`Review preview close recorded for PR #${prNumber}`);
 }
 
-const command = process.argv[2];
-if (command !== 'build' && command !== 'close') fail('Use build or close');
-if (!reviewPreviewCliShouldRun({ vercelToken: process.env.VERCEL_TOKEN, previewSecret: process.env.REVIEW_PREVIEW_SECRET })) {
-  say('Review preview secrets are unset. Nothing to do.');
-  process.exit(0);
+/** The closed pull request's branch, from the event. Never an input a person types. */
+function closedBranch(): string {
+  const branch = process.env.HEAD_REF ?? '';
+  if (!isBackendBranchName(branch)) fail('Pull request branch is missing');
+  return branch;
 }
-if (command === 'build') {
-  build().catch((error: unknown) => fail(error instanceof Error ? error.message : 'Review preview failed'));
+
+/** Writes `held=true` or `held=false` for the workflow. Only a yes from a store pushes main. */
+async function holder(): Promise<void> {
+  const branch = closedBranch();
+  const asked = await askSharedDevHolder({ branch, secret: process.env.REVIEW_PREVIEW_SECRET });
+  for (const store of asked.unanswered) say(`Could not ask ${store} which branch shared dev runs. Counted as no.`);
+  const output = process.env.GITHUB_OUTPUT;
+  if (output) appendFileSync(output, `held=${asked.held ? 'true' : 'false'}\n`);
+  say(asked.held ? 'Shared dev runs this branch. Main goes back on it.' : 'Shared dev does not run this branch. Nothing to push.');
+}
+
+/** Main's backend is on shared dev again: every store drops this branch as the holder. */
+async function restored(): Promise<void> {
+  const branch = closedBranch();
+  const failed: string[] = [];
+  for (const store of ['production', 'dev'] as const) {
+    try {
+      const stored = await postConvex(store, { op: BACKEND_RESTORED_OP, branch });
+      if (stored.ok !== true) failed.push(store);
+    } catch {
+      failed.push(store);
+    }
+  }
+  if (failed.length > 0) fail(`Main is on shared dev, but the report did not reach: ${failed.join(', ')}`);
+  say('Shared dev is back on main. Holder cleared.');
+}
+
+const command = process.argv[2];
+if (command === 'holder' || command === 'restored') {
+  if (!process.env.REVIEW_PREVIEW_SECRET?.trim()) {
+    say('REVIEW_PREVIEW_SECRET is unset. Nothing to do.');
+    process.exit(0);
+  }
+  (command === 'holder' ? holder() : restored()).catch((error: unknown) =>
+    fail(error instanceof Error ? error.message : 'Shared dev holder check failed'),
+  );
 } else {
-  close().catch((error: unknown) => fail(error instanceof Error ? error.message : 'Review preview close failed'));
+  if (command !== 'build' && command !== 'close') fail('Use build, close, holder or restored');
+  if (!reviewPreviewCliShouldRun({ vercelToken: process.env.VERCEL_TOKEN, previewSecret: process.env.REVIEW_PREVIEW_SECRET })) {
+    say('Review preview secrets are unset. Nothing to do.');
+    process.exit(0);
+  }
+  if (command === 'build') {
+    build().catch((error: unknown) => fail(error instanceof Error ? error.message : 'Review preview failed'));
+  } else {
+    close().catch((error: unknown) => fail(error instanceof Error ? error.message : 'Review preview close failed'));
+  }
 }

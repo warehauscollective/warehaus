@@ -7,16 +7,25 @@
  *
  * Causes:
  * - `set`: a person, the staff API or AI names a status. Shipped needs the
- *   task set's `canShip`.
+ *   task set's `canShip`, and is refused with "Only Peter can ship" while the
+ *   milestone has an open pull request: Peter's Ship starts the merge and the
+ *   merge writes Shipped (ADR-0009 decision 8).
  * - `advance`: the play button. One step, never Shipped.
  * - `complete`: Mark complete, after its leftover writes, and an undo back to
- *   Shipped. Needs no open task; an empty milestone may complete.
+ *   Shipped. Needs no open task; an empty milestone may complete. Refused on
+ *   an open pull request, as `set` is.
  * - `merge`: a merged pull request. Ships only when `canShip`.
  * - `request_changes`: a review asking for changes. Ready to Ship to Building.
  * - `design_check_fail`: the Product Design Lead check failed (decision 0021).
  *   Ready to Ship to Building, after its findings became iteration tasks.
  *
+ * Locks (ADR-0009 decision 13 and amendment A4):
+ * - A milestone with a merge time cannot leave Shipped.
+ * - While a merge run is active only `merge` changes the status.
+ *
  * Effects:
+ * - Entering Shipped: clear the merge run. With a merge time, queue the
+ *   branch cleanup for each runner that ran the milestone.
  * - Entering Ready to Ship from an earlier status: store the local preview
  *   link if missing, close the old approval Ask, write a new approval Ask
  *   waiting on Peter, add a feed line, and start the Vercel branch preview
@@ -25,6 +34,10 @@
  *   (`designCheckStore`, decision 0021). Coming back from Shipped is a
  *   reopen: none of it.
  * - Leaving Ready to Ship: close the open approval Ask.
+ * - Entering Shipped: the preview ends (ADR-0009 decision 6). The link and the
+ *   backend fields leave the milestone. Shared dev also deletes the Vercel
+ *   build; production makes no Vercel call and leaves that to the workflow's
+ *   `cleanup` job when the pull request closes.
  * - Entering Planning: queue planning. Leaving it: drop a queued plan.
  */
 
@@ -34,14 +47,17 @@ import type { Doc } from '../_generated/dataModel';
 import type { MutationCtx } from '../_generated/server';
 import { queuePlanning } from '../planningQueue';
 import { closeAsksOnMilestone } from './askStore';
+import { queueBranchCleanup } from './branchCleanupStore';
 import { enterDesignCheck } from './designCheckStore';
 import { LOCAL_PREVIEW_DEFAULT, eventType } from './agentRun';
 import { parsePullRequestRef } from './githubPull';
 import { detailActivitySummary } from './milestoneDetails';
 import { currentIteration } from './milestoneReview';
 import { writeMilestoneActivity } from './milestones';
+import { assertReviewConvexUrl, previewCleanupAtShipped } from './reviewPreview';
 import { SHIPPED_NEEDS_DONE, STATUS_ACTIVITY, transitionMilestone, type MilestoneStatus, type TransitionFailure } from './milestoneStatus';
 import { loadMilestoneTaskSet } from './milestoneTaskSet';
+import { SHIP_MERGED_LOCKED, SHIP_ONLY_PETER, SHIP_RUNNING, hasOpenPull, mergeRunActive } from './shipMerge';
 
 export type StatusChangeCause = 'set' | 'advance' | 'complete' | 'merge' | 'request_changes' | 'design_check_fail';
 
@@ -142,6 +158,26 @@ async function enterReadyToShip(ctx: MutationCtx, milestone: Doc<'milestones'>, 
 }
 
 /**
+ * The preview lives until Shipped, not until approval (ADR-0009 decision 6).
+ * A milestone with nothing to drop is not written. Only shared dev holds
+ * VERCEL_TOKEN, so only there is the delete scheduled; `deleteReviewPreview`
+ * refuses to run anywhere else.
+ */
+async function endPreviewAtShipped(ctx: MutationCtx, milestone: Doc<'milestones'>) {
+  const sharedDev = assertReviewConvexUrl(process.env.CONVEX_CLOUD_URL).ok;
+  const cleanup = previewCleanupAtShipped(milestone, { sharedDev });
+  if (cleanup.patch) await ctx.db.patch(milestone._id, cleanup.patch as Partial<Doc<'milestones'>>);
+  if (cleanup.deploymentId) {
+    await ctx.scheduler.runAfter(0, internal.milestones.deleteReviewPreview, {
+      milestoneId: milestone._id,
+      deploymentId: cleanup.deploymentId,
+      sha: milestone.previewCommit ?? '',
+      scheduledAttempt: 0,
+    });
+  }
+}
+
+/**
  * Change a milestone's Status. `wrote: false` means nothing changed and
  * nothing was written. A refusal writes nothing.
  */
@@ -160,8 +196,21 @@ export async function changeMilestoneStatus(
     approval: milestone.approval,
     tasksReady: true,
   });
+  // Shipped on an open pull request is the merge, whatever else is wrong with the move.
+  const plainShip =
+    (input.cause === 'set' && input.to === 'Shipped') || input.cause === 'complete';
+  if (plainShip && milestone.status !== 'Shipped' && hasOpenPull(milestone)) {
+    if (!moved.ok && moved.code !== 'shipped') return moved;
+    return { ok: false, code: 'shipped', reason: SHIP_ONLY_PETER };
+  }
   if (!moved.ok) return moved;
   if (!moved.wrote) return moved;
+  if (input.cause !== 'merge' && mergeRunActive(milestone.mergeRunStatus)) {
+    return { ok: false, code: 'locked', reason: SHIP_RUNNING };
+  }
+  if (moved.from === 'Shipped' && milestone.mergedAt != null) {
+    return { ok: false, code: 'locked', reason: SHIP_MERGED_LOCKED };
+  }
   if (moved.status === 'Shipped') {
     const refused = await shippedGate(ctx, milestone, input.cause);
     if (refused) return { ok: false, code: 'shipped', ...refused };
@@ -169,7 +218,12 @@ export async function changeMilestoneStatus(
 
   const from = moved.from;
   const to = moved.status;
-  await ctx.db.patch(milestone._id, { status: to, statusChangedAt: input.at });
+  await ctx.db.patch(milestone._id, {
+    status: to,
+    statusChangedAt: input.at,
+    // The merge is over once the milestone is Shipped.
+    ...(to === 'Shipped' && milestone.mergeRunStatus != null ? { mergeRunStatus: undefined, mergeRunStartedAt: undefined } : {}),
+  });
   await writeMilestoneActivity(
     ctx as unknown as Parameters<typeof writeMilestoneActivity>[0],
     milestone,
@@ -185,6 +239,9 @@ export async function changeMilestoneStatus(
     await syncDesignAsk(ctx, current, { addedBy: input.noteAuthor ?? input.actorName, at: input.at });
   }
   if (to === 'Ready to Ship' && from !== 'Shipped') await enterReadyToShip(ctx, current, input);
+  if (to === 'Shipped') await endPreviewAtShipped(ctx, current);
+  // Merged and Shipped: the runners that worked it remove their copies of the branch.
+  if (to === 'Shipped') await queueBranchCleanup(ctx, current, input.at);
   if (to === 'Planning') await queuePlanning(ctx, current);
   else if (current.planning === 'queued') {
     await ctx.db.patch(current._id, { planning: undefined, planningReplace: undefined });

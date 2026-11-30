@@ -44,7 +44,9 @@ import {
   agentLabel,
   agentSettings,
   attentionForStatus,
+  branchCleanups,
   claudeArgs,
+  clonePath,
   failureOutput,
   HEARTBEAT_MS,
   idleDelayMs,
@@ -124,9 +126,45 @@ function honourStops(reply) {
   return reply;
 }
 
-/** A ping, with any stop in its answer honoured. */
+/** A ping, with any stop in its answer honoured and any merged branch it names cleaned up. */
 async function ping(config, body) {
-  return honourStops(await client(config).ping(body));
+  return tidy(config, honourStops(await client(config).ping(body)));
+}
+
+/** The repository and branch each run in progress works on, so a branch in use is never cleaned up. */
+const branchesInUse = new Map();
+function branchKey(repo, branch) {
+  return `${String(repo ?? '').toLowerCase()}#${branch ?? ''}`;
+}
+
+/**
+ * Branch cleanup after a merge. The Portal lists, on a claim or a ping, the
+ * milestone branches that are merged and Shipped and that this runner still
+ * has copies of. The runner removes its worktree and local branch, and the
+ * Portal posts "Branch cleaned up · code is on main". See cleanupMilestoneBranch.
+ */
+const cleanups = new WeakMap();
+async function tidy(config, reply) {
+  if (!cleanups.has(config)) {
+    cleanups.set(
+      config,
+      branchCleanups({
+        clean: (item, state) => tools.cleanupMilestoneBranch(clonePath(runnerHome, item.repo), item.branch, { mergedAt: item.mergedAt, held: state.held }),
+        report: async (body) => {
+          try {
+            await client(config).branchCleanup(body);
+          } catch (error) {
+            // A Portal that predates branch cleanup has no such route and lists nothing either.
+            if (error.status !== 404) throw error;
+          }
+        },
+        held: (item) => [...branchesInUse.values()].includes(branchKey(item.repo, item.branch)),
+        say,
+      }),
+    );
+  }
+  await cleanups.get(config).run(reply);
+  return reply;
 }
 
 function listenForCommands() {
@@ -743,6 +781,7 @@ async function main() {
     };
     slots.start(work.runId);
     stops.begin(work.runId);
+    branchesInUse.set(work.runId, branchKey(work.milestone?.repo, work.milestone?.branch));
     report('working', { ...about, running: slots.running });
     return (async () => {
       const release = holdAwake();
@@ -777,6 +816,7 @@ async function main() {
       } finally {
         release();
         stops.end(work.runId);
+        branchesInUse.delete(work.runId);
       }
       // A Cursor agent still going: give the slot back, and follow it again after a minute.
       if (buildStillRunning) slots.coolDown(work.runId, RECHECK_MS);
@@ -837,6 +877,8 @@ async function main() {
           ...(supervised ? { paused: false } : {}),
         }),
       );
+      // The claim's own run starts first, so its branch counts as in use.
+      if (work.kind !== 'task' && work.kind !== 'planning' && work.kind !== 'build') await tidy(config, work);
       failures = 0;
     } catch (error) {
       say(error.message);

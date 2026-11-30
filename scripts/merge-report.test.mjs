@@ -1,0 +1,133 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+
+import { reportBody } from './merge-report.mjs';
+
+const env = {
+  MERGE_MILESTONE_ID: 'k17abc',
+  MERGE_ATTEMPT: '2',
+  MERGE_PR_NUMBER: '241',
+  WORKFLOW_URL: 'https://github.com/o/r/actions/runs/9',
+};
+const sha = 'a'.repeat(40);
+
+test('started carries the milestone, the attempt, the pull request and the log link', () => {
+  assert.deepEqual(reportBody('started', env), {
+    milestoneId: 'k17abc',
+    attempt: 2,
+    event: 'started',
+    prNumber: 241,
+    url: 'https://github.com/o/r/actions/runs/9',
+  });
+});
+
+test('started never carries a sha, a kind or a reason', () => {
+  const body = reportBody('started', {
+    ...env,
+    MERGE_COMMIT_SHA: sha,
+    MERGE_FAILURE_KIND: 'conflict',
+    MERGE_FAILURE_REASON: 'x',
+  });
+  assert.equal('sha' in body, false);
+  assert.equal('kind' in body, false);
+  assert.equal('reason' in body, false);
+});
+
+test('merged carries the merge commit sha', () => {
+  assert.deepEqual(reportBody('merged', { ...env, MERGE_COMMIT_SHA: sha }), {
+    milestoneId: 'k17abc',
+    attempt: 2,
+    event: 'merged',
+    prNumber: 241,
+    sha,
+    url: 'https://github.com/o/r/actions/runs/9',
+  });
+});
+
+test('merged is refused without a full merge commit sha', () => {
+  assert.throws(() => reportBody('merged', env), /MERGE_COMMIT_SHA/);
+  assert.throws(() => reportBody('merged', { ...env, MERGE_COMMIT_SHA: 'abc123' }), /MERGE_COMMIT_SHA/);
+});
+
+test('failed carries the kind, the reason and the log link', () => {
+  assert.deepEqual(
+    reportBody('failed', {
+      ...env,
+      MERGE_FAILURE_KIND: 'conflict',
+      MERGE_FAILURE_REASON: 'The branch conflicts with main.',
+    }),
+    {
+      milestoneId: 'k17abc',
+      attempt: 2,
+      event: 'failed',
+      prNumber: 241,
+      kind: 'conflict',
+      reason: 'The branch conflicts with main.',
+      url: 'https://github.com/o/r/actions/runs/9',
+    },
+  );
+  assert.equal(reportBody('failed', { ...env, MERGE_FAILURE_KIND: 'checks' }).kind, 'checks');
+});
+
+test('a failure with no kind, or one the workflow cannot name, is not blamed on the branch', () => {
+  assert.equal(reportBody('failed', env).kind, 'workflow');
+  assert.equal(reportBody('failed', { ...env, MERGE_FAILURE_KIND: 'dispatch' }).kind, 'workflow');
+  assert.equal(reportBody('failed', { ...env, MERGE_FAILURE_KIND: 'anything' }).kind, 'workflow');
+});
+
+test('the reason is one line and bounded', () => {
+  const body = reportBody('failed', { ...env, MERGE_FAILURE_REASON: `  two\nlines ${'x'.repeat(400)}` });
+  assert.equal(body.reason.startsWith('two lines x'), true);
+  assert.equal(body.reason.length, 300);
+});
+
+test('the milestone and a whole attempt are required, and the event is known', () => {
+  assert.throws(() => reportBody('started', { ...env, MERGE_MILESTONE_ID: ' ' }), /MERGE_MILESTONE_ID/);
+  assert.throws(() => reportBody('started', { ...env, MERGE_ATTEMPT: '1.5' }), /MERGE_ATTEMPT/);
+  assert.throws(() => reportBody('started', { ...env, MERGE_ATTEMPT: '0' }), /MERGE_ATTEMPT/);
+  assert.throws(() => reportBody('deployed', env), /Unknown event/);
+});
+
+// The secrets split of ADR-0009 amendment A2, held as absences in the workflow file.
+const workflow = readFileSync(new URL('../.github/workflows/portal-merge.yml', import.meta.url), 'utf8');
+
+function job(name) {
+  const start = workflow.indexOf(`\n  ${name}:\n`);
+  assert.notEqual(start, -1, `job ${name}`);
+  const rest = workflow.slice(start + 1);
+  const next = rest.slice(1).search(/\n {2}[a-z_-]+:\n/);
+  const text = next === -1 ? rest : rest.slice(0, next + 1);
+  // Comments say what a job must not do; only the job itself is checked.
+  return text
+    .split('\n')
+    .filter((line) => !line.trim().startsWith('#'))
+    .join('\n');
+}
+
+test('the job that runs branch code holds no secret, no token, no environment and no cache', () => {
+  const check = job('check');
+  assert.match(check, /npm ci/);
+  assert.doesNotMatch(check, /secrets\./);
+  assert.doesNotMatch(check, /github\.token|GH_TOKEN|GITHUB_TOKEN/);
+  assert.doesNotMatch(check, /^\s*environment:/m);
+  assert.doesNotMatch(check, /^\s*cache:/m);
+  assert.doesNotMatch(check, /contents: write|pull-requests:/);
+  assert.match(check, /persist-credentials: false/);
+});
+
+test('the jobs that hold the secret never check out or install branch code', () => {
+  for (const name of ['start', 'merge']) {
+    const text = job(name);
+    assert.match(text, /secrets\.DEPLOY_REPORT_SECRET/);
+    assert.doesNotMatch(text, /^\s*ref:/m);
+    assert.doesNotMatch(text, /npm |npx |git (checkout|fetch|merge|pull)/);
+  }
+});
+
+test('the workflow starts only by dispatch and never deploys', () => {
+  const triggers = workflow.slice(workflow.indexOf('\non:\n'), workflow.indexOf('\npermissions:'));
+  assert.match(triggers, /^ {2}workflow_dispatch:/m);
+  assert.doesNotMatch(triggers, /^ {2}(push|pull_request|pull_request_target|schedule|workflow_run|workflow_call):/m);
+  assert.doesNotMatch(workflow, /convex deploy|vercel|CONVEX_DEPLOY_KEY|VERCEL_TOKEN/);
+});

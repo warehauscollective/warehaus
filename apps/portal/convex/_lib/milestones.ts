@@ -17,6 +17,7 @@ import type { BuildingPhase, MilestoneWorkType, TaskKind } from './designGate';
 import { blockedCause, type BlockedCause } from './troubleshoot';
 import type { MilestoneCreatedVia, TaskOrigin } from './milestoneTasks';
 import { classifyMilestoneTasks, roadmapCounts, taskSetGroups } from './milestoneTaskSet';
+import { mergeFailureLine, mergeFault, mergeRunActive, type MergeFailureKind, type MergeRunStatus } from './shipMerge';
 
 export const MILESTONE_APPROVALS = ['unreviewed', 'approved', 'changes_requested'] as const;
 
@@ -549,7 +550,51 @@ const CLIENT_ROADMAP_OMIT = [
   'prUrl',
   'review',
   'updatedAt',
+  'mergeRun',
 ] as const;
+
+/**
+ * The merge run as staff see it (ADR-0009, A8). `merging` locks the status.
+ * `failed` is a merge that did not finish for a reason that is not the
+ * branch's: the milestone is still Ready to Ship and Peter can retry.
+ * `merged` is the code on `main` and not deployed yet; `deployable` says
+ * whether the project has a Deploy to main to point at.
+ */
+export type MergeRunView =
+  | { state: 'merging' }
+  | { state: 'failed'; reason: string; logUrl?: string }
+  | { state: 'merged'; deployable: boolean };
+
+/**
+ * The merge run for the staff view. Null when there is nothing to show: no
+ * run, a branch fault (the milestone went back to Building with a task), or a
+ * merged milestone that has been deployed. Clients never get it.
+ */
+export function mergeRunView(
+  milestone: {
+    status: string;
+    mergedAt?: number | null;
+    deployFinishedAt?: number | null;
+    mergeRunStatus?: MergeRunStatus | null;
+    mergeRunFailureKind?: MergeFailureKind | null;
+    mergeRunFailureReason?: string | null;
+    mergeRunWorkflowUrl?: string | null;
+  },
+  deployable: boolean,
+): MergeRunView | null {
+  if (milestone.status === 'Shipped') {
+    return milestone.mergedAt != null && milestone.deployFinishedAt == null ? { state: 'merged', deployable } : null;
+  }
+  if (mergeRunActive(milestone.mergeRunStatus)) return { state: 'merging' };
+  if (milestone.mergeRunStatus !== 'failed' || milestone.status !== 'Ready to Ship') return null;
+  if (mergeFault(milestone.mergeRunFailureKind) === 'branch') return null;
+  const logUrl = pullRequestHref(milestone.mergeRunWorkflowUrl);
+  return {
+    state: 'failed',
+    reason: milestone.mergeRunFailureReason?.trim() || mergeFailureLine(milestone.mergeRunFailureKind),
+    ...(logUrl ? { logUrl } : {}),
+  };
+}
 
 /**
  * When a milestone last changed: the newest of the times given. The row has
@@ -643,6 +688,8 @@ export type MilestoneRoadmapView = {
   branch?: string;
   /** Staff only. The milestone's one pull request. */
   prUrl?: string;
+  /** Staff only. The merge run: merging, failed, or merged and not deployed. Absent for clients, including the key. */
+  mergeRun?: MergeRunView;
   /** Staff only, and only while Planning or Building. When the milestone last changed. */
   updatedAt?: number;
   /**
@@ -693,6 +740,15 @@ export type MilestoneReviewView = {
   previewDelete: 'removing' | 'failed' | 'removed' | null;
   previewDeleteAttempt: number | null;
   previewDeleteAt: number | null;
+  /** The branch's Convex code on shared dev. Absent on older payloads; null until a push is reported. */
+  previewBackend?: 'pushing' | 'pushed' | 'failed' | 'replaced' | null;
+  previewBackendBranch?: string | null;
+  previewBackendCommit?: string | null;
+  /** The Actions run of a failed push. */
+  previewBackendLogUrl?: string | null;
+  previewBackendAt?: number | null;
+  /** The branch that replaced this one on shared dev. */
+  previewBackendBy?: string | null;
   /** Absent until a production deploy finishes. Approval alone does not set it. */
   deployFinishedAt: number | null;
   history: MilestoneReviewHistoryItem[];

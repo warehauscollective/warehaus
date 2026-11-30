@@ -378,15 +378,53 @@ export default defineSchema({
      * Ready to Ship. Keeps a second entry in the same iteration from starting another.
      */
     previewDispatchIteration: v.optional(v.number()),
-    /** After approve, removing the preview. `removed` means the Vercel build is gone. Absent until a delete is attempted. */
+    /** At Shipped, or when the pull request closes, removing the preview. `removed` means the Vercel build is gone. Absent until a delete is attempted. */
     previewDelete: v.optional(v.union(v.literal('removing'), v.literal('failed'), v.literal('removed'))),
     previewDeleteAttempt: v.optional(v.number()),
     /** Last delete attempt. When `previewDelete` is `removed`, this is the time the preview was deleted. */
     previewDeleteAt: v.optional(v.number()),
+    /**
+     * The branch's Convex code on shared dev graceful-mastiff-960 (ADR-0009
+     * decisions 3, 4 and 6). `pushed` marks the one milestone whose backend
+     * shared dev runs; `replaced` means another branch took its place. Staff
+     * only. Absent until the preview workflow reports a push.
+     */
+    previewBackend: v.optional(v.union(v.literal('pushing'), v.literal('pushed'), v.literal('failed'), v.literal('replaced'))),
+    previewBackendBranch: v.optional(v.string()),
+    previewBackendCommit: v.optional(v.string()),
+    /** The Actions run of a failed push. Only with `failed`. */
+    previewBackendLogUrl: v.optional(v.string()),
+    /** When `previewBackend` last changed. */
+    previewBackendAt: v.optional(v.number()),
+    /** The branch that replaced this one on shared dev. Only with `replaced`. */
+    previewBackendBy: v.optional(v.string()),
     /** Set only when a real production deploy finishes. Absent means it has not finished. */
     deployFinishedAt: v.optional(v.number()),
     /** When the milestone's pull request merged into the default branch. Set by the GitHub webhook. Staff only. */
     mergedAt: v.optional(v.number()),
+    /** The squash commit on the default branch, as the merge workflow reported it. Staff only. */
+    mergeCommit: v.optional(v.string()),
+    /**
+     * Staff only. The merge run Peter started by moving the milestone to Shipped
+     * (ADR-0009, decisions 9 and 10, amendment A4 and A5). The Portal starts the
+     * GitHub merge workflow and the workflow reports back. Absent when no merge
+     * is in hand: cleared when the pull request merges and `mergedAt` is set.
+     */
+    mergeRunStatus: v.optional(v.union(v.literal('dispatching'), v.literal('running'), v.literal('failed'))),
+    /** Starts at 1. Retry adds one. A report for an older attempt is ignored. */
+    mergeRunAttempt: v.optional(v.number()),
+    mergeRunStartedAt: v.optional(v.number()),
+    /** The workflow run on GitHub, once it reports. */
+    mergeRunWorkflowUrl: v.optional(v.string()),
+    /**
+     * Why the run failed. `conflict` and `checks` are the branch's fault and send
+     * the milestone back to Building; the others stay at Ready to Ship with Retry.
+     */
+    mergeRunFailureKind: v.optional(
+      v.union(v.literal('conflict'), v.literal('checks'), v.literal('dispatch'), v.literal('no_report'), v.literal('workflow')),
+    ),
+    /** The line staff read on a failed merge. */
+    mergeRunFailureReason: v.optional(v.string()),
     /** Optional person on this client. Convex only. Not written to Notion. */
     ownerContactId: v.optional(v.id('contacts')),
     /** Calendar day, YYYY-MM-DD. Absent means not set. */
@@ -447,6 +485,7 @@ export default defineSchema({
     .index('by_orgId_projectId', ['orgId', 'projectId'])
     .index('by_projectId', ['projectId'])
     .index('by_previewPrNumber', ['previewPrNumber'])
+    .index('by_previewBackend', ['previewBackend'])
     .index('by_status', ['status'])
     .index('by_planning', ['planning'])
     .index('by_branch', ['branch']),
@@ -643,6 +682,29 @@ export default defineSchema({
   })
     .index('by_runnerId', ['runnerId'])
     .index('by_registeredAt', ['registeredAt']),
+
+  /**
+   * A merged milestone branch one runner still has to remove from its Mac:
+   * the worktree and the local branch. One row per runner that ran the
+   * milestone, queued when the merged milestone is Shipped and deleted when
+   * that runner reports it cleaned. Staff only. No client query reads it.
+   */
+  branchCleanups: defineTable({
+    orgId: v.id('clients'),
+    milestoneId: v.id('milestones'),
+    runnerId: v.string(),
+    /** `owner/name`, lowercased. */
+    repo: v.string(),
+    /** `milestone/<slug>`. Nothing else is ever queued. */
+    branch: v.string(),
+    /** The milestone's merge time. A branch with no recorded merge is never queued. */
+    mergedAt: v.number(),
+    createdAt: v.number(),
+    /** Why the runner last left the branch in place. Absent until it says so. */
+    keptReason: v.optional(v.string()),
+  })
+    .index('by_runner', ['runnerId'])
+    .index('by_milestone', ['milestoneId']),
 
   /**
    * Runner app builds published by CI on a production deploy (decision 0005).

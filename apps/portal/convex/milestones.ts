@@ -29,6 +29,7 @@ import {
   createMilestoneDecision,
   detachTaskDecision,
   writeMilestoneActivity,
+  mergeRunView,
   roadmapViewForAudience,
   milestoneLastChange,
   showsUpdatedStamp,
@@ -122,7 +123,9 @@ import {
   ONLY_PETER_DESIGNS,
   requestDesignChangesDecision,
 } from './_lib/designApproval';
-import { deployMark } from './_lib/deploy';
+import { deployMark, deployTargetFor } from './_lib/deploy';
+import { SHIP_ONLY_PETER, shipActorError } from './_lib/shipMerge';
+import { startMergeRun } from './_lib/shipMergeStore';
 import { designGate, milestoneWorkType, taskKind, TASK_KIND_NEEDS_MILESTONE } from './_lib/designGate';
 import { stageForNewMilestoneTask } from './_lib/milestoneTasks';
 import { setTaskKind as writeTaskKind, syncDesignAsk } from './_lib/designGateStore';
@@ -135,6 +138,16 @@ import {
   PREVIEW_ROUTE_WRONG_DEPLOYMENT,
   previewDispatchStore,
   authorizeReviewPreview,
+  clearedBackendFields,
+  PREVIEW_BACKEND_HOLDER_LIMIT,
+  BACKEND_HOLDER_OP,
+  BACKEND_HOLDER_OP_INVALID,
+  BACKEND_RESTORED_OP,
+  backendAfterMainRestored,
+  isBackendHolderOp,
+  sharedDevHolderBranch,
+  previewBackendSetPatch,
+  type PreviewBackendRecord,
   isPreviewLinkWrite,
   previewIterationDecision,
   reviewPreviewRouteScope,
@@ -405,7 +418,10 @@ async function toRoadmap(
   tasks: readonly Doc<'tasks'>[],
   audience: 'staff' | 'client',
   orgVisible: boolean,
+  /** The project has a deploy target, so a merged milestone can point at Deploy to main. */
+  deployable = false,
 ): Promise<MilestoneRoadmapView> {
+  const mergeRun = audience === 'staff' ? mergeRunView(milestone, deployable) : null;
   const inputs = await roadmapTasks(ctx, milestone.orgId, tasks, audience, orgVisible);
   const roadmap = buildRoadmap({
     audience,
@@ -448,6 +464,7 @@ async function toRoadmap(
       : {}),
     ...(audience === 'staff' && milestone.branch ? { branch: milestone.branch } : {}),
     ...(audience === 'staff' && milestone.prUrl ? { prUrl: milestone.prUrl } : {}),
+    ...(mergeRun ? { mergeRun } : {}),
     ...(updatedAt != null ? { updatedAt } : {}),
     ...(buildRun ? { buildRun } : {}),
     resources: await milestoneResources(ctx, milestone, audience, orgVisible),
@@ -506,9 +523,10 @@ async function listOnProject(
       .withIndex('by_orgId_projectId', (q) => q.eq('orgId', project.orgId).eq('projectId', project._id))
       .collect()
   ).filter((task) => task.archivedAt == null);
+  const deployable = deployTargetFor(project.agentRepo) != null;
   const views: MilestoneRoadmapView[] = [];
   for (const milestone of visible) {
-    views.push(await toRoadmap(ctx, milestone, tasks, audience, orgVisible));
+    views.push(await toRoadmap(ctx, milestone, tasks, audience, orgVisible, deployable));
   }
   return views;
 }
@@ -540,7 +558,7 @@ export const listArchivedForProject = adminQuery({
     for (const milestone of milestones) {
       // The tasks archived with the milestone show on its card. Tasks archived earlier stay out.
       const shown = tasks.filter((task) => task.archivedAt == null || task.archivedAt === milestone.archivedAt);
-      views.push(await toRoadmap(ctx, milestone, shown, 'staff', true));
+      views.push(await toRoadmap(ctx, milestone, shown, 'staff', true, deployTargetFor(project.agentRepo) != null));
     }
     return {
       milestones: views.map((view, index) => ({ ...view, archivedAt: milestones[index]?.archivedAt ?? null })),
@@ -1223,6 +1241,12 @@ async function staffReview(
     previewDelete: milestone.previewDelete ?? null,
     previewDeleteAttempt: milestone.previewDeleteAttempt ?? null,
     previewDeleteAt: milestone.previewDeleteAt ?? null,
+    previewBackend: milestone.previewBackend ?? null,
+    previewBackendBranch: milestone.previewBackendBranch ?? null,
+    previewBackendCommit: milestone.previewBackendCommit ?? null,
+    previewBackendLogUrl: milestone.previewBackendLogUrl ?? null,
+    previewBackendAt: milestone.previewBackendAt ?? null,
+    previewBackendBy: milestone.previewBackendBy ?? null,
     deployFinishedAt: milestone.deployFinishedAt ?? null,
     history: rows,
   };
@@ -1303,13 +1327,11 @@ async function applyMilestoneReview(
   // Peter answered. The open approval Ask on this milestone is closed.
   await closeAsksOnMilestone(ctx, milestone._id, (ask) => ask.reason === 'approval');
   if (planned.decision === 'approve') {
-    const deploymentId = milestone.previewDeploymentId?.trim() || '';
+    // The preview lives until Shipped (ADR-0009 decision 6): approving keeps the link and deletes nothing.
     await ctx.db.patch(milestone._id, {
       approval: 'approved',
       approverContactId: contactId,
       decidedAt,
-      ...(milestone.previewUrl ? { previewUrl: '' } : {}),
-      ...(deploymentId ? { previewDelete: 'removing' as const } : {}),
     });
     await ctx.db.insert('milestoneReviews', {
       orgId: milestone.orgId,
@@ -1325,14 +1347,6 @@ async function applyMilestoneReview(
       createdTaskIds: [],
     });
     await logMilestone(ctx, milestone, 'milestone.approved', decidedAt);
-    if (deploymentId) {
-      await ctx.scheduler.runAfter(0, internal.milestones.deleteReviewPreview, {
-        milestoneId: milestone._id,
-        deploymentId,
-        sha: milestone.previewCommit ?? '',
-        scheduledAttempt: 0,
-      });
-    }
     return {
       ok: true as const,
       status: 200,
@@ -1384,6 +1398,7 @@ async function applyMilestoneReview(
     ...(milestone.previewDelete ? { previewDelete: undefined } : {}),
     ...(milestone.previewDeleteAttempt != null ? { previewDeleteAttempt: undefined } : {}),
     ...(milestone.previewDeleteAt != null ? { previewDeleteAt: undefined } : {}),
+    ...(clearedBackendFields(milestone) ?? {}),
   });
   // The next iteration gets its own design check.
   await setDesignCheck(ctx, milestone, 'pending', { addedBy: args.actorEmail ?? 'Portal', at: decidedAt });
@@ -1722,6 +1737,18 @@ const previewOutcomeArg = v.union(
   v.literal('unconfigured'),
 );
 
+/** What the workflow reports about its push. `replaced` is decided here, never sent. */
+const previewBackendArg = v.union(v.literal('pushing'), v.literal('pushed'), v.literal('failed'));
+
+function backendRecord(milestone: Doc<'milestones'>): PreviewBackendRecord {
+  return {
+    state: milestone.previewBackend ?? null,
+    branch: milestone.previewBackendBranch ?? null,
+    sha: milestone.previewBackendCommit ?? null,
+    logUrl: milestone.previewBackendLogUrl ?? null,
+  };
+}
+
 export const setReviewPreview = internalMutation({
   args: {
     milestoneId: v.id('milestones'),
@@ -1733,6 +1760,10 @@ export const setReviewPreview = internalMutation({
     iteration: v.optional(v.number()),
     branch: v.optional(v.string()),
     builtAt: v.optional(v.number()),
+    backend: v.optional(previewBackendArg),
+    backendBranch: v.optional(v.string()),
+    backendSha: v.optional(v.string()),
+    backendLogUrl: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     const milestone = await ctx.db.get(args.milestoneId);
@@ -1753,14 +1784,67 @@ export const setReviewPreview = internalMutation({
       },
     });
     if (!result.ok) return result;
-    if (!result.patch) return { ok: true as const, changed: false, previousDeploymentId: null };
-    const ready = args.state === 'ready' ? previewStatusPatch(milestone, { build: 'ready' }) : null;
+    // The backend push rides on the build report. A refused backend report refuses the whole write.
+    const backend = args.backend
+      ? previewBackendSetPatch({
+          current: backendRecord(milestone),
+          next: {
+            state: args.backend,
+            branch: args.backendBranch ?? args.branch ?? null,
+            sha: args.backendSha ?? null,
+            logUrl: args.backendLogUrl ?? null,
+          },
+        })
+      : null;
+    if (backend && !backend.ok) return backend;
+    const backendPatch = backend?.ok && backend.patch ? backend : null;
+    if (!result.patch && !backendPatch) return { ok: true as const, changed: false, previousDeploymentId: null };
+    const now = Date.now();
+    // Shared dev runs one backend. The milestone that held `pushed` gives way to this branch.
+    const replacedHolders: Array<{ id: Id<'milestones'>; patch: Partial<Doc<'milestones'>> }> = [];
+    if (backendPatch && backendPatch.patch.previewBackend === 'pushed') {
+      const holders = await ctx.db
+        .query('milestones')
+        .withIndex('by_previewBackend', (q) => q.eq('previewBackend', 'pushed'))
+        .take(PREVIEW_BACKEND_HOLDER_LIMIT);
+      for (const holder of holders) {
+        if (holder._id === milestone._id) continue;
+        const replaced = previewBackendSetPatch({ current: backendRecord(holder), next: { state: 'replaced' } });
+        if (!replaced.ok || !replaced.patch) continue;
+        replacedHolders.push({
+          id: holder._id,
+          patch: {
+            ...replaced.patch,
+            ...(replaced.clearCommit ? { previewBackendCommit: undefined } : {}),
+            ...(replaced.clearLogUrl ? { previewBackendLogUrl: undefined } : {}),
+            previewBackendBy: backendPatch.patch.previewBackendBranch,
+            previewBackendAt: now,
+          },
+        });
+      }
+    }
+    const ready = result.patch && args.state === 'ready' ? previewStatusPatch(milestone, { build: 'ready' }) : null;
     await ctx.db.patch(args.milestoneId, {
-      ...result.patch,
-      ...(result.clearUrl ? { previewUrl: '' } : {}),
-      ...(result.clearDeploymentId ? { previewDeploymentId: undefined } : {}),
+      ...(result.patch
+        ? {
+            ...result.patch,
+            ...(result.clearUrl ? { previewUrl: '' } : {}),
+            ...(result.clearDeploymentId ? { previewDeploymentId: undefined } : {}),
+          }
+        : {}),
       ...(ready ?? {}),
+      ...(backendPatch
+        ? {
+            ...backendPatch.patch,
+            ...(backendPatch.clearCommit ? { previewBackendCommit: undefined } : {}),
+            ...(backendPatch.clearLogUrl ? { previewBackendLogUrl: undefined } : {}),
+            ...(milestone.previewBackendBy != null ? { previewBackendBy: undefined } : {}),
+            previewBackendAt: now,
+          }
+        : {}),
     });
+    for (const holder of replacedHolders) await ctx.db.patch(holder.id, holder.patch);
+    if (!result.patch) return { ok: true as const, changed: true, previousDeploymentId: null };
     if (result.chat) {
       await ctx.db.insert('activity', {
         orgId: milestone.orgId,
@@ -2106,11 +2190,60 @@ export const setLocalPreview = internalMutation({
   },
 });
 
+/** The milestones whose branch shared dev runs or is about to run. Two indexed reads, each limited. */
+async function sharedDevHolders(ctx: QueryCtx): Promise<Doc<'milestones'>[]> {
+  const rows: Doc<'milestones'>[] = [];
+  for (const state of ['pushed', 'pushing'] as const) {
+    rows.push(
+      ...(await ctx.db
+        .query('milestones')
+        .withIndex('by_previewBackend', (q) => q.eq('previewBackend', state))
+        .take(PREVIEW_BACKEND_HOLDER_LIMIT)),
+    );
+  }
+  return rows;
+}
+
+/**
+ * Whether shared dev runs this branch's backend (ADR-0009 decision 6). The
+ * workflow asks when a pull request closes, and pushes main back only on yes.
+ */
+export const previewBackendHolder = internalQuery({
+  args: { branch: v.string() },
+  handler: async (ctx, args) => {
+    const holder = sharedDevHolderBranch(await sharedDevHolders(ctx));
+    return { ok: true as const, holder: holder !== null && holder === args.branch.trim() };
+  },
+});
+
+/**
+ * Main's backend is back on shared dev. Every milestone that held it for this
+ * branch gives it up: a Shipped one drops its backend fields, any other reads
+ * `replaced` by main. A branch that held nothing writes nothing.
+ */
+export const releasePreviewBackend = internalMutation({
+  args: { branch: v.string() },
+  handler: async (ctx, args) => {
+    const branch = args.branch.trim();
+    const now = Date.now();
+    let cleared = 0;
+    for (const milestone of await sharedDevHolders(ctx)) {
+      if (milestone.previewBackendBranch?.trim() !== branch) continue;
+      const patch = backendAfterMainRestored(milestone, now);
+      if (!patch) continue;
+      await ctx.db.patch(milestone._id, patch as Partial<Doc<'milestones'>>);
+      cleared += 1;
+    }
+    return { ok: true as const, cleared };
+  },
+});
+
 /**
  * Stores preview state sent by the portal-review-preview workflow, signed with
  * REVIEW_PREVIEW_SECRET. Shared dev takes every write. Production takes the
- * preview link only, for the milestone's current iteration, so the tile of a
- * real milestone can show it (ADR-0009 decision 2). The preview itself still
+ * preview link, for the milestone's current iteration, so the tile of a real
+ * milestone can show it (ADR-0009 decision 2), and the two holder questions
+ * asked when a pull request closes (decision 6). The preview itself still
  * runs against shared dev.
  */
 export const reviewPreviewHttp = httpAction(async (ctx, request) => {
@@ -2133,6 +2266,10 @@ export const reviewPreviewHttp = httpAction(async (ctx, request) => {
     iteration?: number;
     branch?: string;
     builtAt?: number;
+    backend?: 'pushing' | 'pushed' | 'failed';
+    backendBranch?: string;
+    backendSha?: string;
+    backendLogUrl?: string;
     outcome?: 'deleted' | 'already-gone' | 'failed' | 'unconfigured';
   };
   let local: { op?: string; milestoneId?: Id<'milestones'>; branch?: string; url?: string | null };
@@ -2143,7 +2280,18 @@ export const reviewPreviewHttp = httpAction(async (ctx, request) => {
     return new Response('Invalid JSON', { status: 400 });
   }
   if (!body || typeof body !== 'object') return new Response('Invalid JSON', { status: 400 });
-  if (scope === 'link' && !isPreviewLinkWrite(body)) return new Response(PREVIEW_ROUTE_LINK_ONLY, { status: 403 });
+  const holderOp = isBackendHolderOp(body) ? body : null;
+  if (scope === 'link' && !isPreviewLinkWrite(body) && !holderOp) return new Response(PREVIEW_ROUTE_LINK_ONLY, { status: 403 });
+  // The two holder questions (ADR-0009 decision 6). Shared dev and production both answer.
+  if (holderOp?.op === BACKEND_HOLDER_OP) {
+    return Response.json(await ctx.runQuery(internal.milestones.previewBackendHolder, { branch: holderOp.branch }));
+  }
+  if (holderOp?.op === BACKEND_RESTORED_OP) {
+    return Response.json(await ctx.runMutation(internal.milestones.releasePreviewBackend, { branch: holderOp.branch }));
+  }
+  if (body.op === BACKEND_HOLDER_OP || body.op === BACKEND_RESTORED_OP) {
+    return new Response(BACKEND_HOLDER_OP_INVALID, { status: 400 });
+  }
   if (local.op === 'local') {
     if (!local.milestoneId && !local.branch) return new Response('Milestone id or branch is missing', { status: 400 });
     const result = await ctx.runMutation(internal.milestones.setLocalPreview, {
@@ -2162,6 +2310,13 @@ export const reviewPreviewHttp = httpAction(async (ctx, request) => {
     return Response.json(result);
   }
   if (!body.milestoneId || !body.state) return new Response('Preview payload is incomplete', { status: 400 });
+  // Shared dev takes every write, so the backend fields are checked here as production checks them above.
+  if (
+    (body.backend != null || body.backendBranch != null || body.backendSha != null || body.backendLogUrl != null) &&
+    !isPreviewLinkWrite(body)
+  ) {
+    return new Response('Backend report is not valid', { status: 400 });
+  }
   const result = await ctx.runMutation(internal.milestones.setReviewPreview, {
     milestoneId: body.milestoneId,
     state: body.state,
@@ -2172,6 +2327,14 @@ export const reviewPreviewHttp = httpAction(async (ctx, request) => {
     iteration: body.iteration,
     branch: body.branch,
     builtAt: body.builtAt,
+    ...(body.backend != null
+      ? {
+          backend: body.backend,
+          ...(body.backendBranch != null ? { backendBranch: body.backendBranch } : {}),
+          ...(body.backendSha != null ? { backendSha: body.backendSha } : {}),
+          ...(body.backendLogUrl != null ? { backendLogUrl: body.backendLogUrl } : {}),
+        }
+      : {}),
   });
   return Response.json(result, { status: result.ok ? 200 : 400 });
 });
@@ -2533,6 +2696,25 @@ export const markComplete = adminMutation({
       leftovers: plan.outcome,
       tasks: log.list(),
     };
+  },
+});
+
+/**
+ * Ship: Peter moves a milestone with an open pull request to Shipped
+ * (ADR-0009 decisions 8 and 9, A4). It starts a merge run and schedules the
+ * workflow dispatch (`merges.dispatch`) and its timeout. Status stays Ready to
+ * Ship: the merge writes Shipped. Nothing merges here and nothing deploys. A
+ * second press while the merge runs writes nothing. After a failed merge it
+ * starts the next attempt.
+ */
+export const ship = adminMutation({
+  args: { milestoneId: v.id('milestones') },
+  handler: async (ctx, args) => {
+    if (ctx.identity.role !== 'Warehaus Staff' || shipActorError(ctx.identity.email)) fail(SHIP_ONLY_PETER);
+    const milestone = await loadMilestone(ctx, args.milestoneId);
+    const started = await startMergeRun(ctx, milestone, ctx.identity);
+    if (!started.ok) fail(started.reason);
+    return { ok: true as const, wrote: started.wrote, status: milestone.status, attempt: started.attempt };
   },
 });
 

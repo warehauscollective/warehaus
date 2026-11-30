@@ -122,3 +122,42 @@ A11. **The standing rules change only after the first successful merge from the 
 A12. **There is a fallback, unlike Deploy to main.** If the Portal merge is broken, Peter can lift the rule in chat for one named pull request. The agent then merges it by hand after running the same checks on the branch merged with `main`.
 
 A13. **Milestones already Shipped with an open pull request get a one-time cleanup, not a screen.** After this ships that state cannot be created again.
+
+## Amendment, 2026-11-29: deploy instructions, branch cleanup, and the first-run check
+
+Recorded when the Portal milestone "Shipped status trigger" built the merge. Peter set its goal in the Portal: moving the milestone to Shipped merges the pull request "with instructions for how to deploy to main", and "the runner should clean up the branch after the merge with the milestone's code on main". It adds to decisions 7 to 13 and to A1 to A13 and changes none of them.
+
+B1. **The merge leaves the deploy instructions.** When a merge run lands, the Portal posts one line as a feed line and as a milestone note: "Pull request #N merged · <commit> · On main · Not deployed · Peter presses Deploy to main on the project page". The workflow comments the same line on the merged pull request. On a project with no deploy set up the line ends "On main". It is written once, whichever of the workflow's report and the GitHub webhook arrives first. It is an instruction to Peter and starts nothing: Deploy to main stays the only production deploy path (decision 22).
+
+B2. **The workflow deletes the branch on GitHub; the runner removes its own copies.** `portal-merge.yml` deletes `milestone/<slug>` on GitHub after the squash merge, and only ever a milestone branch. Each runner that ran the milestone then removes its worktree and its local branch. The Portal queues that only for a Shipped milestone with a merge recorded, and lists it on the runner's next claim or ping.
+
+B3. **Cleanup never drops work.** The runner forces nothing and deletes nothing on GitHub. A worktree with uncommitted changes, a commit that never reached origin, a branch still on origin, or a run in progress keeps everything in place, and the feed says why ("Branch kept on <runner> · <reason>"). It tries again later. A clean removal posts "Branch cleaned up · code is on main". Turned down: forcing the removal, since a squash merge leaves no way to prove from `main` that a local commit was included.
+
+B4. **A branch kept is not a failed ship.** The milestone is Shipped once the merge lands. Cleanup runs after and never changes Status, reopens the milestone or opens an Ask.
+
+B5. **The first-run check (A10) is a milestone note Peter fills in.** Peter ships a throwaway docs-only milestone from the Portal. No agent merges, starts the workflow or deploys to run it. The note records each of these, with what was seen:
+
+1. The pull request squash-merged into `main` as one commit titled `<milestone name> (Portal milestone: <milestone name>)`.
+2. The milestone reads Shipped, with Not deployed.
+3. The Deploy to main counter on the project page went up by one.
+4. The deploy instructions note appeared on the milestone, and the same line is a comment on the pull request.
+5. The branch is gone from GitHub.
+6. The runner removed its worktree and local branch, and the feed reads "Branch cleaned up · code is on main".
+
+When all six hold, that is the first successful merge from the Portal, and the rule in A11 takes effect from that date. `AGENTS.md`, `CLAUDE.md` and the Cursor rule are then edited to state it without the "until then" clause. If any fails, the rule does not change and the failure becomes a task on the milestone.
+
+## Amendment, 2026-11-29: Preview backend on shared dev is built
+
+Decisions 3, 4 and 6 were left out of "Preview link on the tile" (pull request 228) and split into the Portal milestone "Preview backend on shared dev" on Peter's "Yes to all" (Q9) on 2026-11-28. This records what that milestone built. It changes no decision.
+
+C1. **The preview workflow pushes the branch's Convex code to shared dev** (decision 3). `.github/workflows/portal-review-preview.yml` has a `backend` job that checks out the pull request head and runs `convex deploy` with `CONVEX_DEV_DEPLOY_KEY`, a GitHub repository secret. The job refuses any key that is not a dev key for `graceful-mastiff-960`, never passes `--prod`, and holds no other secret. Pushes run one at a time across every pull request.
+
+C2. **One branch's backend runs on shared dev at a time, and the review card says which** (decision 3). The milestone stores the push state. The card reads "Pushing this branch's backend to shared dev…", "Shared dev is running this branch's backend", or "Shared dev is now running <branch>'s backend" once a later preview replaces it. Staff only.
+
+C3. **A failed push does not stop the preview** (decision 4). The Vercel preview is still built against whatever backend shared dev runs, and the card says "Backend push failed" with View log, a link to the workflow run.
+
+C4. **The preview lives until Shipped** (decision 6). Approve no longer removes it. A move to Shipped drops the link and deletes the Vercel preview. When the pull request closes, the workflow's `restore-main` job asks the Portal whether shared dev still runs that branch, and only then pushes `main`'s Convex code to shared dev and clears the record.
+
+C5. **Without the key nothing changes.** Until Peter sets `CONVEX_DEV_DEPLOY_KEY` (`LOCAL_DEV.md`, "Set `CONVEX_DEV_DEPLOY_KEY`"), both jobs skip cleanly and the preview builds as it did after pull request 228.
+
+C6. **The approval rule does not change in this milestone.** Decision 5's Notion warning on the tile and Retry of a failed preview on production are still unbuilt. Until both are built Peter approves from the local preview, as `AGENTS.md` says.
