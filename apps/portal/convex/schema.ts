@@ -451,7 +451,9 @@ export default defineSchema({
     .index('by_previewPrNumber', ['previewPrNumber'])
     .index('by_status', ['status'])
     .index('by_planning', ['planning'])
-    .index('by_branch', ['branch']),
+    .index('by_branch', ['branch'])
+    /** A pull request titled "(Portal milestone: <name>)" finds its milestone by name (ADR-0009 A7). */
+    .index('by_name', ['name']),
 
   /**
    * One Deploy to main run on a project (ADR-0009). Staff only. The Portal

@@ -93,8 +93,16 @@ Found and fixed while testing: a pull request merged on GitHub after a merge run
 
 Found and fixed in task 05's check of the results: a pull request merged on GitHub while a task was still open stored the merge but left the merge run in place. A failed run kept its Ask and a Retry that could only be refused, and a running one kept the status locked until the timeout opened an Ask. The webhook now clears the run and closes the Ask (`applyMilestoneInbound()` in `apps/portal/convex/sync/inbound.ts`).
 
+Built in task 08, A7: a pull request whose title ends "(Portal milestone: <name>)" links to the milestone of that name when no milestone owns its branch (`milestoneForInbound()` in `apps/portal/convex/sync/inbound.ts`, `milestoneNameFromTitle()` and `pickTitleMilestone()` in `apps/portal/convex/_lib/inboundWebhook.ts`, the `by_name` index on milestones). Tests: `apps/portal/convex/_lib/milestoneWebhook.test.ts`, "a pull request titled for its milestone".
+
+- The branch decides first. The title is read only when no milestone on the repository owns the head branch.
+- The milestone has to be on a project whose repository is the one the delivery came from, and the head branch has to be in that repository: a pull request from a fork links nothing.
+- A milestone that already has another pull request is never taken over. Two milestones of the same name on the repository, both without a pull request, link nothing.
+- It links when the pull request is opened, pushed to, merged, or retitled while open. One closed without a merge links nothing new.
+- The first link adds the feed line "Pull request #N linked by its title". The milestone's own `milestone/<slug>` branch is unchanged; the pull request's branch is stored as the preview branch.
+- From there it is the milestone's pull request: Peter ships it from the Portal, and a merge on GitHub ships it as "Merged on GitHub".
+
 Not built, from ADR-0009's amendment of 2026-11-28:
 
-- A7. A pull request titled "(Portal milestone: <name>)" is not linked to its milestone when no branch matches. The webhook still links by `milestone/<slug>` only (`applyMilestoneInbound()` in `apps/portal/convex/sync/inbound.ts`).
 - A13. No one-time cleanup of milestones already Shipped with an open pull request. Such a milestone is not locked and is not counted for Deploy to main until its pull request merges.
 

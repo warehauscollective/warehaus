@@ -8,6 +8,8 @@ import {
   githubSignatureHeader,
   inboundRepoMatches,
   isMilestoneBranch,
+  milestoneNameFromTitle,
+  pickTitleMilestone,
   vercelBranchUrl,
   vercelSignatureHeader,
   type InboundPlan,
@@ -49,15 +51,29 @@ function world(input: { milestone?: Record<string, unknown>; agentRepo?: string 
   return { t, ...ids, taskId, milestone };
 }
 
-function pullBody(input: { action: string; merged?: boolean; head?: string; base?: string; body?: string }) {
+function pullBody(input: {
+  action: string;
+  merged?: boolean;
+  head?: string;
+  base?: string;
+  body?: string;
+  title?: string;
+  number?: number;
+  /** The repository the head branch is in. Another name is a fork. */
+  headRepo?: string;
+  state?: string;
+  changes?: Record<string, unknown>;
+}) {
   return JSON.stringify({
     action: input.action,
+    ...(input.changes ? { changes: input.changes } : {}),
     pull_request: {
-      number: 140,
-      title: 'Client experience launch',
+      number: input.number ?? 140,
+      title: input.title ?? 'Client experience launch',
       body: input.body ?? 'One pull request for the whole milestone.',
+      state: input.state ?? (input.action === 'closed' ? 'closed' : 'open'),
       merged: input.merged === true,
-      head: { sha: SHA, ref: input.head ?? BRANCH },
+      head: { sha: SHA, ref: input.head ?? BRANCH, repo: { full_name: input.headRepo ?? 'warehauscollective/warehaus' } },
       base: { ref: input.base ?? 'main' },
     },
     repository: { full_name: 'warehauscollective/warehaus', default_branch: 'main' },
@@ -234,6 +250,168 @@ describe('the repository has to match', () => {
     assert.equal(inboundRepoMatches('a/b', undefined), false);
     assert.equal(inboundRepoMatches(null, 'a/c'), false);
     assert.equal(inboundRepoMatches('', undefined), false);
+  });
+});
+
+describe('a pull request titled for its milestone', () => {
+  const TITLE = 'Hand-built launch page (Portal milestone: Client experience launch)';
+  const PR = 'https://github.com/warehauscollective/warehaus/pull/140';
+
+  async function applyTitled(t: MemoryCtx, input: Parameters<typeof pullBody>[0], delivery?: string) {
+    const plan = await githubPlan(pullBody({ head: 'feature/launch-page', title: TITLE, ...input }), delivery);
+    assert.equal(plan.action, 'apply');
+    if (plan.action !== 'apply') throw new Error('ignored');
+    return apply(t, plan);
+  }
+
+  it('reads the name from the end of the title and nowhere else', () => {
+    assert.equal(milestoneNameFromTitle(TITLE), 'Client experience launch');
+    assert.equal(milestoneNameFromTitle('  Launch   (Portal milestone:  Client   experience launch )  '), 'Client experience launch');
+    assert.equal(milestoneNameFromTitle('Fix (Portal milestone: Pricing (v2))'), 'Pricing (v2)');
+    for (const title of [
+      'Client experience launch',
+      '(Portal milestone: Client experience launch) and more',
+      'Launch (Portal milestone: )',
+      'Launch (portal milestone: Client experience launch)',
+      `Launch (Portal milestone: ${'x'.repeat(201)})`,
+      '',
+      null,
+    ]) {
+      assert.equal(milestoneNameFromTitle(title), null, String(title));
+    }
+  });
+
+  it('carries the name on a branch that is not a milestone branch, with no Portal-Task line', async () => {
+    const plan = await githubPlan(pullBody({ action: 'opened', head: 'feature/launch-page', title: TITLE }));
+    assert.equal(plan.action, 'apply');
+    if (plan.action !== 'apply') return;
+    assert.deepEqual(plan.items, []);
+    assert.deepEqual(plan.milestone, {
+      kind: 'pull',
+      branch: 'feature/launch-page',
+      repo: 'warehauscollective/warehaus',
+      prUrl: PR,
+      prNumber: 140,
+      prTitle: TITLE,
+      sha: SHA,
+      merged: false,
+      milestoneName: 'Client experience launch',
+    });
+  });
+
+  it('ignores a titled pull request from a fork, and one closed without a merge', async () => {
+    const fork = await githubPlan(
+      pullBody({ action: 'opened', head: 'feature/launch-page', title: TITLE, headRepo: 'someone/warehaus' }),
+    );
+    const closed = await githubPlan(pullBody({ action: 'closed', head: 'feature/launch-page', title: TITLE }));
+    assert.deepEqual(fork, { action: 'ignore', reason: 'no_portal_task' });
+    assert.deepEqual(closed, { action: 'ignore', reason: 'no_portal_task' });
+  });
+
+  it('links the milestone of that name, says so once, and does not ship', async () => {
+    const { t, milestone } = world({ doneTask: true });
+    const applied = await applyTitled(t, { action: 'opened' });
+    assert.equal(applied.wrote, true);
+    assert.equal(applied.milestone, true);
+    assert.equal(applied.shipped, undefined);
+    assert.equal(milestone()?.prUrl, PR);
+    assert.equal(milestone()?.previewPrNumber, 140);
+    assert.equal(milestone()?.previewBranch, 'feature/launch-page');
+    assert.equal(milestone()?.branch, BRANCH);
+    assert.equal(milestone()?.status, 'Ready to Ship');
+    assert.deepEqual(
+      t.rows('agentEvents').map((row) => row.summary),
+      ['Pull request #140 linked by its title'],
+    );
+    assert.deepEqual(t.reads.unbounded(), []);
+    assert.deepEqual(t.reads.unindexed(), []);
+
+    // A new push to the same pull request finds the milestone again and adds no second note.
+    const again = await applyTitled(t, { action: 'synchronize' }, 'delivery-milestone-2');
+    assert.equal(again.wrote, false);
+    assert.equal(t.rows('agentEvents').length, 1);
+  });
+
+  it('links on a retitle of an open pull request', async () => {
+    const { t, milestone } = world();
+    const untitled = await githubPlan(pullBody({ action: 'opened', head: 'feature/launch-page' }));
+    assert.deepEqual(untitled, { action: 'ignore', reason: 'no_portal_task' });
+
+    const applied = await applyTitled(t, { action: 'edited', changes: { title: { from: 'Client experience launch' } } });
+    assert.equal(applied.wrote, true);
+    assert.equal(milestone()?.prUrl, PR);
+
+    const body = await githubPlan(
+      pullBody({ action: 'edited', head: 'feature/launch-page', title: TITLE, changes: { body: { from: 'x' } } }),
+    );
+    const closed = await githubPlan(
+      pullBody({ action: 'edited', head: 'feature/launch-page', title: TITLE, state: 'closed', changes: { title: { from: 'x' } } }),
+    );
+    assert.deepEqual(body, { action: 'ignore', reason: 'event' });
+    assert.deepEqual(closed, { action: 'ignore', reason: 'event' });
+  });
+
+  it('ships the linked milestone when the pull request merges on GitHub', async () => {
+    const { t, milestone } = world({ doneTask: true });
+    await applyTitled(t, { action: 'opened' });
+    const merged = await applyTitled(t, { action: 'closed', merged: true }, 'delivery-milestone-2');
+    assert.equal(merged.shipped, true);
+    assert.equal(milestone()?.status, 'Shipped');
+    assert.equal(typeof milestone()?.mergedAt, 'number');
+  });
+
+  it('lets the branch decide when a milestone owns it', async () => {
+    const { t, orgId, projectId, milestone } = world();
+    const otherId = seedMilestone(t, orgId, projectId, { name: 'Pricing page', status: 'Building', branch: 'milestone/pricing-page' });
+    const plan = await githubPlan(pullBody({ action: 'opened', title: 'Launch (Portal milestone: Pricing page)' }));
+    assert.equal(plan.action, 'apply');
+    if (plan.action !== 'apply') return;
+    await apply(t, plan);
+    assert.equal(milestone()?.prUrl, PR);
+    assert.equal(t.row(otherId)?.prUrl, undefined);
+    assert.equal(t.rows('agentEvents').length, 0);
+  });
+
+  it('does not take over a milestone that has its own pull request', async () => {
+    const { t, milestone } = world({ milestone: { prUrl: 'https://github.com/warehauscollective/warehaus/pull/12' } });
+    const applied = await applyTitled(t, { action: 'closed', merged: true });
+    assert.equal(applied.wrote, false);
+    assert.equal(milestone()?.prUrl, 'https://github.com/warehauscollective/warehaus/pull/12');
+    assert.equal(milestone()?.status, 'Ready to Ship');
+  });
+
+  it('links nothing for the same name on another repository, or for a name no milestone has', async () => {
+    const elsewhere = world({ agentRepo: 'warehauscollective/other' });
+    assert.equal((await applyTitled(elsewhere.t, { action: 'opened' })).wrote, false);
+    assert.equal(elsewhere.milestone()?.prUrl, undefined);
+
+    const unnamed = world();
+    const applied = await applyTitled(unnamed.t, { action: 'opened', title: 'Launch (Portal milestone: Nothing by this name)' });
+    assert.equal(applied.wrote, false);
+    assert.equal(unnamed.milestone()?.prUrl, undefined);
+  });
+
+  it('links nothing when two milestones on the repository share the name', async () => {
+    const { t, orgId, projectId, milestone } = world();
+    const twinId = seedMilestone(t, orgId, projectId, {
+      name: 'Client experience launch',
+      status: 'Building',
+      branch: 'milestone/client-experience-launch-2',
+    });
+    assert.equal((await applyTitled(t, { action: 'opened' })).wrote, false);
+    assert.equal(milestone()?.prUrl, undefined);
+    assert.equal(t.row(twinId)?.prUrl, undefined);
+  });
+
+  it('picks the milestone that holds the pull request, else the only one without one', () => {
+    const held = { prUrl: PR };
+    const free = { prUrl: undefined };
+    const other = { prUrl: 'https://github.com/warehauscollective/warehaus/pull/12' };
+    assert.equal(pickTitleMilestone([free, held, other], PR), held);
+    assert.equal(pickTitleMilestone([other, free], PR), free);
+    assert.equal(pickTitleMilestone([free, { prUrl: undefined }], PR), null);
+    assert.equal(pickTitleMilestone([other], PR), null);
+    assert.equal(pickTitleMilestone([], PR), null);
   });
 });
 
