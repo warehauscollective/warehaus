@@ -55,7 +55,7 @@ describe('runner status chip', () => {
   it('shows the 1440 line for each state', () => {
     assert.equal(text(chip('ready')), 'Runner ready · peter-mbp-prod · seen 4m ago');
     assert.equal(text(chip('working')), 'Runner working · Client experience launch');
-    assert.equal(text(chip('paused')), 'Runner paused · peter-mbp-prod · paused');
+    assert.equal(text(chip('paused')), 'Runner paused · peter-mbp-prod · seen 4m ago');
     assert.equal(text(chip('offline')), 'Runner offline · last seen 2h ago');
     assert.equal(text(chip('offline-building')), 'Runner offline · Client experience launch');
     assert.equal(text(chip('no-repo', false, () => undefined)), 'Runner not set up · Add repo');

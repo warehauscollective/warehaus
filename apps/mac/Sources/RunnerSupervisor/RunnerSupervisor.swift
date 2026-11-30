@@ -164,7 +164,11 @@ public final class RunnerSupervisor: ObservableObject {
 
     func receive(_ line: String) {
         guard let event = RunnerEvent.parse(line: line) else {
-            if !line.isEmpty { log.info("\(line, privacy: .public)") }
+            guard !line.isEmpty else { return }
+            switch RunnerLogLine(line) {
+            case let .publicText(text): log.info("\(text, privacy: .public)")
+            case let .privateText(text): log.info("\(text, privacy: .private)")
+            }
             return
         }
         snapshot.apply(event, at: now())

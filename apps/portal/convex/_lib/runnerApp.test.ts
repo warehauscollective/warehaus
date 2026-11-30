@@ -3,7 +3,10 @@ import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
 import { RUNNER_APP_RELEASE_PATH, RUNNER_PATHS } from '@warehaus/runner-protocol';
 import {
+  firstDownloadableRelease,
   parseRunnerAppRelease,
+  recordRunnerAppRelease,
+  type RunnerAppReleaseRow,
   RUNNER_APP_KEEP,
   RUNNER_APP_MAX_BYTES,
   RUNNER_APP_PRUNE_SCAN,
@@ -18,6 +21,39 @@ const read = (path: string) => readFileSync(new URL(path, import.meta.url), 'utf
 const SHA = 'a'.repeat(64);
 const NOW = 1_800_000_000_000;
 const good = { version: '1.4.0', build: 12, sha256: SHA, size: 30_000_000, minMacOS: '14.0' };
+
+type FakeRow = RunnerAppReleaseRow<string, string>;
+
+function row(build: number, storageId: string, sha256 = `${build}`.padStart(64, '0')): FakeRow {
+  return { _id: `row-${build}`, build, sha256, storageId };
+}
+
+/** An in-memory store. `storage` lists the zips that exist; deleting a missing one throws, like Convex. */
+function fakeStore(rows: FakeRow[], storage: string[]) {
+  const files = new Set(storage);
+  const state = {
+    rows: [...rows].sort((a, b) => b.build - a.build),
+    deletedStorage: [] as string[],
+    deletedRows: [] as string[],
+    latest: async () => state.rows[0] ?? null,
+    recent: async (limit: number) => state.rows.slice(0, limit),
+    insert: async (release: { build: number; sha256: string; storageId: string }) => {
+      state.rows = [{ _id: `row-${release.build}`, build: release.build, sha256: release.sha256, storageId: release.storageId }, ...state.rows]
+        .sort((a, b) => b.build - a.build);
+    },
+    storageExists: async (id: string) => files.has(id),
+    deleteStorage: async (id: string) => {
+      if (!files.has(id)) throw new Error(`storage id ${id} not found`);
+      files.delete(id);
+      state.deletedStorage.push(id);
+    },
+    deleteRow: async (id: string) => {
+      state.rows = state.rows.filter((one) => one._id !== id);
+      state.deletedRows.push(id);
+    },
+  };
+  return state;
+}
 
 describe('publishing a runner app release', () => {
   it('takes a well-formed release and lowercases the hash', () => {
@@ -58,6 +94,48 @@ describe('publishing a runner app release', () => {
     const source = read('../runnerApp.ts');
     assert.match(source, /\.take\(RUNNER_APP_PRUNE_SCAN\)/);
     assert.doesNotMatch(source, /\.collect\(\)/);
+  });
+
+  it('prunes an old row whose zip is already gone, without throwing, and records the new build', async () => {
+    const store = fakeStore([row(5, 'zip-5'), row(4, 'zip-4'), row(3, 'zip-3-gone'), row(2, 'zip-2')], ['zip-5', 'zip-4', 'zip-2', 'zip-new']);
+    const result = await recordRunnerAppRelease(store, { ...good, build: 6, storageId: 'zip-new' }, NOW);
+    assert.deepEqual(result, { ok: true, duplicate: false, build: 6 });
+    assert.deepEqual(store.rows.map((one) => one.build), [6, 5, 4]);
+    assert.equal(store.rows[0]?.storageId, 'zip-new');
+    assert.deepEqual(store.deletedStorage.sort(), ['zip-2']);
+    assert.deepEqual(store.deletedRows.sort(), ['row-2', 'row-3']);
+  });
+
+  it('refuses a publish whose upload is missing, and writes nothing', async () => {
+    const store = fakeStore([row(5, 'zip-5')], ['zip-5']);
+    const result = await recordRunnerAppRelease(store, { ...good, build: 6, storageId: 'zip-missing' }, NOW);
+    assert.equal(result.ok, false);
+    assert.equal(!result.ok && result.status, 400);
+    assert.deepEqual(store.rows.map((one) => one.build), [5]);
+  });
+
+  it('drops a stale or duplicate upload even when its file is already gone', async () => {
+    const store = fakeStore([row(12, 'zip-12', SHA)], ['zip-12']);
+    assert.deepEqual(await recordRunnerAppRelease(store, { ...good, storageId: 'gone' }, NOW), { ok: true, duplicate: true, build: 12 });
+    const stale = await recordRunnerAppRelease(store, { ...good, build: 11, storageId: 'gone' }, NOW);
+    assert.equal(!stale.ok && stale.status, 409);
+    assert.deepEqual(store.deletedStorage, []);
+    assert.deepEqual(store.rows.map((one) => one.build), [12]);
+  });
+
+  it('serves the newest build that still has a zip', async () => {
+    const rows = [row(6, 'gone'), row(5, 'zip-5')];
+    const found = await firstDownloadableRelease(rows, async (id) => (id === 'gone' ? null : `https://files/${id}`));
+    assert.equal(found?.row.build, 5);
+    assert.equal(found?.url, 'https://files/zip-5');
+    assert.equal(await firstDownloadableRelease([row(6, 'gone')], async () => null), null);
+  });
+
+  it('takes the release storageId as a string so a malformed id is a 400', () => {
+    const source = read('../runnerApp.ts');
+    assert.match(source, /storageId: v\.string\(\)/);
+    assert.match(source, /normalizeId\('_storage'/);
+    assert.doesNotMatch(source, /storageId as never/);
   });
 
   it('guards the publish routes with a separate token, compared in constant time', () => {
@@ -143,7 +221,7 @@ describe('pausing a runner', () => {
     assert.equal(copy.label, 'Runner paused');
     assert.equal(copy.compactLabel, 'Paused');
     assert.equal(copy.dot, 'warning');
-    assert.equal(copy.meta, 'studio-mac · paused');
+    assert.equal(copy.meta, 'studio-mac · seen 1m ago');
     assert.equal(copy.helper, RUNNER_PAUSED_HELPER);
     assert.equal(copy.onTheMac, null);
   });

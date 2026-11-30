@@ -9,7 +9,8 @@ import SwiftUI
 ///     -SetupSnapshot <folder>
 ///
 /// The window chrome is drawn here (title and traffic lights) so the shots
-/// line up with the Figma frames; no screen recording is needed.
+/// line up with the Figma frames (Projects / P07 · Runner app, 1164:30806);
+/// no screen recording is needed.
 @MainActor
 enum SetupSnapshot {
     /// True when asked: the shots are written on the next main-loop turn (not

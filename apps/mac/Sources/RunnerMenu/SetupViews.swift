@@ -2,7 +2,8 @@ import AppKit
 import RunnerSupervisor
 import SwiftUI
 
-/// The first-launch checklist (Figma: Mac runner app, checklist, Dark and Light).
+/// The first-launch checklist (Figma: Projects / P07 · Runner app, First launch
+/// checklist 1166:17944, Dark and Light).
 public struct SetupChecklistView: View {
     @ObservedObject var model: SetupModel
 
@@ -134,7 +135,8 @@ struct NoticeView: View {
     }
 }
 
-/// The pairing window (Figma: Mac runner app, pairing, Dark and Light).
+/// The pairing window (Figma: Projects / P07 · Runner app, Pairing 1166:17982,
+/// Dark and Light).
 public struct PairingView: View {
     @ObservedObject var model: SetupModel
     let close: () -> Void
