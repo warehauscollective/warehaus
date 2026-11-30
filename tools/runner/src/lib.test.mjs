@@ -303,6 +303,16 @@ describe('prompts', () => {
     assert.match(prompt, /first task is a design task/);
   });
 
+  it('plans only tasks a runner can finish, and hands person-only steps to Peter', () => {
+    const plan = planPrompt(read('../prompts/plan-milestone.md'), work);
+    assert.match(plan, /Plan only tasks it can finish under those rules/);
+    assert.match(plan, /cannot open, merge or close a pull request/);
+    assert.match(plan, /is not a task of its own: write it as numbered steps for Peter in the detail of the last task/);
+    const task = taskPrompt(read('../prompts/task.md'), work);
+    assert.match(task, /end the commit message with a "For Peter:" section/);
+    assert.match(task, /That is not a reason to block/);
+  });
+
   it('fills the planning prompt and keeps it read only', () => {
     const prompt = planPrompt(read('../prompts/plan-milestone.md'), work);
     assert.match(prompt, /\*\*<<<NAME>>>\nLaunch\n<<<END NAME>>>\*\*/);
