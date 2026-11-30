@@ -35,6 +35,8 @@ import { formatPortalDate, taskStatusColor, type PortalTask } from '@/lib/data/v
 import { displayedTaskStatus } from '@/lib/data/taskStatus';
 import { scrollActiveIntoView, sectionEdgeFades, sectionEdgeMask, type EdgeFade } from '@/components/layout/sectionEdgeFade';
 import { TaskGlyph } from './TaskGlyph';
+import { Icon } from '@/components/ui/Icon';
+import { boardOverrideHolds, liveBoardValue, pruneBoardOverrides, type BoardOverride } from './boardOverrides';
 
 export type BoardMode = 'status' | 'stage';
 
@@ -192,7 +194,29 @@ export type BoardCard = {
   kind?: (task: PortalTask) => string | null;
   /** A muted line under the chips, such as "Waits for design approval". Staff only. */
   note?: (task: PortalTask) => string | null;
+  /** The Blocked cause, its reason and the one fix on a Blocked card. Staff only. */
+  blocked?: (task: PortalTask) => CardBlocked | null;
+  /** The card's fix button. An error shows as a toast. */
+  onFix?: (task: PortalTask) => Promise<{ ok: boolean; error?: string }> | void;
 };
+
+/** A Blocked card's cause label, the reason under it and the fix button's label. */
+export type CardBlocked = { label: string; tone: 'info' | 'danger' | 'warning'; reason: string | null; fix: string | null };
+
+const CAUSE_COLOR = { info: 'var(--info)', danger: 'var(--danger-text)', warning: 'var(--warning)' } as const;
+const CAUSE_DOT = { info: 'var(--info)', danger: 'var(--danger)', warning: 'var(--warning)' } as const;
+/** The fix button's box. The card face keeps this much room for it. */
+const FIX_HEIGHT = 44;
+
+/** A 6 px dot and the cause name in mono 12. The card and the Troubleshoot section share it. */
+export function CauseLabel({ label, tone }: { label: string; tone: 'info' | 'danger' | 'warning' }) {
+  return (
+    <span className="ds-mono inline-flex items-center" data-testid="cause-label" data-tone={tone} style={{ gap: 6, fontSize: 12, lineHeight: '18px', color: CAUSE_COLOR[tone] }}>
+      <span aria-hidden style={{ width: 6, height: 6, borderRadius: 999, background: CAUSE_DOT[tone], flex: '0 0 auto' }} />
+      {label}
+    </span>
+  );
+}
 
 /** What one card shows beyond its name and child count. */
 export type CardFace = {
@@ -202,6 +226,7 @@ export type CardFace = {
   leading?: ReactNode | null;
   kind?: string | null;
   note?: string | null;
+  blocked?: CardBlocked | null;
 };
 
 /** `01`, `02`, … by place in the run column. */
@@ -209,6 +234,7 @@ export function runNumbers(ids: readonly string[]): Map<string, string> {
   return new Map(ids.map((id, index) => [id, String(index + 1).padStart(2, '0')] as const));
 }
 
+export const FIX_NOT_SAVED = 'Couldn’t rerun the task. Nothing changed.';
 export const ORDER_NOT_SAVED = 'Couldn’t save the order. Moved back.';
 
 /** Each column's cards in the order the board was given them, in place of due date order. */
@@ -312,7 +338,7 @@ export function TaskBoard({
   const framedSurface = framed;
   /** A framed board keeps every lane on a phone. Other boards show one lane per tab. */
   const phoneTabs = phone && !framed;
-  const [overrides, setOverrides] = useState<Record<string, { mode: BoardMode; value: string; pending?: boolean }>>({});
+  const [overrides, setOverrides] = useState<Record<string, BoardOverride>>({});
   const [failed, setFailed] = useState<Record<string, string>>({});
   const [toast, setToast] = useState<{ message: string; retry?: () => void; undo?: () => void } | null>(null);
   const [live, setLive] = useState('');
@@ -340,7 +366,8 @@ export function TaskBoard({
     () =>
       tasks.map((task) => {
         const override = overrides[task.id];
-        if (!override) return task;
+        // A row that changed since the move follows the live list, not the move.
+        if (!boardOverrideHolds(task, override)) return task;
         if (override.mode === 'status') return { ...task, status: override.value, isDone: override.value === 'Done' };
         return {
           ...task,
@@ -350,6 +377,10 @@ export function TaskBoard({
       }),
     [tasks, overrides],
   );
+  // A move is held only until the live row changes. Then it is dropped for good.
+  useEffect(() => {
+    setOverrides((current) => pruneBoardOverrides(tasks, current));
+  }, [tasks, overrides]);
   const columns = useMemo(() => {
     const lanes = boardLaneTasks(viewTasks);
     const sorted = boardColumns(lanes, mode, staff ? 'staff' : 'client');
@@ -375,6 +406,7 @@ export function TaskBoard({
       leading: card.leading?.(task) ?? null,
       kind: staff ? card.kind?.(task) ?? null : null,
       note: staff ? card.note?.(task) ?? null : null,
+      blocked: staff ? card.blocked?.(task) ?? null : null,
     });
   }, [card, columns, mode, staff]);
   const reorderStatus = mode === 'status' && reorder ? reorder.status : null;
@@ -401,7 +433,10 @@ export function TaskBoard({
   const commit = async (task: PortalTask, value: string, pullRequestLink?: string, answer?: string) => {
     const previous = mode === 'stage' ? task.stage ?? '' : task.status;
     if (previous === value) return;
-    setOverrides((current) => ({ ...current, [task.id]: { mode, value } }));
+    // The card may already show an earlier move. `from` is what the live list holds.
+    const liveTask = tasks.find((item) => item.id === task.id);
+    const from = liveTask ? liveBoardValue(liveTask, mode) : previous;
+    setOverrides((current) => ({ ...current, [task.id]: { mode, value, from } }));
     setFailed((current) => {
       const next = { ...current };
       delete next[task.id];
@@ -436,7 +471,7 @@ export function TaskBoard({
     if (mode === 'stage') {
       setOverrides((current) => ({
         ...current,
-        [task.id]: { mode, value, pending: result.notion !== undefined ? result.notion === 'queued' : result.pending !== false },
+        [task.id]: { mode, value, from, pending: result.notion !== undefined ? result.notion === 'queued' : result.pending !== false },
       }));
     }
     const saved = stageSavedFeedback({
@@ -592,6 +627,14 @@ export function TaskBoard({
               locked={hover?.kind === 'reject'}
               activeTarget={accepting}
               draggingId={activeId}
+              onFix={
+                card?.onFix && canChange
+                  ? async (task) => {
+                      const result = await card.onFix?.(task);
+                      if (result && !result.ok) setToast({ message: result.error ?? FIX_NOT_SAVED });
+                    }
+                  : undefined
+              }
               dropIndex={reordering ? slot : landing}
               headerNote={ordering && reorder?.locked && canChange ? reorder.lockedLabel : null}
               onKeyOrder={
@@ -762,6 +805,7 @@ function Column({
   onLiftSize,
   onOpen,
   onRetry,
+  onFix,
   onMoveSheet,
   quick,
   onQuick,
@@ -794,6 +838,7 @@ function Column({
   onLiftSize: (height: number) => void;
   onOpen: (task: PortalTask) => void;
   onRetry: (task: PortalTask) => void;
+  onFix?: (task: PortalTask) => Promise<unknown> | void;
   onMoveSheet: (task: PortalTask) => void;
   quick: boolean;
   onQuick: () => void;
@@ -830,6 +875,7 @@ function Column({
         onLiftSize={onLiftSize}
         onOpen={() => onOpen(task)}
         onRetry={() => onRetry(task)}
+        onFix={onFix ? () => onFix(task) : undefined}
         onMoveSheet={() => onMoveSheet(task)}
         onKeyMove={onKeyMove}
         onKeyOrder={onKeyOrder}
@@ -874,13 +920,13 @@ function Column({
             data-testid="column-order-locked"
             style={{ fontSize: 11, color: 'var(--muted)' }}
           >
-            <TaskGlyph src="/icons/task-lock.svg" size={12} />
+            <Icon name="Lock" size="xs" />
             {headerNote}
           </span>
         ) : null}
         {showQuickAdd && staff && !columnKey.startsWith('unknown') ? (
           quickAddEnabled ? (
-            <button type="button" aria-label={`Add task to ${label}`} onClick={onQuick} style={{ color: 'var(--muted)', background: 'none', border: 0, cursor: 'pointer' }}>+</button>
+            <button type="button" aria-label={`Add task to ${label}`} onClick={onQuick} style={{ color: 'var(--muted)', background: 'none', border: 0, cursor: 'pointer', display: 'inline-flex' }}><Icon name="Add" /></button>
           ) : (
             <DisabledQuickAdd label="+" testId="column-quick-add" labelText={`Add task to ${label}`} />
           )
@@ -1226,6 +1272,7 @@ function BoardCard({
   onLiftSize,
   onOpen,
   onRetry,
+  onFix,
   onMoveSheet,
   onKeyMove,
   onKeyOrder,
@@ -1243,10 +1290,14 @@ function BoardCard({
   onLiftSize: (height: number) => void;
   onOpen: () => void;
   onRetry: () => void;
+  /** The Blocked card's fix. Absent on a read-only board. */
+  onFix?: () => Promise<unknown> | void;
   onMoveSheet: () => void;
   onKeyMove: (task: PortalTask, direction: -1 | 1) => void;
   onKeyOrder?: (task: PortalTask, direction: -1 | 1) => void;
 }) {
+  const [fixing, setFixing] = useState(false);
+  const fix = staff && !collapsed && task.status === 'Blocked' ? face?.blocked?.fix ?? null : null;
   const { attributes, listeners, setNodeRef } = useDraggable({ id: task.id, disabled: !canDrag });
   const timer = useRef<number | null>(null);
   /** True once a press and hold opened the move sheet, so the release does not also open the task. */
@@ -1319,6 +1370,8 @@ function BoardCard({
         borderRadius: 12,
       }}
     >
+      {/* The fix button is laid over the card, so both sit in one box. */}
+      <div style={fix ? { position: 'relative' } : undefined}>
       <button
         ref={setNodeRef}
         type="button"
@@ -1349,6 +1402,42 @@ function BoardCard({
       >
         <TaskCardFace task={task} mode={mode} allTasks={allTasks} staff={staff} face={face} />
       </button>
+      {fix ? (
+        <button
+          type="button"
+          className="portal-outline-button"
+          data-testid="card-fix"
+          disabled={fixing || !onFix}
+          onClick={() => {
+            if (!onFix || fixing) return;
+            setFixing(true);
+            void Promise.resolve(onFix()).finally(() => setFixing(false));
+          }}
+          style={{
+            position: 'absolute',
+            // Over the room the face keeps: inside its 1 px border and its 12 and 14 px padding.
+            left: 13,
+            bottom: 15,
+            height: FIX_HEIGHT,
+            boxSizing: 'border-box',
+            padding: '0 16px',
+            borderRadius: 9,
+            border: '1px solid var(--border)',
+            background: 'transparent',
+            color: 'var(--fg)',
+            fontFamily: 'var(--font-body)',
+            fontSize: 14,
+            fontWeight: 500,
+            lineHeight: '20px',
+            whiteSpace: 'nowrap',
+            cursor: fixing || !onFix ? 'not-allowed' : 'pointer',
+            opacity: fixing ? 0.55 : 1,
+          }}
+        >
+          {fix}
+        </button>
+      ) : null}
+      </div>
       {error ? (
         <p style={{ fontSize: 'var(--t-xs)', color: 'var(--fg)', padding: '0.35rem 0.2rem' }}>
           Couldn’t save. Moved back.{' '}
@@ -1414,6 +1503,7 @@ export function TaskCardFace({
   const resources = task.resourceCount ?? 0;
   if (face) {
     const waiting = staff && task.status === 'Blocked' && task.nextAction ? task.nextAction : null;
+    const blocked = staff && task.status === 'Blocked' ? face.blocked ?? null : null;
     return (
       <div
         data-card-face="milestone"
@@ -1455,7 +1545,7 @@ export function TaskCardFace({
           </p>
           {lifted ? (
             <span style={{ color: 'var(--muted)' }}>
-              <TaskGlyph src="/icons/sidebar-menu.svg" size={16} />
+              <Icon name="HamburgerMenu" size="md" />
             </span>
           ) : null}
         </div>
@@ -1473,26 +1563,34 @@ export function TaskCardFace({
             ) : null}
             {subLabel ? (
               <span className="ds-mono inline-flex items-center gap-1" data-testid="card-children" style={{ fontSize: 12, lineHeight: '18px', color: 'var(--muted)', whiteSpace: 'nowrap' }}>
-                <TaskGlyph src="/icons/task-checklist.svg" />
+                <Icon name="Task" size="sm" />
                 {subLabel}
               </span>
             ) : null}
             {face.pullRequest ? (
               <span className="ds-mono inline-flex items-center" data-testid="card-pr" style={{ ...BADGE_BOX, ...BADGE_TEXT, gap: 6, color: 'var(--fg)' }}>
                 <span className="inline-flex" style={{ color: 'var(--muted)' }}>
-                  <TaskGlyph src="/icons/task-pull-request.svg" size={12} />
+                  <Icon name="Code" size="xs" />
                 </span>
                 {face.pullRequest}
               </span>
             ) : null}
           </div>
         ) : null}
-        {face.note && !waiting ? (
+        {face.note && !waiting && !blocked ? (
           <p className="ds-mono" data-testid="card-note" style={{ minWidth: 0, fontSize: 12, lineHeight: '18px', color: 'var(--muted)', overflowWrap: 'anywhere' }}>
             {face.note}
           </p>
         ) : null}
-        {waiting ? (
+        {blocked ? <CauseLabel label={blocked.label} tone={blocked.tone} /> : null}
+        {blocked?.reason ? (
+          <p className="ds-mono" data-testid="card-waiting-on" style={{ minWidth: 0, fontSize: 12, lineHeight: '18px', color: 'var(--muted)', overflowWrap: 'anywhere' }}>
+            {blocked.reason}
+          </p>
+        ) : null}
+        {/* The fix is a button of its own, laid over this gap: a card is one button and cannot hold another. */}
+        {blocked?.fix ? <span aria-hidden data-testid="card-fix-room" style={{ display: 'block', height: FIX_HEIGHT }} /> : null}
+        {waiting && !blocked ? (
           <p className="ds-mono" data-testid="card-waiting-on" style={{ minWidth: 0, fontSize: 12, lineHeight: '18px', color: 'var(--danger-text)', overflowWrap: 'anywhere' }}>
             {waiting}
           </p>
@@ -1518,7 +1616,7 @@ export function TaskCardFace({
         <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>
           <p style={{ flex: '1 1 auto', minWidth: 0, fontSize: 14, fontWeight: 500, lineHeight: '21px', overflowWrap: 'anywhere' }}>{task.name}</p>
           <span style={{ color: 'var(--muted)' }}>
-            <TaskGlyph src="/icons/sidebar-menu.svg" size={16} />
+            <Icon name="HamburgerMenu" />
           </span>
         </div>
       ) : (
@@ -1583,18 +1681,18 @@ export function TaskCardFace({
       ) : null}
       <p className="ds-mono flex flex-wrap items-center gap-3" style={{ fontSize: 12, color: 'var(--muted)' }}>
         <span className="inline-flex items-center gap-1">
-          <TaskGlyph src="/icons/task-calendar.svg" />
+          <Icon name="Calendar" size="sm" />
           {formatPortalDate(task.date)}
         </span>
         {subLabel ? (
           <span className="inline-flex items-center gap-1">
-            <TaskGlyph src="/icons/task-list.svg" />
+            <Icon name="Task" size="sm" />
             {subLabel}
           </span>
         ) : null}
         {resources > 0 ? (
           <span className="inline-flex items-center gap-1">
-            <TaskGlyph src="/icons/task-link.svg" />
+            <Icon name="Link" size="sm" />
             {resources}
           </span>
         ) : null}

@@ -50,13 +50,25 @@ _Avoid_: task order, queue, priority
 The one branch a milestone's code lives on, `milestone/<slug>`. Every task commits straight to it, and it has one pull request into `main`. At Ready to Ship every task is on it, and its previews run from it.
 _Avoid_: feature branch, task branch, sub-branch
 
+**Shipped**:
+The milestone status that means the code is on `main`, or that staff closed a milestone with no pull request. It never means deployed. A milestone with an open pull request reaches it only through Ship, or through its pull request being merged on GitHub. A merged milestone cannot leave Shipped. Staff see Not deployed on it until a deploy covers its merge.
+_Avoid_: released, live, deployed, done
+
 **Ship**:
-Peter's move of a milestone to Shipped in the Portal, after a confirm step. For a milestone with an open pull request it merges that pull request into `main`, counts as his approval, and deploys nothing. Only Peter can do it. ADR-0009.
+Peter's move of a milestone to Shipped in the Portal, after a confirm step. For a milestone with an open pull request it starts the merge run that merges that pull request into `main`, counts as his approval, and deploys nothing. Only Peter can do it: other staff, the staff API, MCP and bots are refused with "Only Peter can ship". ADR-0009.
 _Avoid_: Ship and deploy (the one-press button from ADR-0007, replaced), release, ship it
 
 **Merge run**:
-One run of the GitHub workflow that Ship starts: merge `main` into the milestone branch, check the merged code, then squash-merge. While it runs the milestone stays Ready to Ship and reads Merging. The milestone shows Shipped only when it succeeds. A merge run that fails on a conflict or a check adds a task and sends the milestone back to Building. One that fails for another reason (the workflow did not start, no report came back) leaves it at Ready to Ship with an Ask on Peter and Retry.
+One run of the GitHub workflow that Ship starts (`portal-merge.yml`): merge `main` into the milestone branch, check the merged code, squash-merge, then delete the branch on GitHub. While it runs the milestone stays Ready to Ship and reads Merging. The milestone shows Shipped only when it succeeds; the Portal then posts the deploy instructions as a milestone note, and branch cleanup follows. A merge run that fails on a conflict or a check adds a task and sends the milestone back to Building. One that fails for another reason (the workflow did not start, no report came back) leaves it at Ready to Ship with an Ask on Peter and Retry.
 _Avoid_: ship run, release pipeline
+
+**Deploy instructions**:
+The line the Portal posts when a merge run lands, as a feed line and a milestone note, and that the workflow comments on the pull request: the pull request number, the merge commit, On main, Not deployed, and that Peter presses Deploy to main on the project page. On a project with no deploy set up it says only that the code is on `main`.
+_Avoid_: deploy notes (what a release needs beyond the code), release notes
+
+**Branch cleanup**:
+A runner removing its own copies of a milestone branch after the merge: the worktree and the local `milestone/<slug>`. The merge run deletes the branch on GitHub; the runner never does. Nothing is forced, so a worktree with uncommitted changes, an unpushed commit, a branch still on origin or a run in progress keeps everything in place, with the reason in the feed.
+_Avoid_: prune, teardown
 
 **Deploy to main**:
 The button on a project's page that only Peter can press, after a confirm step. It deploys `main` to production, which releases every Shipped milestone not yet deployed. Next to it a counter shows how many are waiting. It shows only on a project with a deploy set up (Warehaus Portal for now). ADR-0009.
@@ -139,6 +151,30 @@ _Avoid_: heartbeat (that is the runner itself being online), keepalive
 **Stalled**:
 A run with no sign of life for 5 minutes. The milestone shows Building · Stalled to staff; after 15 minutes the stuck sweep blocks the run.
 _Avoid_: hung, frozen, stuck (stuck is the older 30-minute quiet-runner rule)
+
+**Blocked cause**:
+Why the runner left a task Blocked: Needs input, Failed or Stalled. Staff see it on the Blocked card and in the Troubleshoot section, each with one fix. A task a person moved to Blocked has no Blocked cause. A usage-limit release is not one: that task goes back to To Do.
+_Avoid_: block reason (the reason is the sentence beside the cause), error type, failure kind
+
+**Needs input**:
+The Blocked cause of a task whose run stopped to ask a question. The fix is Answer and rerun: the answer goes into the next run's prompt with the question.
+_Avoid_: waiting on Peter, question pending
+
+**Failed**:
+The Blocked cause of a task whose run ended without finishing: an error, no new commit, a push that was refused, or a run staff stopped. The end of the run's output is kept for the Troubleshoot section. The fix is Rerun.
+_Avoid_: errored, crashed, broken
+
+**Rerun**:
+The fix that puts one Blocked task back in To Do so the runner runs it again. It works on any Blocked task, not only the first, and closes the task's blocked Ask. A Done task is never rerun. Answer and rerun is the same fix with an answer, for Needs input only.
+_Avoid_: Retry (the older button that reached only the first blocked task), restart, re-queue
+
+**Stop run**:
+The fix that ends the run going on a task. The task is left Blocked as Failed and is not started again until it is rerun. Commits already pushed stay on the branch, and anything the run reports afterwards is ignored. Only on a runner that honours stop (protocol 5).
+_Avoid_: cancel, kill, abort
+
+**Troubleshoot section**:
+The staff-only part of the task modal for a Blocked task or one being run: the Blocked cause and reason, the last run's events, the end of a failed run's output, the branch and last commit, and the fixes. Clients never see it.
+_Avoid_: debug panel, logs, error details
 
 **Build agent**:
 The tool a project builds its milestones with: Claude Code or a Cursor cloud agent. Staff choose it per project; planning does not use it.

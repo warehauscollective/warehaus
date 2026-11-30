@@ -1,5 +1,6 @@
 'use client';
 
+import { Icon } from '@/components/ui/Icon';
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { peterMayApproveDeploy } from '@convex/_lib/previewLink';
@@ -14,7 +15,7 @@ import { useMaxWidth } from '@/lib/design/useMaxWidth';
 import { StatusMenu } from './milestoneDetailsEdit';
 import { useBuildRunState } from './BuildingIndicator';
 import { DesignChangesDialog, type DesignChangesInput } from './DesignChangesDialog';
-import { TileStatusControl, useMilestoneStatusMoves } from './MilestoneStatusControl';
+import { ShipConfirm, ShipNote, TileStatusControl, useMilestoneStatusMoves, useShip } from './MilestoneStatusControl';
 import { APPROVE_CONFIRM_COPY, APPROVE_CONFIRM_TITLE, RECORDING_APPROVAL, SAVING_APPROVAL_COPY } from './MilestoneReview';
 import {
   MilestoneListButton,
@@ -129,23 +130,6 @@ function TileStagePopover({
   return host ? createPortal(node, host) : node;
 }
 
-function TileLinkIcon({ kind }: { kind: 'preview' | 'figma' }) {
-  const preview = kind === 'preview';
-  return (
-    <svg width={preview ? 12 : 16} height={preview ? 12 : 16} viewBox={preview ? '0 0 12 12' : '0 0 16 16'} fill="none" aria-hidden="true" style={preview ? undefined : { color: 'var(--muted)' }}>
-      {preview ? (
-        <>
-          <rect x="1" y="2" width="10" height="7" rx="1" stroke="currentColor" strokeWidth="1.2" />
-          <path d="M5 4.5L7.2 5.5L5 6.5V4.5Z" fill="currentColor" />
-          <path d="M4 10.5H8" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
-        </>
-      ) : (
-        <path d="M2 5.5V3H6M10 3H14V5.5M14 9.5V12H10M6 12H2V9.5" stroke="currentColor" strokeWidth="1.33" />
-      )}
-    </svg>
-  );
-}
-
 function initialTileMenu(preview?: string | null): boolean {
   return preview === 'menu';
 }
@@ -174,6 +158,9 @@ export function MilestoneListCard({
   onApproveDesign,
   onRequestDesignChanges,
   onSetLink,
+  onShip,
+  onRetryShip,
+  shipPreview = null,
   openConfirm = false,
   phone = false,
   cover = false,
@@ -200,6 +187,12 @@ export function MilestoneListCard({
   onRequestDesignChanges?: (input: DesignChangesInput) => Promise<unknown>;
   /** Staff set or clear a tile link. Empty url clears it. */
   onSetLink?: (field: TileLinkField, url: string | null) => void | Promise<unknown>;
+  /** Peter's Ship: starts the merge run. Rejects when the server refuses. */
+  onShip?: () => void | Promise<unknown>;
+  /** Peter's Retry after a failed merge. */
+  onRetryShip?: () => void | Promise<unknown>;
+  /** Fixture QA. `confirm` opens the ship confirm step. */
+  shipPreview?: string | null;
   /** Fixture QA opens the one confirm without a click. */
   openConfirm?: boolean;
   /** Fixture phone sheet. The live tile follows the viewport. */
@@ -292,6 +285,7 @@ export function MilestoneListCard({
     isPeter,
     status: milestone.status,
     designApprovedAt: milestone.designApprovedAt,
+    gate: milestone.designGate,
   });
   // Staff see the approval under the chip until build is over.
   const designApproved =
@@ -328,6 +322,7 @@ export function MilestoneListCard({
     onAdvance: (expected) => onAdvance?.(expected, nextStatus(expected) ?? expected),
     onSet: (next, expected) => onSetStatus?.(next, expected),
   });
+  const ship = useShip({ milestone, staff, isPeter, onShip, onRetry: onRetryShip, openConfirm: staff && shipPreview === 'confirm' });
   const stage = milestoneTileStatus({ status: moves.shown });
   const buildState = useBuildRunState(moves.shown, milestone.buildRun, staff);
   const subtasks = boardTaskCounts(milestone).nested;
@@ -384,13 +379,17 @@ export function MilestoneListCard({
   };
   const closeStageMenu = () => setStageMenuOpen(false);
   const toggleMenu = () => {
+    if (ship.locked) return;
     setConfirm(false);
     moves.clearError();
     setStageMenuOpen((current) => !current);
   };
   const pickStatus = (next: MilestoneStatus) => {
     if (statusOptionLock(next, canClose)) return;
+    if (next === 'Shipped' && ship.peterOnly) return;
     setStageMenuOpen(false);
+    // Shipped on an open pull request is the merge: Peter confirms it first.
+    if (next === 'Shipped' && next !== moves.shown && ship.open()) return;
     void moves.pick(next).catch(() => undefined);
   };
   const showDeploy = confirm && !stageMenuOpen;
@@ -398,8 +397,9 @@ export function MilestoneListCard({
     <TileStatusControl
       status={stage.label}
       saving={moves.saving}
-      open={stageMenuOpen}
+      open={stageMenuOpen && !ship.locked}
       onToggle={toggleMenu}
+      locked={ship.locked}
       playTo={moves.playTo}
       onPlay={() => {
         setStageMenuOpen(false);
@@ -468,7 +468,8 @@ export function MilestoneListCard({
       {designsApprovedLine(milestone.designApprovedAt)}
     </p>
   ) : null;
-  const showDesignConfirm = designConfirm && !stageMenuOpen;
+  // The sheet closes if the gate stops offering the approval while it is open.
+  const showDesignConfirm = designConfirm && canApproveDesign && !stageMenuOpen;
   const linkButtonStyle = (dimmed: boolean): CSSProperties => ({
     boxSizing: 'border-box',
     display: 'inline-flex',
@@ -540,7 +541,7 @@ export function MilestoneListCard({
           {staff ? (
             localUrl ? (
               <a data-testid="milestone-local-preview" className={narrow ? undefined : 'lg:order-1'} href={localUrl} style={linkButtonStyle(false)}>
-                <TileLinkIcon kind="preview" />
+                <Icon name="Monitor" />
                 {narrow ? 'Preview' : (
                   <>
                     <span className="lg:hidden">Preview</span>
@@ -550,7 +551,7 @@ export function MilestoneListCard({
               </a>
             ) : (
               <button type="button" data-testid="milestone-local-preview" className={narrow ? undefined : 'lg:order-1'} onClick={() => openLinkEditor('localPreview')} style={linkButtonStyle(true)}>
-                <TileLinkIcon kind="preview" />
+                <Icon name="Monitor" />
                 {narrow ? 'Preview' : (
                   <>
                     <span className="lg:hidden">Preview</span>
@@ -562,7 +563,7 @@ export function MilestoneListCard({
           ) : null}
           {staff && figmaUrl ? (
             <a data-testid="milestone-figma" className="lg:order-3" href={figmaUrl} target="_blank" rel="noreferrer" style={linkButtonStyle(false)}>
-              <TileLinkIcon kind="figma" />
+              <Icon name="Figma" color="muted" />
               Figma
             </a>
           ) : null}
@@ -575,7 +576,8 @@ export function MilestoneListCard({
       </div>
       <div className={narrow ? 'flex w-full flex-col items-start gap-3' : 'flex w-full flex-col items-start gap-3 lg:ml-auto lg:w-max lg:min-w-[174px] lg:items-end'}>
         <div className="flex w-full items-start gap-2">
-        <div className="relative min-w-0 flex-1" ref={menuAnchorRef}>
+        <div className="flex min-w-0 flex-1 flex-col" style={{ gap: 8 }}>
+        <div className="relative min-w-0" ref={menuAnchorRef}>
           {canDeploy || canApproveDesign || designApproved ? (
             <div
               data-testid="milestone-stage-action"
@@ -590,11 +592,17 @@ export function MilestoneListCard({
               {designApprovedStrip}
             </div>
           ) : stageTrigger}
-          {staff && stageMenuOpen && !phoneSheet ? (
+          {staff && stageMenuOpen && !ship.locked && !phoneSheet ? (
             <TileStagePopover anchorRef={menuAnchorRef}>
-              <StatusMenu current={stage.label} canClose={canClose} openCount={openCount} onPick={pickStatus} onClose={closeStageMenu} buildState={buildState} phase={milestone.designGate?.phase} />
+              <StatusMenu current={stage.label} canClose={canClose} openCount={openCount} onPick={pickStatus} onClose={closeStageMenu} buildState={buildState} phase={milestone.designGate?.phase} peterOnly={ship.peterOnly} />
             </TileStagePopover>
           ) : null}
+        </div>
+        {ship.run ? (
+          <div className={narrow ? 'w-full' : 'w-full lg:w-[174px]'}>
+            <ShipNote run={ship.run} onRetry={ship.retry} retrying={ship.retrying} error={ship.retryError} />
+          </div>
+        ) : null}
         </div>
         {staff && closeout ? (
           <span data-testid="milestone-overflow-slot" className="inline-flex shrink-0" style={{ marginTop: 3 }}>
@@ -787,7 +795,19 @@ export function MilestoneListCard({
           cover={cover}
         />
       ) : null}
-      {staff && stageMenuOpen && phoneSheet ? (
+      {ship.confirming ? (
+        <ShipConfirm
+          milestoneName={milestone.name}
+          prUrl={milestone.prUrl}
+          busy={ship.busy}
+          error={ship.error}
+          onCancel={ship.close}
+          onConfirm={ship.confirm}
+          narrow={phone || viewportSheet}
+          cover={cover}
+        />
+      ) : null}
+      {staff && stageMenuOpen && !ship.locked && phoneSheet ? (
         <PortalModal
           testId="tile-stage-menu"
           scrimTestId="tile-stage-scrim"
@@ -798,7 +818,7 @@ export function MilestoneListCard({
           showFooter={false}
           cover={cover}
         >
-          <StatusMenu current={stage.label} canClose={canClose} openCount={openCount} onPick={pickStatus} onClose={closeStageMenu} buildState={buildState} phase={milestone.designGate?.phase} sheet />
+          <StatusMenu current={stage.label} canClose={canClose} openCount={openCount} onPick={pickStatus} onClose={closeStageMenu} buildState={buildState} phase={milestone.designGate?.phase} peterOnly={ship.peterOnly} sheet />
         </PortalModal>
       ) : null}
     </article>

@@ -207,6 +207,18 @@ export default defineSchema({
     /** Why the runner stopped on this task. Staff only. */
     blockedReason: v.optional(v.string()),
     /**
+     * The Blocked cause (decision 0012): Needs input, Failed or Stalled. Set
+     * with the reason when a run blocks the task, cleared with it. Absent on a
+     * task a person moved to Blocked. Staff only.
+     */
+    blockedCause: v.optional(v.union(v.literal('needs_input'), v.literal('failed'), v.literal('stalled'))),
+    /**
+     * Staff's answer to a Needs input task (Answer and rerun), with the
+     * question it answers. It goes into the next run's prompt and is cleared
+     * when the task is Done or asks again. Staff only.
+     */
+    rerunAnswer: v.optional(v.object({ question: v.string(), answer: v.string(), by: v.string(), at: v.number() })),
+    /**
      * Portal project move. Tasks.Projects is SERVER, so this is not written
      * to Notion. The next pull keeps this project until Notion already matches.
      */
@@ -369,6 +381,29 @@ export default defineSchema({
     deployFinishedAt: v.optional(v.number()),
     /** When the milestone's pull request merged into the default branch. Set by the GitHub webhook. Staff only. */
     mergedAt: v.optional(v.number()),
+    /** The squash commit on the default branch, as the merge workflow reported it. Staff only. */
+    mergeCommit: v.optional(v.string()),
+    /**
+     * Staff only. The merge run Peter started by moving the milestone to Shipped
+     * (ADR-0009, decisions 9 and 10, amendment A4 and A5). The Portal starts the
+     * GitHub merge workflow and the workflow reports back. Absent when no merge
+     * is in hand: cleared when the pull request merges and `mergedAt` is set.
+     */
+    mergeRunStatus: v.optional(v.union(v.literal('dispatching'), v.literal('running'), v.literal('failed'))),
+    /** Starts at 1. Retry adds one. A report for an older attempt is ignored. */
+    mergeRunAttempt: v.optional(v.number()),
+    mergeRunStartedAt: v.optional(v.number()),
+    /** The workflow run on GitHub, once it reports. */
+    mergeRunWorkflowUrl: v.optional(v.string()),
+    /**
+     * Why the run failed. `conflict` and `checks` are the branch's fault and send
+     * the milestone back to Building; the others stay at Ready to Ship with Retry.
+     */
+    mergeRunFailureKind: v.optional(
+      v.union(v.literal('conflict'), v.literal('checks'), v.literal('dispatch'), v.literal('no_report'), v.literal('workflow')),
+    ),
+    /** The line staff read on a failed merge. */
+    mergeRunFailureReason: v.optional(v.string()),
     /** Optional person on this client. Convex only. Not written to Notion. */
     ownerContactId: v.optional(v.id('contacts')),
     /** Calendar day, YYYY-MM-DD. Absent means not set. */
@@ -390,6 +425,12 @@ export default defineSchema({
      * milestone. No index. Clients never receive it.
      */
     figmaUrl: v.optional(v.string()),
+    /**
+     * Staff-only Figma frame links reported by finished design tasks, oldest
+     * first, at most 20. figmaUrl stays the hand-set link. No index. Clients
+     * never receive it.
+     */
+    figmaFrameUrls: v.optional(v.array(v.string())),
     /** Where the milestone was created. Staff only. Absent on older rows. */
     createdVia: v.optional(
       v.union(v.literal('grok'), v.literal('claude'), v.literal('portal'), v.literal('other')),
@@ -496,6 +537,17 @@ export default defineSchema({
     endedAt: v.optional(v.number()),
     /** Why a run failed or stuck. Staff only. Never a credential. */
     blockedReason: v.optional(v.string()),
+    /**
+     * The end of the agent's output from a failed task run: at most 4 KB,
+     * credentials masked before it is stored. Staff only. Never on a blocked
+     * or done run.
+     */
+    failureOutput: v.optional(v.string()),
+    /**
+     * Set when staff pressed Stop run. The run is closed at once; the runner
+     * is told to stop it for as long as it still lists the run as held.
+     */
+    stoppedAt: v.optional(v.number()),
     /** Cursor cloud agent id. Staff only. Not a secret. */
     externalId: v.optional(v.string()),
     /** Build runs: when this Cursor agent first started. A resumed build keeps it, so the 2-hour cap counts the whole agent. */
@@ -565,6 +617,29 @@ export default defineSchema({
   })
     .index('by_runnerId', ['runnerId'])
     .index('by_registeredAt', ['registeredAt']),
+
+  /**
+   * A merged milestone branch one runner still has to remove from its Mac:
+   * the worktree and the local branch. One row per runner that ran the
+   * milestone, queued when the merged milestone is Shipped and deleted when
+   * that runner reports it cleaned. Staff only. No client query reads it.
+   */
+  branchCleanups: defineTable({
+    orgId: v.id('clients'),
+    milestoneId: v.id('milestones'),
+    runnerId: v.string(),
+    /** `owner/name`, lowercased. */
+    repo: v.string(),
+    /** `milestone/<slug>`. Nothing else is ever queued. */
+    branch: v.string(),
+    /** The milestone's merge time. A branch with no recorded merge is never queued. */
+    mergedAt: v.number(),
+    createdAt: v.number(),
+    /** Why the runner last left the branch in place. Absent until it says so. */
+    keptReason: v.optional(v.string()),
+  })
+    .index('by_runner', ['runnerId'])
+    .index('by_milestone', ['milestoneId']),
 
   /**
    * Runner app builds published by CI on a production deploy (decision 0005).

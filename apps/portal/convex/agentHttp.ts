@@ -9,7 +9,10 @@
  *   POST /agent/complete  end a task run, or a planning run that failed
  *   POST /agent/release   hand a task or planning run back untouched (Claude hit its usage limit)
  *   POST /agent/build     progress from the one Cursor agent on a milestone
- *   POST /agent/ping      the runner saying it is alive, with the runs it holds (protocol 4). Hands out nothing
+ *   POST /agent/ping      the runner saying it is alive, with the runs it holds (protocol 4). Hands out nothing.
+ *                         Its answer, and a claim's, names held runs staff stopped (protocol 5)
+ *                         Both answers also list merged milestone branches the runner still has to remove (`cleanup`)
+ *   POST /agent/branch-cleanup  the runner's word on one of those: cleaned, or kept with why
  *   POST /agent/app-release  the latest runner app build, for the app to update itself between runs
  *   POST /agent/unpair    a registered runner revoking itself (Remove this runner in the Mac app)
  *
@@ -22,7 +25,7 @@
  * the run: a retry returns the same run or the stored outcome.
  */
 
-import { RUNNER_APP_RELEASE_PATH, RUNNER_PAIR_PATHS, RUNNER_PROTOCOL_HEADER } from '@warehaus/runner-protocol';
+import { RUNNER_APP_RELEASE_PATH, RUNNER_PAIR_PATHS, RUNNER_PATHS, RUNNER_PROTOCOL_HEADER } from '@warehaus/runner-protocol';
 import { internal } from './_generated/api';
 import { httpAction } from './_generated/server';
 import { heldRunIds, RUNNER_ID_INVALID, RUNNER_ID_PATTERN, RUNNER_UNAUTHORIZED, runnerRepos, runnerSlots } from './_lib/agentRun';
@@ -46,6 +49,7 @@ export const AGENT_ROUTES = [
   '/agent/build',
   '/agent/ping',
   '/agent/unpair',
+  RUNNER_PATHS.branchCleanup,
   RUNNER_APP_RELEASE_PATH,
 ] as const;
 export const AGENT_PAIR_ROUTES = [RUNNER_PAIR_PATHS.start, RUNNER_PAIR_PATHS.poll] as const;
@@ -103,7 +107,21 @@ export const agentHttp = httpAction(async (ctx, request) => {
 
   const path = new URL(request.url).pathname;
   // The touch above is the whole heartbeat: at most one write a minute.
-  if (path === '/agent/ping') return json({ ok: true }, 200);
+  // Protocol 5: runs staff stopped that this runner still holds. It ends each one and reports nothing further.
+  const stop = 'stop' in alive && alive.stop?.length ? { stop: alive.stop } : {};
+  // Merged milestone branches this runner still has to remove from its Mac.
+  const cleanup = 'cleanup' in alive && alive.cleanup?.length ? { cleanup: alive.cleanup } : {};
+  if (path === '/agent/ping') return json({ ok: true, ...stop, ...cleanup }, 200);
+  if (path === RUNNER_PATHS.branchCleanup) {
+    const result = await ctx.runMutation(internal.agent.branchCleanup, {
+      runnerId,
+      milestoneId: field(body, 'milestoneId'),
+      status: field(body, 'status'),
+      ...(body.removed === true ? { removed: true } : {}),
+      ...(body.reason !== undefined ? { reason: body.reason } : {}),
+    });
+    return result.ok ? json(result, 200) : json({ error: result.error }, result.status);
+  }
   if (path === '/agent/unpair') {
     // Only a registered runner, proven by its own secret, removes itself. A RUNNER_TOKENS runner has nothing to revoke.
     if (!alive.registered) return json({ error: RUNNER_UNAUTHORIZED }, 401);
@@ -130,7 +148,7 @@ export const agentHttp = httpAction(async (ctx, request) => {
       ...(Array.isArray(body.held) ? { held: heldRunIds(body.held) } : {}),
       ...(signsOfLife ? { signsOfLife: true } : {}),
     });
-    return json(result, 200);
+    return json({ ...result, ...stop, ...cleanup }, 200);
   }
   if (path === '/agent/events') {
     const result = await ctx.runMutation(internal.agent.recordEvent, {
@@ -167,6 +185,9 @@ export const agentHttp = httpAction(async (ctx, request) => {
       ...(body.commitSha !== undefined ? { commitSha: body.commitSha } : {}),
       ...(body.reason !== undefined ? { reason: body.reason } : {}),
       ...(body.prUrl !== undefined ? { prUrl: body.prUrl } : {}),
+      ...(body.figmaFrameUrls !== undefined ? { figmaFrameUrls: body.figmaFrameUrls } : {}),
+      ...(body.cause !== undefined ? { cause: body.cause } : {}),
+      ...(body.output !== undefined ? { output: body.output } : {}),
     });
     return result.ok ? json(result, 200) : json({ error: result.error }, result.status);
   }

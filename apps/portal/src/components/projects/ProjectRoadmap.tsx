@@ -4,7 +4,7 @@ import { groupMilestones } from '@convex/_lib/milestoneTasks';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { useMaxWidth } from '@/lib/design/useMaxWidth';
-import { clearSearchParam } from '@/lib/nav/clearSearchParam';
+import { clearSearchParam, replaceSearch } from '@/lib/nav/clearSearchParam';
 import { MILESTONE_PARAM, milestoneFromSearch } from '@/lib/nav/portalLink';
 import { DoneGroup } from './DoneGroup';
 import { NeedMilestoneBanner } from './NeedMilestoneBanner';
@@ -38,7 +38,7 @@ import { ProjectBreadcrumb } from '@/components/nav/ProjectBreadcrumb';
 import { PrimaryButton } from '@/components/ui/primitives';
 import { useSafeQuery } from '@/hooks/useSafeQuery';
 import { useFixtureMilestonePreview } from '@/lib/data/fixtureMilestonePreview';
-import { fixtureMilestones, withRows } from '@/lib/data/milestoneRoadmap';
+import { fixtureMilestones, shipPreviewIsPeter, withRows } from '@/lib/data/milestoneRoadmap';
 import { type PortalTask } from '@/lib/data/view-models';
 import { ContextIncompleteChip, GrillingPromptModal, ProjectContextTab, useProjectContext } from './ProjectContext';
 import {
@@ -55,10 +55,29 @@ import {
   milestoneQueryAvailability,
   milestonesAfterQuery,
   tabIds,
+  heldMilestonesFor,
 } from './milestoneGuards';
+import { milestoneOpenedTasks } from './milestoneBoard';
 import { type RoadmapProject, type MilestoneActivityItem, type ResourceChoice, type FixturePatch, nextDueLabel, projectStatusLabel } from './milestoneTile';
 import { ProjectResources, ActivityList } from './roadmapParts';
 import { MilestoneListCard } from './MilestoneListCard';
+import { MilestoneFilterBar, MilestoneFiltersEmpty, type MilestoneListViewChange } from './MilestoneFilterBar';
+import { approvalNeedsYou } from './milestoneDetailsEdit';
+import {
+  emptyMilestoneListView,
+  milestoneFilterResult,
+  sameMilestoneListView,
+  type MilestoneListView,
+} from '@/lib/data/milestoneFilters';
+import {
+  milestoneViewFromSearch,
+  openingMilestoneView,
+  readStoredMilestoneView,
+  searchWithMilestoneView,
+  searchWithoutMilestoneFilters,
+  sessionMilestoneViewStore,
+  writeStoredMilestoneView,
+} from '@/lib/data/milestoneFilterAddress';
 import { CreateMilestone } from './MilestoneForms';
 import { MilestoneDetail } from './MilestoneDetailView';
 import { RunnerHealth } from './RunnerStatus';
@@ -137,6 +156,36 @@ function withRowTasks(
   ];
 }
 
+/**
+ * Keeps the task the modal has open in step with the live milestone list.
+ * The page holds a copy of a task its own list may lack. Without this the
+ * modal kept the copy from the moment it was opened.
+ */
+function OpenTaskLive({
+  taskId,
+  milestones,
+  tasks,
+  project,
+  onLive,
+}: {
+  taskId: string;
+  milestones: readonly MilestoneRoadmapView[];
+  tasks: readonly PortalTask[];
+  project: RoadmapProject;
+  onLive: (rows: PortalTask[]) => void;
+}) {
+  useEffect(() => {
+    for (const milestone of milestones) {
+      const rows = milestoneOpenedTasks({ taskId, milestone, tasks, project });
+      if (rows) {
+        onLive(rows);
+        return;
+      }
+    }
+  }, [taskId, milestones, tasks, project, onLive]);
+  return null;
+}
+
 export function ProjectRoadmap({
   project,
   tasks,
@@ -150,6 +199,8 @@ export function ProjectRoadmap({
   activityError = null,
   onBackToProjects,
   onOpenTask,
+  openTaskId = null,
+  onOpenTaskLive,
   resourceChoices = [],
   resourcesExtra,
   details,
@@ -166,6 +217,9 @@ export function ProjectRoadmap({
   activityError?: string | null;
   onBackToProjects?: () => void;
   onOpenTask?: (task: PortalTask) => void;
+  /** The task the modal has open, and where its live rows go while it is open. */
+  openTaskId?: string | null;
+  onOpenTaskLive?: (rows: PortalTask[]) => void;
   resourceChoices?: ResourceChoice[];
   resourcesExtra?: ReactNode;
   details?: ReactNode;
@@ -178,6 +232,8 @@ export function ProjectRoadmap({
   const setMilestoneStatus = useMutation(api.milestones.setStatus);
   const advanceMilestone = useMutation(api.milestones.advance);
   const setTileLink = useMutation(api.milestones.setTileLink);
+  const shipMilestone = useMutation(api.milestones.ship);
+  const retryShip = useMutation(api.merges.retryShip);
   const [patches, setPatches] = useState<Record<string, FixturePatch>>({});
   const [created, setCreated] = useState<MilestoneRoadmapView[]>([]);
   const [projectTab, setProjectTab] = useState<ProjectTab>('milestones');
@@ -187,6 +243,7 @@ export function ProjectRoadmap({
   const [tileStagePreview, setTileStagePreview] = useState<string | null>(null);
   const [tileLinkPreview, setTileLinkPreview] = useState<string | null>(null);
   const [tileApprove, setTileApprove] = useState(false);
+  const [shipPreview, setShipPreview] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [grillingOpen, setGrillingOpen] = useState(false);
   const searchParams = useSearchParams();
@@ -197,9 +254,18 @@ export function ProjectRoadmap({
   const [milestoneLayout, setMilestoneLayout] = useState<'list' | 'board'>(
     searchParams.get('layout') === 'board' ? 'board' : 'list',
   );
+  // The milestone filters. Kept in the address and, per project, for the session. Not saved in Convex.
+  const [milestoneView, setMilestoneView] = useState<MilestoneListView>(
+    () => milestoneViewFromSearch(searchParams.toString(), staff) ?? emptyMilestoneListView(),
+  );
+  // True while filters from the address or the session may open Done, until the viewer picks or toggles Done.
+  const [openedFiltered, setOpenedFiltered] = useState(true);
+  // The address without the filter params, as last read. A filter pick rewrites the address and must not reset the rest.
+  const pageSearchRead = useRef<string | null>(null);
   const phone = useMaxWidth(767);
   const projectContext = useProjectContext({ projectId: project.id, staff, fixtures, live, hostSlug });
-  const rememberedMilestones = useRef<MilestoneRoadmapView[]>([]);
+  // The last list the query returned, and the project it was for.
+  const rememberedMilestones = useRef<{ projectId: string; rows: MilestoneRoadmapView[] } | null>(null);
   const projectId = project.id as Id<'projects'>;
   const staffQuery = useSafeQuery<MilestoneRoadmapView[]>(
     api.milestones.listForProject,
@@ -230,6 +296,21 @@ export function ProjectRoadmap({
   }, [project.id]);
   useEffect(() => {
     const params = new URLSearchParams(searchKey);
+    // The filters: the address wins, then the view kept for this project this session. Unknown values drop.
+    const store = sessionMilestoneViewStore();
+    const opening = openingMilestoneView({
+      search: searchKey,
+      stored: readStoredMilestoneView(store, project.id, staff),
+      staff,
+    });
+    setMilestoneView((current) => (sameMilestoneListView(current, opening.view) ? current : opening.view));
+    if (opening.from !== 'none') setOpenedFiltered(true);
+    if (opening.from === 'address') writeStoredMilestoneView(store, project.id, opening.view);
+    if (opening.from === 'stored') replaceSearch(searchWithMilestoneView(window.location.search, opening.view, staff));
+    // The rest is read again only when something other than the filters changed.
+    const pageSearch = `${fixtures}|${project.id}|${searchWithoutMilestoneFilters(searchKey)}`;
+    if (pageSearchRead.current === pageSearch) return;
+    pageSearchRead.current = pageSearch;
     setMilestoneLayout(params.get('layout') === 'board' ? 'board' : 'list');
     setDoneExpanded(params.get('done') === 'open');
     // `?milestone=<id>` (a warehaus://milestone link from the Mac app) opens that milestone.
@@ -242,6 +323,7 @@ export function ProjectRoadmap({
     setTileStagePreview(params.get('tileStage'));
     setTileLinkPreview(params.get('tileLink'));
     setTileApprove(params.get('tiles') === 'ready' || params.has('gate'));
+    setShipPreview(params.get('ship'));
     if (params.get('create') === 'milestone') setCreateOpen(true);
     const pane = params.get('pane') ?? params.get('tab');
     if (pane === 'details' || pane === 'milestones' || pane === 'resources' || pane === 'activity') setProjectTab(pane);
@@ -251,7 +333,7 @@ export function ProjectRoadmap({
         document.querySelector('[data-testid^="milestone-m-"]')?.scrollIntoView({ block: 'start' });
       }, 50);
     }
-  }, [fixtures, searchKey, project.id]);
+  }, [fixtures, searchKey, project.id, staff]);
   const previewMilestoneId = fixtures ? fixtureRows[0]?.id ?? null : null;
   useEffect(() => {
     if ((!detailsPreview && !loopPreview) || !previewMilestoneId) return;
@@ -269,7 +351,7 @@ export function ProjectRoadmap({
   }
   if (!fixtures && !live && !onBackToProjects) return null;
 
-  if (!fixtures && query.data) rememberedMilestones.current = query.data;
+  if (!fixtures && query.data) rememberedMilestones.current = { projectId: project.id, rows: query.data };
   const fixtureAll = fixtures
     ? [...fixtureRows, ...created].map((row) => applyFixtureTasks(row, tasks, patches[row.id]))
     : [];
@@ -279,9 +361,13 @@ export function ProjectRoadmap({
         data: query.data,
         error: query.error,
         loading: query.loading,
-        previous: rememberedMilestones.current,
+        previous: heldMilestonesFor(rememberedMilestones.current, project.id),
       });
   const selected = milestones.find((milestone) => milestone.id === openMilestoneId) ?? null;
+  const openTaskLive =
+    !fixtures && openTaskId && onOpenTaskLive ? (
+      <OpenTaskLive taskId={openTaskId} milestones={milestones} tasks={tasks} project={project} onLive={onOpenTaskLive} />
+    ) : null;
   const approvedCount = milestones.filter((milestone) => milestone.approval === 'approved').length;
   const archivedMilestones: ArchivedProjectView['milestones'] = fixtures
     ? fixtureAll.filter((row) => fixtureArchivedIds.includes(row.id)).map((row) => ({ ...row, archivedAt: 0 }))
@@ -306,14 +392,53 @@ export function ProjectRoadmap({
   const attachedIds = attachedMilestoneTaskIds([...milestones, ...archivedMilestones]);
   const needingMilestone = tasksNeedingMilestone(tasks, projectMilestoneIds, attachedIds);
   const needCount = hideNeedBanner ? 0 : needingMilestone.length;
-  const milestoneGroups = groupMilestones(milestones, staff);
+  // Needs you is an open Ask on the viewer. The approval Ask is the one the loaded list can show.
+  const askEmail = viewerEmail ?? auth.authUser?.email ?? null;
+  const filterRows = staff
+    ? milestones.map((milestone) => ({
+        ...milestone,
+        needsYou: approvalNeedsYou({ milestone, viewerEmail: askEmail }) != null,
+      }))
+    : milestones;
+  const filters = milestoneFilterResult<MilestoneRoadmapView>(filterRows, milestoneView, staff);
+  // A pick: hold it, keep it for the session, and write it to the address. Replace, so Back still leaves the project.
+  const keepMilestoneView = (next: MilestoneListView) => {
+    setMilestoneView(next);
+    setOpenedFiltered(false);
+    writeStoredMilestoneView(sessionMilestoneViewStore(), project.id, next);
+    replaceSearch(searchWithMilestoneView(window.location.search, next, staff));
+  };
+  // Filters that came with the page (a shared link, a reload, a return visit) open Done the same way a pick does.
+  const doneOpen = doneExpanded || (openedFiltered && filters.onlyShipped);
+  const changeMilestoneView: MilestoneListViewChange = (update) => {
+    const next = update(milestoneView);
+    // Results only in Done would sit behind its collapsed row. A Done that is open stays open.
+    if (doneOpen || milestoneFilterResult(filterRows, next, staff).onlyShipped) setDoneExpanded(true);
+    keepMilestoneView(next);
+  };
+  const clearMilestoneView = () => {
+    if (doneOpen) setDoneExpanded(true);
+    keepMilestoneView(emptyMilestoneListView());
+  };
+  const toggleDone = () => {
+    setOpenedFiltered(false);
+    setDoneExpanded(!doneOpen);
+  };
+  // Only the groups, their counts and the board read the matches. The rest of the page reads `milestones`.
+  const milestoneGroups = groupMilestones(filters.matches, staff);
   const openGroups = milestoneGroups.filter((group) => group.id !== 'shipped');
   const shippedGroup = milestoneGroups.find((group) => group.id === 'shipped');
   const boardLayout = milestoneLayout === 'board';
-  const stackBoard = boardLayout && phone && doneExpanded;
+  const stackBoard = boardLayout && phone && doneOpen;
   const projectActivity = activity.filter((item) => item.projectId === project.id);
   const loading = !fixtures && (live ? query.loading : true) && milestones.length === 0;
   const failed = !fixtures && live && query.error != null;
+  const archivedChip =
+    staff && archivedCount > 0 ? (
+      <ArchivedChip active={archivedView} count={archivedCount} onClick={() => setShowArchived((shown) => !shown)} />
+    ) : null;
+  // No bar while loading, on a load error with no list, with no milestones, or in the Archived view.
+  const showFilterBar = !loading && milestones.length > 0 && !archivedView;
 
   const patchMilestone = (id: string, patch: FixturePatch) => {
     setPatches((current) => {
@@ -369,6 +494,8 @@ export function ProjectRoadmap({
     />
   );
 
+  // Fixture QA: `?ship=` shows the ship states as Peter. `locked` and `-staff` states are other staff.
+  const shipPeter = fixtures && shipPreviewIsPeter(shipPreview);
   const milestoneCard = (milestone: MilestoneRoadmapView, narrow = false) => (
     <MilestoneListCard
       key={milestone.id}
@@ -376,8 +503,23 @@ export function ProjectRoadmap({
       narrow={narrow}
       closeout={staff ? closeoutControl(milestone) : null}
       staff={staff}
-      isPeter={isPeter || (fixtures && tileApprove)}
+      isPeter={isPeter || (fixtures && tileApprove) || shipPeter}
       fixtures={fixtures}
+      shipPreview={milestone.id === milestones[0]?.id ? shipPreview : null}
+      onShip={async () => {
+        if (fixtures) {
+          patchMilestone(milestone.id, { mergeRun: { state: 'merging' } });
+          return;
+        }
+        await shipMilestone({ hostSlug, milestoneId: milestone.id as Id<'milestones'> });
+      }}
+      onRetryShip={async () => {
+        if (fixtures) {
+          patchMilestone(milestone.id, { mergeRun: { state: 'merging' } });
+          return;
+        }
+        await retryShip({ hostSlug, milestoneId: milestone.id as Id<'milestones'> });
+      }}
       stagePreview={milestone.id === milestones[0]?.id ? tileStagePreview : null}
       linkPreview={milestone.id === milestones[0]?.id ? tileLinkPreview : null}
       onOpen={() => setOpenMilestoneId(milestone.id)}
@@ -458,9 +600,10 @@ export function ProjectRoadmap({
 
   return (
     <section data-testid="project-roadmap" className="flex flex-col gap-6">
+      {openTaskLive}
       {page && !selected ? (
         <ProjectBreadcrumb
-          back={{ label: '‹ Projects', onClick: () => onBackToProjects?.() }}
+          back={{ label: 'Projects', onClick: () => onBackToProjects?.() }}
           trail={[
             { label: 'Projects', onClick: () => onBackToProjects?.(), testId: 'nav-breadcrumb-parent' },
             { label: project.name, testId: 'nav-breadcrumb-current' },
@@ -476,7 +619,7 @@ export function ProjectRoadmap({
           staff={staff}
           fixtures={fixtures}
           hostSlug={hostSlug}
-          isPeter={isPeter}
+          isPeter={isPeter || shipPeter}
           viewerEmail={viewerEmail}
           clientName={clientName ?? project.clientName ?? null}
           preview={detailsPreview}
@@ -651,9 +794,19 @@ export function ProjectRoadmap({
                 />
               ) : null}
 
-              {staff && archivedCount > 0 ? (
-                <ArchivedChip active={archivedView} count={archivedCount} onClick={() => setShowArchived((shown) => !shown)} />
-              ) : null}
+              {showFilterBar ? (
+                <MilestoneFilterBar
+                  view={filters.shown}
+                  options={filters.options}
+                  staff={staff}
+                  onChange={changeMilestoneView}
+                  onClear={clearMilestoneView}
+                >
+                  {archivedChip}
+                </MilestoneFilterBar>
+              ) : (
+                archivedChip
+              )}
 
               {archivedView ? (
                 <section data-testid="archived-view" className="flex flex-col gap-4">
@@ -682,6 +835,8 @@ export function ProjectRoadmap({
                     </ul>
                   ) : null}
                 </section>
+              ) : filters.noMatches ? (
+                <MilestoneFiltersEmpty onClear={clearMilestoneView} />
               ) : boardLayout ? (
                 <div
                   data-testid="milestone-board"
@@ -694,9 +849,9 @@ export function ProjectRoadmap({
                     <DoneGroup
                       count={shippedGroup.milestones.length}
                       layout="board"
-                      expanded={doneExpanded}
+                      expanded={doneOpen}
                       stacked={stackBoard}
-                      onToggle={() => setDoneExpanded((open) => !open)}
+                      onToggle={toggleDone}
                     >
                       {shippedGroup.milestones.map((milestone) => milestoneCard(milestone, true))}
                     </DoneGroup>
@@ -722,8 +877,8 @@ export function ProjectRoadmap({
                     <DoneGroup
                       count={shippedGroup.milestones.length}
                       layout="list"
-                      expanded={doneExpanded}
-                      onToggle={() => setDoneExpanded((open) => !open)}
+                      expanded={doneOpen}
+                      onToggle={toggleDone}
                     >
                       {shippedGroup.milestones.map((milestone) => milestoneCard(milestone))}
                     </DoneGroup>

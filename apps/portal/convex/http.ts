@@ -8,6 +8,8 @@ import { portalApiHttp } from './portalApi';
 import { reviewPreviewHttp } from './milestones';
 import { deployRunHttp } from './deploys';
 import { DEPLOY_RUN_PATH } from './_lib/deploy';
+import { mergeRunHttp } from './merges';
+import { MERGE_RUN_PATH } from './_lib/shipMerge';
 import { REVIEW_PREVIEW_PATH } from './_lib/reviewPreview';
 import { githubWebhook, vercelWebhook } from './sync/inbound';
 import { notionWebhook } from './sync/queue';
@@ -56,6 +58,12 @@ http.route({
   handler: deployRunHttp,
 });
 
+http.route({
+  path: MERGE_RUN_PATH,
+  method: 'POST',
+  handler: mergeRunHttp,
+});
+
 for (const path of AGENT_ROUTES) {
   http.route({ path, method: 'POST', handler: agentHttp });
 }
@@ -77,6 +85,8 @@ export const portalApiRoutes: Array<{ path: string; method: 'GET' | 'POST' }> = 
   { path: '/api/v1/tasks', method: 'POST' },
   { path: '/api/v1/tasks/item', method: 'GET' },
   { path: '/api/v1/tasks/update', method: 'POST' },
+  { path: '/api/v1/tasks/rerun', method: 'POST' },
+  { path: '/api/v1/tasks/stop-run', method: 'POST' },
   { path: '/api/v1/milestones', method: 'GET' },
   { path: '/api/v1/milestones', method: 'POST' },
   { path: '/api/v1/milestones/item', method: 'GET' },

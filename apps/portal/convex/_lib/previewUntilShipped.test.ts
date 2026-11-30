@@ -7,7 +7,7 @@
 
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { previewBackendHolder, releasePreviewBackend, reviewForApi, reviewPreviewHttp, setReviewPreview, setStatus } from '../milestones';
+import { previewBackendHolder, releasePreviewBackend, reviewForApi, reviewPreviewHttp, setReviewPreview } from '../milestones';
 import { applyInbound } from '../sync/inbound';
 import { memoryCtx, type MemoryCtx } from './memoryCtx.testkit';
 import { BACKEND_HOLDER_OP_INVALID, PREVIEW_ROUTE_LINK_ONLY } from './reviewPreview';
@@ -101,6 +101,21 @@ describe('approving keeps the preview', () => {
   }
 });
 
+/**
+ * A milestone with an open pull request reaches Shipped only through its merge
+ * (ADR-0009 decisions 8 and 13), so these land there as GitHub reports it.
+ */
+async function shipByMerge(t: MemoryCtx) {
+  const merge = await t.call<{ shipped?: boolean }>(applyInbound, {
+    source: 'github',
+    deliveryId: 'delivery-ship',
+    contentKey: `${REPO}#231#${SHA}#merged`,
+    milestone: { kind: 'pull', branch: BRANCH_X, repo: REPO, prUrl: `https://github.com/${REPO}/pull/231`, prNumber: 231, sha: SHA, merged: true },
+    items: [],
+  });
+  assert.equal(merge.shipped, true);
+}
+
 describe('landing on Shipped ends the preview', () => {
   afterEach(restoreEnv);
 
@@ -114,7 +129,7 @@ describe('landing on Shipped ends the preview', () => {
       previewBackendLogUrl: LOG,
       previewBackendAt: 1,
     });
-    await t.call(setStatus, { milestoneId, status: 'Shipped' }, { as: 'staff' });
+    await shipByMerge(t);
     const after = row(t, milestoneId);
     assert.equal(after.status, 'Shipped');
     for (const gone of ['previewUrl', 'previewDeploymentId', 'previewDispatchIteration', 'previewDelete']) {
@@ -130,7 +145,7 @@ describe('landing on Shipped ends the preview', () => {
   it('on shared dev also schedules the Vercel delete', async () => {
     process.env.CONVEX_CLOUD_URL = SHARED_DEV;
     const { t, milestoneId } = world({ approval: 'approved' });
-    await t.call(setStatus, { milestoneId, status: 'Shipped' }, { as: 'staff' });
+    await shipByMerge(t);
     const after = row(t, milestoneId);
     assert.equal(after.status, 'Shipped');
     assert.equal(after.previewUrl, undefined);
@@ -167,7 +182,7 @@ describe('landing on Shipped ends the preview', () => {
       previewBackendCommit: SHA,
       previewBackendAt: 1,
     });
-    await t.call(setStatus, { milestoneId, status: 'Shipped' }, { as: 'staff' });
+    await shipByMerge(t);
     assert.equal(row(t, milestoneId).previewUrl, undefined);
     assert.equal(row(t, milestoneId).previewBackend, 'pushed');
     assert.deepEqual(await t.call(previewBackendHolder, { branch: BRANCH_X }), { ok: true, holder: true });
@@ -190,7 +205,7 @@ describe('landing on Shipped ends the preview', () => {
       previewBuiltAt: undefined,
       previewDispatchIteration: undefined,
     });
-    await t.call(setStatus, { milestoneId, status: 'Shipped' }, { as: 'staff' });
+    await shipByMerge(t);
     assert.equal(row(t, milestoneId).status, 'Shipped');
     assert.equal(row(t, milestoneId).previewDelete, undefined);
     assert.deepEqual(t.scheduled.filter((call) => call.name === DELETE), []);

@@ -3,6 +3,12 @@ import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
 import { cursorCreateBody } from './drivers/cursor.mjs';
 import {
+  agentLabel,
+  agentSettings,
+  BRANCH_CLEANED_LINE,
+  branchCleanups,
+  CLEANUP_RETRY_MS,
+  claudeArgs,
   childEnv,
   taskKindRules,
   defaultBranchName,
@@ -10,6 +16,8 @@ import {
   HEARTBEAT_MS,
   heartbeatSlices,
   idleDelayMs,
+  RECHECK_MS,
+  CLAIM_ERROR_WAIT_MS,
   idleWait,
   isMilestoneBranch,
   parseArgs,
@@ -27,6 +35,11 @@ import {
   repoFromRemote,
   selectDriver,
   taskOutcome,
+  failureOutput,
+  runStops,
+  STOPPED,
+  figmaFrameUrls,
+  FIGMA_FRAME_URL_LIMIT,
   taskPrompt,
   designApprovalLine,
   worktreeName,
@@ -163,6 +176,78 @@ describe('environment', () => {
   });
 });
 
+describe('model and effort', () => {
+  it('defaults to Opus 5.5 at medium effort', () => {
+    assert.deepEqual(agentSettings({}, {}), { ok: true, model: 'claude-opus-5-5', effort: 'medium' });
+    assert.deepEqual(agentSettings(), { ok: true, model: 'claude-opus-5-5', effort: 'medium' });
+    assert.equal(agentLabel(agentSettings({}, {})), 'claude-opus-5-5 · medium effort');
+  });
+
+  it('takes an override from the environment, then from the saved file', () => {
+    const saved = { RUNNER_MODEL: 'claude-sonnet-5-5', RUNNER_EFFORT: 'low' };
+    assert.deepEqual(agentSettings({}, saved), { ok: true, model: 'claude-sonnet-5-5', effort: 'low' });
+    assert.deepEqual(agentSettings({ RUNNER_MODEL: 'opus', RUNNER_EFFORT: 'HIGH' }, saved), { ok: true, model: 'opus', effort: 'high' });
+    // One name set in the environment leaves the other to the file, and a blank value is no override.
+    assert.deepEqual(agentSettings({ RUNNER_EFFORT: 'xhigh', RUNNER_MODEL: ' ' }, saved), { ok: true, model: 'claude-sonnet-5-5', effort: 'xhigh' });
+    assert.equal(agentLabel({ model: 'opus', effort: 'high' }), 'opus · high effort');
+  });
+
+  it('refuses a value claude would not take', () => {
+    assert.equal(agentSettings({ RUNNER_EFFORT: 'fast' }).ok, false);
+    assert.equal(agentSettings({ RUNNER_MODEL: '--dangerously-skip-permissions' }).ok, false);
+    assert.equal(agentSettings({ RUNNER_MODEL: 'opus --permission-mode bypassPermissions' }).ok, false);
+  });
+
+  it('puts the model and effort on a task run, with -p only when headless', () => {
+    assert.deepEqual(claudeArgs({ kind: 'task', mode: 'headless', prompt: 'Do it' }), [
+      '-p',
+      '--model',
+      'claude-opus-5-5',
+      '--effort',
+      'medium',
+      'Do it',
+    ]);
+    assert.deepEqual(claudeArgs({ kind: 'task', mode: 'interactive', model: 'opus', effort: 'high', prompt: 'Do it' }), [
+      '--model',
+      'opus',
+      '--effort',
+      'high',
+      'Do it',
+    ]);
+  });
+
+  it('plans read-only without plan mode', () => {
+    const args = claudeArgs({ kind: 'plan', model: 'claude-sonnet-5-5', effort: 'low', prompt: '--not a flag' });
+    assert.deepEqual(args, [
+      '-p',
+      '--model',
+      'claude-sonnet-5-5',
+      '--effort',
+      'low',
+      '--permission-mode',
+      'dontAsk',
+      '--strict-mcp-config',
+      '--tools',
+      'Read,Grep,Glob,Bash',
+      '--allowedTools',
+      'Read,Grep,Glob',
+      '--',
+      '--not a flag',
+    ]);
+    assert.equal(args.includes('plan'), false);
+    // No tool that writes, and Bash is never allowed outright: dontAsk refuses a command that is not read-only.
+    for (const tool of ['Edit', 'Write', 'NotebookEdit', 'Agent', 'Task']) assert.equal(args.join(' ').includes(tool), false);
+    assert.equal(args[args.indexOf('--allowedTools') + 1].includes('Bash'), false);
+    assert.deepEqual(claudeArgs({ kind: 'plan', prompt: 'Plan' }).slice(0, 5), ['-p', '--model', 'claude-opus-5-5', '--effort', 'medium']);
+  });
+
+  it('starts claude only through claudeArgs', () => {
+    const cli = readFileSync(new URL('./cli.mjs', import.meta.url), 'utf8');
+    assert.equal(cli.includes("'--permission-mode'"), false);
+    assert.equal(cli.includes("['-p'"), false);
+  });
+});
+
 describe('branches', () => {
   it('only accepts milestone branches', () => {
     assert.equal(isMilestoneBranch('milestone/client-experience-launch'), true);
@@ -188,6 +273,9 @@ describe('prompts', () => {
     assert.equal(prompt.includes('{{'), false);
     // No design approval yet: the prompt says nothing about design.
     assert.equal(prompt.includes('Design: approved'), false);
+    // Start where the plan points, and check only what changed.
+    assert.match(prompt, /Start from the files the task names/);
+    assert.match(prompt, /Run only the typecheck and the tests that cover what you changed/);
   });
 
   it('says the design is approved once Peter pressed Approve designs', () => {
@@ -203,6 +291,7 @@ describe('prompts', () => {
     assert.match(designPrompt, /## This is a design task/);
     assert.match(designPrompt, /docs\/design\/figma-protocol\.md/);
     assert.match(designPrompt, /\.runner\/design-done\.txt/);
+    assert.match(designPrompt, /one https:\/\/www\.figma\.com\/design\/\.\.\. link with its `node-id` per line/);
     const buildPrompt = taskPrompt(read('../prompts/task.md'), { ...work, task: { ...work.task, kind: 'build' } });
     assert.equal(buildPrompt.includes('design task'), false);
     assert.equal(taskKindRules(undefined), '');
@@ -214,11 +303,26 @@ describe('prompts', () => {
     assert.match(prompt, /first task is a design task/);
   });
 
+  it('plans only tasks a runner can finish, and hands person-only steps to Peter', () => {
+    const plan = planPrompt(read('../prompts/plan-milestone.md'), work);
+    assert.match(plan, /Plan only tasks it can finish under those rules/);
+    assert.match(plan, /cannot open, merge or close a pull request/);
+    assert.match(plan, /is not a task of its own: write it as numbered steps for Peter in the detail of the last task/);
+    const task = taskPrompt(read('../prompts/task.md'), work);
+    assert.match(task, /end the commit message with a "For Peter:" section/);
+    assert.match(task, /That is not a reason to block/);
+  });
+
   it('fills the planning prompt and keeps it read only', () => {
     const prompt = planPrompt(read('../prompts/plan-milestone.md'), work);
     assert.match(prompt, /\*\*<<<NAME>>>\nLaunch\n<<<END NAME>>>\*\*/);
     assert.match(prompt, /Read only/);
-    assert.match(prompt, /3 to 10 tasks/);
+    assert.match(prompt, /3 to 8 tasks/);
+    // The planner looks only where the milestone points, and hands the file names on.
+    assert.match(prompt, /Read `AGENTS\.md` at the repository root, then only the files the milestone names/);
+    assert.match(prompt, /`graphify explain "<symbol>"` from `apps\/portal` first/);
+    assert.match(prompt, /Merge small related changes into one task/);
+    assert.match(prompt, /names every file to change/);
     assert.equal(prompt.includes('{{'), false);
   });
 });
@@ -293,8 +397,24 @@ describe('task outcome', () => {
     assert.equal(taskOutcome({ before: 'aaa', after: 'aaa', blockedReason: '' }).status, 'failed');
     assert.deepEqual(taskOutcome({ before: 'aaa', after: 'aaa', blockedReason: ' needs a Figma frame \n' }), {
       status: 'blocked',
+      cause: 'needs_input',
       reason: 'needs a Figma frame',
     });
+  });
+
+  it('carries its cause when it is not done: a blocked note needs input, anything else failed', () => {
+    assert.deepEqual(taskOutcome({ before: 'aaa', after: 'aaa', blockedReason: '' }), {
+      status: 'failed',
+      cause: 'failed',
+      reason: 'The run ended with no new commit',
+    });
+    assert.deepEqual(taskOutcome({ before: 'aaa', after: 'bbb', blockedReason: 'Which font?' }), {
+      status: 'blocked',
+      cause: 'needs_input',
+      reason: 'Which font?',
+      commitSha: 'bbb',
+    });
+    assert.equal('cause' in taskOutcome({ before: 'aaa', after: 'bbb', blockedReason: '' }), false);
   });
 
   it('counts a design task done with its done note and no commit', () => {
@@ -304,10 +424,38 @@ describe('task outcome', () => {
     assert.equal(taskOutcome({ before: 'aaa', after: 'aaa', blockedReason: '', designDone: '  ' }).status, 'failed');
   });
 
-  it('waits one minute, then longer, up to five', () => {
-    assert.equal(idleDelayMs(1), 60_000);
-    assert.equal(idleDelayMs(2), 120_000);
-    assert.equal(idleDelayMs(9), 300_000);
+  it('reads one Figma frame link per line from the done note', () => {
+    const a = 'https://www.figma.com/design/TS3DcaCgrIdYf0jhvnMy3k/Warehaus-Studio?node-id=689-31057';
+    const b = 'https://figma.com/design/TS3DcaCgrIdYf0jhvnMy3k/Warehaus-Studio?node-id=1106-8680';
+    const note = [a, '', `- ${b}`, 'Task card 1106:8680', 'http://www.figma.com/design/x', 'https://example.com/design/x', `see ${a}`, a, 'https://www.figma.com/'].join('\r\n');
+    assert.deepEqual(figmaFrameUrls(note), [a, b]);
+    assert.deepEqual(figmaFrameUrls(''), []);
+    assert.deepEqual(figmaFrameUrls(undefined), []);
+    const many = Array.from({ length: 30 }, (_, index) => `https://www.figma.com/design/key/File?node-id=1-${index}`).join('\n');
+    assert.equal(figmaFrameUrls(many).length, FIGMA_FRAME_URL_LIMIT);
+  });
+
+  it('sends the frame links with a done design task, and with nothing else', () => {
+    const a = 'https://www.figma.com/design/TS3DcaCgrIdYf0jhvnMy3k/Warehaus-Studio?node-id=689-31057';
+    assert.deepEqual(taskOutcome({ before: 'aaa', after: 'aaa', blockedReason: '', designDone: `${a}\n` }), {
+      status: 'done',
+      figmaFrameUrls: [a],
+    });
+    assert.equal('figmaFrameUrls' in taskOutcome({ before: 'aaa', after: 'aaa', blockedReason: 'stuck', designDone: a }), false);
+    assert.equal('figmaFrameUrls' in taskOutcome({ before: 'aaa', after: 'bbb', blockedReason: '' }), false);
+  });
+
+  it('waits 15 seconds, then doubles to a 2 minute cap', () => {
+    assert.deepEqual([0, 1, 2, 3, 4, 5, 9].map(idleDelayMs), [15_000, 15_000, 30_000, 60_000, 120_000, 120_000, 120_000]);
+    // Only the capped wait is longer than a heartbeat: one ping between claims.
+    assert.deepEqual(heartbeatSlices(idleDelayMs(4)), [75_000, 45_000]);
+    assert.deepEqual(heartbeatSlices(idleDelayMs(3)), [60_000]);
+    // The other waits keep their old lengths and no longer follow the idle schedule.
+    assert.equal(RECHECK_MS, 60_000);
+    assert.equal(CLAIM_ERROR_WAIT_MS, 300_000);
+    const cli = read('./cli.mjs');
+    assert.match(cli, /await wakeableSleep\(CLAIM_ERROR_WAIT_MS\)/);
+    assert.match(cli, /report\('attention', \{ reason: 'github' \}\);\n\s+await wakeableSleep\(RECHECK_MS\)/);
   });
 
   it('pings every 75 seconds through a long wait, and not at all through a short one', () => {
@@ -324,8 +472,10 @@ describe('task outcome', () => {
     const cli = read('./cli.mjs');
     assert.match(cli, /await waitIdle\(config, coolDown == null \? idleDelayMs\(empty\)/);
     // The ping goes through the protocol client and carries Paused, and the runs held (protocol 4 signs of life).
-    assert.match(cli, /client\(config\)\.ping\(\{ paused: control\.paused, held: heldRuns\(\) \}\)/);
-    assert.match(cli, /client\(config\)\.ping\(\{ held: heldRuns\(\) \}\)/);
+    assert.match(cli, /ping\(config, \{ paused: control\.paused, held: heldRuns\(\) \}\)/);
+    assert.match(cli, /ping\(config, \{ held: heldRuns\(\) \}\)/);
+    // No ping skips the one wrapper that honours a stop in the answer (protocol 5).
+    assert.equal(cli.match(/client\(config\)\.ping\(/g)?.length, 1);
   });
 
   it('idleWait runs its pings: one between slices, none after the last, failures skipped', async () => {
@@ -415,7 +565,7 @@ describe('drivers', () => {
     assert.equal(selectDriver({ kind: 'task' }), 'claude_code');
     const cli = read('./cli.mjs');
     // A Cursor agent still going gives its slot back and is followed again after a minute.
-    assert.match(cli, /if \(buildStillRunning\) slots\.coolDown\(work\.runId, idleDelayMs\(1\)\)/);
+    assert.match(cli, /if \(buildStillRunning\) slots\.coolDown\(work\.runId, RECHECK_MS\)/);
     // The branch steps live in repo.mjs and the build step in drivers/cursorBuild.mjs.
     // cursorFlow.test.mjs runs both against a real repository with the Cursor API mocked.
     const repo = read('./repo.mjs');
@@ -703,5 +853,192 @@ describe('usage limit', () => {
     assert.ok(cli.indexOf('usage.remainingMs()') < cli.indexOf('client(config).claim('));
     assert.match(cli, /client\(config\)\.release\(/);
     assert.match(cli, /if \(outcome\.status === RELEASED\)/);
+  });
+});
+
+describe('failure output', () => {
+  it('keeps the last 4 KB of what the agent wrote', () => {
+    const out = failureOutput(`${'x'.repeat(9000)}\nError: build failed\n`);
+    assert.equal(new TextEncoder().encode(out).length, 4096);
+    assert.ok(out.endsWith('Error: build failed'));
+    assert.equal(failureOutput(''), '');
+    assert.equal(failureOutput(undefined), '');
+  });
+
+  it('never sends a token, and drops terminal colour codes', () => {
+    const out = failureOutput('\u001b[31mfailed\u001b[0m with ghp_abcdefghijklmnopqrstuvwxyz0123 and Bearer abcdefghijklmnop\r\nnext');
+    assert.equal(out, 'failed with [redacted] and [redacted]\nnext');
+  });
+});
+
+describe('stop run', () => {
+  it('ends the agent of a run it holds, once, and marks the run stopped', () => {
+    const stops = runStops();
+    let killed = 0;
+    stops.begin('run1');
+    stops.watch('run1', () => void (killed += 1));
+    assert.equal(stops.stopped('run1'), false);
+    assert.deepEqual(stops.stop(['run1', 'other']), ['run1']);
+    assert.equal(killed, 1);
+    assert.equal(stops.stopped('run1'), true);
+    // The Portal repeats the stop on every sign of life until the run is gone.
+    assert.deepEqual(stops.stop(['run1']), []);
+    assert.equal(killed, 1);
+    assert.equal(STOPPED, 'stopped');
+  });
+
+  it('ignores a run it does not hold, and forgets a run that ended', () => {
+    const stops = runStops();
+    assert.deepEqual(stops.stop(['ghost']), []);
+    assert.equal(stops.stopped('ghost'), false);
+    stops.begin('run1');
+    stops.stop(['run1']);
+    stops.end('run1');
+    assert.equal(stops.stopped('run1'), false);
+    assert.deepEqual(stops.stop(undefined), []);
+  });
+
+  it('ends an agent that starts after the stop arrived', () => {
+    const stops = runStops();
+    let killed = 0;
+    stops.begin('run1');
+    // The stop came while the runner was still cloning: no process yet.
+    assert.deepEqual(stops.stop(['run1']), ['run1']);
+    stops.watch('run1', () => void (killed += 1));
+    assert.equal(killed, 1);
+  });
+
+  it('does not end a process that already exited', () => {
+    const stops = runStops();
+    let killed = 0;
+    stops.begin('run1');
+    const unwatch = stops.watch('run1', () => void (killed += 1));
+    unwatch();
+    assert.deepEqual(stops.stop(['run1']), ['run1']);
+    assert.equal(killed, 0);
+  });
+});
+
+describe('branch cleanup after a merge', () => {
+  const item = (fields = {}) => ({ milestoneId: 'm1', repo: 'owner/name', branch: 'milestone/shipped-status-trigger', mergedAt: 1_700_000_000_000, ...fields });
+
+  /** A queue over a stand-in for the git cleanup: `results` maps a branch to what the cleanup answers. */
+  function queue(results, options = {}) {
+    const cleaned = [];
+    const reports = [];
+    const said = [];
+    let now = 0;
+    const cleanups = branchCleanups({
+      clean: (entry, state) => {
+        cleaned.push([entry.branch, state.held]);
+        const result = results[entry.branch];
+        if (result instanceof Error) throw result;
+        return typeof result === 'function' ? result() : result;
+      },
+      report: async (body) => {
+        if (options.reportFails?.()) throw new Error('offline');
+        reports.push(body);
+      },
+      say: (line) => said.push(line),
+      clock: () => now,
+      ...(options.held ? { held: options.held } : {}),
+    });
+    return { cleanups, cleaned, reports, said, tick: (ms) => void (now += ms) };
+  }
+
+  it('removes a clean merged branch and posts one feed line', async () => {
+    const q = queue({ 'milestone/shipped-status-trigger': { status: 'cleaned', removed: true } });
+    const outcomes = await q.cleanups.run({ ok: true, cleanup: [item()] });
+    assert.deepEqual(outcomes, [{ milestoneId: 'm1', branch: 'milestone/shipped-status-trigger', outcome: 'cleaned' }]);
+    assert.deepEqual(q.reports, [{ milestoneId: 'm1', status: 'cleaned', removed: true }]);
+    assert.equal(BRANCH_CLEANED_LINE, 'Branch cleaned up · code is on main');
+    assert.deepEqual(q.said, [`${BRANCH_CLEANED_LINE} · milestone/shipped-status-trigger`]);
+  });
+
+  it('is a no-op the second time: nothing removed, no feed line', async () => {
+    const q = queue({ 'milestone/shipped-status-trigger': { status: 'cleaned', removed: false } });
+    await q.cleanups.run({ cleanup: [item()] });
+    assert.deepEqual(q.reports, [{ milestoneId: 'm1', status: 'cleaned', removed: false }]);
+    assert.deepEqual(q.said, []);
+    // An answer that lists nothing does nothing.
+    for (const reply of [{ ok: true }, { cleanup: [] }, { cleanup: 'all' }, null, undefined]) assert.deepEqual(await q.cleanups.run(reply), []);
+    assert.equal(q.cleaned.length, 1);
+  });
+
+  it('keeps a dirty worktree, says why, and waits before it looks again', async () => {
+    const q = queue({ 'milestone/shipped-status-trigger': { status: 'kept', reason: 'The worktree has uncommitted changes' } });
+    await q.cleanups.run({ cleanup: [item()] });
+    assert.deepEqual(q.reports, [{ milestoneId: 'm1', status: 'kept', reason: 'The worktree has uncommitted changes' }]);
+    assert.deepEqual(q.said, ['Branch kept · milestone/shipped-status-trigger · The worktree has uncommitted changes']);
+    // The next pings list it again: nothing is run and nothing is said until the wait is over.
+    q.tick(CLEANUP_RETRY_MS - 1);
+    assert.deepEqual(await q.cleanups.run({ cleanup: [item()] }), [{ milestoneId: 'm1', branch: 'milestone/shipped-status-trigger', outcome: 'waiting' }]);
+    assert.equal(q.cleaned.length, 1);
+    assert.equal(q.reports.length, 1);
+    q.tick(1);
+    await q.cleanups.run({ cleanup: [item()] });
+    assert.equal(q.cleaned.length, 2);
+  });
+
+  it('never acts on a branch that is not a milestone branch or has no recorded merge', async () => {
+    const q = queue({});
+    const refused = [
+      item({ branch: 'main' }),
+      item({ branch: 'feature/x' }),
+      item({ branch: 'milestone/../x' }),
+      item({ mergedAt: null }),
+      item({ mergedAt: 0 }),
+      item({ mergedAt: '2026-11-29' }),
+      item({ milestoneId: '' }),
+      item({ repo: '' }),
+      'milestone/x',
+      null,
+    ];
+    assert.deepEqual(await q.cleanups.run({ cleanup: refused }), []);
+    assert.deepEqual(q.cleaned, []);
+    assert.deepEqual(q.reports, []);
+  });
+
+  it('passes whether a run holds the branch, and keeps a cleanup that throws', async () => {
+    const q = queue(
+      { 'milestone/in-use': { status: 'kept', reason: 'A run is still using the branch' }, 'milestone/broken': new Error('Not a repository: x') },
+      { held: (entry) => entry.branch === 'milestone/in-use' },
+    );
+    await q.cleanups.run({ cleanup: [item({ branch: 'milestone/in-use' }), item({ milestoneId: 'm2', branch: 'milestone/broken' })] });
+    assert.deepEqual(q.cleaned, [['milestone/in-use', true], ['milestone/broken', false]]);
+    assert.deepEqual(q.reports.map((body) => [body.status, body.reason]), [
+      ['kept', 'A run is still using the branch'],
+      ['kept', 'Cleanup failed: Not a repository: x'],
+    ]);
+  });
+
+  it('sends the feed line again when the first report did not reach the Portal', async () => {
+    let offline = true;
+    const answers = [{ status: 'cleaned', removed: true }, { status: 'cleaned', removed: false }];
+    const q = queue({ 'milestone/shipped-status-trigger': () => answers.shift() }, { reportFails: () => offline });
+    assert.equal((await q.cleanups.run({ cleanup: [item()] }))[0].outcome, 'unreported');
+    assert.deepEqual(q.reports, []);
+    offline = false;
+    await q.cleanups.run({ cleanup: [item()] });
+    // The second look finds nothing left, and still tells the Portal the branch was removed.
+    assert.deepEqual(q.reports, [{ milestoneId: 'm1', status: 'cleaned', removed: true }]);
+  });
+
+  it('runs one pass at a time', async () => {
+    let release;
+    const gate = new Promise((done) => (release = done));
+    const reports = [];
+    const cleanups = branchCleanups({
+      clean: () => ({ status: 'cleaned', removed: true }),
+      report: async (body) => {
+        reports.push(body);
+        await gate;
+      },
+    });
+    const first = cleanups.run({ cleanup: [item()] });
+    assert.deepEqual(await cleanups.run({ cleanup: [item()] }), []);
+    release();
+    await first;
+    assert.equal(reports.length, 1);
   });
 });

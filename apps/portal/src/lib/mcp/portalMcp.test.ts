@@ -79,6 +79,8 @@ const samples: Record<string, Record<string, unknown>> = {
   list_asks: { person: 'maya@warehaus.test' },
   list_needs_peter: {},
   add_note: { milestoneId: 'milestone-1', body: 'Design check passed.', idempotencyKey: 'note-1' },
+  rerun_task: { taskId: 'task-1', answer: 'Use the 390 frame.', idempotencyKey: 'rerun-1' },
+  stop_run: { taskId: 'task-1', idempotencyKey: 'stop-1' },
   approve_milestone: { milestoneId: 'milestone-1', iteration: 2, idempotencyKey: 'approve-1' },
   request_changes: {
     milestoneId: 'milestone-1',
@@ -121,6 +123,8 @@ const paths: Record<string, { method: 'GET' | 'POST'; path: string }> = {
   list_asks: { method: 'GET', path: '/api/v1/milestones/asks' },
   list_needs_peter: { method: 'GET', path: '/api/v1/milestones/needs-peter' },
   add_note: { method: 'POST', path: '/api/v1/milestones/note' },
+  rerun_task: { method: 'POST', path: '/api/v1/tasks/rerun' },
+  stop_run: { method: 'POST', path: '/api/v1/tasks/stop-run' },
   approve_milestone: { method: 'POST', path: '/api/v1/milestones/milestone-1/review' },
   request_changes: { method: 'POST', path: '/api/v1/milestones/milestone-1/review' },
   request_design_changes: { method: 'POST', path: '/api/v1/milestones/design-changes' },

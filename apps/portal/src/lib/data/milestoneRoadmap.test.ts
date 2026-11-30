@@ -159,6 +159,8 @@ describe('fixture roadmap', () => {
     assert.equal(links[0]?.localPreviewUrl, 'http://localhost:3200');
     assert.equal(links[0]?.figmaUrl, 'https://www.figma.com/design/TS3DcaCgrIdYf0jhvnMy3k/Portal');
     assert.equal(links[1]?.figmaUrl ?? null, null);
+    assert.equal(links[0]?.figmaFrameUrls?.length, 3);
+    assert.equal(links[1]?.figmaFrameUrls, undefined);
     assert.equal(links[1]?.localPreviewUrl ?? null, null);
     const ready = applyFixtureMilestonePreview(staff, '?tiles=ready');
     assert.equal(ready[0]?.review?.previewUrl, 'https://warehaus-portal-git-order-ahead-warehaus-collective.vercel.app');
@@ -502,7 +504,7 @@ describe('roadmap markup', () => {
     assert.equal(client.includes('milestone-status-menu'), false);
     assert.equal(client.includes('data-milestone-status-trigger'), false);
     assert.equal(client.includes('milestone-status-play'), false);
-    assert.equal(client.includes('task-chev-down.svg'), false);
+    assert.equal(client.includes('data-icon="ArrowDown2"'), false);
 
     const desktop = renderTile({ staff: true, milestone, stagePreview: 'menu' });
     assert.match(desktop, /<button[^>]*data-testid="milestone-status-chip"/);
@@ -525,7 +527,7 @@ describe('roadmap markup', () => {
     assert.match(desktop, /aria-label="Status"/);
     // Shipped is locked on this tile, so the hint points to Mark complete.
     assert.match(desktop, /Use Mark complete to close/);
-    assert.match(desktop, /task-chev-down\.svg/);
+    assert.match(desktop, /data-icon="ArrowDown2"/);
     assert.equal(desktop.includes('tile-stage-menu'), false);
     assert.equal(desktop.includes('stage-confirm-sheet'), false);
     assert.equal(desktop.includes('>Close<'), false);
@@ -837,6 +839,29 @@ describe('design gate on the tile', () => {
     const build = renderTile({ staff: true, isPeter: true, milestone: gateTile('build') });
     assert.doesNotMatch(build, /building-phase/);
     assert.doesNotMatch(build, /tile-request-design-changes/);
+  });
+
+  it('shows Peter Approve designs only once a design task is done', () => {
+    const waiting = gateTile('waiting');
+    assert.equal(waiting.designGate?.doneDesign, 2);
+    // No design task: the Status box stays the plain control.
+    const plain = renderTile({
+      staff: true,
+      isPeter: true,
+      milestone: { ...waiting, designGate: { visual: false, buildLocked: false, phase: 'build', doneDesign: 0 } },
+    });
+    assert.doesNotMatch(plain, /tile-approve-designs|tile-request-design-changes/);
+    // A design task is open and none is done.
+    const open = renderTile({
+      staff: true,
+      isPeter: true,
+      milestone: { ...waiting, designGate: { visual: true, buildLocked: true, phase: 'designs', doneDesign: 0 } },
+    });
+    assert.doesNotMatch(open, /tile-approve-designs|tile-request-design-changes/);
+    // A tile sent with no gate at all gets no button either.
+    const none = renderTile({ staff: true, isPeter: true, milestone: { ...waiting, designGate: undefined } });
+    assert.doesNotMatch(none, /tile-approve-designs/);
+    assert.match(renderTile({ staff: true, isPeter: true, milestone: waiting }), /data-testid="tile-approve-designs"/);
   });
 
   it('never shows a client the phase', () => {
