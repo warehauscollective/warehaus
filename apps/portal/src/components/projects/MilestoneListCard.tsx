@@ -5,7 +5,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type 
 import { createPortal } from 'react-dom';
 import { peterMayApproveDeploy } from '@convex/_lib/previewLink';
 import { DESIGN_APPROVAL_STATUSES, peterMayApproveDesign } from '@convex/_lib/designApproval';
-import { localPreviewHint, tileLinkChangeDecision, type TileLinkField } from '@convex/_lib/tileLinks';
+import { firstFigmaLink, localPreviewHint, tileLinkChangeDecision, type TileLinkField } from '@convex/_lib/tileLinks';
 import { userFacingErrorMessage } from '@convex/_lib/userFacingError';
 import { nextStatus, statusOptionLock, type MilestoneStatus } from '@convex/_lib/milestoneStatus';
 import type { MilestoneRoadmapView } from '@convex/_lib/milestones';
@@ -341,6 +341,8 @@ export function MilestoneListCard({
   const showStaffOnly = staff && milestone.publishToWarehaus === false;
   const localUrl = staff ? milestone.localPreviewUrl ?? null : null;
   const figmaUrl = staff ? milestone.figmaUrl ?? null : null;
+  // The Figma icon beside Approve designs opens the first link the Details panel lists.
+  const firstFigma = staff ? firstFigmaLink(milestone.figmaUrl, milestone.figmaFrameUrls) : null;
   const previewHint = staff ? localPreviewHint(localUrl) : null;
   const openLinkEditor = (field: TileLinkField) => {
     setLinkError(null);
@@ -425,14 +427,29 @@ export function MilestoneListCard({
     </button>
   ) : null;
   const approveDesignButton = canApproveDesign ? (
-    <button
-      type="button"
-      data-testid="tile-approve-designs"
-      onClick={() => { setStageMenuOpen(false); setConfirm(false); setDesignConfirm(true); }}
-      style={{ width: '100%', height: 42, border: 0, borderRadius: 0, background: '#f59e0b', color: '#0a0a0b', fontSize: 14, fontWeight: 500, cursor: 'pointer' }}
-    >
-      Approve designs
-    </button>
+    <div style={{ display: 'flex', alignItems: 'stretch', width: '100%' }}>
+      <button
+        type="button"
+        data-testid="tile-approve-designs"
+        onClick={() => { setStageMenuOpen(false); setConfirm(false); setDesignConfirm(true); }}
+        style={{ flex: 1, minWidth: 0, height: 42, border: 0, borderRadius: 0, background: '#f59e0b', color: '#0a0a0b', fontSize: 14, fontWeight: 500, cursor: 'pointer' }}
+      >
+        Approve designs
+      </button>
+      {firstFigma ? (
+        <a
+          data-testid="tile-approve-designs-figma"
+          href={firstFigma}
+          target="_blank"
+          rel="noreferrer"
+          aria-label="Open in Figma"
+          title="Open in Figma"
+          style={{ boxSizing: 'border-box', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flex: '0 0 42px', width: 42, height: 42, borderLeft: '1px solid var(--border-2)', background: 'var(--surface)', color: 'var(--fg)' }}
+        >
+          <Icon name="Figma" />
+        </a>
+      ) : null}
+    </div>
   ) : null;
   // Request design changes sits under Approve designs on a visual milestone.
   const canRequestDesignChanges = canApproveDesign && milestone.designGate?.visual === true && Boolean(onRequestDesignChanges);

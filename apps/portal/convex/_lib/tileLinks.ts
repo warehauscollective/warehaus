@@ -122,3 +122,15 @@ export function figmaFrameLabel(url: string, index: number): string {
   const match = node ? /^(\d+)[-:](\d+)$/.exec(node.trim()) : null;
   return match ? `Section ${match[1]}:${match[2]}` : `Section ${index + 1}`;
 }
+
+/**
+ * The Figma link the tile's Status box opens beside Approve designs: the
+ * hand-set link first, else the first stored section link, else none. The
+ * Details panel lists them in the same order.
+ */
+export function firstFigmaLink(figmaUrl?: string | null, figmaFrameUrls?: readonly string[]): string | null {
+  const handSet = figmaUrl?.trim();
+  if (handSet) return handSet;
+  const stored = figmaFrameUrls?.find((url) => url.trim());
+  return stored ? stored.trim() : null;
+}
