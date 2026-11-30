@@ -17,6 +17,7 @@ import {
   assertSharedDevDeployKey,
   authorizeReviewPreview,
   backendReportFields,
+  holdsSharedDev,
   blankPreviewNotionEnv,
   builtFromLine,
   previewCleanupAtShipped,
@@ -606,7 +607,12 @@ describe('backend push to shared dev', () => {
     const pushed = { backendBranch: 'milestone/x', backendSha: SHA };
 
     assert.deepEqual(backendReportFields({ phase: 'building', result: 'pushed', ...on }), { backend: 'pushing', ...pushed });
-    assert.deepEqual(backendReportFields({ phase: 'building', result: 'failed', ...on }), { backend: 'pushing', ...pushed });
+    // A failed push reads failed while the Vercel build is still building, never Pushing….
+    assert.deepEqual(backendReportFields({ phase: 'building', result: 'failed', ...on }), {
+      backend: 'failed',
+      ...pushed,
+      backendLogUrl: LOG,
+    });
     assert.deepEqual(backendReportFields({ phase: 'ready', result: 'pushed', ...on }), {
       backend: 'pushed',
       ...pushed,
@@ -662,6 +668,42 @@ describe('backend push to shared dev', () => {
       backendLogUrl: LOG,
     });
     assert.deepEqual(backendReportFields({ phase: 'ready', result: 'pushed', ...on, branch: ' ' }), {});
+  });
+
+  it('keeps a failed push on failed in every phase, and never counts it as holding shared dev', () => {
+    const SHA = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678';
+    const run = { serverUrl: 'https://github.com', repository: 'warehauscollective/warehaus', runId: '19234567890' };
+    const on = { branch: 'milestone/x', sha: SHA, ...run };
+    for (const phase of ['building', 'ready', 'failed'] as const) {
+      const fields = backendReportFields({ phase, result: 'failed', ...on });
+      assert.equal(fields.backend, 'failed', phase);
+      assert.equal(holdsSharedDev(fields.backend), false, phase);
+    }
+
+    // Failed during building: the store saves failed with the log link, not pushing.
+    const building = backendReportFields({ phase: 'building', result: 'failed', ...on });
+    const first = previewBackendSetPatch({
+      current: { state: null, branch: null, sha: null, logUrl: null },
+      next: { state: building.backend!, branch: building.backendBranch!, sha: building.backendSha!, logUrl: building.backendLogUrl! },
+    });
+    assert.ok(first.ok && first.patch);
+    assert.equal(first.patch.previewBackend, 'failed');
+    assert.equal(first.patch.previewBackendLogUrl, building.backendLogUrl);
+
+    // Failed after ready: the ready report repeats failed, so nothing changes and it stays failed.
+    const ready = backendReportFields({ phase: 'ready', result: 'failed', ...on });
+    const current = { state: 'failed' as const, branch: 'milestone/x', sha: SHA, logUrl: building.backendLogUrl! };
+    const again = previewBackendSetPatch({
+      current,
+      next: { state: ready.backend!, branch: ready.backendBranch!, sha: ready.backendSha!, logUrl: ready.backendLogUrl! },
+    });
+    assert.deepEqual(again, { ok: true, patch: null });
+    // A failed push is never replaced by another branch's push: it never held shared dev.
+    assert.deepEqual(previewBackendSetPatch({ current, next: { state: 'replaced' } }), { ok: true, patch: null });
+    assert.equal(
+      sharedDevHolderBranch([{ previewBackend: ready.backend, previewBackendBranch: 'milestone/x', previewBackendAt: 9 }]),
+      null,
+    );
   });
 
   it('the preview script reports the backend result and never holds the dev key', () => {
