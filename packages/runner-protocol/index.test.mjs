@@ -17,11 +17,14 @@ import {
   RUNNER_PROTOCOL_HEADER,
   RUNNER_PROTOCOL_VERSION,
   RUN_CAUSES,
+  RUN_USAGE_COUNTS,
+  RUN_USAGE_PROTOCOL,
   STOP_RUN_PROTOCOL,
   cleanupRequests,
   isMilestoneBranch,
   isRunKind,
   outputTail,
+  runAgent,
   runnerClient,
   stopRequests,
 } from './index.mjs';
@@ -90,6 +93,73 @@ describe('runner client', () => {
       ['u/agent/ping', {}],
       [`u${RUNNER_PATHS.unpair}`, {}],
     ]);
+  });
+});
+
+// The contract for run usage (protocol 7): the model, effort and usage a run reports.
+describe('run usage contract', () => {
+  const usage = {
+    model: 'claude-opus-5-5',
+    inputTokens: 12,
+    outputTokens: 340,
+    cacheReadInputTokens: 5000,
+    cacheCreationInputTokens: 800,
+    costUsd: 0.42,
+    durationMs: 61_000,
+    numTurns: 9,
+  };
+  const agent = { model: 'claude-opus-5-5', effort: 'medium', usage };
+
+  it('bumps the protocol for usage', () => {
+    assert.equal(RUNNER_PROTOCOL_VERSION, RUN_USAGE_PROTOCOL);
+    assert.ok(RUN_USAGE_PROTOCOL > DESIGN_CHECK_PROTOCOL);
+    assert.deepEqual(Object.keys(usage).filter((key) => key !== 'model'), [...RUN_USAGE_COUNTS]);
+  });
+
+  it('tidies the agent shape', () => {
+    assert.deepEqual(runAgent(agent), agent);
+    assert.deepEqual(runAgent({ model: 'opus', effort: 'high' }), { model: 'opus', effort: 'high' });
+    assert.deepEqual(runAgent({ model: 'opus', usage: { inputTokens: -1, outputTokens: Number.NaN, costUsd: '1', numTurns: 2, extra: 1 } }), {
+      model: 'opus',
+      usage: { numTurns: 2 },
+    });
+    assert.deepEqual(runAgent({ model: '--flag', effort: 'low' }), { effort: 'low' });
+    assert.equal(runAgent(null), null);
+    assert.equal(runAgent({ usage }), null);
+  });
+
+  it('sends agent with every result, and leaves it off when there is none', async () => {
+    const { seen, fetch } = recorder();
+    const api = runnerClient({ url: 'u', token: 't', runnerId: 'r', fetch });
+    await api.completeTask({ runId: 'r1', status: 'done', commitSha: 'abc1234', agent });
+    await api.writeTasks({ runId: 'r2', tasks: [{ title: 'One' }], agent });
+    await api.failPlanning({ runId: 'r3', reason: 'No JSON', agent: { model: 'opus', effort: 'low' } });
+    await api.release({ runId: 'r4', agent });
+    await api.failDesignCheck({ runId: 'r5', reason: 'No build', agent });
+    await api.completeTask({ runId: 'r6', status: 'done' });
+    assert.deepEqual(seen[0].body, { runId: 'r1', status: 'done', commitSha: 'abc1234', agent });
+    assert.deepEqual(seen[1].body, { runId: 'r2', tasks: [{ title: 'One' }], agent });
+    assert.deepEqual(seen[2].body, { runId: 'r3', kind: 'planning', reason: 'No JSON', agent: { model: 'opus', effort: 'low' } });
+    assert.deepEqual(seen[3].body, { runId: 'r4', agent });
+    assert.deepEqual(seen[4].body, { runId: 'r5', kind: DESIGN_CHECK_KIND, reason: 'No build', agent });
+    assert.deepEqual(seen[5].body, { runId: 'r6', status: 'done' });
+  });
+
+  it('sends agent with a design check report, outside the report itself', async () => {
+    const { seen, fetch } = recorder();
+    const screens = [{ screen: 'review-card' }];
+    const screenshots = DESIGN_CHECK_FRAMES.map((frame) => ({ screen: 'review-card', frame: frame.id }));
+    await runnerClient({ url: 'u', token: 't', runnerId: 'r', fetch }).reportDesignCheck({
+      runId: 'r1',
+      result: 'pass',
+      screens,
+      findings: [],
+      screenshots,
+      agent,
+    });
+    assert.equal(seen[0].body.kind, DESIGN_CHECK_KIND);
+    assert.equal(seen[0].body.result, 'pass');
+    assert.deepEqual(seen[0].body.agent, agent);
   });
 });
 

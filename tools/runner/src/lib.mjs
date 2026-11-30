@@ -262,6 +262,7 @@ export function claudeArgs({ kind = 'task', mode = 'interactive', model = DEFAUL
     return [
       '-p',
       ...agent,
+      ...PLAN_OUTPUT_ARGS,
       '--permission-mode',
       'dontAsk',
       '--strict-mcp-config',
@@ -273,7 +274,140 @@ export function claudeArgs({ kind = 'task', mode = 'interactive', model = DEFAUL
       prompt,
     ];
   }
-  return [...(mode === 'headless' ? ['-p'] : []), ...agent, prompt];
+  return mode === 'headless' ? ['-p', ...agent, ...TASK_OUTPUT_ARGS, prompt] : [...agent, prompt];
+}
+
+/** A plan run and a design check print one result object at the end, with the agent's text in `result`. */
+export const PLAN_OUTPUT_ARGS = Object.freeze(['--output-format', 'json']);
+/** A headless task run prints one JSON line per message, so its log stays live; the last line is the result. */
+export const TASK_OUTPUT_ARGS = Object.freeze(['--output-format', 'stream-json', '--verbose']);
+
+function parseJson(text) {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+}
+
+function isResult(value) {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value) && value.type === 'result';
+}
+
+/**
+ * The final result object of a `claude -p` run, from `--output-format json`
+ * (one object, or an array of messages ending in one) or `stream-json` (one
+ * object per line, the result last). null when the output has none.
+ */
+export function claudeResult(output) {
+  const raw = String(output ?? '');
+  const lines = raw.split(/\r?\n/);
+  for (let index = lines.length - 1; index >= 0; index -= 1) {
+    const line = lines[index].trim();
+    if (!line.startsWith('{') && !line.startsWith('[')) continue;
+    const parsed = parseJson(line);
+    if (isResult(parsed)) return parsed;
+    if (Array.isArray(parsed)) {
+      const last = parsed.findLast(isResult);
+      if (last) return last;
+    }
+  }
+  const whole = parseJson(raw.trim());
+  if (isResult(whole)) return whole;
+  if (Array.isArray(whole)) return whole.findLast(isResult) ?? null;
+  return null;
+}
+
+/** What the agent said: the result's `result` text when there is one, else the output as it is. */
+export function claudeText(output) {
+  const result = claudeResult(output);
+  return result && typeof result.result === 'string' ? result.result : String(output ?? '');
+}
+
+function count(value) {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
+/** The model that did most of the run: the one with the highest cost, then the most output, in `modelUsage`. */
+function mainModel(modelUsage) {
+  if (!modelUsage || typeof modelUsage !== 'object') return undefined;
+  let best;
+  let bestScore = -1;
+  for (const [name, used] of Object.entries(modelUsage)) {
+    const score = (count(used?.costUSD) ?? 0) * 1e9 + (count(used?.outputTokens) ?? 0);
+    if (score > bestScore) {
+      best = name;
+      bestScore = score;
+    }
+  }
+  return best;
+}
+
+/** `modelUsage` summed over models, for a result with no `usage`. */
+function summedModelUsage(modelUsage) {
+  const sum = { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 };
+  for (const used of Object.values(modelUsage ?? {})) {
+    sum.input_tokens += count(used?.inputTokens) ?? 0;
+    sum.output_tokens += count(used?.outputTokens) ?? 0;
+    sum.cache_read_input_tokens += count(used?.cacheReadInputTokens) ?? 0;
+    sum.cache_creation_input_tokens += count(used?.cacheCreationInputTokens) ?? 0;
+  }
+  return sum;
+}
+
+/**
+ * Model, tokens, cost and time of one Claude run, from its final result
+ * object. null when the output has no result (an interactive run, or one that
+ * was killed). Fields Claude did not report are left out.
+ */
+export function runUsageFrom(output) {
+  const result = claudeResult(output);
+  if (!result) return null;
+  const tokens = result.usage && typeof result.usage === 'object' ? result.usage : summedModelUsage(result.modelUsage);
+  const usage = {
+    model: mainModel(result.modelUsage),
+    inputTokens: count(tokens.input_tokens),
+    outputTokens: count(tokens.output_tokens),
+    cacheReadInputTokens: count(tokens.cache_read_input_tokens),
+    cacheCreationInputTokens: count(tokens.cache_creation_input_tokens),
+    costUsd: count(result.total_cost_usd),
+    durationMs: count(result.duration_ms),
+    numTurns: count(result.num_turns),
+  };
+  return Object.fromEntries(Object.entries(usage).filter(([, value]) => value !== undefined));
+}
+
+/**
+ * What a run reports about its agent: the model and effort it was started
+ * with, and the usage from its output when there was any.
+ */
+export function runAgent({ model = DEFAULT_MODEL, effort = DEFAULT_EFFORT } = {}, output = '') {
+  const usage = runUsageFrom(output);
+  return { model, effort, ...(usage ? { usage } : {}) };
+}
+
+/**
+ * The text to print for one line of `stream-json` output: the assistant's
+ * text, or the result's text when the run ended on an error. `result` is set
+ * on the final line. A line that is not JSON prints as it is.
+ */
+export function streamLine(line) {
+  const trimmed = String(line ?? '').trim();
+  if (!trimmed) return { text: '' };
+  const parsed = trimmed.startsWith('{') ? parseJson(trimmed) : undefined;
+  if (!parsed || typeof parsed !== 'object') return { text: String(line) };
+  if (isResult(parsed)) {
+    return { text: parsed.is_error && typeof parsed.result === 'string' ? parsed.result : '', result: trimmed };
+  }
+  if (parsed.type === 'assistant' && Array.isArray(parsed.message?.content)) {
+    const text = parsed.message.content
+      .filter((block) => block?.type === 'text' && typeof block.text === 'string')
+      .map((block) => block.text)
+      .join('\n')
+      .trim();
+    return { text };
+  }
+  return { text: '' };
 }
 
 /** Names the Claude child may inherit. Everything else, including RUNNER_TOKEN, stays with the runner. */
@@ -400,7 +534,8 @@ export function taskPrompt(template, work) {
     kindRules: taskKindRules(work.task.kind),
     milestoneName: fenceUntrusted('NAME', work.milestone.name),
     objective: fenceUntrusted('OBJECTIVE', work.milestone.objective),
-    goals: fenceUntrusted('GOALS', goalLines(work.milestone.goals)),
+    // A task with its own detail carries only that. The goals list is for a task with none.
+    goals: work.task.detail ? '' : `Done when:\n${fenceUntrusted('GOALS', goalLines(work.milestone.goals))}`,
     branch: work.milestone.branch,
     taskOrder: String(work.task.order).padStart(2, '0'),
     taskTitle: fenceUntrusted('TITLE', work.task.title),
@@ -443,9 +578,13 @@ export function parsePlan(text) {
   return { ok: true, tasks: out };
 }
 
-/** Pulls the JSON object out of a planner transcript. Prose around it is ignored. */
+/**
+ * Pulls the task list out of a planner run: from the result's `result` text
+ * when Claude printed `--output-format json`, else from the output as it is.
+ * Prose around the JSON object is ignored.
+ */
 export function parsePlanOutput(text) {
-  const raw = String(text ?? '');
+  const raw = claudeText(text);
   const start = raw.indexOf('{');
   const end = raw.lastIndexOf('}');
   if (start < 0 || end <= start) return { ok: false, error: 'The planner did not return a task list.' };

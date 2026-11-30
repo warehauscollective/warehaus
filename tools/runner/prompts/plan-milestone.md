@@ -40,19 +40,12 @@ Every task is done by an agent that cannot open, merge or close a pull request, 
 
 Merge small related changes into one task: edits to the same files, or a change with its tests and docs, are one task, not several.
 
-Design tasks:
-
-- When the milestone changes what people see, the first task is a design task (`"kind": "design"`): it designs the change in Figma under `docs/design/figma-protocol.md`, in Dark and Light at 1440 and 390. Add more design tasks only for separate screens.
-- A design task never changes code. Build tasks wait until Peter approves the designs; the runner holds them.
-- A milestone that changes nothing people see has no design task.
+Design tasks: when the milestone changes what people see, the first task is a design task (`"kind": "design"`), as `AGENTS.md` says. Add more only for separate screens. A milestone that changes nothing people see has none.
 
 Together the tasks must cover every "done when" line, and nothing outside the milestone.
 
 ## Rules
 
-- Read only. Do not edit, create, or delete any file.
-- Do not commit, push, open a pull request, or deploy.
-- Do not write `.runner/plan.json` or any other file.
-- Never print or write a token, key, or secret.
+Read only: write no file, including `.runner/plan.json`. Never print a token, key, or secret.
 
 Print the JSON object and exit.

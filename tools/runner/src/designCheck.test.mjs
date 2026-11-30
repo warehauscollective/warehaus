@@ -182,7 +182,8 @@ describe('design check agent', () => {
 
   it('runs headless and read-only, with Figma read tools and the one capture command', () => {
     const args = designCheckArgs({ model: 'claude-opus-5-5', effort: 'medium', prompt: 'PROMPT' });
-    assert.deepEqual(args.slice(0, 7), ['-p', '--model', 'claude-opus-5-5', '--effort', 'medium', '--permission-mode', 'dontAsk']);
+    // Same output as a plan run: one JSON result object, with the check's text in `result`.
+    assert.deepEqual(args.slice(0, 9), ['-p', '--model', 'claude-opus-5-5', '--effort', 'medium', '--output-format', 'json', '--permission-mode', 'dontAsk']);
     assert.equal(args[args.indexOf('--tools') + 1], 'Read,Grep,Glob,Bash');
     assert.deepEqual(args.slice(-2), ['--', 'PROMPT']);
     // Planning drops the Mac's MCP servers. The check needs the Figma connection.
@@ -231,6 +232,9 @@ describe('design check agent', () => {
 
   it('treats anything else as a check that could not run', () => {
     const screens = [{ screen: 'review-card' }];
+    const wrapped = JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: `Done.\n${JSON.stringify({ result: 'pass', screens, findings: [] })}`, total_cost_usd: 1 });
+    assert.equal(parseDesignCheckOutput(wrapped).ok, true);
+    assert.equal(parseDesignCheckOutput(wrapped).result, 'pass');
     assert.deepEqual(parseDesignCheckOutput('{ "error": "No Figma frame\\n could be opened" }'), { ok: false, error: 'No Figma frame could be opened' });
     for (const text of ['', 'I could not finish.', '{ not json }', '[]', '{}', null]) {
       assert.deepEqual(parseDesignCheckOutput(text), { ok: false, error: DESIGN_CHECK_REASONS.noResult }, String(text));

@@ -53,16 +53,63 @@ export const RUNNER_PAIR_PATHS = Object.freeze({
  * answering shows Stalled after 5 minutes. Version 5 adds run troubleshooting:
  * a task result carries its `cause` and, on failure, the last output; and the
  * answer to a claim or a ping can list runs to `stop`. Version 6 adds the
- * design check: a claim can answer with a `design_check` job. Version 2 still
- * works, one run at a time.
+ * design check: a claim can answer with a `design_check` job. Version 7 adds
+ * run usage: a task result, a plan, a failed plan, a released run and a design
+ * check carry `agent`, the model and effort the run used and, when Claude
+ * reported it, its tokens, cost and time. Version 2 still works, one run at a time.
  */
-export const RUNNER_PROTOCOL_VERSION = 6;
+export const RUNNER_PROTOCOL_VERSION = 7;
 /** The first version that honours `stop`. The Portal offers Stop run only on a run from such a runner. */
 export const STOP_RUN_PROTOCOL = 5;
 /** The first version that takes a design check. An older runner is never handed one. */
 export const DESIGN_CHECK_PROTOCOL = 6;
+/** The first version that sends `agent` with a run's result. */
+export const RUN_USAGE_PROTOCOL = 7;
 export const RUNNER_PROTOCOL_MIN = 2;
 export const RUNNER_PROTOCOL_HEADER = 'x-runner-protocol';
+
+/** The token, cost and time counts a run's `usage` may carry. */
+export const RUN_USAGE_COUNTS = Object.freeze([
+  'inputTokens',
+  'outputTokens',
+  'cacheReadInputTokens',
+  'cacheCreationInputTokens',
+  'costUsd',
+  'durationMs',
+  'numTurns',
+]);
+const AGENT_NAME = /^[A-Za-z0-9][A-Za-z0-9._:[\]-]{0,99}$/;
+
+/**
+ * Tidies what a run reports about its agent: `{ model, effort, usage? }`.
+ * `usage` is `{ model?, inputTokens?, outputTokens?, cacheReadInputTokens?,
+ * cacheCreationInputTokens?, costUsd?, durationMs?, numTurns? }`: counts that
+ * are not finite numbers of zero or more are dropped. Returns null when there
+ * is no model and no effort to report.
+ */
+export function runAgent(input) {
+  if (!input || typeof input !== 'object') return null;
+  const name = (value) => (typeof value === 'string' && AGENT_NAME.test(value.trim()) ? value.trim() : undefined);
+  const model = name(input.model);
+  const effort = name(input.effort);
+  if (!model && !effort) return null;
+  let usage;
+  if (input.usage && typeof input.usage === 'object' && !Array.isArray(input.usage)) {
+    usage = {};
+    const usedModel = name(input.usage.model);
+    if (usedModel) usage.model = usedModel;
+    for (const key of RUN_USAGE_COUNTS) {
+      const value = input.usage[key];
+      if (typeof value === 'number' && Number.isFinite(value) && value >= 0) usage[key] = value;
+    }
+  }
+  return { ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(usage ? { usage } : {}) };
+}
+
+function withAgent(body, agent) {
+  const tidy = runAgent(agent);
+  return tidy ? { ...body, agent: tidy } : body;
+}
 
 /**
  * Every job a claim can hand out. `planning` drafts a milestone's tasks,
@@ -345,11 +392,12 @@ export function runnerClient({ url, token, runnerId, fetch: fetchImpl = globalTh
     // The runner revoking its own registration, for Remove this runner in the app.
     unpair: () => post(RUNNER_PATHS.unpair, {}),
     event: ({ runId, type, summary }) => post(RUNNER_PATHS.events, { runId, type, summary }),
-    writeTasks: ({ runId, tasks }) => post(RUNNER_PATHS.tasks, { runId, tasks }),
+    // `agent` on every result: the model and effort the run used, and its usage (protocol 7).
+    writeTasks: ({ runId, tasks, agent }) => post(RUNNER_PATHS.tasks, withAgent({ runId, tasks }, agent)),
     // `cause` says why a run that is not done stopped. `output` is the end of the
     // agent's output and leaves this machine on a failed run only.
-    completeTask: ({ runId, status, commitSha, reason, prUrl, figmaFrameUrls, cause, output }) =>
-      post(RUNNER_PATHS.complete, {
+    completeTask: ({ runId, status, commitSha, reason, prUrl, figmaFrameUrls, cause, output, agent }) =>
+      post(RUNNER_PATHS.complete, withAgent({
         runId,
         status,
         ...(commitSha ? { commitSha } : {}),
@@ -358,24 +406,24 @@ export function runnerClient({ url, token, runnerId, fetch: fetchImpl = globalTh
         ...(figmaFrameUrls?.length ? { figmaFrameUrls } : {}),
         ...(cause && status !== 'done' ? { cause } : {}),
         ...(output && status === 'failed' ? { output: outputTail(output) } : {}),
-      }),
-    failPlanning: ({ runId, reason }) => post(RUNNER_PATHS.complete, { runId, kind: 'planning', reason }),
+      }, agent)),
+    failPlanning: ({ runId, reason, agent }) => post(RUNNER_PATHS.complete, withAgent({ runId, kind: 'planning', reason }, agent)),
     // The design check could not run (protocol 6). It records no result: the check stays pending.
-    failDesignCheck: ({ runId, reason }) => post(RUNNER_PATHS.complete, { runId, kind: DESIGN_CHECK_KIND, reason }),
+    failDesignCheck: ({ runId, reason, agent }) => post(RUNNER_PATHS.complete, withAgent({ runId, kind: DESIGN_CHECK_KIND, reason }, agent)),
     // One screenshot of a design check, as the raw PNG. The answer carries its `storageId`.
     uploadDesignCheckScreenshot: ({ runId, screen, frame, bytes }) =>
       send(`${DESIGN_CHECK_SCREENSHOT_PATH}?${new URLSearchParams({ runId, screen, frame })}`, bytes, 'image/png'),
     // The design check ran: pass or fail, with the screens, findings and screenshots.
     // Throws when the report is not well formed: see designCheckReport.
-    reportDesignCheck: ({ runId, ...input }) => {
+    reportDesignCheck: ({ runId, agent, ...input }) => {
       const checked = designCheckReport(input);
       if (!checked.ok) throw new Error(checked.error);
-      return post(RUNNER_PATHS.complete, { runId, kind: DESIGN_CHECK_KIND, ...checked.report });
+      return post(RUNNER_PATHS.complete, withAgent({ runId, kind: DESIGN_CHECK_KIND, ...checked.report }, agent));
     },
     // The task goes back to To do (a plan or a design check back to the queue) with no Ask.
     // A Portal that predates it answers 404, and the run stays open until the next claim hands it back.
-    release: ({ runId, reason, until }) =>
-      post(RUNNER_PATHS.release, { runId, ...(reason ? { reason } : {}), ...(until != null ? { until } : {}) }),
+    release: ({ runId, reason, until, agent }) =>
+      post(RUNNER_PATHS.release, withAgent({ runId, ...(reason ? { reason } : {}), ...(until != null ? { until } : {}) }, agent)),
     reportBuild: (body) => post(RUNNER_PATHS.build, body),
     // `cleaned`: the runner's copies of the branch are gone (`removed` when it removed any).
     // `kept`: it left them, and `reason` says why. A Portal that predates it answers 404.

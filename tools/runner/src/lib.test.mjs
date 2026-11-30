@@ -29,6 +29,11 @@ import {
   parseGitLog,
   parsePlan,
   parsePlanOutput,
+  claudeResult,
+  claudeText,
+  runAgent,
+  runUsageFrom,
+  streamLine,
   planPrompt,
   pullRequestBody,
   readEnv,
@@ -205,8 +210,12 @@ describe('model and effort', () => {
       'claude-opus-5-5',
       '--effort',
       'medium',
+      '--output-format',
+      'stream-json',
+      '--verbose',
       'Do it',
     ]);
+    // Interactive runs keep the terminal: no output format.
     assert.deepEqual(claudeArgs({ kind: 'task', mode: 'interactive', model: 'opus', effort: 'high', prompt: 'Do it' }), [
       '--model',
       'opus',
@@ -224,6 +233,8 @@ describe('model and effort', () => {
       'claude-sonnet-5-5',
       '--effort',
       'low',
+      '--output-format',
+      'json',
       '--permission-mode',
       'dontAsk',
       '--strict-mcp-config',
@@ -276,6 +287,24 @@ describe('prompts', () => {
     // Start where the plan points, and check only what changed.
     assert.match(prompt, /Start from the files the task names/);
     assert.match(prompt, /Run only the typecheck and the tests that cover what you changed/);
+  });
+
+  it('carries only the task when it has a detail, and the goals when it has none', () => {
+    const detailed = taskPrompt(read('../prompts/task.md'), { ...work, task: { ...work.task, detail: 'Edit page.tsx' } });
+    assert.match(detailed, /<<<DETAIL>>>\nEdit page\.tsx\n<<<END DETAIL>>>/);
+    assert.equal(detailed.includes('Hero matches'), false);
+    assert.equal(detailed.includes('Done when'), false);
+    const bare = taskPrompt(read('../prompts/task.md'), work);
+    assert.match(bare, /Done when:\n<<<GOALS>>>\n- Hero matches/);
+  });
+
+  it('repeats no AGENTS.md rule the agent already reads', () => {
+    const task = read('../prompts/task.md');
+    const plan = read('../prompts/plan-milestone.md');
+    for (const text of [task, plan]) assert.equal(text.includes('Dark and Light at 1440 and 390'), false);
+    assert.equal(task.includes('convex dev'), false);
+    assert.equal(task.includes('Never touch production'), false);
+    assert.equal(plan.includes('Do not commit, push, open a pull request, or deploy'), false);
   });
 
   it('says the design is approved once Peter pressed Approve designs', () => {
@@ -588,6 +617,20 @@ describe('drivers', () => {
     assert.equal(body.source.ref, 'milestone/launch');
     assert.equal(body.target.branchName, 'milestone/launch');
     assert.equal(body.target.autoCreatePr, false);
+  });
+
+  it('reads a plan from the result of --output-format json, and falls back to a brace scan', () => {
+    const plan = { tasks: [{ title: 'One' }, { title: 'Two' }, { title: 'Three', kind: 'design' }] };
+    const json = JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: `Here it is.\n\`\`\`json\n${JSON.stringify(plan)}\n\`\`\``, total_cost_usd: 0.1 });
+    const fromJson = parsePlanOutput(`${json}\n`);
+    assert.equal(fromJson.ok, true);
+    assert.deepEqual(fromJson.tasks.map((task) => task.title), ['One', 'Two', 'Three']);
+    assert.equal(fromJson.tasks[2].kind, 'design');
+    // Plain text, as before.
+    assert.equal(parsePlanOutput(`Plan:\n${JSON.stringify(plan)}`).ok, true);
+    // A result with no plan in it.
+    assert.equal(parsePlanOutput(JSON.stringify({ type: 'result', is_error: true, result: 'Claude AI usage limit reached|1764163800' })).ok, false);
+    assert.equal(claudeText(JSON.stringify({ type: 'result', result: 'Claude AI usage limit reached|1764163800' })), 'Claude AI usage limit reached|1764163800');
   });
 
   it('reads a plan from stdout and maps commits by the task trailer', () => {
@@ -1042,5 +1085,91 @@ describe('branch cleanup after a merge', () => {
     release();
     await first;
     assert.equal(reports.length, 1);
+  });
+});
+
+describe('run usage', () => {
+  const result = {
+    type: 'result',
+    subtype: 'success',
+    is_error: false,
+    duration_ms: 61_000,
+    duration_api_ms: 50_000,
+    num_turns: 9,
+    result: 'Committed.',
+    session_id: 's1',
+    total_cost_usd: 0.42,
+    usage: { input_tokens: 12, cache_creation_input_tokens: 800, cache_read_input_tokens: 5000, output_tokens: 340 },
+    modelUsage: {
+      'claude-haiku-5-5': { inputTokens: 300, outputTokens: 20, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, costUSD: 0.001 },
+      'claude-opus-5-5': { inputTokens: 12, outputTokens: 320, cacheReadInputTokens: 5000, cacheCreationInputTokens: 800, costUSD: 0.419 },
+    },
+  };
+  const expected = {
+    model: 'claude-opus-5-5',
+    inputTokens: 12,
+    outputTokens: 340,
+    cacheReadInputTokens: 5000,
+    cacheCreationInputTokens: 800,
+    costUsd: 0.42,
+    durationMs: 61_000,
+    numTurns: 9,
+  };
+
+  it('reads usage from --output-format json', () => {
+    assert.deepEqual(runUsageFrom(JSON.stringify(result)), expected);
+    assert.deepEqual(runUsageFrom(`${JSON.stringify(result)}\n`), expected);
+    // Some versions print the messages as one array, the result last.
+    assert.deepEqual(runUsageFrom(JSON.stringify([{ type: 'system' }, result])), expected);
+  });
+
+  it('reads usage from the last line of stream-json', () => {
+    const stream = [
+      { type: 'system', subtype: 'init', model: 'claude-opus-5-5' },
+      { type: 'assistant', message: { content: [{ type: 'text', text: 'Working.' }] } },
+      result,
+    ]
+      .map((line) => JSON.stringify(line))
+      .join('\n');
+    assert.deepEqual(runUsageFrom(stream), expected);
+    assert.equal(claudeResult(stream).result, 'Committed.');
+  });
+
+  it('is null when there is no result', () => {
+    const cut = [{ type: 'system', subtype: 'init' }, { type: 'assistant', message: { content: [] } }].map((line) => JSON.stringify(line)).join('\n');
+    assert.equal(runUsageFrom(cut), null);
+    assert.equal(runUsageFrom(''), null);
+    assert.equal(runUsageFrom('Plain text, no JSON'), null);
+    assert.equal(runUsageFrom(undefined), null);
+  });
+
+  it('sums modelUsage when the result has no usage, and drops what is missing', () => {
+    const { usage, total_cost_usd, ...rest } = result;
+    assert.deepEqual(runUsageFrom(JSON.stringify(rest)), {
+      model: 'claude-opus-5-5',
+      inputTokens: 312,
+      outputTokens: 340,
+      cacheReadInputTokens: 5000,
+      cacheCreationInputTokens: 800,
+      durationMs: 61_000,
+      numTurns: 9,
+    });
+  });
+
+  it('reports the model and effort with the usage when there is one', () => {
+    assert.deepEqual(runAgent({ model: 'opus', effort: 'high' }, JSON.stringify(result)), { model: 'opus', effort: 'high', usage: expected });
+    assert.deepEqual(runAgent({ model: 'opus', effort: 'high' }, ''), { model: 'opus', effort: 'high' });
+  });
+
+  it('prints the assistant text of a stream-json line and keeps the result line', () => {
+    assert.deepEqual(streamLine(JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'Hi' }, { type: 'tool_use', name: 'Read' }] } })), { text: 'Hi' });
+    assert.deepEqual(streamLine(JSON.stringify({ type: 'user', message: { content: [] } })), { text: '' });
+    assert.deepEqual(streamLine('not json'), { text: 'not json' });
+    assert.deepEqual(streamLine(''), { text: '' });
+    const line = JSON.stringify(result);
+    assert.deepEqual(streamLine(line), { text: '', result: line });
+    // A run that ended on an error says why, so a usage limit still reaches the log and its tail.
+    const limited = JSON.stringify({ type: 'result', is_error: true, result: 'Claude AI usage limit reached|1764163800' });
+    assert.deepEqual(streamLine(limited), { text: 'Claude AI usage limit reached|1764163800', result: limited });
   });
 });
