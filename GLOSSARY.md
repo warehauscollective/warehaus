@@ -50,13 +50,25 @@ _Avoid_: task order, queue, priority
 The one branch a milestone's code lives on, `milestone/<slug>`. Every task commits straight to it, and it has one pull request into `main`. At Ready to Ship every task is on it, and its previews run from it.
 _Avoid_: feature branch, task branch, sub-branch
 
+**Shipped**:
+The milestone status that means the code is on `main`, or that staff closed a milestone with no pull request. It never means deployed. A milestone with an open pull request reaches it only through Ship, or through its pull request being merged on GitHub. A merged milestone cannot leave Shipped. Staff see Not deployed on it until a deploy covers its merge.
+_Avoid_: released, live, deployed, done
+
 **Ship**:
-Peter's move of a milestone to Shipped in the Portal, after a confirm step. For a milestone with an open pull request it merges that pull request into `main`, counts as his approval, and deploys nothing. Only Peter can do it. ADR-0009.
+Peter's move of a milestone to Shipped in the Portal, after a confirm step. For a milestone with an open pull request it starts the merge run that merges that pull request into `main`, counts as his approval, and deploys nothing. Only Peter can do it: other staff, the staff API, MCP and bots are refused with "Only Peter can ship". ADR-0009.
 _Avoid_: Ship and deploy (the one-press button from ADR-0007, replaced), release, ship it
 
 **Merge run**:
-One run of the GitHub workflow that Ship starts: merge `main` into the milestone branch, check the merged code, then squash-merge. While it runs the milestone stays Ready to Ship and reads Merging. The milestone shows Shipped only when it succeeds. A merge run that fails on a conflict or a check adds a task and sends the milestone back to Building. One that fails for another reason (the workflow did not start, no report came back) leaves it at Ready to Ship with an Ask on Peter and Retry.
+One run of the GitHub workflow that Ship starts (`portal-merge.yml`): merge `main` into the milestone branch, check the merged code, squash-merge, then delete the branch on GitHub. While it runs the milestone stays Ready to Ship and reads Merging. The milestone shows Shipped only when it succeeds; the Portal then posts the deploy instructions as a milestone note, and branch cleanup follows. A merge run that fails on a conflict or a check adds a task and sends the milestone back to Building. One that fails for another reason (the workflow did not start, no report came back) leaves it at Ready to Ship with an Ask on Peter and Retry.
 _Avoid_: ship run, release pipeline
+
+**Deploy instructions**:
+The line the Portal posts when a merge run lands, as a feed line and a milestone note, and that the workflow comments on the pull request: the pull request number, the merge commit, On main, Not deployed, and that Peter presses Deploy to main on the project page. On a project with no deploy set up it says only that the code is on `main`.
+_Avoid_: deploy notes (what a release needs beyond the code), release notes
+
+**Branch cleanup**:
+A runner removing its own copies of a milestone branch after the merge: the worktree and the local `milestone/<slug>`. The merge run deletes the branch on GitHub; the runner never does. Nothing is forced, so a worktree with uncommitted changes, an unpushed commit, a branch still on origin or a run in progress keeps everything in place, with the reason in the feed.
+_Avoid_: prune, teardown
 
 **Deploy to main**:
 The button on a project's page that only Peter can press, after a confirm step. It deploys `main` to production, which releases every Shipped milestone not yet deployed. Next to it a counter shows how many are waiting. It shows only on a project with a deploy set up (Warehaus Portal for now). ADR-0009.

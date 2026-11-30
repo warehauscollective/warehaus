@@ -366,6 +366,29 @@ export default defineSchema({
     deployFinishedAt: v.optional(v.number()),
     /** When the milestone's pull request merged into the default branch. Set by the GitHub webhook. Staff only. */
     mergedAt: v.optional(v.number()),
+    /** The squash commit on the default branch, as the merge workflow reported it. Staff only. */
+    mergeCommit: v.optional(v.string()),
+    /**
+     * Staff only. The merge run Peter started by moving the milestone to Shipped
+     * (ADR-0009, decisions 9 and 10, amendment A4 and A5). The Portal starts the
+     * GitHub merge workflow and the workflow reports back. Absent when no merge
+     * is in hand: cleared when the pull request merges and `mergedAt` is set.
+     */
+    mergeRunStatus: v.optional(v.union(v.literal('dispatching'), v.literal('running'), v.literal('failed'))),
+    /** Starts at 1. Retry adds one. A report for an older attempt is ignored. */
+    mergeRunAttempt: v.optional(v.number()),
+    mergeRunStartedAt: v.optional(v.number()),
+    /** The workflow run on GitHub, once it reports. */
+    mergeRunWorkflowUrl: v.optional(v.string()),
+    /**
+     * Why the run failed. `conflict` and `checks` are the branch's fault and send
+     * the milestone back to Building; the others stay at Ready to Ship with Retry.
+     */
+    mergeRunFailureKind: v.optional(
+      v.union(v.literal('conflict'), v.literal('checks'), v.literal('dispatch'), v.literal('no_report'), v.literal('workflow')),
+    ),
+    /** The line staff read on a failed merge. */
+    mergeRunFailureReason: v.optional(v.string()),
     /** Optional person on this client. Convex only. Not written to Notion. */
     ownerContactId: v.optional(v.id('contacts')),
     /** Calendar day, YYYY-MM-DD. Absent means not set. */
@@ -578,6 +601,29 @@ export default defineSchema({
   })
     .index('by_runnerId', ['runnerId'])
     .index('by_registeredAt', ['registeredAt']),
+
+  /**
+   * A merged milestone branch one runner still has to remove from its Mac:
+   * the worktree and the local branch. One row per runner that ran the
+   * milestone, queued when the merged milestone is Shipped and deleted when
+   * that runner reports it cleaned. Staff only. No client query reads it.
+   */
+  branchCleanups: defineTable({
+    orgId: v.id('clients'),
+    milestoneId: v.id('milestones'),
+    runnerId: v.string(),
+    /** `owner/name`, lowercased. */
+    repo: v.string(),
+    /** `milestone/<slug>`. Nothing else is ever queued. */
+    branch: v.string(),
+    /** The milestone's merge time. A branch with no recorded merge is never queued. */
+    mergedAt: v.number(),
+    createdAt: v.number(),
+    /** Why the runner last left the branch in place. Absent until it says so. */
+    keptReason: v.optional(v.string()),
+  })
+    .index('by_runner', ['runnerId'])
+    .index('by_milestone', ['milestoneId']),
 
   /**
    * Runner app builds published by CI on a production deploy (decision 0005).

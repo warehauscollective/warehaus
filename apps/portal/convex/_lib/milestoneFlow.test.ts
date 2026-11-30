@@ -915,7 +915,7 @@ describe('status change from the staff API and a merge', () => {
         .rows('agentEvents')
         .filter((event) => event.key === 'merged:142')
         .map((event) => event.summary),
-      ['Pull request #142 merged · milestone is Shipped'],
+      ['Merged on GitHub · pull request #142 · milestone is Shipped'],
     );
     assert.equal(run.t.rows('activity').filter((row) => row.type === 'milestone.status').length, 1);
     assertBounded(run.t);

@@ -5,6 +5,9 @@ import { cursorCreateBody } from './drivers/cursor.mjs';
 import {
   agentLabel,
   agentSettings,
+  BRANCH_CLEANED_LINE,
+  branchCleanups,
+  CLEANUP_RETRY_MS,
   claudeArgs,
   childEnv,
   taskKindRules,
@@ -903,5 +906,129 @@ describe('stop run', () => {
     unwatch();
     assert.deepEqual(stops.stop(['run1']), ['run1']);
     assert.equal(killed, 0);
+  });
+});
+
+describe('branch cleanup after a merge', () => {
+  const item = (fields = {}) => ({ milestoneId: 'm1', repo: 'owner/name', branch: 'milestone/shipped-status-trigger', mergedAt: 1_700_000_000_000, ...fields });
+
+  /** A queue over a stand-in for the git cleanup: `results` maps a branch to what the cleanup answers. */
+  function queue(results, options = {}) {
+    const cleaned = [];
+    const reports = [];
+    const said = [];
+    let now = 0;
+    const cleanups = branchCleanups({
+      clean: (entry, state) => {
+        cleaned.push([entry.branch, state.held]);
+        const result = results[entry.branch];
+        if (result instanceof Error) throw result;
+        return typeof result === 'function' ? result() : result;
+      },
+      report: async (body) => {
+        if (options.reportFails?.()) throw new Error('offline');
+        reports.push(body);
+      },
+      say: (line) => said.push(line),
+      clock: () => now,
+      ...(options.held ? { held: options.held } : {}),
+    });
+    return { cleanups, cleaned, reports, said, tick: (ms) => void (now += ms) };
+  }
+
+  it('removes a clean merged branch and posts one feed line', async () => {
+    const q = queue({ 'milestone/shipped-status-trigger': { status: 'cleaned', removed: true } });
+    const outcomes = await q.cleanups.run({ ok: true, cleanup: [item()] });
+    assert.deepEqual(outcomes, [{ milestoneId: 'm1', branch: 'milestone/shipped-status-trigger', outcome: 'cleaned' }]);
+    assert.deepEqual(q.reports, [{ milestoneId: 'm1', status: 'cleaned', removed: true }]);
+    assert.equal(BRANCH_CLEANED_LINE, 'Branch cleaned up · code is on main');
+    assert.deepEqual(q.said, [`${BRANCH_CLEANED_LINE} · milestone/shipped-status-trigger`]);
+  });
+
+  it('is a no-op the second time: nothing removed, no feed line', async () => {
+    const q = queue({ 'milestone/shipped-status-trigger': { status: 'cleaned', removed: false } });
+    await q.cleanups.run({ cleanup: [item()] });
+    assert.deepEqual(q.reports, [{ milestoneId: 'm1', status: 'cleaned', removed: false }]);
+    assert.deepEqual(q.said, []);
+    // An answer that lists nothing does nothing.
+    for (const reply of [{ ok: true }, { cleanup: [] }, { cleanup: 'all' }, null, undefined]) assert.deepEqual(await q.cleanups.run(reply), []);
+    assert.equal(q.cleaned.length, 1);
+  });
+
+  it('keeps a dirty worktree, says why, and waits before it looks again', async () => {
+    const q = queue({ 'milestone/shipped-status-trigger': { status: 'kept', reason: 'The worktree has uncommitted changes' } });
+    await q.cleanups.run({ cleanup: [item()] });
+    assert.deepEqual(q.reports, [{ milestoneId: 'm1', status: 'kept', reason: 'The worktree has uncommitted changes' }]);
+    assert.deepEqual(q.said, ['Branch kept · milestone/shipped-status-trigger · The worktree has uncommitted changes']);
+    // The next pings list it again: nothing is run and nothing is said until the wait is over.
+    q.tick(CLEANUP_RETRY_MS - 1);
+    assert.deepEqual(await q.cleanups.run({ cleanup: [item()] }), [{ milestoneId: 'm1', branch: 'milestone/shipped-status-trigger', outcome: 'waiting' }]);
+    assert.equal(q.cleaned.length, 1);
+    assert.equal(q.reports.length, 1);
+    q.tick(1);
+    await q.cleanups.run({ cleanup: [item()] });
+    assert.equal(q.cleaned.length, 2);
+  });
+
+  it('never acts on a branch that is not a milestone branch or has no recorded merge', async () => {
+    const q = queue({});
+    const refused = [
+      item({ branch: 'main' }),
+      item({ branch: 'feature/x' }),
+      item({ branch: 'milestone/../x' }),
+      item({ mergedAt: null }),
+      item({ mergedAt: 0 }),
+      item({ mergedAt: '2026-11-29' }),
+      item({ milestoneId: '' }),
+      item({ repo: '' }),
+      'milestone/x',
+      null,
+    ];
+    assert.deepEqual(await q.cleanups.run({ cleanup: refused }), []);
+    assert.deepEqual(q.cleaned, []);
+    assert.deepEqual(q.reports, []);
+  });
+
+  it('passes whether a run holds the branch, and keeps a cleanup that throws', async () => {
+    const q = queue(
+      { 'milestone/in-use': { status: 'kept', reason: 'A run is still using the branch' }, 'milestone/broken': new Error('Not a repository: x') },
+      { held: (entry) => entry.branch === 'milestone/in-use' },
+    );
+    await q.cleanups.run({ cleanup: [item({ branch: 'milestone/in-use' }), item({ milestoneId: 'm2', branch: 'milestone/broken' })] });
+    assert.deepEqual(q.cleaned, [['milestone/in-use', true], ['milestone/broken', false]]);
+    assert.deepEqual(q.reports.map((body) => [body.status, body.reason]), [
+      ['kept', 'A run is still using the branch'],
+      ['kept', 'Cleanup failed: Not a repository: x'],
+    ]);
+  });
+
+  it('sends the feed line again when the first report did not reach the Portal', async () => {
+    let offline = true;
+    const answers = [{ status: 'cleaned', removed: true }, { status: 'cleaned', removed: false }];
+    const q = queue({ 'milestone/shipped-status-trigger': () => answers.shift() }, { reportFails: () => offline });
+    assert.equal((await q.cleanups.run({ cleanup: [item()] }))[0].outcome, 'unreported');
+    assert.deepEqual(q.reports, []);
+    offline = false;
+    await q.cleanups.run({ cleanup: [item()] });
+    // The second look finds nothing left, and still tells the Portal the branch was removed.
+    assert.deepEqual(q.reports, [{ milestoneId: 'm1', status: 'cleaned', removed: true }]);
+  });
+
+  it('runs one pass at a time', async () => {
+    let release;
+    const gate = new Promise((done) => (release = done));
+    const reports = [];
+    const cleanups = branchCleanups({
+      clean: () => ({ status: 'cleaned', removed: true }),
+      report: async (body) => {
+        reports.push(body);
+        await gate;
+      },
+    });
+    const first = cleanups.run({ cleanup: [item()] });
+    assert.deepEqual(await cleanups.run({ cleanup: [item()] }), []);
+    release();
+    await first;
+    assert.equal(reports.length, 1);
   });
 });

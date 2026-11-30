@@ -8,6 +8,7 @@ import {
   RUNNER_PROTOCOL_VERSION,
   RUN_CAUSES,
   STOP_RUN_PROTOCOL,
+  cleanupRequests,
   isMilestoneBranch,
   outputTail,
   runnerClient,
@@ -139,6 +140,39 @@ describe('run troubleshooting contract', () => {
     for (const reply of [{ ok: true }, { stop: 'run1' }, { stop: null }, null, undefined, 'stop']) {
       assert.deepEqual(stopRequests(reply), []);
     }
+  });
+
+  it('reads the merged branches to clean up, and drops anything that is not one', async () => {
+    const good = { milestoneId: 'm1', repo: 'owner/name', branch: 'milestone/shipped-status-trigger', mergedAt: 1_700_000_000_000 };
+    const { fetch } = recorder(200, {
+      ok: true,
+      cleanup: [
+        good,
+        { ...good, extra: 'ignored' },
+        { ...good, milestoneId: 'm2', branch: 'main' },
+        { ...good, milestoneId: 'm3', mergedAt: null },
+        { ...good, milestoneId: 'm4', repo: '' },
+        { ...good, milestoneId: '' },
+        'milestone/x',
+        null,
+      ],
+    });
+    assert.deepEqual(cleanupRequests(await api(fetch).ping()), [good]);
+    for (const reply of [{ ok: true }, { cleanup: good }, { cleanup: null }, null, undefined]) assert.deepEqual(cleanupRequests(reply), []);
+  });
+
+  it('reports a branch cleaned or kept', async () => {
+    const { seen, fetch } = recorder();
+    await api(fetch).branchCleanup({ milestoneId: 'm1', status: 'cleaned', removed: true });
+    await api(fetch).branchCleanup({ milestoneId: 'm1', status: 'cleaned', removed: false });
+    await api(fetch).branchCleanup({ milestoneId: 'm1', status: 'kept', reason: 'The worktree has uncommitted changes' });
+    assert.equal(RUNNER_PATHS.branchCleanup, '/agent/branch-cleanup');
+    for (const call of seen) assert.ok(call.url.endsWith(RUNNER_PATHS.branchCleanup));
+    assert.deepEqual(seen.map((call) => call.body), [
+      { milestoneId: 'm1', status: 'cleaned', removed: true },
+      { milestoneId: 'm1', status: 'cleaned' },
+      { milestoneId: 'm1', status: 'kept', reason: 'The worktree has uncommitted changes' },
+    ]);
   });
 });
 
