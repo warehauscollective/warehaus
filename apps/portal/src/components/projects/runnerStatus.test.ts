@@ -76,8 +76,8 @@ describe('runner status chip', () => {
     for (const state of RUNNER_HEALTH_STATES) {
       const html = chip(state);
       assert.equal(html.includes('border:1px solid var(--warning)'), state === 'offline-building', state);
-      // Not set up is the ring alone: one circle. Every other dot has a core.
-      assert.equal((html.match(/<circle/g) ?? []).length, state === 'no-repo' || state === 'no-runner' ? 1 : 2, state);
+      // Not set up is the ring alone: one circle. Working is the Drift TL grid. Every other dot has a core.
+      assert.equal((html.match(/<circle/g) ?? []).length, state === 'no-repo' || state === 'no-runner' ? 1 : state === 'working' ? 0 : 2, state);
     }
   });
 
