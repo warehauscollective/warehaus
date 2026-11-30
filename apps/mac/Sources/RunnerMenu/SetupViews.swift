@@ -2,7 +2,8 @@ import AppKit
 import RunnerSupervisor
 import SwiftUI
 
-/// The first-launch checklist (Figma: Mac runner app, checklist, Dark and Light).
+/// The first-launch checklist (Figma: Projects / P07 · Runner app, First launch
+/// checklist 1166:17944, Dark and Light).
 public struct SetupChecklistView: View {
     @ObservedObject var model: SetupModel
 
@@ -15,10 +16,11 @@ public struct SetupChecklistView: View {
         VStack(alignment: .leading, spacing: 0) {
             Text(ChecklistState.heading)
                 .font(.system(size: 20, weight: .semibold))
+                .foregroundStyle(PortalToken.fg.color)
                 .padding(.bottom, 14)
             Text(ChecklistState.subtitle)
                 .font(.system(size: 13))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(PortalToken.muted.color)
                 .padding(.bottom, 16)
             VStack(spacing: 8) {
                 ForEach(state.rows, id: \.step) { row in
@@ -31,13 +33,14 @@ public struct SetupChecklistView: View {
             }
             Text(state.footer)
                 .font(.system(size: 11, design: .monospaced))
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(PortalToken.faint.color)
                 .padding(.top, 16)
         }
         .padding(.horizontal, 24)
         .padding(.top, 16)
         .padding(.bottom, 20)
         .frame(width: 520, alignment: .leading)
+        .background(PortalToken.surface.color)
     }
 }
 
@@ -48,14 +51,14 @@ struct ChecklistRowView: View {
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
             indicator
-                .frame(width: 20, height: 20)
+                .frame(width: PortalSize.mark, height: PortalSize.mark)
             VStack(alignment: .leading, spacing: 2) {
                 Text(row.step.title)
                     .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(locked ? .secondary : .primary)
+                    .foregroundStyle(locked ? PortalToken.muted.color : PortalToken.fg.color)
                 Text(row.detail)
                     .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(PortalToken.muted.color)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: 270, alignment: .leading)
             }
@@ -65,8 +68,7 @@ struct ChecklistRowView: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
         .frame(maxWidth: .infinity, minHeight: 60, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 8).fill(SetupColors.card))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(SetupColors.cardBorder))
+        .portalCard()
     }
 
     private var locked: Bool {
@@ -77,19 +79,21 @@ struct ChecklistRowView: View {
     @ViewBuilder private var indicator: some View {
         switch row.status {
         case .done:
-            Image(systemName: "checkmark.circle.fill")
-                .resizable()
-                .symbolRenderingMode(.palette)
-                .foregroundStyle(.white, Color(nsColor: .systemGreen))
+            ZStack {
+                Circle().fill(PortalToken.success.color)
+                Image(systemName: "checkmark")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(PortalToken.onSuccess.color)
+            }
         case .working:
             ProgressView().controlSize(.small)
         case .problem:
             Image(systemName: "exclamationmark.circle.fill")
                 .resizable()
-                .foregroundStyle(Color(nsColor: .systemOrange))
+                .foregroundStyle(PortalToken.warning.color)
         case .button:
             Circle()
-                .strokeBorder(locked ? Color.secondary.opacity(0.5) : Color.primary, lineWidth: 1.5)
+                .strokeBorder(locked ? PortalToken.border2.color : PortalToken.fg.color, lineWidth: PortalSize.markRing)
         }
     }
 
@@ -118,11 +122,11 @@ struct NoticeView: View {
             if notice.working {
                 ProgressView().controlSize(.small)
             } else {
-                Image(systemName: "info.circle").foregroundStyle(.secondary)
+                Image(systemName: "info.circle").foregroundStyle(PortalToken.muted.color)
             }
             Text(notice.text)
                 .font(.system(size: 12))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(PortalToken.muted.color)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 8)
             if let action = notice.action {
@@ -130,11 +134,15 @@ struct NoticeView: View {
             }
         }
         .padding(12)
-        .background(RoundedRectangle(cornerRadius: 8).strokeBorder(SetupColors.cardBorder, style: StrokeStyle(lineWidth: 1, dash: [3, 3])))
+        .background(
+            RoundedRectangle(cornerRadius: PortalSize.cardRadius)
+                .strokeBorder(PortalToken.border.color, style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+        )
     }
 }
 
-/// The pairing window (Figma: Mac runner app, pairing, Dark and Light).
+/// The pairing window (Figma: Projects / P07 · Runner app, Pairing 1166:17982,
+/// Dark and Light).
 public struct PairingView: View {
     @ObservedObject var model: SetupModel
     let close: () -> Void
@@ -148,35 +156,36 @@ public struct PairingView: View {
         VStack(alignment: .leading, spacing: 0) {
             Text("Confirm this Mac in the Portal")
                 .font(.system(size: 20, weight: .semibold))
+                .foregroundStyle(PortalToken.fg.color)
                 .padding(.bottom, 14)
             Text("We opened the Portal in your browser with this code filled in. Check it matches, then click Confirm and pair.")
                 .font(.system(size: 13))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(PortalToken.muted.color)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.bottom, 16)
             VStack(spacing: 8) {
                 Text("PAIRING CODE")
                     .font(.system(size: 11, design: .monospaced))
                     .tracking(0.5)
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(PortalToken.faint.color)
                 Text(model.pairingCode?.code ?? "")
                     .font(.system(size: 34, weight: .regular, design: .monospaced))
+                    .foregroundStyle(PortalToken.fg.color)
                     .textSelection(.enabled)
                 if let code = model.pairingCode {
                     Text("Runner id: \(code.runnerId) · expires in \(code.remaining(now: model.now))")
                         .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(PortalToken.muted.color)
                 }
             }
             .padding(.vertical, 20)
             .frame(maxWidth: .infinity)
-            .background(RoundedRectangle(cornerRadius: 8).fill(SetupColors.card))
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(SetupColors.cardBorder))
+            .portalCard()
             HStack(spacing: 8) {
-                Circle().fill(Color(red: 0.62, green: 0.29, blue: 0.08)).frame(width: 8, height: 8)
+                Circle().fill(PortalToken.warning.color).frame(width: PortalSize.dot, height: PortalSize.dot)
                 Text("Waiting for confirmation…")
                     .font(.system(size: 13))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(PortalToken.muted.color)
             }
             .padding(.top, 18)
             HStack(spacing: 8) {
@@ -195,48 +204,64 @@ public struct PairingView: View {
         .padding(.top, 16)
         .padding(.bottom, 24)
         .frame(width: 520, alignment: .leading)
+        .background(PortalToken.surface.color)
     }
 }
 
-// MARK: - Styles from the design
+// MARK: - Styles from the design (PortalTokens.swift)
 
-enum SetupColors {
-    static let primaryFill = Color(nsColor: NSColor(name: nil) { $0.isDark ? .white : .black })
-    static let primaryText = Color(nsColor: NSColor(name: nil) { $0.isDark ? .black : .white })
-    static let card = Color(nsColor: NSColor(name: nil) { appearance in
-        appearance.isDark ? NSColor(white: 1, alpha: 0.05) : NSColor(white: 0, alpha: 0.03)
-    })
-    static let cardBorder = Color(nsColor: NSColor(name: nil) { appearance in
-        appearance.isDark ? NSColor(white: 1, alpha: 0.10) : NSColor(white: 0, alpha: 0.12)
-    })
+extension View {
+    /// A checklist or code card: surface-2 fill, border stroke, radius 10.
+    func portalCard() -> some View {
+        background(RoundedRectangle(cornerRadius: PortalSize.cardRadius).fill(PortalToken.surface2.color))
+            .overlay(RoundedRectangle(cornerRadius: PortalSize.cardRadius).strokeBorder(PortalToken.border.color))
+    }
 }
 
-extension NSAppearance {
-    var isDark: Bool { bestMatch(from: [.darkAqua, .aqua]) == .darkAqua }
-}
-
-/// White on dark, black on light, as in the design.
+/// Accent fill, bg text: Install, Open Portal again.
 struct PrimaryButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.system(size: 13, weight: .medium))
-            .foregroundStyle(SetupColors.primaryText)
-            .padding(.horizontal, 12)
-            .frame(height: 28)
-            .background(RoundedRectangle(cornerRadius: 6).fill(SetupColors.primaryFill.opacity(configuration.isPressed ? 0.8 : 1)))
+            .foregroundStyle(PortalToken.bg.color)
+            .padding(.horizontal, PortalSize.buttonPaddingH)
+            .padding(.vertical, PortalSize.buttonPaddingV)
+            .background(
+                RoundedRectangle(cornerRadius: PortalSize.buttonRadius)
+                    .fill(PortalToken.accent.color.opacity(configuration.isPressed ? 0.8 : 1))
+            )
     }
 }
 
+/// Surface-2 fill, border-2 stroke: Cancel, a locked Pair.
 struct SecondaryButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var enabled
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.system(size: 13, weight: .medium))
-            .foregroundStyle(enabled ? Color.primary : Color.secondary)
-            .padding(.horizontal, 12)
-            .frame(height: 28)
-            .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(configuration.isPressed ? 0.08 : 0)))
-            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(SetupColors.cardBorder))
+            .foregroundStyle(enabled ? PortalToken.fg.color : PortalToken.muted.color)
+            .padding(.horizontal, PortalSize.buttonPaddingH)
+            .padding(.vertical, PortalSize.buttonPaddingV)
+            .background(
+                RoundedRectangle(cornerRadius: PortalSize.buttonRadius)
+                    .fill(PortalToken.surface2.color.opacity(configuration.isPressed ? 0.8 : 1))
+            )
+            .overlay(RoundedRectangle(cornerRadius: PortalSize.buttonRadius).strokeBorder(PortalToken.border2.color))
+    }
+}
+
+/// Danger fill: Remove runner. Its text is the onDanger exception.
+struct DangerButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 13, weight: .medium))
+            .foregroundStyle(PortalToken.onDanger.color)
+            .padding(.horizontal, PortalSize.buttonPaddingH)
+            .padding(.vertical, PortalSize.buttonPaddingV)
+            .background(
+                RoundedRectangle(cornerRadius: PortalSize.buttonRadius)
+                    .fill(PortalToken.danger.color.opacity(configuration.isPressed ? 0.8 : 1))
+            )
     }
 }

@@ -15,20 +15,21 @@ import type { QueryCtx } from './_generated/server';
 import { httpAction, internalMutation, internalQuery } from './_generated/server';
 import { timingSafeEqualUtf8 } from './_lib/constantTime';
 import {
+  firstDownloadableRelease,
   parseRunnerAppRelease,
-  RUNNER_APP_KEEP,
   RUNNER_APP_PRUNE_SCAN,
   RUNNER_APP_PUBLISH_PATHS,
-  runnerAppPublishDecision,
+  recordRunnerAppRelease,
+  type RunnerAppRecordResult,
   type RunnerAppReleaseView,
 } from './_lib/runnerApp';
 import { adminQuery } from './_lib/wrappers';
 
 async function latestView(ctx: QueryCtx): Promise<RunnerAppReleaseView | null> {
-  const row = await ctx.db.query('runnerAppReleases').withIndex('by_build').order('desc').first();
-  if (!row) return null;
-  const url = await ctx.storage.getUrl(row.storageId);
-  if (!url) return null;
+  const rows = await ctx.db.query('runnerAppReleases').withIndex('by_build').order('desc').take(RUNNER_APP_PRUNE_SCAN);
+  const found = await firstDownloadableRelease(rows, (id) => ctx.storage.getUrl(id));
+  if (!found) return null;
+  const { row, url } = found;
   return {
     version: row.version,
     build: row.build,
@@ -57,32 +58,31 @@ export const latestDownload = adminQuery({
 
 export const recordRelease = internalMutation({
   args: {
-    storageId: v.id('_storage'),
+    // A string, not v.id('_storage'): a malformed id is refused with 400, not thrown.
+    storageId: v.string(),
     version: v.string(),
     build: v.number(),
     sha256: v.string(),
     size: v.number(),
     minMacOS: v.string(),
   },
-  handler: async (ctx, args) => {
-    const latest = await ctx.db.query('runnerAppReleases').withIndex('by_build').order('desc').first();
-    const decision = runnerAppPublishDecision(latest, args);
-    if (decision === 'same') {
-      // A retried publish: keep the stored zip, drop the duplicate upload.
-      if (latest && latest.storageId !== args.storageId) await ctx.storage.delete(args.storageId);
-      return { ok: true as const, duplicate: true, build: args.build };
-    }
-    if (decision === 'stale') {
-      await ctx.storage.delete(args.storageId);
-      return { ok: false as const, status: 409, error: `Build ${args.build} is not newer than build ${latest?.build}` };
-    }
-    await ctx.db.insert('runnerAppReleases', { ...args, publishedAt: Date.now() });
-    const recent = await ctx.db.query('runnerAppReleases').withIndex('by_build').order('desc').take(RUNNER_APP_PRUNE_SCAN);
-    for (const old of recent.slice(RUNNER_APP_KEEP)) {
-      await ctx.storage.delete(old.storageId);
-      await ctx.db.delete(old._id);
-    }
-    return { ok: true as const, duplicate: false, build: args.build };
+  handler: async (ctx, args): Promise<RunnerAppRecordResult> => {
+    const storageId = ctx.db.system.normalizeId('_storage', args.storageId);
+    if (!storageId) return { ok: false, status: 400, error: 'storageId is not a valid storage id' };
+    return recordRunnerAppRelease(
+      {
+        latest: () => ctx.db.query('runnerAppReleases').withIndex('by_build').order('desc').first(),
+        recent: (limit) => ctx.db.query('runnerAppReleases').withIndex('by_build').order('desc').take(limit),
+        insert: async (release) => {
+          await ctx.db.insert('runnerAppReleases', release);
+        },
+        storageExists: async (id) => (await ctx.db.system.get(id)) !== null,
+        deleteStorage: (id) => ctx.storage.delete(id),
+        deleteRow: (id) => ctx.db.delete(id),
+      },
+      { ...args, storageId },
+      Date.now(),
+    );
   },
 });
 
@@ -116,13 +116,10 @@ export const runnerAppPublishHttp = httpAction(async (ctx, request) => {
       return json({ error: 'Body must be a JSON object' }, 400);
     }
     const parsed = parseRunnerAppRelease(body);
-    const storageId = typeof body.storageId === 'string' ? body.storageId : '';
+    const storageId = typeof body.storageId === 'string' ? body.storageId.trim() : '';
     if (!parsed.ok) return json({ error: parsed.reason }, 400);
     if (!storageId) return json({ error: 'storageId is required' }, 400);
-    const result = await ctx.runMutation(internal.runnerApp.recordRelease, {
-      storageId: storageId as never,
-      ...parsed.release,
-    });
+    const result = await ctx.runMutation(internal.runnerApp.recordRelease, { storageId, ...parsed.release });
     return result.ok ? json(result, 200) : json({ error: result.error }, result.status);
   }
   return json({ error: 'Not found' }, 404);

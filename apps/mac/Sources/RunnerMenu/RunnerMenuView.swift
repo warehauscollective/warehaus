@@ -2,8 +2,10 @@ import AppKit
 import RunnerSupervisor
 import SwiftUI
 
-/// The menu bar dropdown (Figma: Mac runner app, node 1115-38617). A window-
-/// style MenuBarExtra, 300 wide: a header with the status, then menu rows.
+/// The menu bar dropdown (Figma: Projects / P07 · Runner app, Menu 1166:18029
+/// Dark, 1166:18030 Light). A window-style MenuBarExtra, 300 wide: a header
+/// with the status, then menu rows. Always Dark (Peter, 2026-11-29), so it
+/// reads `PortalToken.dark` only.
 public struct RunnerMenuView: View {
     @ObservedObject var model: RunnerAppModel
     @Environment(\.openWindow) private var openWindow
@@ -14,7 +16,7 @@ public struct RunnerMenuView: View {
 
     public var body: some View {
         let menu = model.menu
-        VStack(alignment: .leading, spacing: 0) {
+        VStack(alignment: .leading, spacing: PortalSize.menuRowGap) {
             MenuHeader(menu: menu)
             MenuDivider()
             ForEach(Array(menu.primary.enumerated()), id: \.offset) { _, item in
@@ -39,6 +41,12 @@ public struct RunnerMenuView: View {
         }
         .padding(7)
         .frame(width: 300)
+        .background(
+            RoundedRectangle(cornerRadius: PortalSize.menuRadius)
+                .fill(PortalToken.surface.dark)
+                .overlay(RoundedRectangle(cornerRadius: PortalSize.menuRadius).strokeBorder(PortalToken.border2.dark))
+        )
+        .environment(\.colorScheme, .dark)
     }
 
     /// The update line, then Check for update (design iteration 2, AppUpdate.swift).
@@ -57,15 +65,17 @@ struct MenuHeader: View {
         VStack(alignment: .leading, spacing: 4) {
             Text("Warehaus runner")
                 .font(.system(size: 11, design: .monospaced))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(PortalToken.faint.dark)
             HStack(spacing: 8) {
-                Circle().fill(dotColor).frame(width: 8, height: 8)
-                Text(menu.status.rawValue).font(.system(size: 14, weight: .semibold))
+                Circle().fill(dotColor).frame(width: PortalSize.dot, height: PortalSize.dot)
+                Text(menu.status.rawValue)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(PortalToken.fg.dark)
             }
             ForEach(Array(menu.lines.enumerated()), id: \.offset) { _, line in
                 Text(line)
                     .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(PortalToken.muted.dark)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -78,9 +88,9 @@ struct MenuHeader: View {
 
     private var dotColor: Color {
         switch menu.status {
-        case .ready, .working: return Color(nsColor: .systemGreen)
-        case .paused, .waiting: return Color(nsColor: .systemOrange)
-        case .needsAttention: return Color(nsColor: .systemRed)
+        case .ready, .working: return PortalToken.success.dark
+        case .paused, .waiting: return PortalToken.warning.dark
+        case .needsAttention: return PortalToken.danger.dark
         }
     }
 }
@@ -88,13 +98,13 @@ struct MenuHeader: View {
 struct MenuDivider: View {
     var body: some View {
         Rectangle()
-            .fill(Color.primary.opacity(0.1))
+            .fill(PortalToken.border.dark)
             .frame(height: 1)
             .padding(.vertical, 1)
     }
 }
 
-/// One row, 27 high, highlighted on hover like a native menu item.
+/// One row, 27 high, highlighted on hover with surface-2.
 struct MenuRow: View {
     enum Role { case normal, destructive }
 
@@ -119,16 +129,16 @@ struct MenuRow: View {
                 Text(title).foregroundStyle(titleColor)
                 Spacer(minLength: 8)
                 if let trailing {
-                    Text(trailing).font(.system(size: 12)).foregroundStyle(hovering && enabled ? Color.white.opacity(0.8) : .secondary)
+                    Text(trailing).font(.system(size: 12)).foregroundStyle(PortalToken.faint.dark)
                 }
             }
             .font(.system(size: 13))
             .padding(.horizontal, 10)
-            .frame(height: 27)
+            .frame(height: PortalSize.menuRowHeight)
             .contentShape(Rectangle())
             .background(
-                RoundedRectangle(cornerRadius: 5)
-                    .fill(hovering && enabled ? Color.accentColor : .clear)
+                RoundedRectangle(cornerRadius: PortalSize.menuRowRadius)
+                    .fill(hovering && enabled ? PortalToken.surface2.dark : .clear)
             )
         }
         .buttonStyle(.plain)
@@ -137,8 +147,7 @@ struct MenuRow: View {
     }
 
     private var titleColor: Color {
-        if !enabled { return .secondary }
-        if hovering { return .white }
-        return role == .destructive ? Color(nsColor: .systemRed) : .primary
+        if !enabled { return PortalToken.muted.dark }
+        return role == .destructive ? PortalToken.danger.dark : PortalToken.fg.dark
     }
 }

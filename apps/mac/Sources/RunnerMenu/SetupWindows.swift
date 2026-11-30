@@ -71,6 +71,11 @@ public final class SetupWindows: SetUpFlow {
         window.title = "Warehaus runner"
         window.styleMask = [.titled, .closable]
         window.isReleasedWhenClosed = false
+        // portal/surface, Dark or Light with the system. The corner radius and
+        // frame stroke of a titled window are drawn by macOS.
+        window.backgroundColor = NSColor(name: nil) { appearance in
+            NSColor(rgb: appearance.isDark ? PortalToken.surface.pair.dark : PortalToken.surface.pair.light)
+        }
         window.center()
         return window
     }

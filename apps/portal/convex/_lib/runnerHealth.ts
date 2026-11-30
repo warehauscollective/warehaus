@@ -215,7 +215,7 @@ export function runnerHealthCopy(view: RunnerHealthView, now: number): RunnerHea
       runner: paused?.id ?? name,
       lastSeen: pausedSeen,
       dot: 'warning',
-      meta: `${paused?.id ?? name} · paused`,
+      meta: `${paused?.id ?? name} · seen ${pausedSeen}`,
       milestone: RUNNER_EMPTY,
       helper: RUNNER_PAUSED_HELPER,
     };

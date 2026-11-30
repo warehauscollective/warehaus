@@ -1,6 +1,7 @@
 import Foundation
 
-// First launch (Figma, Mac runner app: checklist and pairing windows).
+// First launch (Figma: Projects / P07 · Runner app, 1164:30806: First launch
+// checklist 1166:17944 and Pairing 1166:17982).
 // Three steps in order: GitHub, Claude Code, Pair with the Portal. Each one
 // opens the browser, and nothing installs without a click. This file only
 // turns facts into rows; RunnerMenu runs the commands and draws the window.
