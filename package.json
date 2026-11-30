@@ -17,7 +17,7 @@
     "preview:pr": "node scripts/preview-pr.mjs",
     "test:preflight": "node --test scripts/preflight-portal-dev.test.mjs",
     "test:preview-pr": "node --test scripts/preview-pr.test.mjs",
-    "test:merge-report": "node --test scripts/merge-report.test.mjs",
+    "test:merge-report": "node --test scripts/merge-report.test.mjs scripts/portal-merge-workflow.test.mjs",
     "runner": "node tools/runner/src/cli.mjs",
     "test:runner": "node --test tools/runner/src/lib.test.mjs tools/runner/src/cursorFlow.test.mjs tools/runner/src/clone.test.mjs tools/runner/src/cleanup.test.mjs packages/runner-protocol/index.test.mjs",
     "build": "turbo run build",
@@ -34,6 +34,7 @@
     "test:native-bridge": "npm run test -w @warehaus/native-bridge"
   },
   "devDependencies": {
+    "js-yaml": "^4.1.1",
     "turbo": "^2.5.4"
   },
   "engines": {

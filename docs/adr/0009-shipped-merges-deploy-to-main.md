@@ -145,3 +145,8 @@ B5. **The first-run check (A10) is a milestone note Peter fills in.** Peter ship
 6. The runner removed its worktree and local branch, and the feed reads "Branch cleaned up · code is on main".
 
 When all six hold, that is the first successful merge from the Portal, and the rule in A11 takes effect from that date. `AGENTS.md`, `CLAUDE.md` and the Cursor rule are then edited to state it without the "until then" clause. If any fails, the rule does not change and the failure becomes a task on the milestone.
+
+### Built, 2026-11-29
+
+Decisions 7 to 13, A1 to A6, A8 and B1 to B4 are built. The decision-by-decision record, the tests and the workflow dry run are in ADR-0007, "Built, 2026-11-29". Not built: A7 (linking a pull request by its title) and A13 (the one-time cleanup). A10 and B5, the first real merge, are Peter's and still to come, so A11 has not taken effect.
+

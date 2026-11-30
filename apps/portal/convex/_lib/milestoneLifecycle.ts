@@ -22,8 +22,9 @@
  * - While a merge run is active only `merge` changes the status.
  *
  * Effects:
- * - Entering Shipped: clear the merge run. With a merge time, queue the
- *   branch cleanup for each runner that ran the milestone.
+ * - Entering Shipped: clear the merge run and close the Ask a failed merge
+ *   left on Peter. With a merge time, queue the branch cleanup for each
+ *   runner that ran the milestone.
  * - Entering Ready to Ship from an earlier status: store the local preview
  *   link if missing, close the old approval Ask, write a new approval Ask
  *   waiting on Peter, add a feed line, and start the Vercel branch preview
@@ -47,6 +48,7 @@ import { writeMilestoneActivity } from './milestones';
 import { SHIPPED_NEEDS_DONE, STATUS_ACTIVITY, transitionMilestone, type MilestoneStatus, type TransitionFailure } from './milestoneStatus';
 import { loadMilestoneTaskSet } from './milestoneTaskSet';
 import { SHIP_MERGED_LOCKED, SHIP_ONLY_PETER, SHIP_RUNNING, hasOpenPull, mergeRunActive } from './shipMerge';
+import { closeMergeAsks } from './shipMergeStore';
 
 export type StatusChangeCause = 'set' | 'advance' | 'complete' | 'merge' | 'request_changes';
 
@@ -224,6 +226,8 @@ export async function changeMilestoneStatus(
     await syncDesignAsk(ctx, current, { addedBy: input.noteAuthor ?? input.actorName, at: input.at });
   }
   if (to === 'Ready to Ship' && from !== 'Shipped') await enterReadyToShip(ctx, current, input);
+  // The merge is over, so nothing is left to retry: a pull request merged on GitHub after a failed run ends here.
+  if (to === 'Shipped' && milestone.mergeRunStatus != null) await closeMergeAsks(ctx, current);
   // Merged and Shipped: the runners that worked it remove their copies of the branch.
   if (to === 'Shipped') await queueBranchCleanup(ctx, current, input.at);
   if (to === 'Planning') await queuePlanning(ctx, current);

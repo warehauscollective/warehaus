@@ -39,7 +39,9 @@ Only tasks stored in the Portal are claimed: tasks from the brief, from a change
 
 The runner works one task at a time on each milestone, and with `--parallel N` up to N milestones at once (the Mac app uses 4). The Portal never hands out two runs on one milestone, because its tasks share one branch. It commits straight to the milestone branch. It never merges, never closes a pull request, never deploys, never pushes any branch but `milestone/<slug>`, and never deletes a branch on GitHub.
 
-The runner never sets Shipped and never merges. Peter moving a milestone with an open pull request to Shipped in the Portal starts the merge (`.github/workflows/portal-merge.yml`, ADR-0009): the workflow squash-merges the pull request and deletes the branch on GitHub, and the Portal posts the deploy instructions on the milestone. Other staff, the staff API and bots are refused with "Only Peter can ship". A milestone with no pull request keeps the plain move: staff set Shipped when every task that is not Parked is Done, subtasks included. A pull request merged on GitHub outside the Portal still moves the milestone to Shipped.
+The runner never sets Shipped and never merges. Peter moving a milestone with an open pull request to Shipped in the Portal starts the merge (`.github/workflows/portal-merge.yml`, ADR-0009): the workflow squash-merges the pull request and deletes the branch on GitHub, and the Portal posts the deploy instructions on the milestone. Other staff, the staff API and bots are refused with "Only Peter can ship". A milestone with no pull request keeps the plain move: staff set Shipped when every task that is not Parked is Done, subtasks included. A pull request merged on GitHub outside the Portal still moves the milestone to Shipped, recorded as "Merged on GitHub", once every task that is not Parked is Done.
+
+When the merge workflow finds a conflict with `main`, or type check, lint or tests fail on the branch merged with `main`, nothing is merged. The Portal adds the task "Bring the branch up to date with main" to the milestone, with the reason and the workflow log link, and moves the milestone back to Building. The runner claims that task like any other: it merges `main` into the milestone branch, fixes what fails and pushes. The milestone returns to Ready to Ship and Peter ships it again. A merge that fails for any other reason (the workflow did not start, did not report back, or broke) stays at Ready to Ship with an Ask on Peter and Retry; the runner has nothing to do.
 
 ### Branch cleanup after the merge
 
@@ -136,6 +138,7 @@ Use shared dev, never production. Release builds of the Mac app pair to producti
 8. Repeat until every task that is not Parked is done. The milestone moves to Ready to Ship.
 9. Open the local preview: `npm run preview:pr -- milestone/<slug>`.
 10. Approve in the Portal or in Grok Bot. Approval records the decision. Merge and deploy stay separate steps.
+11. On a deployment where the merge is set up, Peter moves the milestone to Shipped in the Portal and confirms. That merges the pull request; it deploys nothing. The runner then removes its worktree and local branch (see Branch cleanup after the merge).
 
 ## What a host needs
 
