@@ -203,16 +203,35 @@ describe('counter and button', () => {
     });
   });
 
-  it('hides when nothing waits, and on a project with no deploy set up', () => {
-    const idle = { ...deployFixture('ready')!, waiting: 0, ahead: false, sha: null, milestones: [], loose: [], commitTotal: 0 };
-    assert.equal(deployChipCopy(idle), null);
+  it('reads 0 to deploy with a disabled button for Peter when nothing waits', () => {
+    assert.deepEqual(deployChipCopy(deployFixture('idle')), {
+      state: 'idle',
+      label: '0 to deploy',
+      button: { label: 'Deploy to main', disabled: true },
+    });
+  });
+
+  it('shows other staff the idle counter only', () => {
+    assert.deepEqual(deployChipCopy({ ...deployFixture('idle')!, isPeter: false }), { state: 'idle', label: '0 to deploy', button: null });
+  });
+
+  it('hides only on a project with no deploy set up', () => {
     assert.equal(deployChipCopy(null), null);
+    assert.equal(deployChipCopy(undefined), null);
     assert.equal(deployChipCopy(deployFixture('none')), null);
   });
 
-  it('hides the button until the secrets are set, and until main has been compared', () => {
+  it('hides the button until the secrets are set', () => {
     assert.equal(deployChipCopy({ ...deployFixture('ready')!, setUp: false })?.button, null);
-    assert.equal(deployChipCopy({ ...deployFixture('ready')!, sha: null })?.button, null);
+    assert.equal(deployChipCopy({ ...deployFixture('idle')!, setUp: false })?.button, null);
+  });
+
+  it('keeps the button, disabled, until main has been compared', () => {
+    assert.deepEqual(deployChipCopy({ ...deployFixture('ready')!, sha: null }), {
+      state: 'ready',
+      label: '2 to deploy',
+      button: { label: 'Deploy to main', disabled: true },
+    });
   });
 
   it('shows a run in hand, then a failure with Retry', () => {

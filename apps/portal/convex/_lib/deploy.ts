@@ -227,7 +227,7 @@ export type DeploySummary = {
   } | null;
 };
 
-export type DeployChipState = 'ready' | 'deploying' | 'failed';
+export type DeployChipState = 'idle' | 'ready' | 'deploying' | 'failed';
 
 export type DeployChipCopy = {
   state: DeployChipState;
@@ -243,8 +243,9 @@ export const DEPLOY_RETRY = 'Retry';
 
 /**
  * The counter and button on the project page (Figma Organism/DeployToMain).
- * Null hides both: nothing waits and no run needs attention. Only Peter gets
- * the button, and only once the secrets are set.
+ * Null only when there is no deploy target. With nothing waiting the counter
+ * reads "0 to deploy" (Idle) and Peter's button stays, disabled. Only Peter
+ * gets the button, and only once the secrets are set.
  */
 export function deployChipCopy(view: DeploySummary | null | undefined): DeployChipCopy | null {
   if (!view) return null;
@@ -255,12 +256,14 @@ export function deployChipCopy(view: DeploySummary | null | undefined): DeployCh
   if (view.run) {
     return { state: 'failed', label: 'Deploy failed', button: peter ? { label: DEPLOY_RETRY, disabled: false } : null };
   }
-  if (view.waiting === 0 && !view.ahead) return null;
+  if (view.waiting === 0 && !view.ahead) {
+    return { state: 'idle', label: '0 to deploy', button: peter ? { label: DEPLOY_BUTTON, disabled: true } : null };
+  }
   return {
     state: 'ready',
     label: `${view.waiting} to deploy`,
-    // Without a compared `main` there is no commit to confirm yet.
-    button: peter && view.sha ? { label: DEPLOY_BUTTON, disabled: false } : null,
+    // Without a compared `main` there is no commit to confirm yet, so the button stays disabled.
+    button: peter ? { label: DEPLOY_BUTTON, disabled: !view.sha } : null,
   };
 }
 
@@ -371,7 +374,7 @@ export function deployDialogCopy(view: DeploySummary, narrow: boolean): DeployDi
   };
 }
 
-export const DEPLOY_FIXTURE_STATES = ['ready', 'ready-staff', 'loose', 'deploying', 'failed', 'none'] as const;
+export const DEPLOY_FIXTURE_STATES = ['idle', 'ready', 'ready-staff', 'loose', 'deploying', 'failed', 'none'] as const;
 export type DeployFixtureState = (typeof DEPLOY_FIXTURE_STATES)[number];
 
 export function deployFixtureState(value: string | null | undefined): DeployFixtureState {
@@ -399,6 +402,7 @@ export function deployFixture(state: DeployFixtureState): DeploySummary | null {
     commitTotal: 4,
     run: null,
   };
+  if (state === 'idle') return { ...base, waiting: 0, ahead: false, sha: null, milestones: [], loose: [], commitTotal: 0 };
   if (state === 'loose') return { ...base, waiting: 0, milestones: [], commitTotal: 2 };
   if (state === 'deploying') {
     return {

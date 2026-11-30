@@ -247,16 +247,20 @@ export function MilestoneListButton({
   children,
   onClick,
   tone = 'fill',
+  disabled = false,
 }: {
   children: ReactNode;
   onClick?: () => void;
   tone?: 'fill' | 'outline';
+  /** Stays focusable (aria-disabled) and ignores clicks. */
+  disabled?: boolean;
 }) {
   const fill = tone === 'fill';
   return (
     <button
       type="button"
-      onClick={onClick}
+      onClick={disabled ? undefined : onClick}
+      aria-disabled={disabled || undefined}
       className="inline-flex shrink-0 items-center justify-center"
       style={{
         background: fill ? 'var(--accent)' : 'transparent',
@@ -270,7 +274,7 @@ export function MilestoneListButton({
         fontSize: 14,
         fontWeight: 500,
         lineHeight: 'normal',
-        cursor: 'pointer',
+        cursor: disabled ? 'not-allowed' : 'pointer',
       }}
     >
       {children}
