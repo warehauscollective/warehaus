@@ -101,7 +101,7 @@ describe('milestone loop, bot to Shipped', () => {
     );
     assert.equal(created.status, 200, JSON.stringify(created.body));
     const milestoneId = created.body.id;
-    assert.equal(created.body.status, 'Planning');
+    assert.equal(created.body.status, 'Idea');
     assert.equal(created.body.createdVia, 'grok');
     assert.equal(created.body.taskIds.length, 3);
     const milestone = () => rowOf(t, milestoneId);

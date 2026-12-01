@@ -513,7 +513,13 @@ describe('queue rules', () => {
     const base = { projectId, objective: 'Ship it', goals: [] as string[] };
     const staff = await t.call<{ id: string }>(createStaffMilestone, { ...base, name: 'From staff', status: 'Planning' }, { as: 'staff' });
     const ai = await t.call<{ id: string }>(createFromAi, { ...base, orgId, name: 'From Claude', status: 'Planning', createdVia: 'claude' });
-    const bare = await t.call<{ status: number; body: { id: string } }>(createMilestone, { ...API, ...base, key: 'bare', name: 'Bot, no tasks' });
+    const bare = await t.call<{ status: number; body: { id: string } }>(createMilestone, {
+      ...API,
+      ...base,
+      key: 'bare',
+      name: 'Bot, no tasks',
+      status: 'Planning',
+    });
     const listed = await t.call<{ status: number; body: { id: string } }>(createMilestone, {
       ...API,
       ...base,
@@ -528,6 +534,37 @@ describe('queue rules', () => {
       assert.equal(t.row(id)?.planning, 'queued', id);
     }
     assert.equal(t.row(listed.body.id)?.planning, undefined);
+  });
+
+  it('starts a Grok Bot milestone created with no status at Idea, with no plan queued and its tasks kept', async () => {
+    const t = memoryCtx();
+    const { projectId } = building(t, []);
+    const base = { projectId, objective: 'Ship it', goals: [] as string[] };
+    const bare = await t.call<{ status: number; body: { id: string; status: string; createdVia: string; taskIds: string[] } }>(
+      createMilestone,
+      { ...API, ...base, key: 'grok-bare', name: 'Grok, no status' },
+    );
+    const listed = await t.call<{ status: number; body: { id: string; status: string; createdVia: string; taskIds: string[] } }>(
+      createMilestone,
+      { ...API, ...base, key: 'grok-listed', name: 'Grok, tasks, no status', proposedTasks: [{ title: 'One' }, { title: 'Two' }, { title: 'Three' }] },
+    );
+    for (const created of [bare, listed]) {
+      assert.equal(created.status, 200, JSON.stringify(created.body));
+      assert.equal(created.body.status, 'Idea');
+      assert.equal(created.body.createdVia, 'grok');
+      const row = t.row(created.body.id);
+      assert.equal(row?.status, 'Idea');
+      assert.equal(row?.createdVia, 'grok');
+      assert.equal(row?.planning, undefined);
+      assert.equal(row?.planningIteration, undefined);
+    }
+    assert.equal(bare.body.taskIds.length, 0);
+    assert.equal(listed.body.taskIds.length, 3);
+    const stored = t.rows('tasks').filter((row) => row.milestoneId === listed.body.id);
+    assert.deepEqual(
+      stored.map((row) => row.name),
+      ['One', 'Two', 'Three'],
+    );
   });
 
   it('starts a staff milestone created with no status at Idea, with no plan queued', async () => {
