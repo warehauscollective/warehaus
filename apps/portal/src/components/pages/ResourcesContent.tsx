@@ -8,13 +8,14 @@ import { resourceKind } from '@/components/tasks/AttachedResourceRow';
 import { PortalTilePane, PortalWorkspace } from '@/components/layout/PortalWorkspace';
 import { NavBreadcrumb } from '@/components/nav/NavBreadcrumb';
 import { ResourceDetail } from '@/components/resources/ResourceDetail';
+import { ResourceEditorSheet } from '@/components/resources/ResourceEditorSheet';
 import { usePortalView } from '@/components/providers/PortalViewProvider';
 import { tenantEyebrow, usePortalData } from '@/hooks/usePortalData';
 import { usePortalAuth } from '@/hooks/usePortalAuth';
 import { getHostSlugFromLocation } from '@/lib/auth/host-slug';
 import { useMaxWidth } from '@/lib/design/useMaxWidth';
 import { clientSafeResourceText } from '@warehaus/portal-sync';
-import { clientMayOpenResource, useResourcesPage, type ResourceRow } from '@/lib/data/resourcesPage';
+import { clientMayOpenResource, isPortalResourceRow, useResourcesPage, type ResourceRow } from '@/lib/data/resourcesPage';
 import { PublishChip } from '@/components/sync/SyncChip';
 import {
   attachedHint,
@@ -34,7 +35,6 @@ const LONG_RESOURCE_STAFF =
   'Kickoff and wireframe review with the full Northwind Foods marketing and operations team · Sep 29';
 const LONG_RESOURCE_CLIENT =
   'Kickoff and wireframe review with the full Northwind Foods team · Sep 29';
-const WRITEBACK_RESOURCE = 'Creating a resource stays off until write-back is enabled';
 
 function LockedStateButton({ label }: { label: string }) {
   return (
@@ -278,6 +278,48 @@ export function ResourcesContent() {
     return () => window.removeEventListener('wh-portal-nav', onNav);
   }, [pathname]);
 
+  const [editor, setEditor] = useState<null | { kind: 'new' } | { kind: 'edit'; resourceId: string }>(null);
+  const openResource = (id: string) => {
+    setOpenResourceId(id);
+    const url = new URL(window.location.href);
+    url.searchParams.set('tab', 'resources');
+    url.searchParams.set('resource', id);
+    window.history.replaceState(window.history.state, '', `${url.pathname}?${url.searchParams.toString()}`);
+  };
+  const editedRow = editor?.kind === 'edit' ? rows.find((item) => item.id === editor.resourceId) ?? null : null;
+  const editedDetail = editor?.kind === 'edit' && page.portalDetail.data?.id === editor.resourceId ? page.portalDetail.data : null;
+  const editorSheet = !isStaff || !editor ? null : editor.kind === 'new' ? (
+    <ResourceEditorSheet
+      key="new"
+      mode={{ kind: 'new' }}
+      initial={{ title: '', body: null, orgId: '' }}
+      clients={page.editing.clientOptions}
+      onClose={() => setEditor(null)}
+      onSave={async (value) => {
+        const id = await page.editing.create(value);
+        setEditor(null);
+        if (id) openResource(id);
+      }}
+    />
+  ) : editedDetail?.editable ? (
+    <ResourceEditorSheet
+      key={editedDetail.id}
+      mode={{
+        kind: 'edit',
+        resourceId: editedDetail.id,
+        published: editedDetail.published === true,
+        clientName: editedRow?.clientName ?? null,
+      }}
+      initial={{ title: editedDetail.title, body: editedDetail.body, orgId: editedDetail.orgId ?? '' }}
+      clients={page.editing.clientOptions}
+      onClose={() => setEditor(null)}
+      onSave={async (value) => {
+        await page.editing.update({ resourceId: editedDetail.id, title: value.title, body: value.body });
+        setEditor(null);
+      }}
+    />
+  ) : null;
+
   const pathDocId = pathId(pathname, '/docs/') ?? navDocId;
   const pathResourceId = pathId(pathname, '/resources/');
   const resourcesPending = loading;
@@ -326,6 +368,8 @@ export function ResourcesContent() {
       window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}`);
     };
     const heading = allowed && shownName ? shownName : 'Resource';
+    const portal = Boolean(row) && isPortalResourceRow(row as ResourceRow);
+    const portalDetail = portal && page.portalDetail.data?.id === row?.id ? page.portalDetail.data : null;
     return (
       <PortalWorkspace
         eyebrow={tenantEyebrow(data.tenant, 'Resources')}
@@ -365,12 +409,25 @@ export function ResourcesContent() {
                       syncHidden: row.syncHidden,
                     }
                   : {}),
+                ...(portal
+                  ? {
+                      portal: true,
+                      body: portalDetail?.body ?? null,
+                      bodyLoading: page.portalDetail.loading,
+                    }
+                  : {}),
               }}
               tasks={taskState.data ?? []}
               tasksLoading={taskState.loading}
               onOpenTask={(taskId) => openPortalHref(`/tasks/${taskId}`)}
+              onEdit={
+                isStaff && portal && portalDetail?.editable
+                  ? () => setEditor({ kind: 'edit', resourceId: row.id })
+                  : undefined
+              }
             />
           )}
+          {editorSheet}
         </PortalTilePane>
       </PortalWorkspace>
     );
@@ -406,7 +463,7 @@ export function ResourcesContent() {
       title="Resources"
       actions={
         isStaff ? (
-          <PrimaryButton disabled solidWhenDisabled title={WRITEBACK_RESOURCE}>
+          <PrimaryButton testId="add-resource" onClick={() => setEditor({ kind: 'new' })}>
             Add resource
           </PrimaryButton>
         ) : undefined
@@ -555,13 +612,7 @@ export function ResourcesContent() {
                             data-testid="resource-row"
                             className="flex w-full items-center gap-4 py-6 text-left"
                             style={{ background: 'transparent', color: 'inherit' }}
-                            onClick={() => {
-                              setOpenResourceId(row.id);
-                              const url = new URL(window.location.href);
-                              url.searchParams.set('tab', 'resources');
-                              url.searchParams.set('resource', row.id);
-                              window.history.replaceState(window.history.state, '', `${url.pathname}?${url.searchParams.toString()}`);
-                            }}
+                            onClick={() => openResource(row.id)}
                           >
                             <span
                               className="inline-flex shrink-0 items-center justify-center"
@@ -606,6 +657,7 @@ export function ResourcesContent() {
             </div>
           </section>
         </div>
+        {editorSheet}
       </PortalTilePane>
     </PortalWorkspace>
   );
