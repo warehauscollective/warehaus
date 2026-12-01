@@ -558,7 +558,7 @@ export function CreateMilestone({
               name: name.trim(),
               objective: objective.trim(),
               goals: nextGoals,
-              status: 'Planning',
+              status: 'Idea',
               approval: 'unreviewed',
               note: null,
               approverName: null,

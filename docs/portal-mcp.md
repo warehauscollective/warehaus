@@ -54,7 +54,7 @@ Claude Desktop uses that block. Claude Code uses the same URL and the same `Auth
 
 A milestone has one field, `status`: `Idea`, `Planning`, `Awaiting Go`, `Building`, `Ready to Ship`, `Shipped`, or `Parked`. Approval is the separate review result in `approval`.
 
-`GET /api/v1/milestones` and `list_milestones` return `status`. `POST /api/v1/milestones` and `POST /api/v1/milestones/update` accept `status`. `stage` and `workStatus` are aliases of that field for one release. A new milestone is `Planning` unless `status` says otherwise. Building cannot be set through the API. Staff can set Shipped when every task that is not Parked is Done, unless the milestone has an open pull request: that is refused with "Only Peter can ship". A new milestone cannot start at Shipped or Building. Sending the stored status again writes nothing. A merge ships the milestone.
+`GET /api/v1/milestones` and `list_milestones` return `status`. `POST /api/v1/milestones` and `POST /api/v1/milestones/update` accept `status`. `stage` and `workStatus` are aliases of that field for one release. A new milestone is `Idea` unless `status` says otherwise. Building cannot be set through the API. Staff can set Shipped when every task that is not Parked is Done, unless the milestone has an open pull request: that is refused with "Only Peter can ship". A new milestone cannot start at Shipped or Building. Sending the stored status again writes nothing. A merge ships the milestone.
 
 ## Milestones and their tasks
 
@@ -78,7 +78,7 @@ To start new work, create the milestone and its task list in one call:
 
 - `create_milestone` (`POST /api/v1/milestones`) takes `projectId`, `name`, `objective`, `goals`, and `proposedTasks`.
 - `proposedTasks` is 3 to 10 concrete tasks, in the order they should be done. Each is `{ title, detail?, kind? }`. A plain title string works too, and is a build task. Leave it out to create a milestone with no tasks.
-- The milestone starts at `Planning`. A `status` in the call is kept, except `Building` and `Shipped`.
+- The milestone starts at `Idea`. A `status` in the call is kept, except `Building` and `Shipped`.
 - `createdVia` is taken from the token name, not from the request. A token named `grok-bot` or containing `grok` is grok, a name containing `claude` is claude, and anything else is other. The Portal shows it on the milestone as "via Grok Bot" or "via Claude".
 - These tasks are stored in the Portal only. They are not sent to Notion.
 - The result is `{ id, status, createdVia, taskIds }`.
