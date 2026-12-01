@@ -928,7 +928,9 @@ export default defineSchema({
     sortOrder: v.number(),
     createdAt: v.number(),
     updatedAt: v.number(),
-  }).index('by_resourceId_sortOrder', ['resourceId', 'sortOrder']),
+  })
+    .index('by_resourceId_sortOrder', ['resourceId', 'sortOrder'])
+    .index('by_storageId', ['storageId']),
 
   clientDocs: defineTable({
     orgId: v.id('clients'),
@@ -1031,6 +1033,8 @@ export default defineSchema({
     createdAt: v.number(),
     consumedAt: v.optional(v.number()),
     storageId: v.optional(v.id('_storage')),
+    /** Set when staff mint the intent for a file on a Portal resource. */
+    resourceId: v.optional(v.id('sharedResources')),
   })
     .index('by_orgId_createdAt', ['orgId', 'createdAt'])
     .index('by_createdAt', ['createdAt']),

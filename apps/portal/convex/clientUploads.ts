@@ -209,6 +209,7 @@ export const finalizeUpload = clientMutation({
  * - it is older than 24 hours
  * - its id is not `clientUploads.storageId`
  * - its id is not `uploadIntents.storageId`
+ * - its id is not `resourceAttachments.storageId`
  *
  * Those are the only portal tables that store a Convex `_storage` id.
  * Shared Resources, doc images, and other files are Vercel Blob pathnames
@@ -242,6 +243,12 @@ export const gcOrphanedUploadBlobs = internalMutation({
       ) {
         continue;
       }
+      // Files on Portal resources: checked by index, only for sweep candidates.
+      const attached = await ctx.db
+        .query('resourceAttachments')
+        .withIndex('by_storageId', (q) => q.eq('storageId', file._id))
+        .first();
+      if (attached) continue;
       await ctx.storage.delete(file._id);
       deleted += 1;
     }
