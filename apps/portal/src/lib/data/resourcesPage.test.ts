@@ -61,14 +61,31 @@ describe('Portal resource editing seam', () => {
     assert.equal(staff.portalDetail.data, null);
   });
 
-  it('a new Portal resource counts under All and Files & links, not recaps', async () => {
+  it('a new Portal resource counts under All, Files & links and Drafts, not recaps', async () => {
     const { resourceListStats, resourceMatchesFilter } = await import('./resourceList');
-    const portal = { type: null, publishToWarehaus: false };
+    const portal = { type: null, publishToWarehaus: false, portal: true };
     assert.equal(resourceMatchesFilter(portal, 'all'), true);
     assert.equal(resourceMatchesFilter(portal, 'files-links'), true);
-    assert.equal(resourceMatchesFilter(portal, 'draft-recap'), false);
+    assert.equal(resourceMatchesFilter(portal, 'draft-recap'), true);
     const stats = resourceListStats([portal], true);
     assert.equal(stats.files, 1);
-    assert.equal(stats.drafts, 0);
+    assert.equal(stats.drafts, 1);
+    assert.equal(stats.meetings, 0);
+  });
+
+  it('a published Portal resource leaves Drafts', async () => {
+    const { resourceListStats, resourceMatchesFilter } = await import('./resourceList');
+    const portal = { type: null, publishToWarehaus: true, portal: true };
+    assert.equal(resourceMatchesFilter(portal, 'draft-recap'), false);
+    assert.equal(resourceListStats([portal], true).drafts, 0);
+  });
+
+  it('clients never count or open a Portal draft', async () => {
+    const { resourceListStats } = await import('./resourceList');
+    const { clientMayOpenResource } = await import('./resourcesPage');
+    assert.equal(resourceListStats([{ type: null, publishToWarehaus: false, portal: true }], false).drafts, 0);
+    const draft = { id: 'r1', name: 'Brand handoff', notionPageId: 'portal-resource:x', publishToWarehaus: false };
+    assert.equal(clientMayOpenResource(draft as never), false);
+    assert.equal(clientMayOpenResource({ ...draft, publishToWarehaus: true } as never), true);
   });
 });

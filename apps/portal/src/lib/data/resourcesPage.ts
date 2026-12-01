@@ -88,6 +88,8 @@ export type ResourceEditing = {
   /** Creates a draft. Resolves to the new id, or null when nothing was written (fixtures). */
   create: (input: { orgId: string; title: string; body: string | null }) => Promise<string | null>;
   update: (input: { resourceId: string; title: string; body: string | null }) => Promise<void>;
+  /** Publish a Portal resource to its client (after the confirm step), or take it back to a draft. */
+  setPublished: (resourceId: string, published: boolean) => Promise<void>;
   /** Files and links on a Portal resource. Each call writes at once. */
   attachments: ResourceAttachmentOps;
 };
@@ -222,6 +224,7 @@ export function fixtureResourcesPage(isStaff: boolean): ResourcesPage {
       clientOptions: isStaff ? FIXTURE_CLIENTS.map((client) => ({ id: client.id, name: client.name })) : [],
       create: async () => null,
       update: async () => {},
+      setPublished: async () => {},
       attachments: FIXTURE_ATTACHMENT_OPS,
     },
   };
@@ -250,6 +253,7 @@ function useLiveResourcesPage(input: Input & { enabled: boolean }): ResourcesPag
   const [retrying, setRetrying] = useState(false);
   const createResource = useMutation(api.portalResources.create);
   const updateResource = useMutation(api.portalResources.update);
+  const setResourcePublished = useMutation(api.portalResources.setPublished);
   const mintUploadUrl = useMutation(api.portalResources.generateUploadUrl);
   const addFile = useMutation(api.portalResources.addFile);
   const addLink = useMutation(api.portalResources.addLink);
@@ -322,6 +326,10 @@ function useLiveResourcesPage(input: Input & { enabled: boolean }): ResourcesPag
           title,
           ...(body != null ? { body } : {}),
         });
+      },
+      setPublished: async (resourceId, published) => {
+        if (!on || !isStaff) return;
+        await setResourcePublished({ hostSlug, resourceId: resourceId as Id<'sharedResources'>, published });
       },
       attachments: {
         uploadFile: async (resourceId, file, onProgress, signal) => {

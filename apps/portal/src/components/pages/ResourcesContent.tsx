@@ -20,6 +20,7 @@ import { PublishChip } from '@/components/sync/SyncChip';
 import {
   attachedHint,
   isDraftRecap,
+  isPortalDraft,
   isMeetingResource,
   resourceListStats,
   resourceMatchesFilter,
@@ -249,7 +250,9 @@ export function ResourcesContent() {
     : activeSection === 'meeting-notes' || activeSection === 'files-links'
       ? activeSection
       : 'all';
-  const visible = rows.filter((row) => resourceMatchesFilter(row, isStaff || filter !== 'draft-recap' ? filter : 'all'));
+  const visible = rows.filter((row) =>
+    resourceMatchesFilter({ ...row, portal: isPortalResourceRow(row) }, isStaff || filter !== 'draft-recap' ? filter : 'all'),
+  );
   useEffect(() => {
     if (keepDraft.current) {
       keepDraft.current = false;
@@ -433,6 +436,11 @@ export function ResourcesContent() {
                   ? () => setEditor({ kind: 'edit', resourceId: row.id })
                   : undefined
               }
+              onSetPublished={
+                isStaff && portal && portalDetail?.editable
+                  ? (published) => page.editing.setPublished(row.id, published)
+                  : undefined
+              }
             />
           )}
           {editorSheet}
@@ -445,13 +453,14 @@ export function ResourcesContent() {
     type: row.type,
     publishToWarehaus: isStaff ? row.publishToWarehaus : true,
     attachedCount: page.attachmentCount(row),
+    portal: isPortalResourceRow(row),
   }));
   const stats = resourceListStats(counted, isStaff);
   const chips: Array<{ key: ResourceListFilter; label: string; count: number }> = [
     { key: 'all', label: 'All', count: stats.total },
     { key: 'meeting-notes', label: 'Meeting notes', count: stats.meetings },
     { key: 'files-links', label: 'Files & links', count: stats.files },
-    ...(isStaff ? [{ key: 'draft-recap' as const, label: 'Draft recap', count: stats.drafts }] : []),
+    ...(isStaff ? [{ key: 'draft-recap' as const, label: 'Drafts', count: stats.drafts }] : []),
   ];
   const chooseFilter = (key: ResourceListFilter) => {
     if (key === 'draft-recap') {
@@ -486,7 +495,7 @@ export function ResourcesContent() {
             {[
               { label: 'Meeting notes', value: stats.meetings, hint: attachedHint(stats.attached, isStaff) },
               ...(isStaff
-                ? [{ label: 'Draft recaps', value: stats.drafts, hint: 'Not visible to clients' }]
+                ? [{ label: 'Drafts', value: stats.drafts, hint: 'Not visible to clients' }]
                 : []),
               { label: 'Published recaps', value: stats.published, hint: isStaff ? 'Client-safe only' : 'Shared with you' },
             ].map((stat) => (
@@ -589,13 +598,15 @@ export function ResourcesContent() {
                     {visible.map((row) => {
                       const kind = resourceKind(row.type ?? null);
                       const meeting = isMeetingResource(row.type);
-                      const draft = isStaff && isDraftRecap(row);
-                      const recap = meeting ? (draft ? 'Draft recap' : 'Recap published') : null;
+                      const portalRow = isPortalResourceRow(row);
+                      const draft = isStaff && (isDraftRecap(row) || isPortalDraft({ ...row, portal: portalRow }));
+                      const recap = meeting ? (draft ? 'Draft recap' : 'Recap published') : portalRow && draft ? 'Draft' : null;
                       const when = row.updatedAt ?? row.lastSyncedAt ?? null;
                       const marks = (
                         <span className="inline-flex flex-wrap items-center gap-2">
                           {recap ? (
                             <span
+                              data-testid={draft ? 'resource-draft-badge' : undefined}
                               className="ds-mono inline-flex items-center whitespace-nowrap"
                               style={{
                                 border: draft ? '1px dashed var(--border-2)' : '1px solid var(--border-2)',

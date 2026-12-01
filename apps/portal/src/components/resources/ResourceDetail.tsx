@@ -1,7 +1,11 @@
 'use client';
 
-import type { ReactNode } from 'react';
-import { Pill, PortalCheckbox, Surface } from '@/components/ui/primitives';
+import { useState, type ReactNode } from 'react';
+import { userFacingErrorMessage } from '@convex/_lib/userFacingError';
+import { Pill, PortalCheckbox, PrimaryButton, Surface } from '@/components/ui/primitives';
+import { PortalModal } from '@/components/ui/PortalModal';
+import { ConfirmFrame } from '@/components/projects/milestoneDetailsEdit';
+import { useMaxWidth } from '@/lib/design/useMaxWidth';
 import { PublishChip, SyncChip } from '@/components/sync/SyncChip';
 import { staffNotesHref } from '@warehaus/portal-sync';
 import { notionNotesHref, recapSections, resourceMeta, usedInTasksSubtitle } from '@/lib/data/resourceDetail';
@@ -108,6 +112,7 @@ export function ResourceDetail({
   tasksLoading,
   onOpenTask,
   onEdit,
+  onSetPublished,
 }: {
   resource: ResourceDetailModel;
   tasks: ResourceTaskRow[];
@@ -115,6 +120,8 @@ export function ResourceDetail({
   onOpenTask: (taskId: string) => void;
   /** Staff, Portal resources only. Notion-synced resources stay read-only. */
   onEdit?: () => void;
+  /** Staff, Portal resources only. Publish (after the confirm step) or unpublish. */
+  onSetPublished?: (published: boolean) => Promise<void>;
 }) {
   if (resource.portal) {
     return (
@@ -124,6 +131,7 @@ export function ResourceDetail({
         tasksLoading={tasksLoading}
         onOpenTask={onOpenTask}
         onEdit={resource.staff ? onEdit : undefined}
+        onSetPublished={resource.staff ? onSetPublished : undefined}
       />
     );
   }
@@ -407,14 +415,33 @@ function PortalResourceDetail({
   tasksLoading,
   onOpenTask,
   onEdit,
+  onSetPublished,
 }: {
   resource: ResourceDetailModel;
   tasks: ResourceTaskRow[];
   tasksLoading: boolean;
   onOpenTask: (taskId: string) => void;
   onEdit?: () => void;
+  onSetPublished?: (published: boolean) => Promise<void>;
 }) {
   const published = resource.publishToWarehaus === true;
+  const phone = useMaxWidth(480);
+  const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [publishError, setPublishError] = useState<string | null>(null);
+  const writePublished = async (next: boolean) => {
+    if (!onSetPublished || busy) return;
+    setBusy(true);
+    setPublishError(null);
+    try {
+      await onSetPublished(next);
+      setConfirming(false);
+    } catch (err) {
+      setPublishError(userFacingErrorMessage(err, next ? 'Could not publish the resource' : 'Could not unpublish the resource'));
+    } finally {
+      setBusy(false);
+    }
+  };
   const meta = [
     'Portal resource',
     resource.staff ? resource.clientName : resource.projectName,
@@ -437,12 +464,44 @@ function PortalResourceDetail({
                 <span style={{ color: 'var(--faint)' }}>SOURCE</span> portal
               </span>
             </div>
-            {onEdit ? (
-              <div className="mt-6 flex flex-wrap gap-2">
-                <button type="button" data-testid="edit-resource" onClick={onEdit} style={portalButton}>
-                  Edit
-                </button>
+            {onEdit || onSetPublished ? (
+              <div className="mt-6 flex flex-wrap items-center gap-2">
+                {onEdit ? (
+                  <button type="button" data-testid="edit-resource" onClick={onEdit} style={portalButton}>
+                    Edit
+                  </button>
+                ) : null}
+                {onSetPublished && !published ? (
+                  <PrimaryButton
+                    testId="publish-resource"
+                    height={42}
+                    paddingInline={16}
+                    disabled={busy}
+                    onClick={() => {
+                      setPublishError(null);
+                      setConfirming(true);
+                    }}
+                  >
+                    Publish to client
+                  </PrimaryButton>
+                ) : null}
+                {onSetPublished && published ? (
+                  <button
+                    type="button"
+                    data-testid="unpublish-resource"
+                    disabled={busy}
+                    onClick={() => void writePublished(false)}
+                    style={{ ...portalButton, border: '1px solid transparent', color: 'var(--muted)', cursor: busy ? 'wait' : 'pointer' }}
+                  >
+                    {busy ? 'Unpublishing…' : 'Unpublish'}
+                  </button>
+                ) : null}
               </div>
+            ) : null}
+            {publishError && !confirming ? (
+              <p role="alert" data-testid="resource-publish-error" className="mt-3" style={{ color: 'var(--danger-text)', fontSize: 14, lineHeight: '21px' }}>
+                {publishError}
+              </p>
             ) : null}
           </>
         ) : null}
@@ -496,6 +555,52 @@ function PortalResourceDetail({
       </Section>
 
       <UsedInTasks resource={resource} tasks={tasks} tasksLoading={tasksLoading} onOpenTask={onOpenTask} />
+
+      {confirming && onSetPublished ? (
+        <PortalModal
+          testId="resource-publish-confirm"
+          label="Publish to client?"
+          onClose={() => {
+            if (!busy) setConfirming(false);
+          }}
+          narrow={phone}
+          sheet="bottom"
+          width={640}
+          header="default"
+          focusCancel
+          showFooter={false}
+        >
+          <ConfirmFrame
+            busy={busy}
+            error={publishError}
+            confirmLabel="Publish"
+            onCancel={() => setConfirming(false)}
+            onConfirm={() => void writePublished(true)}
+          >
+            <p style={{ fontSize: 14, lineHeight: '21px' }}>
+              {resource.clientName ? `${resource.clientName}’s client users` : 'Client users'} will see {resource.name} in their Portal.
+            </p>
+            <div className="mt-3" style={{ border: '1px solid var(--border)', borderRadius: 14, padding: '4px 16px' }}>
+              {(
+                [
+                  ['THEY SEE', 'Title, content, files and links, read only'],
+                  ['HIDDEN', 'Other drafts, staff-only resources and Notion notes'],
+                  ['WHO', resource.clientName ? `Client users on ${resource.clientName}` : 'Client users on this client'],
+                ] as const
+              ).map(([label, value], index) => (
+                <div key={label} className="flex gap-3 py-3" style={{ borderTop: index === 0 ? 'none' : '1px solid var(--border)' }}>
+                  <span style={{ width: 120, flex: '0 0 auto', fontFamily: 'var(--font-mono)', fontSize: 12, lineHeight: '18px', color: 'var(--muted)' }}>{label}</span>
+                  <span style={{ fontSize: 14, lineHeight: '21px' }}>{value}</span>
+                </div>
+              ))}
+            </div>
+            <p className="mt-3 flex items-center gap-2" style={{ fontFamily: 'var(--font-mono)', fontSize: 12, lineHeight: '18px', color: 'var(--muted)' }}>
+              <Icon name="Eye" color="muted" size="xs" className="shrink-0" />
+              Nothing changes until you confirm. You can unpublish any time.
+            </p>
+          </ConfirmFrame>
+        </PortalModal>
+      ) : null}
     </div>
   );
 }

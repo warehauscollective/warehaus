@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { gcOrphanedUploadBlobs } from '../clientUploads';
+import { forClient as searchForClient } from '../search';
+import { listForClient } from '../sharedResources';
 import {
   addFile,
   addLink,
@@ -241,6 +243,24 @@ describe('portalResources reads', () => {
     assert.equal(JSON.stringify(view).includes('storageId'), false);
     assert.deepEqual(t.reads.unbounded(), []);
     assert.deepEqual(t.reads.unindexed(), []);
+  });
+
+  it('client lists and search leave out a draft until staff publish it, and drop it again on unpublish', async () => {
+    const { t, id } = await published();
+    const listed = async () =>
+      (await t.call<{ id: string }[]>(listForClient, {}, { as: 'client' })).map((row) => String(row.id));
+    const found = async () =>
+      (await t.call<{ resources: { id: string }[] }>(searchForClient, { q: 'Brand' }, { as: 'client' })).resources.map(
+        (hit) => String(hit.id),
+      );
+    assert.equal((await listed()).includes(id), false);
+    assert.equal((await found()).includes(id), false);
+    await t.call(setPublished, { resourceId: id, published: true }, { as: 'staff' });
+    assert.equal((await listed()).includes(id), true);
+    assert.equal((await found()).includes(id), true);
+    await t.call(setPublished, { resourceId: id, published: false }, { as: 'staff' });
+    assert.equal((await listed()).includes(id), false);
+    assert.equal((await found()).includes(id), false);
   });
 
   it('the client query refuses Notion rows and staff-only callers get the staff view', async () => {
