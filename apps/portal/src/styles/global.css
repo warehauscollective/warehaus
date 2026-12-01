@@ -1063,3 +1063,83 @@ body:has([data-dock-layer='task']):not(:has(.portal-modal-scrim:not([data-dock-l
     display: none;
   }
 }
+
+/*
+ * Portal rich text (resource content). Shared by the read-only renderer
+ * (RichTextContent) and the Tiptap editor surface (RichTextEditor), so what
+ * staff type looks like what clients read. Figma: Organism/Resource editor.
+ */
+.portal-rich-text {
+  color: var(--fg);
+  font-size: 15px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.portal-rich-text > * + * {
+  margin-top: 10px;
+}
+.portal-rich-text p,
+.portal-rich-text h2,
+.portal-rich-text h3,
+.portal-rich-text ul,
+.portal-rich-text ol,
+.portal-rich-text blockquote,
+.portal-rich-text pre {
+  margin-bottom: 0;
+}
+.portal-rich-text h2 {
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+.portal-rich-text h3 {
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+.portal-rich-text ul {
+  list-style: disc;
+  padding-left: 20px;
+}
+.portal-rich-text ol {
+  list-style: decimal;
+  padding-left: 22px;
+}
+.portal-rich-text li + li {
+  margin-top: 6px;
+}
+.portal-rich-text li > p {
+  margin: 0;
+}
+.portal-rich-text blockquote {
+  border-left: 2px solid var(--border-2, var(--border));
+  padding-left: 12px;
+  color: var(--muted);
+}
+.portal-rich-text a {
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.portal-rich-text code {
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 0.9em;
+  background: var(--surface-2);
+  border-radius: 4px;
+  padding: 1px 4px;
+}
+.portal-rich-text pre {
+  background: var(--surface-2);
+  border-radius: 8px;
+  padding: 10px 12px;
+  overflow-x: auto;
+  white-space: pre;
+}
+.portal-rich-text pre code {
+  background: none;
+  padding: 0;
+}
+.portal-rich-text.ProseMirror {
+  outline: none;
+  min-height: 160px;
+}
