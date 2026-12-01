@@ -294,9 +294,14 @@ export function ResourcesContent() {
       mode={{ kind: 'new' }}
       initial={{ title: '', body: null, orgId: '' }}
       clients={page.editing.clientOptions}
+      attachments={{ saved: [], ops: page.editing.attachments }}
       onClose={() => setEditor(null)}
-      onSave={async (value) => {
-        const id = await page.editing.create(value);
+      onSave={async (value, resourceId) => {
+        if (!resourceId) return page.editing.create(value);
+        await page.editing.update({ resourceId, title: value.title, body: value.body });
+        return resourceId;
+      }}
+      onSaved={(id) => {
         setEditor(null);
         if (id) openResource(id);
       }}
@@ -312,11 +317,13 @@ export function ResourcesContent() {
       }}
       initial={{ title: editedDetail.title, body: editedDetail.body, orgId: editedDetail.orgId ?? '' }}
       clients={page.editing.clientOptions}
+      attachments={{ saved: editedDetail.attachments, ops: page.editing.attachments }}
       onClose={() => setEditor(null)}
       onSave={async (value) => {
         await page.editing.update({ resourceId: editedDetail.id, title: value.title, body: value.body });
-        setEditor(null);
+        return editedDetail.id;
       }}
+      onSaved={() => setEditor(null)}
     />
   ) : null;
 
@@ -414,6 +421,7 @@ export function ResourcesContent() {
                       portal: true,
                       body: portalDetail?.body ?? null,
                       bodyLoading: page.portalDetail.loading,
+                      attachments: portalDetail?.attachments ?? [],
                     }
                   : {}),
               }}

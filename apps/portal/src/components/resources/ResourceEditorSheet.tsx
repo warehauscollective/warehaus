@@ -1,13 +1,15 @@
 'use client';
 
-import { useId, useState, type CSSProperties, type FormEvent } from 'react';
+import { useCallback, useId, useRef, useState, type CSSProperties, type FormEvent } from 'react';
 import { userFacingErrorMessage } from '@convex/_lib/userFacingError';
 import { PORTAL_RESOURCE_TITLE_MAX } from '@convex/_lib/portalResources';
 import { Icon } from '@/components/ui/Icon';
 import { PortalModal } from '@/components/ui/PortalModal';
 import { OutlineButton, PrimaryButton } from '@/components/ui/primitives';
 import { useMaxWidth } from '@/lib/design/useMaxWidth';
-import type { ResourceClientOption } from '@/lib/data/resourcesPage';
+import type { ResourceAttachmentView } from '@/lib/data/resourceAttachments';
+import type { ResourceAttachmentOps, ResourceClientOption } from '@/lib/data/resourcesPage';
+import { ResourceAttachmentsEditor, type ResourceAttachmentsEditorHandle } from './ResourceAttachments';
 import { RichTextEditor } from './RichTextEditor';
 
 /**
@@ -15,6 +17,10 @@ import { RichTextEditor } from './RichTextEditor';
  * sheet at 1440, bottom sheet at 390). Staff only. A new resource saves as a
  * draft; publishing is a separate step on the resource page. Portal resources
  * live in Convex only and are never sent to Notion.
+ *
+ * Files and links: on a saved resource each one writes as it is added. On a
+ * new resource they wait, and upload in order right after the draft is
+ * created. If any fail, the sheet stays open on the new draft to retry them.
  */
 export type ResourceEditorValue = {
   title: string;
@@ -34,15 +40,25 @@ export function ResourceEditorSheet({
   mode,
   initial,
   clients,
+  attachments,
   onClose,
   onSave,
+  onSaved,
 }: {
   mode: ResourceEditorMode;
   initial: ResourceEditorValue;
   clients: readonly ResourceClientOption[];
+  /** Saved files and links (edit) and the writes for them. */
+  attachments: { saved: readonly ResourceAttachmentView[]; ops: ResourceAttachmentOps };
   onClose: () => void;
-  /** Rejects with the server error; the sheet stays open and keeps the entries. */
-  onSave: (value: ResourceEditorValue) => Promise<void>;
+  /**
+   * Creates (resourceId null) or updates the resource and resolves to its id,
+   * or null when nothing was written (fixture preview). Rejects with the
+   * server error; the sheet stays open and keeps the entries.
+   */
+  onSave: (value: ResourceEditorValue, resourceId: string | null) => Promise<string | null>;
+  /** Everything saved. The page closes the sheet and opens the resource. */
+  onSaved: (resourceId: string | null) => void;
 }) {
   const narrow = useMaxWidth(480);
   const ids = useId();
@@ -51,8 +67,14 @@ export function ResourceEditorSheet({
   const [orgId, setOrgId] = useState(initial.orgId || (clients.length === 1 ? clients[0]!.id : ''));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** A new resource whose draft exists but whose files or links still need a retry. */
+  const [createdId, setCreatedId] = useState<string | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const files = useRef<ResourceAttachmentsEditorHandle>(null);
+  const onBusyChange = useCallback((busy: boolean) => setUploading(busy), []);
 
-  const isNew = mode.kind === 'new';
+  const isNew = mode.kind === 'new' && !createdId;
+  const liveId = mode.kind === 'edit' ? mode.resourceId : null;
   const clientName =
     mode.kind === 'edit' ? mode.clientName : clients.find((client) => client.id === orgId)?.name ?? null;
   const published = mode.kind === 'edit' && mode.published;
@@ -65,15 +87,33 @@ export function ResourceEditorSheet({
       else if (!orgId) setError('Choose a client');
       return;
     }
+    if (files.current?.busy()) {
+      setError('Wait for the uploads to finish');
+      return;
+    }
     setSaving(true);
     setError(null);
+    let id: string | null;
     try {
-      await onSave({ title: title.trim(), body, orgId });
+      id = await onSave({ title: title.trim(), body, orgId }, liveId ?? createdId);
     } catch (err) {
       setError(userFacingErrorMessage(err, isNew ? 'Could not save the resource' : 'Could not save your changes'));
       setSaving(false);
+      return;
     }
+    if (mode.kind === 'new' && id && files.current?.hasWaiting()) {
+      setCreatedId(id);
+      const ok = await files.current.flush(id);
+      if (!ok) {
+        setError('The draft is saved, but some files or links did not upload. Retry or remove them, then save again.');
+        setSaving(false);
+        return;
+      }
+    }
+    onSaved(id ?? createdId);
   };
+
+  const close = () => (createdId ? onSaved(createdId) : onClose());
 
   const label = isNew ? 'Add resource' : 'Edit resource';
   return (
@@ -81,8 +121,8 @@ export function ResourceEditorSheet({
       testId="resource-editor"
       label={label}
       header="default"
-      onClose={onClose}
-      locked={saving}
+      onClose={close}
+      locked={saving || uploading}
       narrow={narrow}
       sheet="bottom"
       width={760}
@@ -90,10 +130,16 @@ export function ResourceEditorSheet({
       footer={
         <div className="flex items-center gap-2" style={{ flexWrap: narrow ? 'wrap' : 'nowrap' }}>
           <span className="ds-mono" style={{ flex: '1 1 auto', fontSize: 12, color: 'var(--muted)', minWidth: 0 }}>
-            {isNew ? 'Saves as a draft · Esc to close' : published ? 'Changes show to the client on save' : 'Still a draft · Esc to close'}
+            {uploading
+              ? 'Uploading files…'
+              : isNew
+                ? 'Saves as a draft · Esc to close'
+                : published
+                  ? 'Changes show to the client on save'
+                  : 'Still a draft · Esc to close'}
           </span>
-          <OutlineButton onClick={onClose} disabled={saving} testId="resource-editor-cancel">
-            Cancel
+          <OutlineButton onClick={close} disabled={saving || uploading} testId="resource-editor-cancel">
+            {createdId ? 'Close' : 'Cancel'}
           </OutlineButton>
           <PrimaryButton
             type="submit"
@@ -129,7 +175,7 @@ export function ResourceEditorSheet({
           </label>
           <label className="flex flex-col gap-2" style={{ flex: narrow ? '1 1 auto' : '0 0 180px', minWidth: 0 }}>
             <span className="ds-mono" style={LABEL_STYLE}>Client *</span>
-            {isNew ? (
+            {mode.kind === 'new' && !createdId ? (
               <select
                 data-testid="resource-editor-client"
                 value={orgId}
@@ -162,6 +208,19 @@ export function ResourceEditorSheet({
             placeholder="Write a description or paste content. Headings, lists and links are kept; anything else is cleaned up on save."
             disabled={saving}
             testId="resource-editor-content"
+          />
+        </div>
+
+        <div className="flex flex-col gap-2" data-testid="resource-editor-files">
+          <span className="ds-mono" style={LABEL_STYLE}>Files &amp; links</span>
+          <ResourceAttachmentsEditor
+            ref={files}
+            resourceId={liveId}
+            saved={attachments.saved}
+            ops={attachments.ops}
+            disabled={saving}
+            narrow={narrow}
+            onBusyChange={onBusyChange}
           />
         </div>
 

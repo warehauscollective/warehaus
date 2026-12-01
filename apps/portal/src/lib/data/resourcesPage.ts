@@ -27,6 +27,7 @@ import { isConvexConfigured } from '@/lib/convex/client';
 import { isStudioProjectName, withoutClientLeaks } from '@/lib/data/clientDetail';
 import { FIXTURE_CLIENTS, FIXTURE_DOCS, FIXTURE_PROJECTS, FIXTURE_RESOURCES, FIXTURE_TASKS, FIXTURE_TASK_RESOURCES } from '@/lib/data/fixtures';
 import { resourceAttachmentMeta, resourceSourceLabel } from '@/lib/data/resourceList';
+import { uploadToConvexStorage, type ResourceAttachmentView } from '@/lib/data/resourceAttachments';
 import { staffRosterQueriesDeployed } from '@/lib/data/staffRoster';
 
 type StaffResource = FunctionReturnType<typeof api.sharedResources.listForStaff>[number];
@@ -74,6 +75,8 @@ export type PortalResourceView = {
   editable: boolean;
   published: boolean | null;
   updatedAt: number | null;
+  /** Files and links in order. Files carry a download URL, never a storage id. */
+  attachments: ResourceAttachmentView[];
 };
 
 export type ResourceClientOption = { id: string; name: string };
@@ -85,6 +88,31 @@ export type ResourceEditing = {
   /** Creates a draft. Resolves to the new id, or null when nothing was written (fixtures). */
   create: (input: { orgId: string; title: string; body: string | null }) => Promise<string | null>;
   update: (input: { resourceId: string; title: string; body: string | null }) => Promise<void>;
+  /** Files and links on a Portal resource. Each call writes at once. */
+  attachments: ResourceAttachmentOps;
+};
+
+export type ResourceAttachmentOps = {
+  /** Mints an upload intent, sends the file with progress, then attaches it. */
+  uploadFile: (
+    resourceId: string,
+    file: File,
+    onProgress: (fraction: number) => void,
+    signal?: AbortSignal,
+  ) => Promise<void>;
+  addLink: (resourceId: string, url: string, title?: string) => Promise<void>;
+  remove: (attachmentId: string) => Promise<void>;
+  reorder: (resourceId: string, attachmentIds: string[]) => Promise<void>;
+};
+
+/** Fixture preview: nothing is written. Uploads report progress and finish. */
+const FIXTURE_ATTACHMENT_OPS: ResourceAttachmentOps = {
+  uploadFile: async (_resourceId, _file, onProgress) => {
+    onProgress(1);
+  },
+  addLink: async () => {},
+  remove: async () => {},
+  reorder: async () => {},
 };
 
 /** A row made in the Portal. Notion-synced rows are read-only. */
@@ -194,6 +222,7 @@ export function fixtureResourcesPage(isStaff: boolean): ResourcesPage {
       clientOptions: isStaff ? FIXTURE_CLIENTS.map((client) => ({ id: client.id, name: client.name })) : [],
       create: async () => null,
       update: async () => {},
+      attachments: FIXTURE_ATTACHMENT_OPS,
     },
   };
 }
@@ -221,6 +250,11 @@ function useLiveResourcesPage(input: Input & { enabled: boolean }): ResourcesPag
   const [retrying, setRetrying] = useState(false);
   const createResource = useMutation(api.portalResources.create);
   const updateResource = useMutation(api.portalResources.update);
+  const mintUploadUrl = useMutation(api.portalResources.generateUploadUrl);
+  const addFile = useMutation(api.portalResources.addFile);
+  const addLink = useMutation(api.portalResources.addLink);
+  const removeAttachment = useMutation(api.portalResources.removeAttachment);
+  const reorderAttachments = useMutation(api.portalResources.reorderAttachments);
 
   const source = (isStaff ? staff.resources ?? [] : clientRows.data ?? []) as ResourceRow[];
   const openRow = openResourceId ? source.find((row) => row.id === openResourceId) ?? null : null;
@@ -243,6 +277,7 @@ function useLiveResourcesPage(input: Input & { enabled: boolean }): ResourcesPag
         editable: 'editable' in portalState.data ? portalState.data.editable === true : false,
         published: 'published' in portalState.data ? portalState.data.published === true : null,
         updatedAt: portalState.data.updatedAt ?? null,
+        attachments: (portalState.data.attachments ?? []).map((item) => ({ ...item, id: String(item.id) })),
       }
     : null;
   const used = isStaff ? staffUsed : clientUsed;
@@ -287,6 +322,39 @@ function useLiveResourcesPage(input: Input & { enabled: boolean }): ResourcesPag
           title,
           ...(body != null ? { body } : {}),
         });
+      },
+      attachments: {
+        uploadFile: async (resourceId, file, onProgress, signal) => {
+          if (!on || !isStaff) return;
+          const id = resourceId as Id<'sharedResources'>;
+          const { uploadUrl, intentId } = await mintUploadUrl({ hostSlug, resourceId: id, byteSize: file.size });
+          const storageId = await uploadToConvexStorage(uploadUrl, file, onProgress, signal);
+          await addFile({
+            hostSlug,
+            resourceId: id,
+            intentId,
+            storageId: storageId as Id<'_storage'>,
+            filename: file.name,
+            byteSize: file.size,
+            ...(file.type ? { mimeType: file.type } : {}),
+          });
+        },
+        addLink: async (resourceId, url, title) => {
+          if (!on || !isStaff) return;
+          await addLink({ hostSlug, resourceId: resourceId as Id<'sharedResources'>, url, ...(title ? { title } : {}) });
+        },
+        remove: async (attachmentId) => {
+          if (!on || !isStaff) return;
+          await removeAttachment({ hostSlug, attachmentId: attachmentId as Id<'resourceAttachments'> });
+        },
+        reorder: async (resourceId, attachmentIds) => {
+          if (!on || !isStaff) return;
+          await reorderAttachments({
+            hostSlug,
+            resourceId: resourceId as Id<'sharedResources'>,
+            attachmentIds: attachmentIds as Id<'resourceAttachments'>[],
+          });
+        },
       },
     },
   };

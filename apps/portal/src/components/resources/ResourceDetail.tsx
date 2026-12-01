@@ -8,6 +8,8 @@ import { notionNotesHref, recapSections, resourceMeta, usedInTasksSubtitle } fro
 import { taskStatusColor } from '@/lib/data/view-models';
 import { Icon } from '@/components/ui/Icon';
 import { RichTextContent } from './RichTextContent';
+import { ResourceAttachmentList } from './ResourceAttachments';
+import type { ResourceAttachmentView } from '@/lib/data/resourceAttachments';
 import { displayedTaskStatus } from '@/lib/data/taskStatus';
 
 export type ResourceTaskRow = {
@@ -43,6 +45,8 @@ export type ResourceDetailModel = {
   /** Portal resources: the stored rich-text JSON. */
   body?: string | null;
   bodyLoading?: boolean;
+  /** Portal resources: files and links in order. */
+  attachments?: readonly ResourceAttachmentView[];
 };
 
 function LockedButton({ label, testId }: { label: string; testId: string }) {
@@ -476,6 +480,18 @@ function PortalResourceDetail({
               </p>
             }
           />
+        )}
+      </Section>
+
+      <Section
+        title="Files & links"
+        subtitle={resource.staff ? 'Downloads and links the client can open' : 'Download files and open links'}
+        testId="portal-resource-files"
+      >
+        {resource.bodyLoading ? (
+          <p aria-busy="true" style={{ color: 'var(--muted)', fontSize: 14 }}>Loading…</p>
+        ) : (
+          <ResourceAttachmentList items={resource.attachments ?? []} staff={resource.staff} />
         )}
       </Section>
 
