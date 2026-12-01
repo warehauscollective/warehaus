@@ -752,6 +752,51 @@ describe('task mark complete, archive and restore', () => {
   });
 });
 
+describe('milestone lists read each task once per load', () => {
+  // Each task's resource count and the org's shared resources are read once per
+  // list, not once per milestone. Many milestones times many tasks broke the
+  // Warehaus Portal project page on Convex read limits.
+  const seed = () => {
+    const w = world();
+    for (const name of ['m1', 'm2', 'm3']) w.milestone(name);
+    w.milestone('old', { archivedAt: 9 });
+    w.milestone('older', { archivedAt: 8 });
+    w.task('a', { milestone: 'm1' });
+    w.task('b', { milestone: 'm2' });
+    w.task('c', { milestone: 'm3' });
+    w.task('d', { milestone: 'old', archivedAt: 9 });
+    w.task('e', { milestone: 'older', archivedAt: 8 });
+    w.task('free', { milestone: null });
+    return w;
+  };
+  const readsOf = (t: MemoryCtx, table: string) => t.reads.all.filter((read) => read.table === table).length;
+
+  it('the roadmap reads task resources once per task and shared resources once', async () => {
+    const w = seed();
+    w.t.reads.reset();
+    const views = (await w.call(listForProject, { projectId: w.projectId })) as unknown as Array<{
+      id: string;
+      rows: Array<{ id: string }>;
+    }>;
+    assert.deepEqual(views.map((view) => w.name(view.id)), ['m1', 'm2', 'm3']);
+    assert.deepEqual(views.map((view) => view.rows.map((row) => w.name(row.id))), [['a'], ['b'], ['c']]);
+    assert.equal(readsOf(w.t, 'taskResources'), 4);
+    assert.equal(readsOf(w.t, 'sharedResources'), 1);
+  });
+
+  it('the Archived list reads task resources once per task and shared resources once', async () => {
+    const w = seed();
+    w.t.reads.reset();
+    const result = (await w.call(listArchivedForProject, { projectId: w.projectId })) as unknown as {
+      milestones: Array<{ id: string; rows: Array<{ id: string }> }>;
+    };
+    assert.deepEqual(result.milestones.map((view) => w.name(view.id)), ['old', 'older']);
+    assert.deepEqual(result.milestones.map((view) => view.rows.map((row) => w.name(row.id))), [['d'], ['e']]);
+    assert.equal(readsOf(w.t, 'taskResources'), 6);
+    assert.equal(readsOf(w.t, 'sharedResources'), 1);
+  });
+});
+
 describe('archived items stay out of normal reads', () => {
   const seed = () => {
     const w = world();
