@@ -19,6 +19,7 @@ import { authMirrorAllowedHere } from './notion';
 import { heldTaskProjectId } from '../_lib/milestoneDetails';
 import { v } from 'convex/values';
 import { notionWriteAllowedForTask } from '../_lib/milestoneReview';
+import { isPortalResource } from '../_lib/portalResources';
 import { internal } from '../_generated/api';
 import { internalMutation, internalQuery } from '../_generated/server';
 import type { Id } from '../_generated/dataModel';
@@ -407,6 +408,9 @@ export const upsertSharedResource = internalMutation({
       .query('sharedResources')
       .withIndex('by_notionPageId', (q) => q.eq('notionPageId', args.notionPageId))
       .unique();
+    // A Portal resource is Convex-only. A pull never creates or overwrites one.
+    if (isPortalResource(existing)) return existing!._id;
+    if (isPortalResource({ notionPageId: args.notionPageId })) return null;
     const now = Date.now();
     // Preserve Blob metadata when this pull did not re-copy (undefined args).
     const patch = {

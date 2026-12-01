@@ -888,10 +888,47 @@ export default defineSchema({
     publishToWarehaus: v.boolean(),
     archive: v.boolean(),
     source: v.optional(v.string()),
+    /**
+     * 'portal': made by staff in the Portal. Convex only, never sent to
+     * Notion, and the Notion pull never touches it (see
+     * `_lib/portalResources.ts`). Its notionPageId is a synthetic
+     * `portal-resource:` id. Omitted on Notion-synced rows, which stay
+     * read-only in the Portal.
+     */
+    origin: v.optional(v.literal('portal')),
+    /**
+     * Portal resources only. Rich-text content as sanitized Tiptap JSON
+     * (a serialized ProseMirror doc). Sanitized on write, never raw HTML.
+     */
+    body: v.optional(v.string()),
   })
     .index('by_orgId', ['orgId'])
     .index('by_notionPageId', ['notionPageId'])
     .index('by_externalId', ['externalId']),
+
+  /**
+   * Files and links on a Portal resource (origin 'portal'), in order.
+   * Convex only. Files live in Convex storage and arrive through a minted
+   * upload intent with a size cap. Read by resourceId, bounded.
+   */
+  resourceAttachments: defineTable({
+    orgId: v.id('clients'),
+    resourceId: v.id('sharedResources'),
+    kind: v.union(v.literal('file'), v.literal('link')),
+    /** kind 'file' only. */
+    storageId: v.optional(v.id('_storage')),
+    /** kind 'link' only. http(s) only. */
+    url: v.optional(v.string()),
+    /** kind 'file' only. */
+    filename: v.optional(v.string()),
+    mimeType: v.optional(v.string()),
+    byteSize: v.optional(v.number()),
+    /** Display label. A link falls back to its URL, a file to its filename. */
+    title: v.optional(v.string()),
+    sortOrder: v.number(),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  }).index('by_resourceId_sortOrder', ['resourceId', 'sortOrder']),
 
   clientDocs: defineTable({
     orgId: v.id('clients'),
