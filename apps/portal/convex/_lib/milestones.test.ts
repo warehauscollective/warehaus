@@ -234,13 +234,13 @@ describe('who may edit', () => {
     assert.deepEqual(again, { ok: true, from: 'Ready to Ship', status: 'Ready to Ship', wrote: false });
   });
 
-  it('starts a new milestone at Planning and never at Shipped', () => {
+  it('starts a new milestone at Idea and never at Shipped', () => {
     const base = { actor: 'human' as const, name: 'Launch', objective: 'Up', goals: [] };
     const plain = createMilestoneDecision(base);
-    assert.equal(plain.ok && plain.milestone.status, 'Planning');
+    assert.equal(plain.ok && plain.milestone.status, 'Idea');
     assert.equal(plain.ok && plain.activityType, null);
-    const idea = createMilestoneDecision({ ...base, status: 'Idea' });
-    assert.equal(idea.ok && idea.milestone.status, 'Idea');
+    const planning = createMilestoneDecision({ ...base, status: 'Planning' });
+    assert.equal(planning.ok && planning.milestone.status, 'Planning');
     assert.deepEqual(createMilestoneDecision({ ...base, status: 'Shipped' }), {
       ok: false,
       reason: 'Staff set Shipped when every task that is not Parked is Done. A task reaches Shipped only after its pull request is verified merged.',

@@ -32,7 +32,7 @@ describe('milestone status list', () => {
       'Shipped',
       'Parked',
     ]);
-    assert.equal(DEFAULT_MILESTONE_STATUS, 'Planning');
+    assert.equal(DEFAULT_MILESTONE_STATUS, 'Idea');
   });
 
   it('knows a status from anything else', () => {

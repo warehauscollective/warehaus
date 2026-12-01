@@ -33,7 +33,7 @@ export const MILESTONE_STATUS_CATEGORY: Record<MilestoneStatus, MilestoneStatusC
 };
 
 /** A new milestone starts here unless the caller names another status. */
-export const DEFAULT_MILESTONE_STATUS: MilestoneStatus = 'Planning';
+export const DEFAULT_MILESTONE_STATUS: MilestoneStatus = 'Idea';
 
 export const STATUS_ACTIVITY = 'milestone.status';
 export const UNKNOWN_STATUS = 'Unknown status';

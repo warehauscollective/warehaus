@@ -704,7 +704,9 @@ async function insertMilestone(
     ...(args.createdByContactId ? { createdByContactId: args.createdByContactId } : {}),
     ...(args.createdVia ? { createdVia: args.createdVia } : {}),
     branch: await uniqueMilestoneBranch(ctx, created.milestone.name),
-    // A milestone made here has no tasks yet, whoever made it. The runner plans it.
+    // A milestone starts at Idea, so no planning run is queued on create. It is
+    // queued when the milestone enters Planning. A caller that names Planning
+    // explicitly still gets a queued plan here, since the milestone has no tasks yet.
     ...(planningForNewMilestone({ taskCount: 0, status: created.milestone.status })
       ? { planning: 'queued' as const, planningIteration: 1 }
       : {}),

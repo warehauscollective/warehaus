@@ -530,6 +530,20 @@ describe('queue rules', () => {
     assert.equal(t.row(listed.body.id)?.planning, undefined);
   });
 
+  it('starts a staff milestone created with no status at Idea, with no plan queued', async () => {
+    const t = memoryCtx();
+    const { projectId } = building(t, []);
+    const created = await t.call<{ id: string }>(
+      createStaffMilestone,
+      { projectId, name: 'No status given', objective: 'Ship it', goals: [] as string[] },
+      { as: 'staff' },
+    );
+    const row = t.row(created.id);
+    assert.equal(row?.status, 'Idea');
+    assert.equal(row?.planning, undefined);
+    assert.equal(row?.planningIteration, undefined);
+  });
+
   it('keeps one task run per milestone and releases a run whose runner went quiet', async () => {
     const { runIsStuck, STUCK_RUN_AFTER_MS } = await import('./agentRun');
     assert.equal(runIsStuck({ lastSeenAt: 0, startedAt: 0, now: STUCK_RUN_AFTER_MS }), true);
