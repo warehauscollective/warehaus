@@ -6,7 +6,6 @@ import { api } from '@convex/_generated/api';
 import type { Id } from '@convex/_generated/dataModel';
 import { BRIEF_FIELDS, CONTEXT_LIMITS, type BriefFieldKey, type ContextView } from '@convex/_lib/projectContext';
 import { userFacingErrorMessage } from '@convex/_lib/userFacingError';
-import { PortalModal } from '@/components/ui/PortalModal';
 import { OutlineButton, PrimaryButton } from '@/components/ui/primitives';
 import { useSafeQuery } from '@/hooks/useSafeQuery';
 import {
@@ -15,7 +14,6 @@ import {
   contextDate,
   contextSubTabs,
   countMeta,
-  grillingPrompt,
   type ContextSubTab,
 } from '@/lib/data/projectContextView';
 import { FieldLabel, Panel, fieldStyle } from './milestoneChrome';
@@ -364,82 +362,5 @@ export function ProjectContextTab({
         {section()}
       </div>
     </div>
-  );
-}
-
-/**
- * A grilling prompt to paste into Grok or Claude. The portal runs no model.
- * Pass `project` for the project brief, or `prompt` with its own copy for a
- * milestone (Grill first).
- */
-export function GrillingPromptModal(
-  props: { onClose: () => void } & (
-    | { project: { id: string; name: string } }
-    | { prompt: string; label: string; intro: string; note?: string; testId?: string }
-  ),
-) {
-  const { onClose } = props;
-  const isProject = 'project' in props;
-  const prompt = isProject ? grillingPrompt(props.project) : props.prompt;
-  const label = isProject ? 'Start grilling' : props.label;
-  const intro = isProject
-    ? 'Paste this into Grok or Claude. The bot asks the questions and saves the brief, glossary and decisions to this project as you answer.'
-    : props.intro;
-  const note = isProject ? null : (props.note ?? null);
-  const testId = isProject ? 'grilling-prompt-dialog' : (props.testId ?? 'grilling-prompt-dialog');
-  const [copied, setCopied] = useState(false);
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(prompt);
-      setCopied(true);
-    } catch {
-      setCopied(false);
-    }
-  };
-  const copyButton = <PrimaryButton onClick={() => void copy()}>{copied ? 'Copied' : 'Copy prompt'}</PrimaryButton>;
-  return (
-    <PortalModal
-      testId={testId}
-      label={label}
-      onClose={onClose}
-      header="default"
-      footer={
-        isProject ? undefined : (
-          <div className="flex flex-wrap items-center justify-end gap-3">
-            <span aria-live="polite" style={meta}>
-              {copied ? 'Prompt copied.' : ''}
-            </span>
-            {copyButton}
-          </div>
-        )
-      }
-    >
-      <div className="flex flex-col gap-4">
-        <p style={muted}>{intro}</p>
-        <textarea
-          readOnly
-          rows={isProject ? 7 : 9}
-          value={prompt}
-          aria-label="Grilling prompt"
-          data-testid="grilling-prompt"
-          onFocus={(event) => event.currentTarget.select()}
-          style={{ ...fieldStyle, resize: 'none', fontFamily: 'var(--font-mono, monospace)', fontSize: 12, lineHeight: '18px' }}
-        />
-        {note ? (
-          <p className="ds-mono" data-testid="grilling-prompt-note" style={{ ...meta, margin: 0, fontSize: 11, lineHeight: '17px' }}>
-            {note}
-          </p>
-        ) : null}
-        {isProject ? (
-          <div className="flex flex-wrap items-center gap-3">
-            {copyButton}
-            <OutlineButton onClick={onClose}>Close</OutlineButton>
-            <span aria-live="polite" style={meta}>
-              {copied ? 'Prompt copied.' : ''}
-            </span>
-          </div>
-        ) : null}
-      </div>
-    </PortalModal>
   );
 }

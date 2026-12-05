@@ -22,13 +22,11 @@ const done = { ...base, grill: { status: 'done' as const, brief: PREVIEW_MILESTO
 
 const brief = (milestone: Pick<MilestoneRoadmapView, 'status' | 'grill'>) =>
   renderToStaticMarkup(createElement(MilestoneBriefSection, { milestone }));
-const card = (milestone: typeof base, modalOpen = false) =>
+const card = (milestone: typeof base) =>
   renderToStaticMarkup(
     createElement(MilestoneGrillCard, {
       milestone,
-      projectName: 'Warehaus Portal',
-      modalOpen,
-      onModal: () => undefined,
+      onOpen: () => undefined,
       onStart: () => undefined,
       onFinish: () => undefined,
     }),
@@ -93,19 +91,19 @@ describe('Grill first card', () => {
     assert.equal(card({ ...base, status: 'Building' }), '');
   });
 
-  it('while open: on hold, Done grilling, plan now, and the saved line', () => {
+  it('while open: on hold, Done grilling, plan now, Answer questions and the saved line', () => {
     const html = card(open);
     assert.match(html, /PLANNING · ON HOLD/);
     assert.match(html, /Done grilling, plan now/);
-    assert.match(html, /Copy grilling prompt/);
+    assert.match(html, /data-testid="milestone-grill-answer"[^>]*>Answer questions</);
+    assert.match(html, /Answer the runner&#x27;s questions in the grilling window\./);
     assert.match(html, /2 answers saved to the Brief · last at 10:42 AM/);
   });
 
-  it('the modal carries the milestone prompt', () => {
-    const html = card(open, true);
-    assert.match(html, /Grill first/);
-    assert.match(html, /Milestone id: m-1/);
-    assert.match(html, /save_milestone_brief/);
+  it('has no prompt to copy any more', () => {
+    const html = card(open);
+    assert.doesNotMatch(html, /Copy grilling prompt|Paste the grilling prompt|Grok/);
+    assert.doesNotMatch(html, /grilling-prompt/);
   });
 });
 

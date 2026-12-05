@@ -33,48 +33,6 @@ export function countMeta(count: number, one: string, many: string, none: string
   return `${count} ${count === 1 ? one : many}`;
 }
 
-/**
- * Text staff paste into Grok or Claude to start a grilling session.
- * The portal makes no model call; the bot runs the session with its own tools.
- */
-export function grillingPrompt(project: { id: string; name: string }): string {
-  return [
-    `Grill me on the Warehaus project "${project.name}".`,
-    `Project id: ${project.id}`,
-    '',
-    'Use the Warehaus Portal tools. Call get_grilling_instructions first and follow it.',
-    'Then call get_project_context for this project and do not ask again what is already settled.',
-    'Save the brief, glossary terms, and decisions to the project as we settle each one.',
-  ].join('\n');
-}
-
-/**
- * Text staff paste into Grok or Claude to grill one milestone before its tasks
- * are written. The session saves the settled answers with save_milestone_brief;
- * staff then press Done grilling, plan now. The portal makes no model call.
- */
-export function milestoneGrillingPrompt(milestone: {
-  id: string;
-  name: string;
-  objective: string;
-  goals: readonly string[];
-  projectName?: string | null;
-}): string {
-  const where = milestone.projectName ? `the ${milestone.projectName} milestone` : 'the Warehaus milestone';
-  const goals = milestone.goals.map((goal) => goal.trim()).filter((goal) => goal !== '');
-  return [
-    `Grill me about ${where} "${milestone.name}" before its tasks are written.`,
-    `Milestone id: ${milestone.id}`,
-    `Objective: ${milestone.objective.trim() || 'Not written yet.'}`,
-    goals.length > 0 ? `Done when:\n${goals.map((goal) => `- ${goal}`).join('\n')}` : 'Done when: not written yet.',
-    '',
-    'Use /grill-with-docs and the warehaus-portal MCP: read get_grilling_instructions and get_milestone_status first.',
-    'Ask one question at a time about who it is for, what done looks like, what is out of scope and what is still open.',
-    'Save each answer to the milestone Brief with save_milestone_brief as you go, sending the whole brief each time.',
-    'Do not write tasks. When we are done, tell me to press Done grilling, plan now, and finish.',
-  ].join('\n');
-}
-
 const day = (iso: string) => Date.parse(`${iso}T12:00:00Z`);
 
 /** Fixture context for the design preview routes. Matches Figma section P13. */

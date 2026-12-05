@@ -1,18 +1,17 @@
 'use client';
 
-import { useState, type CSSProperties } from 'react';
+import type { CSSProperties } from 'react';
 import type { MilestoneRoadmapView } from '@convex/_lib/milestones';
 import { useMaxWidth } from '@/lib/design/useMaxWidth';
-import { milestoneGrillingPrompt } from '@/lib/data/projectContextView';
-import { GrillingPromptModal } from './ProjectContext';
 import {
   BRIEF_NONE_BODY,
   BRIEF_OPEN_NOTE,
   BRIEF_READ_NOTE,
-  GRILL_COPY,
+  GRILL_ANSWER,
   GRILL_DONE,
   GRILL_FIRST,
-  GRILL_MODAL_INTRO,
+  GRILL_HOLD_BODY,
+  GRILL_OFFER_BODY,
   briefAnswers,
   briefMetaLine,
   briefState,
@@ -47,28 +46,26 @@ type GrillMilestone = Pick<MilestoneRoadmapView, 'id' | 'name' | 'objective' | '
 
 /**
  * Staff card on an Idea or Planning milestone: Grill first, or, while grilling
- * is open, the on-hold card with Done grilling, plan now.
+ * is open, the on-hold card with Done grilling, plan now and Answer questions.
+ * The grilling modal itself (GrillSessionModal) is opened by the page.
  */
 export function MilestoneGrillCard({
   milestone,
-  projectName,
   busy = false,
   error = null,
   onStart,
   onFinish,
-  modalOpen,
-  onModal,
+  onOpen,
 }: {
   milestone: GrillMilestone;
-  projectName?: string | null;
   busy?: boolean;
   error?: string | null;
-  /** Calls milestones.startGrilling, then opens the prompt. */
+  /** Calls grillSessions.start, which also opens milestone grilling, then opens the modal. */
   onStart: () => void;
-  /** Calls milestones.finishGrilling. */
+  /** Cancels the open session and calls milestones.finishGrilling. */
   onFinish: () => void;
-  modalOpen: boolean;
-  onModal: (open: boolean) => void;
+  /** Opens the grilling modal. */
+  onOpen: () => void;
 }) {
   const phone = useMaxWidth(767);
   const kind = grillCard(milestone);
@@ -88,9 +85,7 @@ export function MilestoneGrillCard({
             {kind === 'hold' ? 'Grilling first' : milestone.planning === 'queued' ? 'Waiting for a runner to plan' : 'Grill before planning'}
           </h2>
           <p style={{ margin: 0, fontSize: 14, lineHeight: '21px', color: 'var(--muted)' }}>
-            {kind === 'hold'
-              ? 'Planning is on hold. Paste the grilling prompt into Grok or Claude. The answers save to the Brief below, and the runner reads them when it plans and builds each task.'
-              : 'The runner writes the task list from the brief. Grill first to answer questions about this milestone before it plans. Planning waits until you are done.'}
+            {kind === 'hold' ? GRILL_HOLD_BODY : GRILL_OFFER_BODY}
           </p>
         </div>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
@@ -100,8 +95,8 @@ export function MilestoneGrillCard({
                 <button type="button" data-testid="milestone-grill-done" disabled={busy} onClick={onFinish} style={primary}>
                   {GRILL_DONE}
                 </button>
-                <button type="button" data-testid="milestone-grill-copy" onClick={() => onModal(true)} style={outline}>
-                  {GRILL_COPY}
+                <button type="button" data-testid="milestone-grill-answer" onClick={onOpen} style={outline}>
+                  {GRILL_ANSWER}
                 </button>
               </>
             ) : (
@@ -122,16 +117,6 @@ export function MilestoneGrillCard({
           ) : null}
         </div>
       </section>
-      {modalOpen ? (
-        <GrillingPromptModal
-          testId="milestone-grilling-dialog"
-          label={GRILL_FIRST}
-          intro={GRILL_MODAL_INTRO}
-          note={BRIEF_READ_NOTE}
-          prompt={milestoneGrillingPrompt({ ...milestone, projectName })}
-          onClose={() => onModal(false)}
-        />
-      ) : null}
     </>
   );
 }

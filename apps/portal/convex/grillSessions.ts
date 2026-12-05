@@ -25,10 +25,18 @@ function targetFrom(args: { milestoneId?: Id<'milestones'>; projectId?: Id<'proj
   fail(TARGET_ONE);
 }
 
-/** The latest grilling session on a milestone or a project, or null. Staff only. */
+/**
+ * The latest grilling session on a milestone or a project, or null, with the
+ * runner working it while one is. Staff only.
+ */
 export const forTarget = adminQuery({
   args: targetArgs,
-  handler: async (ctx, args) => latestSessionForTarget(ctx, targetFrom(args)),
+  handler: async (ctx, args) => {
+    const session = await latestSessionForTarget(ctx, targetFrom(args));
+    if (!session) return null;
+    const run = session.runId ? await ctx.db.get(session.runId) : null;
+    return { ...session, runnerId: run?.runnerId ?? null };
+  },
 });
 
 /**

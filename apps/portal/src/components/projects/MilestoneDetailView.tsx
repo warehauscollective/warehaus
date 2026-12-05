@@ -45,6 +45,9 @@ import type { TaskCloseoutActions } from '@/components/closeout/closeoutActions'
 import type { ArchivedTask } from './ArchivedView';
 import { MilestoneRunFeedLive } from './MilestoneRunFeed';
 import { MilestoneBriefSection, MilestoneGrillCard } from './MilestoneGrill';
+import { GrillSessionModal } from './GrillSessionModal';
+import { grillSessionPreviewState, type GrillSessionData, type GrillViewState } from './grillSessionView';
+import { grillCard } from './milestoneGrillView';
 
 type MilestoneTab = 'overview' | 'tasks' | 'activity' | 'reviews';
 
@@ -141,7 +144,11 @@ type MilestoneMutations = {
   /** Peter's Ship and Retry on a milestone with an open pull request. Absent in fixture previews. */
   ship?: (args: { hostSlug?: string; milestoneId: Id<'milestones'> }) => Promise<unknown>;
   retryShip?: (args: { hostSlug?: string; milestoneId: Id<'milestones'> }) => Promise<unknown>;
-  /** Staff Grill first and Done grilling, plan now. Absent in fixture previews. */
+  /**
+   * Staff Grill first (grillSessions.start, which also opens milestone
+   * grilling) and Done grilling, plan now (cancels the open session, then
+   * milestones.finishGrilling). Absent in fixture previews.
+   */
   startGrilling?: (args: { hostSlug?: string; milestoneId: Id<'milestones'> }) => Promise<unknown>;
   finishGrilling?: (args: { hostSlug?: string; milestoneId: Id<'milestones'> }) => Promise<unknown>;
 };
@@ -192,8 +199,24 @@ export function MilestoneDetail(props: {
   const rerunTask = useMutation(api.agent.rerunTask);
   const ship = useMutation(api.milestones.ship);
   const retryShip = useMutation(api.merges.retryShip);
-  const startGrilling = useMutation(api.milestones.startGrilling);
-  const finishGrilling = useMutation(api.milestones.finishGrilling);
+  const startGrilling = useMutation(api.grillSessions.start);
+  const cancelGrilling = useMutation(api.grillSessions.cancel);
+  const finishMilestoneGrilling = useMutation(api.milestones.finishGrilling);
+  // The open session, read only while the hold card shows, so Done grilling
+  // can stop the runner's next round before planning starts.
+  const grillSession = useSafeQuery<GrillSessionData | null>(
+    api.grillSessions.forTarget,
+    !props.fixtures && props.staff && grillCard(props.milestone) === 'hold'
+      ? { milestoneId: props.milestone.id as Id<'milestones'>, hostSlug: props.hostSlug }
+      : 'skip',
+  );
+  const finishGrilling = async (args: { hostSlug?: string; milestoneId: Id<'milestones'> }) => {
+    const session = grillSession.data;
+    if (session && ['queued', 'running', 'awaiting_answers'].includes(session.status)) {
+      await cancelGrilling({ hostSlug: args.hostSlug, sessionId: session._id as Id<'grillSessions'>, reason: 'Staff pressed Done grilling, plan now.' });
+    }
+    return finishMilestoneGrilling(args);
+  };
   const [cursor, setCursor] = useState<string | null>(null);
   const [loadedTargets, setLoadedTargets] = useState<MoveTarget[]>([]);
   const [moveListOpen, setMoveListOpen] = useState(false);
@@ -351,6 +374,14 @@ export function MilestoneDetailView({
   const [grillModal, setGrillModal] = useState(false);
   const [grillBusy, setGrillBusy] = useState(false);
   const [grillError, setGrillError] = useState<string | null>(null);
+  const [grillPreview, setGrillPreview] = useState<Exclude<GrillViewState, 'none'> | null>(null);
+  useEffect(() => {
+    if (!fixtures) return;
+    // `?grillSession=<state>` opens the grilling modal in that Figma state.
+    const state = grillSessionPreviewState(window.location.search);
+    setGrillPreview(state);
+    if (state) setGrillModal(true);
+  }, [fixtures]);
   // The review card has its own phone layout. It does not follow CSS breakpoints.
   const phone = useMaxWidth(767);
   const tasksPage = tab === 'tasks';
@@ -511,13 +542,23 @@ export function MilestoneDetailView({
           {staff ? (
             <MilestoneGrillCard
               milestone={milestone}
-              projectName={project.name}
               busy={grillBusy}
               error={grillError}
-              modalOpen={grillModal}
-              onModal={setGrillModal}
+              onOpen={() => setGrillModal(true)}
               onStart={() => void grillWrite(mutations.startGrilling, () => setGrillModal(true))}
               onFinish={() => void grillWrite(mutations.finishGrilling)}
+            />
+          ) : null}
+          {staff && grillModal ? (
+            <GrillSessionModal
+              target={{ kind: 'milestone', milestoneId: milestone.id, name: milestone.name }}
+              fixtures={fixtures}
+              fixtureState={grillPreview}
+              hostSlug={hostSlug}
+              onClose={() => setGrillModal(false)}
+              onFinish={async () => {
+                await mutations.finishGrilling?.({ hostSlug, milestoneId: milestone.id as Id<'milestones'> });
+              }}
             />
           ) : null}
           {staff && milestone.review && !loop ? (
