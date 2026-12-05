@@ -1,7 +1,7 @@
 'use client';
 
 import { Icon } from '@/components/ui/Icon';
-import { useEffect, useState, type CSSProperties, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { useMutation } from 'convex/react';
 import { api } from '@convex/_generated/api';
 import type { Id } from '@convex/_generated/dataModel';
@@ -12,6 +12,7 @@ import { userFacingErrorMessage } from '@convex/_lib/userFacingError';
 import { requestTroubleshootFocus } from '@/components/tasks/troubleshootFocus';
 import { useSafeQuery } from '@/hooks/useSafeQuery';
 import { useMaxWidth } from '@/lib/design/useMaxWidth';
+import { autoGrow, submitTitle, titleKeyAction, titleTextareaStyle } from '@/lib/design/titleField';
 import { UPDATED_STAMP_TICK_MS, updatedStampText } from '@/lib/data/updatedStamp';
 import { feedTime } from './MilestoneRunFeed';
 import type { MilestoneTaskActions } from './milestoneBoard';
@@ -374,11 +375,25 @@ export function MilestoneLoopView({
   onRetry?: () => void;
   /** A Blocked task row's fix. */
   onFix?: (task: LoopTask) => void;
-  onAdd?: (title: string) => void;
+  /** Resolves true when the task was added; the field clears only then. */
+  onAdd?: (title: string) => Promise<boolean>;
   onRename?: (id: string, title: string) => void;
 }) {
   const phone = useMaxWidth(767);
   const [adding, setAdding] = useState('');
+  const [addPending, setAddPending] = useState(false);
+  const addField = useRef<HTMLTextAreaElement | null>(null);
+  useEffect(() => autoGrow(addField.current), [adding]);
+  const submitAdd = async () => {
+    if (!onAdd || addPending) return;
+    setAddPending(true);
+    try {
+      const result = await submitTitle(adding, onAdd);
+      if (result.outcome === 'saved') setAdding(result.next);
+    } finally {
+      setAddPending(false);
+    }
+  };
   const [editing, setEditing] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
   const awaitingReason = model.awaitingReason ?? '';
@@ -580,57 +595,41 @@ export function MilestoneLoopView({
             <form
               onSubmit={(event) => {
                 event.preventDefault();
-                const title = adding.trim();
-                if (!title || !onAdd) return;
-                onAdd(title);
-                setAdding('');
+                void submitAdd();
               }}
               style={{
                 display: 'flex',
                 gap: 10,
-                alignItems: 'center',
+                alignItems: 'flex-start',
                 border: '1px solid var(--border)',
                 borderRadius: 8,
                 padding: '12px 14px',
                 color: 'var(--muted)',
               }}
             >
-              <Icon name="Add" size="sm" style={{ flex: '0 0 auto' }} />
-              <span style={{ position: 'relative', flex: '1 1 auto', minWidth: 0 }}>
-                <span
-                  aria-hidden="true"
-                  style={{
-                    display: 'block',
-                    visibility: adding ? 'hidden' : 'visible',
-                    whiteSpace: 'normal',
-                    overflowWrap: 'anywhere',
-                    fontSize: 14,
-                    lineHeight: '21px',
-                    color: 'var(--muted)',
-                  }}
-                >
-                  {LOOP_ADD}
-                </span>
-                <input
-                  aria-label={LOOP_ADD}
-                  value={adding}
-                  onChange={(event) => setAdding(event.target.value)}
-                  style={{
-                    position: 'absolute',
-                    inset: 0,
-                    width: '100%',
-                    border: 0,
-                    padding: 0,
-                    background: 'transparent',
-                    color: 'var(--fg)',
-                    fontSize: 14,
-                    lineHeight: '21px',
-                    outline: 'none',
-                  }}
-                />
-              </span>
+              <Icon name="Add" size="sm" style={{ flex: '0 0 auto', marginTop: 2 }} />
+              <textarea
+                ref={addField}
+                rows={1}
+                aria-label={LOOP_ADD}
+                placeholder={LOOP_ADD}
+                value={adding}
+                aria-busy={addPending || undefined}
+                onChange={(event) => setAdding(event.target.value)}
+                onKeyDown={(event) => {
+                  const action = titleKeyAction(event.nativeEvent);
+                  if (action === 'submit') {
+                    event.preventDefault();
+                    void submitAdd();
+                  } else if (action === 'escape') {
+                    event.preventDefault();
+                    setAdding('');
+                  }
+                }}
+                style={{ ...titleTextareaStyle, flex: '1 1 auto' }}
+              />
               {model.addHint ? (
-                <span className="ds-mono" data-testid="milestone-loop-add-hint" style={{ flex: '0 0 auto', fontSize: 11, lineHeight: '17px', whiteSpace: 'nowrap' }}>
+                <span className="ds-mono" data-testid="milestone-loop-add-hint" style={{ flex: '0 0 auto', marginTop: 2, fontSize: 11, lineHeight: '17px', whiteSpace: 'nowrap' }}>
                   {LOOP_ADD_HINT}
                 </span>
               ) : null}
@@ -918,11 +917,16 @@ export function MilestoneLoopLive({
   if (!staff) return null;
   const model = fixture ?? (fixtures ? null : liveLoopModel(milestone, live.data ?? null));
   if (!model) return null;
-  const run = (work: () => Promise<unknown>) => {
+  /** Runs a mutation and resolves true when it succeeded. */
+  const run = (work: () => Promise<unknown>): Promise<boolean> => {
     setBusy(true);
     setError(null);
-    void work()
-      .catch((caught: unknown) => setError(userFacingErrorMessage(caught, "Couldn't update the milestone.")))
+    return work()
+      .then(() => true)
+      .catch((caught: unknown) => {
+        setError(userFacingErrorMessage(caught, "Couldn't update the milestone."));
+        return false;
+      })
       .finally(() => setBusy(false));
   };
   return (
@@ -961,8 +965,8 @@ export function MilestoneLoopLive({
         onAdd={
           actions
             ? (title) => {
-                if (fixtures) return;
-                run(() => actions.addTask({ hostSlug, milestoneId: milestone.id as Id<'milestones'>, title }));
+                if (fixtures) return Promise.resolve(true);
+                return run(() => actions.addTask({ hostSlug, milestoneId: milestone.id as Id<'milestones'>, title }));
               }
             : undefined
         }

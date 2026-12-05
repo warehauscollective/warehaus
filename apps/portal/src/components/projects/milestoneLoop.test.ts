@@ -98,7 +98,7 @@ describe('milestone loop frames', () => {
     const adds = (status: string) => {
       const model = liveLoopModel(milestone(status, [row]), null);
       if (!model) return false;
-      return html(createElement(MilestoneLoopView, { model, onAdd: () => undefined })).includes(`aria-label="${LOOP_ADD}"`);
+      return html(createElement(MilestoneLoopView, { model, onAdd: async () => true })).includes(`aria-label="${LOOP_ADD}"`);
     };
     assert.equal(adds('Awaiting Go'), true);
     assert.equal(adds('Building'), true);
