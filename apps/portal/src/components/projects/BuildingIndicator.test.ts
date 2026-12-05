@@ -51,24 +51,48 @@ describe('BuildingIndicator', () => {
 });
 
 describe('DotMatrixDrift', () => {
-  it('bands run from the top-left to the bottom-right', () => {
+  it('three Figma bands run from the top-left to the bottom-right', () => {
     assert.deepEqual(
       Array.from({ length: 9 }, (_, i) => driftPath(i)),
-      [0, 0.25, 0.5, 0.25, 0.5, 0.75, 0.5, 0.75, 1],
+      [0, 0, 1, 0, 1, 2, 1, 2, 2],
     );
   });
 
-  it('the still frame is a top-left to bottom-right gradient with a visible floor', () => {
+  it('the still frame is Figma still-drift: every dot at full opacity', () => {
     const still = Array.from({ length: 9 }, (_, i) => driftStillOpacity(i));
-    assert.deepEqual(still, [0.16, 0.22, 0.44, 0.22, 0.44, 0.66, 0.44, 0.66, 0.88]);
+    assert.deepEqual(still, [1, 1, 1, 1, 1, 1, 1, 1, 1]);
     const html = renderToStaticMarkup(createElement(DotMatrixDrift, { size: 12, color: 'var(--info)', still: true }));
-    assert.match(html, /--dmx-still:0.16/);
-    assert.match(html, /--dmx-still:0.88/);
+    assert.equal(html.match(/--dmx-still:1/g)?.length, 9);
     assert.match(html, /aria-hidden="true"/);
   });
 
-  it('a 12px grid is 3px dots with 1.5px gaps', () => {
+  it('runs at speed 1 so the CSS cycle is the Figma 1200ms', () => {
+    const html = renderToStaticMarkup(createElement(DotMatrixDrift, { size: 12, color: 'var(--info)' }));
+    assert.match(html, /--dmx-speed:1[;"]/);
+  });
+
+  it('a 12px grid is 3px dots with 1.5px gaps, a 14px grid 3.5px dots with 1.75px gaps', () => {
     assert.deepEqual(driftLayout(12), { dot: 3, gap: 1.5 });
+    assert.deepEqual(driftLayout(14), { dot: 3.5, gap: 1.75 });
+  });
+
+  it('the stylesheet runs one ripple per full cycle at the Figma timing and opacities', () => {
+    const css = readFileSync(new URL('../../styles/global.css', import.meta.url), 'utf8');
+    const drift = css.match(/\.dmx-drift \{([^}]*)\}/)?.[1] ?? '';
+    assert.match(drift, /--dmx-cycle: 1200ms;/);
+    assert.match(drift, /--dmx-band-step: 200ms;/);
+    const base = Number(drift.match(/--dmx-opacity-base: ([\d.]+);/)?.[1]);
+    assert.ok(base >= 0.5, `unlit dots at ${base}, Figma says 0.5`);
+    assert.match(drift, /--dmx-opacity-peak: 1;/);
+    assert.match(
+      css,
+      /animation: dmx-ripple-3 calc\(var\(--dmx-cycle\) \* var\(--dmx-speed, 1\)\) cubic-bezier\(0\.42, 0, 0\.58, 1\) infinite;/,
+    );
+    assert.match(css, /animation-delay: calc\(var\(--dmx-path, 0\) \* var\(--dmx-band-step\) \* var\(--dmx-speed, 1\)\);/);
+    // Rise 150ms, hold 100ms, fall 150ms of the 1200ms cycle, then rest.
+    const frames = css.match(/@keyframes dmx-ripple-3 \{([\s\S]*?)\n\}/)?.[1] ?? '';
+    assert.match(frames, /0%,\s*33\.333%,\s*100% \{\s*opacity: var\(--dmx-opacity-base\);/);
+    assert.match(frames, /12\.5%,\s*20\.833% \{\s*opacity: var\(--dmx-opacity-peak\);/);
   });
 
   it('the stylesheet stops the animation under reduced motion and drops the old pulse', () => {
