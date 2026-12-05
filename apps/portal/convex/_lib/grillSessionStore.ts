@@ -1,0 +1,111 @@
+/**
+ * Reads and writes for grilling sessions. Rules live in `grillSession.ts`.
+ * Every read is indexed and returns the target's latest session only.
+ */
+
+import type { Doc, Id } from '../_generated/dataModel';
+import type { MutationCtx, QueryCtx } from '../_generated/server';
+import { answerRoundDecision, cancelSessionDecision, startSessionDecision, type GrillAnswer } from './grillSession';
+import { startGrilling } from './milestoneGrillStore';
+
+export type GrillTarget = { kind: 'milestone'; milestoneId: Id<'milestones'> } | { kind: 'project'; projectId: Id<'projects'> };
+
+type Fail = { ok: false; reason: string };
+
+export const TARGET_NOT_FOUND = 'The milestone or project for this grilling session was not found.';
+
+/** The target's latest session, or null. One indexed read. */
+export async function latestSessionForTarget(ctx: QueryCtx | MutationCtx, target: GrillTarget): Promise<Doc<'grillSessions'> | null> {
+  if (target.kind === 'milestone') {
+    return ctx.db
+      .query('grillSessions')
+      .withIndex('by_milestoneId', (q) => q.eq('milestoneId', target.milestoneId))
+      .order('desc')
+      .first();
+  }
+  return ctx.db
+    .query('grillSessions')
+    .withIndex('by_projectId', (q) => q.eq('projectId', target.projectId))
+    .order('desc')
+    .first();
+}
+
+/**
+ * Start a session, or return the open one. On a milestone the grilling step is
+ * opened too, so planning stays held while the session runs.
+ */
+export async function startSession(
+  ctx: MutationCtx,
+  target: GrillTarget,
+  by: string,
+  now: number,
+): Promise<{ ok: true; sessionId: Id<'grillSessions'>; created: boolean } | Fail> {
+  const open = await latestSessionForTarget(ctx, target);
+  let orgId: Id<'clients'>;
+  if (target.kind === 'milestone') {
+    const milestone = await ctx.db.get(target.milestoneId);
+    if (!milestone) return { ok: false, reason: TARGET_NOT_FOUND };
+    const decision = startSessionDecision({
+      target: { kind: 'milestone', status: milestone.status, planning: milestone.planning ?? null },
+      open,
+    });
+    if (!decision.ok) return decision;
+    if (!decision.create && open) return { ok: true, sessionId: open._id, created: false };
+    const held = await startGrilling(ctx, milestone, by, now);
+    if (!held.ok) return held;
+    orgId = milestone.orgId;
+  } else {
+    const project = await ctx.db.get(target.projectId);
+    if (!project) return { ok: false, reason: TARGET_NOT_FOUND };
+    const decision = startSessionDecision({ target: { kind: 'project' }, open });
+    if (!decision.ok) return decision;
+    if (!decision.create && open) return { ok: true, sessionId: open._id, created: false };
+    orgId = project.orgId;
+  }
+  const sessionId = await ctx.db.insert('grillSessions', {
+    orgId,
+    target: target.kind,
+    ...(target.kind === 'milestone' ? { milestoneId: target.milestoneId } : { projectId: target.projectId }),
+    status: 'queued',
+    rounds: [],
+    createdBy: by,
+    createdAt: now,
+    updatedAt: now,
+  });
+  return { ok: true, sessionId, created: true };
+}
+
+/** Answer the latest round and queue the session for the runner's next turn. */
+export async function answerSession(
+  ctx: MutationCtx,
+  session: Doc<'grillSessions'>,
+  answers: GrillAnswer[],
+  now: number,
+): Promise<{ ok: true } | Fail> {
+  const decision = answerRoundDecision(session, answers);
+  if (!decision.ok) return decision;
+  await ctx.db.patch(session._id, { rounds: decision.rounds, status: decision.status, updatedAt: now });
+  return { ok: true };
+}
+
+/**
+ * Cancel an open session. A cancelled one writes nothing. The milestone's
+ * grilling step stays as it is: staff finish it from the milestone.
+ */
+export async function cancelSession(
+  ctx: MutationCtx,
+  session: Doc<'grillSessions'>,
+  reason: string | undefined,
+  now: number,
+): Promise<{ ok: true; wrote: boolean } | Fail> {
+  const decision = cancelSessionDecision(session, reason);
+  if (!decision.ok) return decision;
+  if (!decision.wrote) return { ok: true, wrote: false };
+  await ctx.db.patch(session._id, {
+    status: decision.status,
+    ...(decision.reason ? { reason: decision.reason } : {}),
+    runId: undefined,
+    updatedAt: now,
+  });
+  return { ok: true, wrote: true };
+}

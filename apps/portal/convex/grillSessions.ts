@@ -1,0 +1,72 @@
+/**
+ * Grilling sessions in the Portal: staff start one on a milestone or a
+ * project, answer each round the runner writes, and can cancel it. Staff
+ * only. The Portal never calls a model. Rules: `_lib/grillSession.ts`.
+ */
+
+import { v } from 'convex/values';
+import type { Id } from './_generated/dataModel';
+import { PortalAuthError } from './_lib/identity';
+import { answerSession, cancelSession, latestSessionForTarget, startSession, type GrillTarget } from './_lib/grillSessionStore';
+import { adminMutation, adminQuery } from './_lib/wrappers';
+
+export const TARGET_ONE = 'Name one milestone or one project.';
+export const SESSION_NOT_FOUND = 'Grilling session not found.';
+
+const targetArgs = { milestoneId: v.optional(v.id('milestones')), projectId: v.optional(v.id('projects')) };
+
+function fail(reason: string): never {
+  throw new PortalAuthError(reason, 'FORBIDDEN');
+}
+
+function targetFrom(args: { milestoneId?: Id<'milestones'>; projectId?: Id<'projects'> }): GrillTarget {
+  if (args.milestoneId && !args.projectId) return { kind: 'milestone', milestoneId: args.milestoneId };
+  if (args.projectId && !args.milestoneId) return { kind: 'project', projectId: args.projectId };
+  fail(TARGET_ONE);
+}
+
+/** The latest grilling session on a milestone or a project, or null. Staff only. */
+export const forTarget = adminQuery({
+  args: targetArgs,
+  handler: async (ctx, args) => latestSessionForTarget(ctx, targetFrom(args)),
+});
+
+/**
+ * Start a grilling session, or return the open one. On a milestone it must be
+ * Idea or Planning with no plan being written, and planning stays held.
+ */
+export const start = adminMutation({
+  args: targetArgs,
+  handler: async (ctx, args) => {
+    const result = await startSession(ctx, targetFrom(args), ctx.identity.name, Date.now());
+    if (!result.ok) fail(result.reason);
+    return { ok: true as const, sessionId: result.sessionId, created: result.created };
+  },
+});
+
+/** Answer every question in the latest round. The session goes back to the runner. */
+export const answer = adminMutation({
+  args: {
+    sessionId: v.id('grillSessions'),
+    answers: v.array(v.object({ id: v.string(), answer: v.string(), acceptedRecommended: v.boolean() })),
+  },
+  handler: async (ctx, args) => {
+    const session = await ctx.db.get(args.sessionId);
+    if (!session) fail(SESSION_NOT_FOUND);
+    const result = await answerSession(ctx, session, args.answers, Date.now());
+    if (!result.ok) fail(result.reason);
+    return { ok: true as const };
+  },
+});
+
+/** Cancel an open session. Cancelling twice writes once. */
+export const cancel = adminMutation({
+  args: { sessionId: v.id('grillSessions'), reason: v.optional(v.string()) },
+  handler: async (ctx, args) => {
+    const session = await ctx.db.get(args.sessionId);
+    if (!session) fail(SESSION_NOT_FOUND);
+    const result = await cancelSession(ctx, session, args.reason, Date.now());
+    if (!result.ok) fail(result.reason);
+    return { ok: true as const, wrote: result.wrote };
+  },
+});

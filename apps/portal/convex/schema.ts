@@ -598,6 +598,55 @@ export default defineSchema({
     .index('by_milestone', ['milestoneId']),
 
   /**
+   * A grilling session on a milestone or a project: rounds of questions the
+   * runner writes and answers staff give in the Portal. The Portal never calls
+   * a model. Caps (12 rounds, 10 questions a round, 2 KB an answer) are kept
+   * by `_lib/grillSession.ts`. Staff only. No client query reads this table.
+   */
+  grillSessions: defineTable({
+    orgId: v.id('clients'),
+    target: v.union(v.literal('milestone'), v.literal('project')),
+    /** Set when `target` is `milestone`. */
+    milestoneId: v.optional(v.id('milestones')),
+    /** Set when `target` is `project`. */
+    projectId: v.optional(v.id('projects')),
+    status: v.union(
+      v.literal('queued'),
+      v.literal('running'),
+      v.literal('awaiting_answers'),
+      v.literal('done'),
+      v.literal('failed'),
+      v.literal('cancelled'),
+    ),
+    rounds: v.array(
+      v.object({
+        questions: v.array(
+          v.object({
+            id: v.string(),
+            title: v.string(),
+            question: v.string(),
+            choices: v.optional(v.array(v.string())),
+            recommended: v.string(),
+          }),
+        ),
+        answers: v.optional(v.array(v.object({ id: v.string(), answer: v.string(), acceptedRecommended: v.boolean() }))),
+      }),
+    ),
+    /** The settled outcome, written when the session is done. */
+    summary: v.optional(v.string()),
+    /** Why the session failed or was cancelled. Never a credential. */
+    reason: v.optional(v.string()),
+    /** The runner turn working the session, while one is. */
+    runId: v.optional(v.id('agentRuns')),
+    createdBy: v.string(),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  })
+    .index('by_status', ['status'])
+    .index('by_milestoneId', ['milestoneId'])
+    .index('by_projectId', ['projectId']),
+
+  /**
    * One piece of runner work on a milestone: a task, or a planning run.
    * Staff only. No client query reads this table.
    */
@@ -606,8 +655,11 @@ export default defineSchema({
     milestoneId: v.id('milestones'),
     /** Absent on a planning run and on a design check. */
     taskId: v.optional(v.id('tasks')),
-    /** `design_check` is the Product Design Lead check on a visual milestone at Ready to Ship (decision 0021). */
-    kind: v.union(v.literal('planning'), v.literal('task'), v.literal('build'), v.literal('design_check')),
+    /**
+     * `design_check` is the Product Design Lead check on a visual milestone at Ready to Ship (decision 0021).
+     * `grilling` is a runner turn that writes the next round of a grilling session.
+     */
+    kind: v.union(v.literal('planning'), v.literal('task'), v.literal('build'), v.literal('design_check'), v.literal('grilling')),
     runnerId: v.string(),
     tool: v.union(v.literal('claude_code'), v.literal('cursor')),
     mode: v.union(v.literal('interactive'), v.literal('headless')),

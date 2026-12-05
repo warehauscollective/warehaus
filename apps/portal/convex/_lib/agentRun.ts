@@ -805,7 +805,7 @@ export function usageAverages(total: UsageTotals): Omit<UsageTotals, 'runs' | 'm
 /** Runs the milestone run feed lists, newest first, each with its model and usage. */
 export const FEED_RUNS = 5;
 
-export type RunKind = 'planning' | 'task' | 'build' | 'design_check';
+export type RunKind = 'planning' | 'task' | 'build' | 'design_check' | 'grilling';
 
 /** The kind column of a run row. A task run and a Cursor build are both a build. */
 export const RUN_KIND_LABEL: Record<RunKind, string> = {
@@ -813,6 +813,7 @@ export const RUN_KIND_LABEL: Record<RunKind, string> = {
   task: 'BUILD',
   build: 'BUILD',
   design_check: 'DESIGN CHECK',
+  grilling: 'GRILL',
 };
 
 /**
@@ -827,6 +828,7 @@ export function runTitle(input: {
 }): string {
   if (input.kind === 'design_check') return 'Design check · Ready to Ship screens';
   if (input.kind === 'planning') return `Plan · ${input.milestoneName ?? 'Milestone'}`;
+  if (input.kind === 'grilling') return `Grill · ${input.milestoneName ?? 'Milestone'}`;
   if (input.task) return `Task ${String((input.task.milestoneOrder ?? 0) + 1).padStart(2, '0')} · ${input.task.name}`;
   return `Build · ${input.milestoneName ?? 'Milestone'}`;
 }
