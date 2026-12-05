@@ -780,7 +780,7 @@ export function NewProjectForm({
             </div>
           ) : narrow ? (
               <div style={{ marginTop: 'auto', paddingTop: 16 }}>
-                <PrimaryButton type="submit" disabled={pending || !name.trim() || !orgId} testId="create-project" className="w-full">
+                <PrimaryButton type="submit" disabled={!name.trim() || !orgId} loading={pending} testId="create-project" className="w-full">
                   {pending ? 'Creating…' : note?.tone === 'error' ? 'Try again' : 'Create project'}
                 </PrimaryButton>
               </div>
@@ -796,7 +796,7 @@ export function NewProjectForm({
                 <p className="ds-mono" style={{ fontSize: 12, color: 'var(--muted)' }}>↵ to create · Esc to close</p>
                 <div className="flex gap-2">
                   <OutlineButton onClick={onRequestClose} disabled={pending}>Cancel</OutlineButton>
-                  <PrimaryButton type="submit" disabled={pending || !name.trim() || !orgId} testId="create-project">
+                  <PrimaryButton type="submit" disabled={!name.trim() || !orgId} loading={pending} testId="create-project">
                     {pending ? 'Creating…' : note?.tone === 'error' ? 'Try again' : 'Create project'}
                   </PrimaryButton>
                 </div>

@@ -231,7 +231,8 @@ describe('grilling modal body', () => {
     const html = view(fixtureGrillSession('failed', 'milestone', NOW), 'milestone');
     assert.match(html, /Grilling stopped/);
     assert.match(html, /exit code 1/);
-    assert.match(html, /data-testid="grill-retry"[^>]*>Try again</);
+    // The label sits inside the loading-aware ButtonContent wrapper.
+    assert.match(html, /data-testid="grill-retry"[^>]*>(?:(?!<\/button>)[\s\S])*>Try again</);
   });
 
   it('no session yet reads as waiting, and an error shows', () => {

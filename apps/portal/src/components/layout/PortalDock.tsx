@@ -6,6 +6,7 @@ import { getPortalTabsForMode } from '@warehaus/logic/portal';
 import { usePortalTab } from '@/components/providers/PortalTabProvider';
 import { Icon, type BoldIconName } from '@/components/ui/Icon';
 import { usePortalData } from '@/hooks/usePortalData';
+import { TAB_PILL_HOST, TabPill, useTabPillId } from '@/components/ui/tabMotion';
 import { dockLabelClassName, dockTabClassName, dockTabStyle } from './dockTabChrome';
 
 /** Figma Dock/Portal 284:8236. The active tab draws Bold, the rest Linear. */
@@ -37,6 +38,7 @@ export function PortalDock() {
   const { activeTab, setActiveTab } = usePortalTab();
   const { data } = usePortalData();
   const dockTabs = getPortalTabsForMode(data.tenant.mode);
+  const pillId = useTabPillId('dock');
   const [shortcut, setShortcut] = useState('⌘K');
   useEffect(() => {
     const platform = navigator.platform || '';
@@ -119,9 +121,11 @@ export function PortalDock() {
               aria-label={label}
               title={label}
               onClick={() => setActiveTab(value)}
-              className={dockTabClassName(isActive)}
-              style={dockTabStyle(isActive)}
+              className={`${dockTabClassName(isActive)} ${TAB_PILL_HOST}`}
+              // The sliding pill paints the active fill and border.
+              style={{ ...dockTabStyle(isActive), background: 'transparent', borderColor: 'transparent' }}
             >
+              {isActive ? <TabPill layoutId={pillId} className="dock-tab-pill" style={{ inset: undefined }} /> : null}
               <TabGlyph tab={value} active={isActive} />
               <span className={dockLabelClassName(isActive, value)}>{label}</span>
             </button>

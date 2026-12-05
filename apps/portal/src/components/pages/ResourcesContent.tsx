@@ -29,6 +29,7 @@ import {
 } from '@/lib/data/resourceList';
 import { openPortalHref, portalNavDetail } from '@/lib/nav/openPortalHref';
 import { resourceStateAfterNav } from '@/lib/nav/tabHome';
+import { rememberTileElement, useRouteSurfaceKey } from '@/components/layout/PortalRouteSurface';
 
 type ResourceScreen = 'ready' | 'empty' | 'loading' | 'error' | 'long';
 
@@ -333,6 +334,10 @@ export function ResourcesContent() {
   const pathDocId = pathId(pathname, '/docs/') ?? navDocId;
   const pathResourceId = pathId(pathname, '/resources/');
   const resourcesPending = loading;
+  const surfaceResourceId = resourceScreen === 'long' ? 'long' : pathResourceId || openResourceId;
+  useRouteSurfaceKey(
+    pathDocId ? `doc:${pathDocId}` : surfaceResourceId ? `resource:${surfaceResourceId}` : 'list',
+  );
 
   if (pathDocId) {
     const doc = docs.find((item) => item.id === pathDocId);
@@ -631,7 +636,10 @@ export function ResourcesContent() {
                             data-testid="resource-row"
                             className="flex w-full items-center gap-4 py-6 text-left"
                             style={{ background: 'transparent', color: 'inherit' }}
-                            onClick={() => openResource(row.id)}
+                            onClick={(event) => {
+                              rememberTileElement(event.currentTarget);
+                              openResource(row.id);
+                            }}
                           >
                             <span
                               className="inline-flex shrink-0 items-center justify-center"

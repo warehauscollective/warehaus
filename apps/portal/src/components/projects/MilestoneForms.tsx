@@ -266,7 +266,7 @@ export function EditDialog({
           <OutlineButton disabled={busy} onClick={onClose}>
             Cancel
           </OutlineButton>
-          <PrimaryButton type="submit" form="milestone-edit-form" disabled={busy}>
+          <PrimaryButton type="submit" form="milestone-edit-form" loading={busy}>
             Save milestone
           </PrimaryButton>
         </div>
@@ -530,7 +530,7 @@ export function CreateMilestone({
           <OutlineButton disabled={busy} onClick={onClose}>
             Cancel
           </OutlineButton>
-          <PrimaryButton type="submit" form="milestone-create" disabled={busy}>
+          <PrimaryButton type="submit" form="milestone-create" loading={busy}>
             Create milestone
           </PrimaryButton>
         </div>

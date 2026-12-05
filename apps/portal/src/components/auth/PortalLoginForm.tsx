@@ -8,7 +8,7 @@ import { api } from '@convex/_generated/api';
 import { passwordRuleState } from '@convex/_lib/passwordRules';
 import { CANT_REGISTER_MESSAGE } from '@convex/_lib/registration';
 import { safeRedirectPath } from '@convex/_lib/safeRedirect';
-import { ButtonSpinner, GhostButton, PrimaryButton, Surface } from '@/components/ui/primitives';
+import { GhostButton, PrimaryButton, Surface } from '@/components/ui/primitives';
 import { PasswordInput } from '@/components/ui/PasswordInput';
 import {
   CantRegisterMessage,
@@ -266,17 +266,11 @@ export function PortalLoginForm({
           </button>
           <PrimaryButton
             type="submit"
-            disabled={pending || registerBlocked}
+            disabled={registerBlocked}
+            loading={pending}
             className={mode === 'register' ? 'w-full sm:w-auto' : undefined}
           >
-            {pending && mode === 'register' ? (
-              <>
-                <ButtonSpinner />
-                {submitLabel}
-              </>
-            ) : (
-              submitLabel
-            )}
+            {submitLabel}
           </PrimaryButton>
         </div>
       </form>

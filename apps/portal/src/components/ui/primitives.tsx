@@ -1,5 +1,9 @@
+'use client';
+
 import { Icon } from '@/components/ui/Icon';
 import type { CSSProperties, ReactNode } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
+import { MOTION_SPRING, MOTION_TRANSITION, PRESS_SCALE, useReducedMotionSafe } from '@/lib/design/motion';
 import { Bevel, Eyebrow as UiEyebrow } from '@warehaus/ui';
 import { PORTAL_SURFACE_RADIUS } from '@/lib/design/portal-chrome';
 
@@ -108,6 +112,58 @@ export function ButtonSpinner() {
   );
 }
 
+const LABEL_ROW = 'inline-flex items-center justify-center gap-2';
+
+/**
+ * Button content with an optional loading state. When the caller passes
+ * `loading` (true or false), both states sit in one grid cell so the button
+ * keeps its width, and AnimatePresence cross-fades the label to spinner plus
+ * label. Without `loading`, children render as before.
+ */
+export function ButtonContent({ loading, children }: { loading?: boolean; children: ReactNode }) {
+  if (loading === undefined) return <>{children}</>;
+  const cell: CSSProperties = { gridArea: '1 / 1' };
+  return (
+    <span style={{ display: 'inline-grid', placeItems: 'center' }}>
+      <span aria-hidden className={LABEL_ROW} style={{ ...cell, visibility: 'hidden' }}>
+        {children}
+      </span>
+      <span aria-hidden className={LABEL_ROW} style={{ ...cell, visibility: 'hidden' }}>
+        <ButtonSpinner />
+        {children}
+      </span>
+      <AnimatePresence initial={false}>
+        <motion.span
+          key={loading ? 'loading' : 'idle'}
+          className={LABEL_ROW}
+          style={cell}
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={MOTION_TRANSITION.fast}
+        >
+          {loading ? <ButtonSpinner /> : null}
+          {children}
+        </motion.span>
+      </AnimatePresence>
+    </span>
+  );
+}
+
+/** Loading-aware button state shared by the button primitives. */
+export function buttonLoadingState({ disabled, loading }: { disabled?: boolean; loading?: boolean }) {
+  const inactive = Boolean(disabled || loading);
+  return {
+    disabled: inactive,
+    ariaBusy: loading ? true : undefined,
+  } as const;
+}
+
+function usePress(inactive: boolean) {
+  const reduced = useReducedMotionSafe();
+  return inactive || reduced ? {} : { whileTap: { scale: PRESS_SCALE }, transition: MOTION_SPRING.press };
+}
+
 export function PrimaryButton({
   children,
   type = 'button',
@@ -123,11 +179,14 @@ export function PrimaryButton({
   paddingInline,
   testId,
   form,
+  loading,
 }: {
   children: ReactNode;
   type?: 'button' | 'submit';
   onClick?: () => void;
   disabled?: boolean;
+  /** Pending async action: disabled, aria-busy, spinner plus label, same width. */
+  loading?: boolean;
   className?: string;
   title?: string;
   /** Keep the primary fill. The control stays disabled; the tooltip explains why. */
@@ -147,12 +206,16 @@ export function PrimaryButton({
   form?: string;
 }) {
   const fixed = width != null || minWidth != null || height != null;
+  const state = buttonLoadingState({ disabled, loading });
+  const press = usePress(state.disabled);
   return (
-    <button
+    <motion.button
+      {...press}
       type={type}
       onClick={onClick}
-      disabled={disabled}
-      aria-disabled={disabled || undefined}
+      disabled={state.disabled}
+      aria-disabled={state.disabled || undefined}
+      aria-busy={state.ariaBusy}
       title={title}
       data-testid={testId}
       form={form}
@@ -174,12 +237,12 @@ export function PrimaryButton({
         lineHeight: height != null ? '20px' : undefined,
         whiteSpace: fixed ? 'nowrap' : undefined,
         padding: height != null ? `0 ${paddingInline ?? 16}px` : paddingInline != null ? `0.65rem ${paddingInline}px` : '0.65rem 1.1rem',
-        cursor: disabled ? 'not-allowed' : 'pointer',
+        cursor: loading ? 'progress' : disabled ? 'not-allowed' : 'pointer',
         opacity: disabled && !solidWhenDisabled ? disabledOpacity : 1,
       }}
     >
-      {children}
-    </button>
+      <ButtonContent loading={loading}>{children}</ButtonContent>
+    </motion.button>
   );
 }
 
@@ -198,11 +261,14 @@ export function OutlineButton({
   className,
   disabledOpacity = 0.55,
   blueFocus = false,
+  loading,
 }: {
   children: ReactNode;
   type?: 'button' | 'submit';
   onClick?: () => void;
   disabled?: boolean;
+  /** Pending async action: disabled, aria-busy, spinner plus label, same width. */
+  loading?: boolean;
   describedBy?: string;
   className?: string;
   /** Opacity while disabled. Review actions waiting on a build use 0.4. */
@@ -222,11 +288,15 @@ export function OutlineButton({
   blueFocus?: boolean;
 }) {
   const fixed = nowrap || width != null || minWidth != null;
+  const state = buttonLoadingState({ disabled, loading });
+  const press = usePress(state.disabled);
   return (
-    <button
+    <motion.button
+      {...press}
       type={type}
       onClick={onClick}
-      disabled={disabled}
+      disabled={state.disabled}
+      aria-busy={state.ariaBusy}
       data-testid={testId}
       data-focus-ring={blueFocus ? 'info' : undefined}
       aria-describedby={describedBy}
@@ -248,12 +318,12 @@ export function OutlineButton({
         lineHeight: height != null ? '20px' : undefined,
         padding: height != null ? `0 ${paddingInline ?? 16}px` : nowrap ? '12px 16px' : '0.65rem 1rem',
         whiteSpace: fixed ? 'nowrap' : undefined,
-        cursor: disabled ? 'not-allowed' : 'pointer',
+        cursor: loading ? 'progress' : disabled ? 'not-allowed' : 'pointer',
         opacity: disabled ? disabledOpacity : 1,
       }}
     >
-      {children}
-    </button>
+      <ButtonContent loading={loading}>{children}</ButtonContent>
+    </motion.button>
   );
 }
 
@@ -352,14 +422,24 @@ export function PortalRadio({
 export function GhostButton({
   children,
   onClick,
+  disabled,
+  loading,
 }: {
   children: ReactNode;
   onClick?: () => void;
+  disabled?: boolean;
+  /** Pending async action: disabled, aria-busy, spinner plus label, same width. */
+  loading?: boolean;
 }) {
+  const state = buttonLoadingState({ disabled, loading });
+  const press = usePress(state.disabled);
   return (
-    <button
+    <motion.button
+      {...press}
       type="button"
       onClick={onClick}
+      disabled={state.disabled}
+      aria-busy={state.ariaBusy}
       className="inline-flex items-center justify-center"
       style={{
         background: 'transparent',
@@ -369,10 +449,11 @@ export function GhostButton({
         fontFamily: 'var(--font-body)',
         fontSize: 'var(--t-sm)',
         padding: '0.65rem 1.1rem',
-        cursor: 'pointer',
+        cursor: loading ? 'progress' : disabled ? 'not-allowed' : 'pointer',
+        opacity: disabled ? 0.55 : 1,
       }}
     >
-      {children}
-    </button>
+      <ButtonContent loading={loading}>{children}</ButtonContent>
+    </motion.button>
   );
 }

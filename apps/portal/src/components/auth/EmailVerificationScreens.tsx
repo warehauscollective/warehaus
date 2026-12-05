@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { ButtonSpinner, PrimaryButton, Surface } from '@/components/ui/primitives';
+import { PrimaryButton, Surface } from '@/components/ui/primitives';
 import { authClient } from '@/lib/auth-client';
 import {
   CANT_REGISTER_MESSAGE,
@@ -265,15 +265,8 @@ export function ExpiredVerificationPanel({
           <Link href="/login" style={{ ...textLink, color: 'var(--muted)' }}>
             Back to sign in
           </Link>
-          <PrimaryButton type="submit" disabled={!canSend} className="w-full sm:w-auto">
-            {sending ? (
-              <>
-                <ButtonSpinner />
-                Sending…
-              </>
-            ) : (
-              'Send a new link'
-            )}
+          <PrimaryButton type="submit" disabled={!canSend} loading={sending} className="w-full sm:w-auto">
+            {sending ? 'Sending…' : 'Send a new link'}
           </PrimaryButton>
         </div>
       </form>
