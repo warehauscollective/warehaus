@@ -2,6 +2,7 @@
 
 import type { ReactNode } from 'react';
 import { Suspense, useEffect } from 'react';
+import { MotionConfig } from 'motion/react';
 import { PortalDataRetryProvider } from '@/components/providers/PortalDataRetry';
 import { PortalTabProvider } from '@/components/providers/PortalTabProvider';
 import { PortalViewProvider } from '@/components/providers/PortalViewProvider';
@@ -60,16 +61,18 @@ function PortalChrome({ children }: { children: ReactNode }) {
 
 export function PortalShell({ children }: { children: ReactNode }) {
   return (
-    <ShellProvider>
-      <PortalDataRetryProvider>
-        <PortalTabProvider>
-          <PortalViewProvider>
-            <SidebarUserProvider>
-              <PortalChrome>{children}</PortalChrome>
-            </SidebarUserProvider>
-          </PortalViewProvider>
-        </PortalTabProvider>
-      </PortalDataRetryProvider>
-    </ShellProvider>
+    <MotionConfig reducedMotion="user">
+      <ShellProvider>
+        <PortalDataRetryProvider>
+          <PortalTabProvider>
+            <PortalViewProvider>
+              <SidebarUserProvider>
+                <PortalChrome>{children}</PortalChrome>
+              </SidebarUserProvider>
+            </PortalViewProvider>
+          </PortalTabProvider>
+        </PortalDataRetryProvider>
+      </ShellProvider>
+    </MotionConfig>
   );
 }

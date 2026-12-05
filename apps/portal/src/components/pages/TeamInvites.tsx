@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { useMutation } from 'convex/react';
 import { useSearchParams } from 'next/navigation';
 import { Icon } from '@/components/ui/Icon';
+import { ButtonContent } from '@/components/ui/primitives';
 import { api } from '@convex/_generated/api';
 import { teamInviteActions } from '@convex/_lib/inviteFlow';
 import { userFacingErrorMessage } from '@convex/_lib/userFacingError';
@@ -716,8 +717,8 @@ function InviteDialog({
           ) : (
             <>
               <button type="button" className="invite-cancel" style={ghostButton} onClick={onClose} disabled={locked}>Cancel</button>
-              <button type="button" className="invite-primary" data-testid="team-send-invite" style={locked || busy ? sendingButton : primaryButton} disabled={locked || busy} onClick={onSend}>
-                {mode === 'sending' || busy ? 'Sending…' : 'Send invite'}
+              <button type="button" className="invite-primary" data-testid="team-send-invite" style={locked || busy ? sendingButton : primaryButton} disabled={locked || busy} aria-busy={locked || busy || undefined} onClick={onSend}>
+                <ButtonContent loading={locked || busy}>{mode === 'sending' || busy ? 'Sending…' : 'Send invite'}</ButtonContent>
               </button>
             </>
           )}

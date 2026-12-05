@@ -219,7 +219,7 @@ function BriefSection({
             </p>
           ) : null}
           <div className="flex flex-wrap items-center gap-3">
-            <PrimaryButton type="submit" disabled={busy}>
+            <PrimaryButton type="submit" loading={busy}>
               {busy ? 'Saving' : 'Save brief'}
             </PrimaryButton>
             <OutlineButton onClick={() => setDraft(null)} disabled={busy}>
