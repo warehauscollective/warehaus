@@ -209,6 +209,20 @@ html.light .ds-scope {
 [data-testid='portal-dock'] [role='tab'][aria-selected='true'] {
   border-color: var(--dock-pill-active-bg);
 }
+/* Sliding tab pill (components/ui/tabMotion.tsx). Every element child of a
+   tab sits above the pill, so labels stay readable as it slides past. */
+.tab-pill-host {
+  position: relative;
+}
+.tab-pill-host > :not([data-tab-pill]) {
+  position: relative;
+  z-index: 1;
+}
+/* The dock pill covers the phone tab's 1px border, which the pill replaces. */
+.dock-tab-pill {
+  inset: -1px;
+  background: var(--dock-pill-active-bg);
+}
 /* RESOURCES and ACCOUNT run long in Eurostile. Desktop tracking brings each label down 3px. */
 @media (min-width: 1024px) {
   .dock-label-resources {
@@ -222,6 +236,9 @@ html.light .ds-scope {
   }
   [data-testid='portal-dock'] [role='tab'] {
     border-width: 0;
+  }
+  .dock-tab-pill {
+    inset: 0;
   }
 }
 [data-testid='portal-sidebar'] button:focus-visible {

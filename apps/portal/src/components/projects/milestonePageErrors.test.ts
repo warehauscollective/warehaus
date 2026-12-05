@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import React, { createElement } from 'react';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import { MotionConfig } from 'motion/react';
 import { describe, it } from 'node:test';
 import type { MilestoneRoadmapView } from '@convex/_lib/milestones';
 import { MilestoneDetailView } from './ProjectRoadmap';
@@ -51,7 +52,7 @@ describe('milestone page mutation errors', () => {
     let root: Root | null = null;
     await act(async () => {
       root = createRoot(container as unknown as Element);
-      root.render(
+      root.render(reducedMotion(
         createElement(MilestoneDetailView, {
           milestone,
           project: { id: 'p-site', name: 'Northwind site' },
@@ -65,7 +66,7 @@ describe('milestone page mutation errors', () => {
           onFixture: () => undefined,
           mutations,
         }),
-      );
+      ));
     });
 
     await click(findButton(container, 'Tasks · 0'));
@@ -115,7 +116,7 @@ describe('milestone page mutation errors', () => {
     let root: Root | null = null;
     await act(async () => {
       root = createRoot(container as unknown as Element);
-      root.render(
+      root.render(reducedMotion(
         createElement(MilestoneDetailView, {
           milestone,
           project: { id: 'p-site', name: 'Northwind site' },
@@ -145,7 +146,7 @@ describe('milestone page mutation errors', () => {
             detachTask: async () => undefined,
           },
         }),
-      );
+      ));
     });
 
     assert.equal(findByTestId(container, 'milestone-stage-edit'), null);
@@ -194,7 +195,7 @@ describe('milestone page mutation errors', () => {
     const times = (prefix: string) => calls.filter((call) => call.startsWith(prefix)).length;
     await act(async () => {
       root = createRoot(container as unknown as Element);
-      root.render(
+      root.render(reducedMotion(
         createElement(MilestoneDetailView, {
           milestone,
           project: { id: 'p-site', name: 'Northwind site' },
@@ -225,7 +226,7 @@ describe('milestone page mutation errors', () => {
             detachTask: async () => undefined,
           },
         }),
-      );
+      ));
     });
 
     await click(findByTestId(container, 'milestone-status-edit'));
@@ -284,7 +285,7 @@ describe('milestone page mutation errors', () => {
       });
     await act(async () => {
       root = createRoot(container as unknown as Element);
-      root.render(render('Awaiting Go'));
+      root.render(reducedMotion(render('Awaiting Go')));
     });
 
     const play = findByTestId(container, 'milestone-status-play');
@@ -300,7 +301,7 @@ describe('milestone page mutation errors', () => {
     assert.equal(findByTestId(document.body, 'milestone-status-toast'), null);
 
     await act(async () => {
-      root?.render(render('Building'));
+      root?.render(reducedMotion(render('Building')));
       release?.();
     });
     assert.equal(textOf(findByTestId(container, 'milestone-status')!), 'Building');
@@ -325,7 +326,7 @@ describe('milestone page mutation errors', () => {
     let root: Root | null = null;
     await act(async () => {
       root = createRoot(container as unknown as Element);
-      root.render(
+      root.render(reducedMotion(
         createElement(MilestoneDetailView, {
           milestone: { ...milestone, status: 'Planning' },
           project: { id: 'p-site', name: 'Northwind site' },
@@ -348,7 +349,7 @@ describe('milestone page mutation errors', () => {
             detachTask: async () => undefined,
           },
         }),
-      );
+      ));
     });
 
     await click(findByTestId(container, 'milestone-status-play'));
@@ -382,7 +383,7 @@ describe('play on Ready to Ship', () => {
     let root: Root | null = null;
     await act(async () => {
       root = createRoot(container as unknown as Element);
-      root.render(
+      root.render(reducedMotion(
         createElement(MilestoneDetailView, {
           milestone: ready(shape),
           project: { id: 'p-site', name: 'Northwind site' },
@@ -410,7 +411,7 @@ describe('play on Ready to Ship', () => {
             detachTask: async () => undefined,
           },
         }),
-      );
+      ));
     });
     return { document, container, unmount: () => act(async () => root?.unmount()) };
   }
@@ -422,7 +423,7 @@ describe('play on Ready to Ship', () => {
     let root: Root | null = null;
     await act(async () => {
       root = createRoot(container as unknown as Element);
-      root.render(
+      root.render(reducedMotion(
         createElement(MilestoneListCard, {
           milestone: ready(shape),
           staff: true,
@@ -439,7 +440,7 @@ describe('play on Ready to Ship', () => {
             calls.push('ship');
           },
         }),
-      );
+      ));
     });
     return { document, container, unmount: () => act(async () => root?.unmount()) };
   }
@@ -523,7 +524,7 @@ describe('play on Ready to Ship', () => {
     let root: Root | null = null;
     await act(async () => {
       root = createRoot(container as unknown as Element);
-      root.render(
+      root.render(reducedMotion(
         createElement(MilestoneDetailView, {
           milestone: { ...milestone, status },
           project: { id: 'p-site', name: 'Northwind site' },
@@ -547,7 +548,7 @@ describe('play on Ready to Ship', () => {
             detachTask: async () => undefined,
           },
         }),
-      );
+      ));
     });
     return { container, unmount: () => act(async () => root?.unmount()) };
   }
@@ -559,7 +560,7 @@ describe('play on Ready to Ship', () => {
     let root: Root | null = null;
     await act(async () => {
       root = createRoot(container as unknown as Element);
-      root.render(
+      root.render(reducedMotion(
         createElement(MilestoneListCard, {
           milestone: { ...milestone, status },
           staff: true,
@@ -572,7 +573,7 @@ describe('play on Ready to Ship', () => {
             calls.push(`advance:${expected}`);
           },
         }),
-      );
+      ));
     });
     return { container, unmount: () => act(async () => root?.unmount()) };
   }
@@ -725,6 +726,14 @@ function createNode(tag: string): TestNode {
     },
   };
   return node;
+}
+
+/**
+ * Reduced motion: tab switches are instant, and the sliding tab pill skips
+ * the layout measuring this stub DOM cannot do.
+ */
+function reducedMotion(element: React.ReactElement): React.ReactElement {
+  return createElement(MotionConfig, { reducedMotion: 'always' }, element);
 }
 
 function installDom(): TestDoc {

@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useId, useMemo, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode } from 'react';
+import { TAB_PILL_HOST, TabPanelFade, TabPill, useTabDirection, useTabPillId } from '@/components/ui/tabMotion';
 import { PortalModal } from '@/components/ui/PortalModal';
 import { PortalToast } from '@/components/ui/PortalToast';
 import {
@@ -395,6 +396,10 @@ export function TaskBoard({
   const canChange = boardCanChange({ staff, actor: rules?.actor, readOnly });
   const activeTab = tab && columns.some((column) => column.key === tab) ? tab : columns[0]?.key ?? null;
   const shown = phoneTabs ? columns.filter((column) => column.key === activeTab) : columns;
+  // Group by outranks the phone column tab for the panel's direction of travel.
+  const boardDirection = useTabDirection(
+    (mode === 'stage' ? 1000 : 0) + (phoneTabs ? Math.max(0, columns.findIndex((column) => column.key === activeTab)) : 0),
+  );
   const canDrag = canChange && !phone;
   const cardFace = useMemo(() => {
     if (!card) return undefined;
@@ -603,6 +608,7 @@ export function TaskBoard({
           setLive('Move cancelled.');
         }}
       >
+        <TabPanelFade panelKey={`${mode}:${phoneTabs ? activeTab ?? '' : ''}`} direction={boardDirection} className="min-w-0">
         <BoardScroller tracks={boardColumnTemplate(shown.length, phone, framed)} shared={framedSurface}>
           {shown.map((column) => {
             const dragging = activeId ? viewTasks.find((task) => task.id === activeId) : undefined;
@@ -687,6 +693,7 @@ export function TaskBoard({
             );
           })}
         </BoardScroller>
+        </TabPanelFade>
         <DragOverlay dropAnimation={null} style={{ cursor: 'grabbing' }}>
           {activeId ? (
             <div style={{ height: '100%', transform: 'rotate(2deg) scale(1.03)', transformOrigin: 'center center', cursor: 'grabbing' }}>
@@ -757,6 +764,7 @@ export function TaskBoard({
 }
 
 function GroupToggle({ mode, onChange }: { mode: BoardMode; onChange: (mode: BoardMode) => void }) {
+  const pillId = useTabPillId('group-by');
   return (
     <div role="tablist" aria-label="Group by" className="inline-flex" style={{ padding: 4, borderRadius: 12, border: '1px solid var(--border)', background: 'var(--surface)' }}>
       {(['status', 'stage'] as const).map((key) => (
@@ -766,18 +774,19 @@ function GroupToggle({ mode, onChange }: { mode: BoardMode; onChange: (mode: Boa
           role="tab"
           aria-selected={mode === key}
           onClick={() => onChange(key)}
-          className="ds-mono"
+          className={`ds-mono ${TAB_PILL_HOST}`}
           style={{
             minHeight: 33,
             padding: '0.35rem 0.8rem',
             border: 0,
             borderRadius: 9,
             cursor: 'pointer',
-            background: mode === key ? 'var(--fg)' : 'transparent',
+            background: 'transparent',
             color: mode === key ? 'var(--bg)' : 'var(--muted)',
           }}
         >
-          {key === 'status' ? 'Status' : 'Stage'}
+          {mode === key ? <TabPill layoutId={pillId} style={{ background: 'var(--fg)' }} /> : null}
+          <span>{key === 'status' ? 'Status' : 'Stage'}</span>
         </button>
       ))}
     </div>
@@ -1178,6 +1187,7 @@ function PhoneColumnTabs({
   onSelect: (key: string) => void;
 }) {
   const scroller = useRef<HTMLDivElement>(null);
+  const pillId = useTabPillId('board-column');
   const [fade, setFade] = useState<EdgeFade>({ leading: 0, trailing: 0 });
   useEffect(() => {
     const node = scroller.current;
@@ -1226,17 +1236,20 @@ function PhoneColumnTabs({
             role="tab"
             aria-selected={column.key === activeTab}
             onClick={() => onSelect(column.key)}
-            className="ds-mono shrink-0"
+            className={`ds-mono shrink-0 ${TAB_PILL_HOST}`}
             style={{
               minHeight: 44,
               padding: '0.4rem 0.75rem',
               borderRadius: 999,
               border: '1px solid var(--border)',
-              background: column.key === activeTab ? 'var(--fg)' : 'transparent',
+              background: 'transparent',
               color: column.key === activeTab ? 'var(--bg)' : 'var(--muted)',
             }}
           >
-            {column.label} {column.tasks.length}
+            {column.key === activeTab ? <TabPill layoutId={pillId} style={{ background: 'var(--fg)' }} /> : null}
+            <span>
+              {column.label} {column.tasks.length}
+            </span>
           </button>
         ))}
       </div>

@@ -5,6 +5,8 @@ import { useMutation } from 'convex/react';
 import { useSearchParams } from 'next/navigation';
 import { Icon } from '@/components/ui/Icon';
 import { ButtonContent } from '@/components/ui/primitives';
+import { TAB_PILL_HOST, TabPill, useTabPillId } from '@/components/ui/tabMotion';
+import { MOTION_DURATION, useReducedMotionSafe } from '@/lib/design/motion';
 import { api } from '@convex/_generated/api';
 import { teamInviteActions } from '@convex/_lib/inviteFlow';
 import { userFacingErrorMessage } from '@convex/_lib/userFacingError';
@@ -149,6 +151,19 @@ export function TeamInvites({
   const params = useSearchParams();
   const previewUi = fixtures ? params.get('inviteUi') : null;
   const { setSectionFor } = usePortalView();
+  const tabPillId = useTabPillId('team');
+  const reducedMotion = useReducedMotionSafe();
+  // Clients is another section. The pill slides to it first, then the section changes.
+  const [toClients, setToClients] = useState(false);
+  useEffect(() => {
+    if (!toClients) return;
+    const timer = window.setTimeout(() => setSectionFor('account', 'clients'), MOTION_DURATION.slow * 1000);
+    return () => window.clearTimeout(timer);
+  }, [toClients, setSectionFor]);
+  const openClients = () => {
+    if (reducedMotion) setSectionFor('account', 'clients');
+    else setToClients(true);
+  };
   const live = teamWritesLive({ configured, fixtures });
   const team = useSafeQuery<TeamRow>(api.invites.listTeam, configured ? {} : 'skip');
   const createInvite = useMutation(api.invites.create);
@@ -297,11 +312,23 @@ export function TeamInvites({
           </button>
         </div>
         <div className="flex gap-2" role="tablist">
-          <button type="button" style={tabOn} aria-selected="true">
-            Staff
+          <button
+            type="button"
+            className={TAB_PILL_HOST}
+            style={{ ...(toClients ? tabOff : tabOn), background: 'transparent', border: '1px solid transparent' }}
+            aria-selected={!toClients}
+          >
+            {toClients ? null : <TabPill layoutId={tabPillId} style={{ inset: -1, background: tabOn.background }} />}
+            <span>Staff</span>
           </button>
-          <button type="button" style={tabOff} onClick={() => setSectionFor('account', 'clients')}>
-            Clients
+          <button
+            type="button"
+            className={TAB_PILL_HOST}
+            style={{ ...(toClients ? tabOn : tabOff), background: 'transparent', border: `1px solid ${toClients ? 'transparent' : 'var(--border)'}` }}
+            onClick={openClients}
+          >
+            {toClients ? <TabPill layoutId={tabPillId} style={{ inset: -1, background: tabOn.background }} /> : null}
+            <span>Clients</span>
           </button>
         </div>
         {fixtures ? null : missing && (

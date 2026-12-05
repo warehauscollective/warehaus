@@ -14,6 +14,7 @@ import {
   nextTabIndex,
   tabIds,
 } from './milestoneGuards';
+import { TAB_PILL_HOST, TabPill, useTabPillId } from '@/components/ui/tabMotion';
 
 export function Panel({
   children,
@@ -107,6 +108,7 @@ export function TabRow({
   idPrefix: string;
 }) {
   const scroller = useRef<HTMLDivElement>(null);
+  const pillId = useTabPillId(idPrefix);
   const [fade, setFade] = useState<EdgeFade>({ leading: 0, trailing: 0 });
   const tabKey = tabs.map((tab) => tab.id).join('|');
   useEffect(() => {
@@ -165,11 +167,11 @@ export function TabRow({
             aria-controls={ids.panel}
             tabIndex={selected ? 0 : -1}
             onClick={() => onChange(tab.id)}
-            className="shrink-0 whitespace-nowrap"
+            className={`shrink-0 whitespace-nowrap ${TAB_PILL_HOST}`}
             style={{
               boxSizing: 'border-box',
               height: 42,
-              background: selected ? 'var(--accent)' : 'transparent',
+              background: 'transparent',
               color: selected ? 'var(--accent-fg)' : 'var(--muted)',
               border: 0,
               borderRadius: 9,
@@ -181,7 +183,8 @@ export function TabRow({
               cursor: 'pointer',
             }}
           >
-            {tab.label}
+            {selected ? <TabPill layoutId={pillId} style={{ background: 'var(--accent)' }} /> : null}
+            <span>{tab.label}</span>
           </button>
         );
       })}
