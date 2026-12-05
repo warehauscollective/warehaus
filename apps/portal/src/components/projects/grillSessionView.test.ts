@@ -3,8 +3,19 @@ import { describe, it } from 'node:test';
 import React, { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import {
+  GRILL_PREVIEW_STATES,
+  GRILL_SEND_ERROR,
   GRILL_VIEW_STATES,
   answeredLine,
+  composerHeading,
+  composerKeyAction,
+  draftBubble,
+  firstUnanswered,
+  fixturePreview,
+  grillDuration,
+  grillRunnersLine,
+  grillWaitCopy,
+  nextUnanswered,
   answersPayload,
   canSend,
   doneCountLine,
@@ -32,7 +43,7 @@ const { GrillSessionView } = await import('./GrillSessionModal');
 
 const NOW = Date.parse('2026-12-05T15:42:00Z');
 
-const view = (session: GrillSessionData | null, scope: GrillScope, extra: Record<string, unknown> = {}) =>
+const view = (session: GrillSessionData | null | undefined, scope: GrillScope, extra: Record<string, unknown> = {}) =>
   renderToStaticMarkup(
     createElement(GrillSessionView, {
       session,
@@ -49,6 +60,7 @@ const view = (session: GrillSessionData | null, scope: GrillScope, extra: Record
 
 describe('grilling state mapping', () => {
   it('maps each session status to its Figma state', () => {
+    assert.equal(grillViewState(undefined), 'loading');
     assert.equal(grillViewState(null), 'none');
     assert.equal(grillViewState({ status: 'queued', rounds: [] }), 'queued');
     assert.equal(grillViewState({ status: 'running', rounds: [] }), 'thinking');
@@ -68,6 +80,9 @@ describe('grilling state mapping', () => {
 
   it('reads the preview state from the search string', () => {
     assert.equal(grillSessionPreviewState('?grillSession=history&details=grill'), 'history');
+    for (const state of ['loading', 'no-runner', 'runners-busy', 'runner-outdated', 'no-repo', 'cancel-confirm', 'stalled', 'sending', 'send-error'] as const) {
+      assert.equal(grillSessionPreviewState(`?grillSession=${state}`), state);
+    }
     assert.equal(grillSessionPreviewState('?grillSession=nope'), null);
     assert.equal(grillSessionPreviewState(''), null);
   });
@@ -88,7 +103,7 @@ describe('grilling copy', () => {
 
   it('failed: the reason, or why it closed, and what was kept', () => {
     const failed = fixtureGrillSession('failed', 'milestone');
-    assert.equal(failedReason(failed), 'The runner lost its Claude Code session while writing round 2 (exit code 1).');
+    assert.equal(failedReason(failed), "The runner's Claude Code exited before it wrote round 2.");
     assert.equal(failedReason({ status: 'cancelled' }), 'Grilling was cancelled.');
     assert.equal(
       failedHelper('milestone', failed),
@@ -130,12 +145,12 @@ describe('answer form', () => {
     drafts = typeAnswer(drafts, 'done', 'My answer');
     assert.equal(answeredLine(round, drafts), '2 of 3 answered');
     assert.equal(canSend(round, drafts), false);
-    drafts = pickChoice(drafts, 'scope', 'Yes');
+    drafts = pickChoice(drafts, 'scope', 'Software only');
     assert.equal(canSend(round, drafts), true);
     assert.deepEqual(answersPayload(round, drafts), [
       { id: 'audience', answer: '', acceptedRecommended: true },
       { id: 'done', answer: 'My answer', acceptedRecommended: false },
-      { id: 'scope', answer: 'Yes', acceptedRecommended: false },
+      { id: 'scope', answer: 'Software only', acceptedRecommended: false },
     ]);
   });
 
@@ -153,91 +168,286 @@ describe('answer form', () => {
   });
 });
 
-describe('grilling modal body', () => {
-  it('renders every state for a milestone and a project, at 1440 and 390', () => {
+describe('wait reasons', () => {
+  it('each reason has its own copy; a milestone can skip to planning, a project cannot', () => {
+    const tails = { milestone: 'Keep waiting, cancel, or skip the questions with Done grilling, plan now.', project: 'Keep waiting or cancel.' };
     for (const scope of ['milestone', 'project'] as const) {
-      for (const state of GRILL_VIEW_STATES) {
+      const none = grillWaitCopy('no_runner_online', scope)!;
+      assert.equal(none.title, 'No runner is online');
+      assert.equal(
+        none.body,
+        `Grilling is queued, but no runner is online to pick it up. Open the Warehaus Runner app on a Mac and grilling starts on its own. ${tails[scope]}`,
+      );
+      assert.equal(none.tone, 'warning');
+      assert.equal(grillWaitCopy('runners_busy', scope)!.title, 'Every runner is busy');
+      assert.deepEqual(grillWaitCopy('runners_paused', scope), grillWaitCopy('runners_busy', scope));
+      assert.equal(
+        grillWaitCopy('runner_update_needed', scope)!.body,
+        `Grilling is queued, but the online runners are too old to grill. Update the Warehaus Runner app on the Mac and grilling starts on its own. ${tails[scope]}`,
+      );
+      assert.equal(grillWaitCopy('picking_up', scope)!.title, 'Waiting for a runner');
+      assert.equal(grillWaitCopy('working', scope), null);
+    }
+    assert.equal(
+      grillWaitCopy('stalled', 'milestone', { round: 2, quietFor: '6 minutes' })!.body,
+      'The runner took round 2 but has sent no sign of life for 6 minutes. Its Mac may be asleep or offline. Keep waiting, or try again to put grilling back in the queue. Your answers so far are saved.',
+    );
+  });
+
+  it('the runners line and durations', () => {
+    assert.equal(grillRunnersLine({ reason: 'no_runner_online', onlineRunners: 0 }), 'None online');
+    assert.equal(grillRunnersLine({ reason: 'runners_busy', onlineRunners: 2 }), '2 online · busy');
+    assert.equal(grillRunnersLine({ reason: 'runners_paused', onlineRunners: 2 }), '2 online · paused');
+    assert.equal(grillRunnersLine({ reason: 'runner_update_needed', onlineRunners: 1 }), '1 online · too old to grill');
+    assert.equal(grillRunnersLine({ reason: 'picking_up', onlineRunners: 1 }), 'None yet');
+    assert.equal(grillRunnersLine(null), 'None yet');
+    assert.equal(grillDuration(30_000), 'under a minute');
+    assert.equal(grillDuration(60_000), '1 minute');
+    assert.equal(grillDuration(6 * 60_000), '6 minutes');
+    assert.equal(grillDuration(2 * 3_600_000), '2 hours');
+  });
+});
+
+describe('composer', () => {
+  const round = fixtureGrillSession('questions', 'milestone').rounds[0]!;
+
+  it('starts on the first unanswered question and moves on to the next one', () => {
+    assert.equal(firstUnanswered(round, {}), 'audience');
+    assert.equal(firstUnanswered(round, fixtureDrafts('questions')), 'scope');
+    assert.equal(nextUnanswered(round, { audience: { text: '', accepted: true } }, 'audience'), 'done');
+    assert.equal(nextUnanswered(round, { scope: { text: 'x', accepted: false } }, 'scope'), 'audience');
+    const all = { audience: { text: 'a', accepted: false }, done: { text: 'b', accepted: false }, scope: { text: 'c', accepted: false } };
+    assert.equal(nextUnanswered(round, all, 'audience'), null);
+    assert.equal(firstUnanswered(round, all), 'scope');
+    assert.equal(composerHeading(round, 'scope'), 'ANSWERING Q3 · OUT OF SCOPE');
+  });
+
+  it('a draft shows as a staff bubble: the recommended answer when accepted', () => {
+    const q = round.questions[0]!;
+    assert.deepEqual(draftBubble(q, { text: '', accepted: true }), { text: q.recommended, recommended: true });
+    assert.deepEqual(draftBubble(q, { text: ' Mine ', accepted: false }), { text: 'Mine', recommended: false });
+    assert.equal(draftBubble(q, { text: '  ', accepted: false }), null);
+  });
+
+  it('Cmd/Ctrl+Enter sends when every question is answered; Enter moves on', () => {
+    const ready = { canSend: true, answered: true, hasNext: false, sending: false };
+    assert.equal(composerKeyAction({ key: 'Enter', metaKey: true }, ready), 'send');
+    assert.equal(composerKeyAction({ key: 'Enter', ctrlKey: true }, ready), 'send');
+    assert.equal(composerKeyAction({ key: 'Enter', metaKey: true }, { ...ready, canSend: false }), null);
+    assert.equal(composerKeyAction({ key: 'Enter', metaKey: true }, { ...ready, sending: true }), null);
+    assert.equal(composerKeyAction({ key: 'Enter', metaKey: true, isComposing: true }, ready), null);
+    assert.equal(composerKeyAction({ key: 'Enter' }, { ...ready, hasNext: true }), 'next');
+    assert.equal(composerKeyAction({ key: 'Enter' }, { ...ready, answered: false, hasNext: true }), null);
+    assert.equal(composerKeyAction({ key: 'Enter', shiftKey: true }, { ...ready, hasNext: true }), null);
+    assert.equal(composerKeyAction({ key: 'a', metaKey: true }, ready), null);
+  });
+});
+
+describe('grilling modal body', () => {
+  const preview = (state: (typeof GRILL_PREVIEW_STATES)[number], scope: GrillScope, extra: Record<string, unknown> = {}) => {
+    const p = fixturePreview(state, scope, NOW);
+    return view(p.session, scope, {
+      initialDrafts: p.drafts,
+      sending: p.sending,
+      sendError: p.sendError,
+      noRepo: p.noRepo,
+      initialConfirmCancel: p.confirmCancel,
+      onCancel: () => undefined,
+      ...extra,
+    });
+  };
+
+  it('renders every preview state for a milestone and a project, at 1440 and 390', () => {
+    for (const scope of ['milestone', 'project'] as const) {
+      for (const state of GRILL_PREVIEW_STATES) {
         for (const phone of [false, true]) {
-          const html = view(fixtureGrillSession(state, scope, NOW), scope, { phone, initialDrafts: fixtureDrafts(state) });
-          assert.match(html, new RegExp(`data-grill-state="${state}"`));
+          const html = preview(state, scope, { phone });
+          assert.match(html, /data-testid="grill-session"/);
           assert.match(html, new RegExp(`data-grill-scope="${scope}"`));
         }
       }
+      for (const state of GRILL_VIEW_STATES) assert.match(view(fixtureGrillSession(state, scope, NOW), scope), new RegExp(`data-grill-state="${state}"`));
     }
   });
 
-  it('queued: waiting for a runner, the target and Close only', () => {
-    const html = view(fixtureGrillSession('queued', 'milestone', NOW), 'milestone');
+  it('loading is not the same as no session', () => {
+    const loading = preview('loading', 'milestone');
+    assert.match(loading, /data-grill-state="loading"/);
+    assert.match(loading, /Loading grilling/);
+    assert.doesNotMatch(loading, /Waiting for a runner/);
+    const none = view(null, 'project', { error: 'Could not start grilling.' });
+    assert.match(none, /data-grill-state="none"/);
+    assert.match(none, /Grilling has not started/);
+    assert.match(none, /data-testid="grill-start"[^>]*>Start grilling</);
+    assert.match(none, /role="alert"[^>]*>Could not start grilling\./);
+  });
+
+  it('queued: waiting for a runner, the target, Cancel grilling and Done grilling, plan now', () => {
+    const html = preview('queued', 'milestone');
+    assert.match(html, /data-wait="picking_up"/);
     assert.match(html, /Waiting for a runner/);
     assert.match(html, /its Claude Code writes the questions here\. You can close this and come back\./);
     assert.match(html, /None yet/);
     assert.match(html, /Just now/);
     assert.match(html, /Optimize Runner Performance and Visibility/);
-    assert.doesNotMatch(html, /grill-send|grill-finish/);
-    assert.match(view(fixtureGrillSession('queued', 'project', NOW), 'project'), /PROJECT|Project<\/p>/);
+    assert.match(html, /data-testid="grill-cancel"[^>]*>Cancel grilling</);
+    assert.match(html, /data-testid="grill-finish"/);
+    assert.doesNotMatch(html, /grill-send/);
+    const project = preview('queued', 'project');
+    assert.match(project, />PROJECT</);
+    assert.doesNotMatch(project, /grill-finish/);
   });
 
-  it('thinking: writing the next round, with the runner', () => {
-    const html = view(fixtureGrillSession('thinking', 'milestone', NOW), 'milestone');
+  it('queued: says why it waits, with the runner count', () => {
+    const none = preview('no-runner', 'milestone');
+    assert.match(none, /data-wait="no_runner_online"/);
+    assert.match(none, /No runner is online/);
+    assert.match(none, /None online/);
+    assert.match(none, /4m ago/);
+    assert.match(none, /data-tone="warning"/);
+    const busy = preview('runners-busy', 'project');
+    assert.match(busy, /Every runner is busy/);
+    assert.match(busy, /2 online · busy/);
+    assert.match(busy, /Keep waiting or cancel\./);
+    assert.match(preview('runners-paused', 'milestone'), /2 online · paused/);
+    const old = preview('runner-outdated', 'milestone');
+    assert.match(old, /Runners need an update/);
+    assert.match(old, /1 online · too old to grill/);
+  });
+
+  it('cancel confirm: Keep waiting or Cancel grilling', () => {
+    const html = preview('cancel-confirm', 'milestone');
+    assert.match(html, /Cancel grilling\?/);
+    assert.match(html, /The runner stops and asks nothing more\. Answers you already sent stay saved\./);
+    assert.match(html, /data-testid="grill-keep-waiting"[^>]*>Keep waiting</);
+    assert.match(html, /data-testid="grill-cancel-confirm-button"[^>]*>Cancel grilling</);
+    assert.doesNotMatch(html, /data-testid="grill-cancel"/);
+  });
+
+  it('no Cancel grilling without a cancel action', () => {
+    assert.doesNotMatch(view(fixtureGrillSession('queued', 'milestone', NOW), 'milestone'), /grill-cancel/);
+  });
+
+  it('thinking: writing the next round inline in the thread, with the runner', () => {
+    const html = preview('thinking', 'milestone');
+    assert.match(html, /ROUND 1 · 3 ANSWERS/);
+    assert.match(html, />ROUND 2</);
     assert.match(html, /Writing round 2/);
     assert.match(html, /reading this milestone, its Brief and your answers so far/);
-    assert.match(html, /peter-mbp-prod/);
-    assert.match(html, /12s ago/);
-    assert.match(view(fixtureGrillSession('thinking', 'project', NOW), 'project'), /reading this project, its brief and glossary/);
+    assert.match(html, /Studio Mac/);
+    assert.match(html, /40s ago/);
+    assert.match(html, /data-testid="grill-cancel"/);
+    assert.doesNotMatch(html, /went quiet/);
+    assert.match(preview('thinking', 'project'), /reading this project, its brief and glossary/);
   });
 
-  it('questions: each question, recommended answer, choices and the send row', () => {
-    const html = view(fixtureGrillSession('questions', 'milestone', NOW), 'milestone', { initialDrafts: fixtureDrafts('questions') });
+  it('stalled: the warning, the last sign of life and Try again', () => {
+    const html = preview('stalled', 'milestone');
+    assert.match(html, /The runner went quiet/);
+    assert.match(html, /The runner took round 2 but has sent no sign of life for 6 minutes\./);
+    assert.match(html, /LAST SIGN OF LIFE/);
+    assert.match(html, /6m ago/);
+    assert.match(html, /data-testid="grill-retry"[^>]*>Try again</);
+    assert.match(html, /data-testid="grill-cancel"/);
+  });
+
+  it('questions: runner messages left, staff drafts right, and the composer', () => {
+    const html = preview('questions', 'milestone');
     assert.match(html, /ROUND 1 · 3 QUESTIONS/);
     assert.equal(html.match(/data-testid="grill-question"/g)?.length, 3);
+    assert.equal(html.match(/data-testid="grill-message-staff"/g)?.length, 2);
     assert.match(html, /Who reads the runner numbers first\?/);
-    assert.match(html, /RECOMMENDED|Recommended/);
+    assert.match(html, />Recommended</);
+    assert.match(html, /\(recommended\)/);
     assert.match(html, /Accept recommended/);
-    assert.match(html, /Accepted\. Type here to answer differently\./);
+    assert.match(html, /ANSWERING Q3 · OUT OF SCOPE/);
+    assert.equal(html.match(/data-testid="grill-current"/g)?.length, 1);
+    assert.match(html, /Answer below/);
     assert.match(html, /Type your answer/);
     assert.match(html, /2 of 3 answered/);
     assert.match(html, /Done grilling, plan now/);
     assert.match(html, /<button(?=[^>]*data-testid="grill-send")(?=[^>]*disabled)/);
     assert.match(html, /Done grilling, plan now ends it and starts planning\./);
+    assert.match(html, /aria-keyshortcuts="Meta\+Enter Control\+Enter"/);
   });
 
   it('project rounds have no Done grilling, plan now', () => {
-    const html = view(fixtureGrillSession('questions', 'project', NOW), 'project');
+    const html = preview('questions', 'project');
     assert.doesNotMatch(html, /grill-finish/);
     assert.match(html, /Grilling ends when the runner has no more questions\./);
   });
 
-  it('history: earlier rounds read-only above the current round', () => {
-    const html = view(fixtureGrillSession('history', 'milestone', NOW), 'milestone', { initialDrafts: fixtureDrafts('history') });
+  it('history: earlier rounds inline in the thread above the current round', () => {
+    const html = preview('history', 'milestone');
+    assert.doesNotMatch(html, /grill-earlier-round/);
     assert.match(html, /ROUND 1 · 3 ANSWERS/);
-    assert.match(html, /Q1 · Who it is for/);
-    assert.match(html, /clients do not\.  \(recommended\)/);
+    assert.equal(html.match(/data-testid="grill-earlier-question"/g)?.length, 3);
+    assert.match(html, /Who it is for/);
     assert.match(html, /ROUND 2 · 2 QUESTIONS/);
+    assert.match(html, /ANSWERING Q2 · TOKENS/);
     assert.match(html, /1 of 2 answered/);
+    assert.doesNotMatch(html, /ends it and starts planning/);
+  });
+
+  it('sending: the drafts go dim, Sending, and Send answers is busy', () => {
+    const html = preview('sending', 'milestone');
+    assert.match(html, /data-grill-sending="true"/);
+    assert.match(html, /data-testid="grill-sending"[^>]*>Sending</);
+    assert.match(html, /<button(?=[^>]*data-testid="grill-send")(?=[^>]*aria-busy="true")(?=[^>]*disabled)/);
+    assert.match(html, /Sending answers/);
+    assert.match(html, /<textarea(?=[^>]*disabled)/);
+    assert.match(html, /2 of 2 answered/);
+    assert.doesNotMatch(html, /data-testid="grill-current"/);
+  });
+
+  it('send error: the drafts stay, Not sent, and Retry resends them', () => {
+    const p = fixturePreview('send-error', 'milestone', NOW);
+    const round = p.session!.rounds[1]!;
+    assert.equal(canSend(round, p.drafts), true);
+    assert.deepEqual(answersPayload(round, p.drafts), [
+      { id: 'slow', answer: '', acceptedRecommended: true },
+      { id: 'tokens', answer: 'Both', acceptedRecommended: false },
+    ]);
+    const html = preview('send-error', 'milestone');
+    assert.match(html, /data-testid="grill-send-error"/);
+    assert.ok(html.includes(GRILL_SEND_ERROR));
+    assert.match(html, /Not sent/);
+    assert.match(html, />Both</);
+    assert.match(html, /2 of 2 answered/);
+    assert.match(html, /<button(?=[^>]*data-testid="grill-send")(?![^>]*disabled)[^>]*>Retry</);
+  });
+
+  it('no repository: why grilling cannot start', () => {
+    const html = preview('no-repo', 'project');
+    assert.match(html, /No runner repository/);
+    assert.match(html, /This project has no runner repository, so a runner cannot grill it\./);
+    assert.match(html, />REPOSITORY</);
+    assert.match(html, />None</);
+    assert.match(html, /data-testid="grill-close"/);
+    assert.doesNotMatch(html, /grill-open-project/);
+    assert.match(preview('no-repo', 'project', { onOpenProjectDetails: () => undefined }), /Open project details/);
   });
 
   it('done: what was saved and Close', () => {
-    const milestone = view(fixtureGrillSession('done', 'milestone', NOW), 'milestone');
+    const milestone = preview('done', 'milestone');
+    assert.match(milestone, />DONE</);
     assert.match(milestone, /Grilling done/);
     assert.match(milestone, /MILESTONE BRIEF/);
     assert.match(milestone, /WHO IT IS FOR/);
+    assert.match(milestone, /2 rounds · 5 answers/);
     assert.match(milestone, /Saved to the milestone Brief\./);
-    const project = view(fixtureGrillSession('done', 'project', NOW), 'project');
+    const project = preview('done', 'project');
     assert.match(project, /Saved to this project\. The runner reads the brief, glossary and decisions/);
     assert.match(project, /AUDIENCE/);
   });
 
-  it('failed: reason and Try again', () => {
-    const html = view(fixtureGrillSession('failed', 'milestone', NOW), 'milestone');
+  it('failed: reason, what was kept, Close and Try again', () => {
+    const html = preview('failed', 'milestone');
     assert.match(html, /Grilling stopped/);
-    assert.match(html, /exit code 1/);
+    assert.match(html, /exited before it wrote round 2/);
+    assert.match(html, /data-tone="danger"/);
+    assert.match(html, /Your answers through round 1 are saved to the Brief\./);
+    assert.match(html, /data-testid="grill-close"/);
     assert.match(html, /data-testid="grill-retry"[^>]*>Try again</);
-  });
-
-  it('no session yet reads as waiting, and an error shows', () => {
-    const html = view(null, 'project', { error: 'Could not send the answers.' });
-    assert.match(html, /data-grill-state="none"/);
-    assert.match(html, /Waiting for a runner/);
-    assert.match(html, /role="alert"[^>]*>Could not send the answers\./);
   });
 });

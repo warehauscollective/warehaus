@@ -4,6 +4,7 @@ import React, { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { MilestoneRoadmapView } from '@convex/_lib/milestones';
 import { PREVIEW_MILESTONE_BRIEF, withGrillFixture } from '@/lib/data/milestoneRoadmap';
+import { GRILL_NO_REPOSITORY } from '@convex/_lib/grillSession';
 import { briefAnswers, briefMetaLine, grillCard, grillSavedLine } from './milestoneGrillView';
 
 Object.assign(globalThis, { React });
@@ -98,6 +99,22 @@ describe('Grill first card', () => {
     assert.match(html, /data-testid="milestone-grill-answer"[^>]*>Answer questions</);
     assert.match(html, /Answer the runner&#x27;s questions in the grilling window\./);
     assert.match(html, /2 answers saved to the Brief · last at 10:42 AM/);
+  });
+
+  it('the planning line is about planning, not grilling; a refused start shows its reason', () => {
+    const idea = card({ ...base, status: 'Idea' });
+    assert.match(idea, /Grill before planning/);
+    assert.doesNotMatch(idea, /Waiting for a runner/);
+    const refused = renderToStaticMarkup(
+      createElement(MilestoneGrillCard, {
+        milestone: { ...base, status: 'Idea' },
+        error: GRILL_NO_REPOSITORY,
+        onOpen: () => undefined,
+        onStart: () => undefined,
+        onFinish: () => undefined,
+      }),
+    );
+    assert.match(refused, /role="alert"[^>]*>This project has no repository for a runner, so grilling cannot start\./);
   });
 
   it('has no prompt to copy any more', () => {
