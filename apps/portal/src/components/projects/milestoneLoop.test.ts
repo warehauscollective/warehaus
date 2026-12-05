@@ -5,7 +5,7 @@ import { describe, it } from 'node:test';
 import { DRIVER_LOCKED, DRIVER_SAVE_ERROR, AgentDriverSettingView } from './AgentDriverSetting';
 import type { MilestoneRoadmapView } from '@convex/_lib/milestones';
 import { readFileSync } from 'node:fs';
-import { LOOP_ADD, LOOP_ADD_HINT, LOOP_RERUN, LOOP_UPDATED, MilestoneLoopView, UpdatedStamp, fixtureLoopModel, loopSubtitle, loopSubtitleLine, milestoneLoopSubtitle } from './MilestoneLoop';
+import { LOOP_ADD, LOOP_ADD_HINT, LOOP_RERUN, LOOP_UPDATED, MilestoneLoopView, liveLoopModel, UpdatedStamp, fixtureLoopModel, loopSubtitle, loopSubtitleLine, milestoneLoopSubtitle } from './MilestoneLoop';
 
 Object.assign(globalThis, { React });
 
@@ -77,7 +77,7 @@ describe('milestone loop frames', () => {
     assert.match(editing, /color:var\(--muted\);background:color-mix\(in srgb, var\(--muted\) 16%, transparent\)[^"]*">DRAFT/);
   });
 
-  it('shows the add field on drafted, empty and failed, with the hint on drafted and failed only', () => {
+  it('shows the add field on every loop kind but generating, with the hint everywhere but empty', () => {
     const hint = (kind: string) => {
       const model = fixtureLoopModel(kind);
       assert.ok(model);
@@ -87,11 +87,45 @@ describe('milestone loop frames', () => {
     assert.deepEqual(hint('drafted'), { add: true, hint: true });
     assert.deepEqual(hint('failed'), { add: true, hint: true });
     assert.deepEqual(hint('empty'), { add: true, hint: false });
-    for (const kind of ['generating', 'building', 'cursor', 'blocked']) assert.deepEqual(hint(kind), { add: false, hint: false });
+    for (const kind of ['awaiting', 'building', 'cursor', 'blocked']) assert.deepEqual(hint(kind), { add: true, hint: true }, kind);
+    assert.deepEqual(hint('generating'), { add: false, hint: false });
+  });
+
+  it('renders the add row for staff in Awaiting Go and Building, and not in Shipped or Idea', () => {
+    const milestone = (status: string, rows: MilestoneRoadmapView['rows'] = []) =>
+      ({ status, rows, planning: undefined, prUrl: null, branch: null, planningBlockedReason: undefined }) as unknown as MilestoneRoadmapView;
+    const row = { id: 't1', name: 'Build overview', status: 'To Do', isDone: false, children: [] } as unknown as MilestoneRoadmapView['rows'][number];
+    const adds = (status: string) => {
+      const model = liveLoopModel(milestone(status, [row]), null);
+      if (!model) return false;
+      return html(createElement(MilestoneLoopView, { model, onAdd: async () => true })).includes(`aria-label="${LOOP_ADD}"`);
+    };
+    assert.equal(adds('Awaiting Go'), true);
+    assert.equal(adds('Building'), true);
+    assert.equal(adds('Planning'), true);
+    assert.equal(adds('Shipped'), false);
+    assert.equal(adds('Idea'), false);
+    const awaiting = liveLoopModel(milestone('Awaiting Go', [row]), null);
+    assert.equal(awaiting?.kind, 'awaiting');
+    assert.equal(awaiting?.awaiting, 'hidden');
+    assert.equal(awaiting?.heading, '1 task');
+    assert.deepEqual(awaiting?.tasks.map((task) => task.title), ['Build overview']);
+    // A blocked build keeps the add row too.
+    const blocked = liveLoopModel(milestone('Building', [{ ...row, blockedReason: 'stopped' } as typeof row]), null);
+    assert.equal(blocked?.kind, 'blocked');
+    assert.equal(blocked?.addTask, true);
+  });
+
+  it('shows no loop card, and so no add row, to a client', () => {
+    // MilestoneLoopLive needs Convex to render, so read the gate: the detail view mounts it for staff only and it returns null without staff.
+    const loop = readFileSync(new URL('./MilestoneLoop.tsx', import.meta.url), 'utf8');
+    assert.match(loop, /if \(!staff\) return null;\n  const model = fixture \?\? /);
+    const detail = readFileSync(new URL('./MilestoneDetailView.tsx', import.meta.url), 'utf8');
+    assert.match(detail, /props\.staff \? \(\s*<MilestoneLoopLive/);
   });
 
   it('offers Try again on empty and failed only, and a task Rerun on blocked only', () => {
-    for (const kind of ['generating', 'drafted', 'empty', 'failed', 'building', 'cursor', 'blocked']) {
+    for (const kind of ['generating', 'drafted', 'awaiting', 'empty', 'failed', 'building', 'cursor', 'blocked']) {
       const model = fixtureLoopModel(kind);
       assert.ok(model);
       const view = html(createElement(MilestoneLoopView, { model }));

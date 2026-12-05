@@ -36,6 +36,7 @@ import { displayedTaskStatus } from '@/lib/data/taskStatus';
 import { scrollActiveIntoView, sectionEdgeFades, sectionEdgeMask, type EdgeFade } from '@/components/layout/sectionEdgeFade';
 import { TaskGlyph } from './TaskGlyph';
 import { Icon } from '@/components/ui/Icon';
+import { autoGrow, submitTitle, titleKeyAction, titleTextareaStyle } from '@/lib/design/titleField';
 import { boardOverrideHolds, liveBoardValue, pruneBoardOverrides, type BoardOverride } from './boardOverrides';
 
 export type BoardMode = 'status' | 'stage';
@@ -1701,7 +1702,7 @@ export function TaskCardFace({
   );
 }
 
-function QuickAdd({
+export function QuickAdd({
   onClose,
   onSave,
 }: {
@@ -1710,30 +1711,60 @@ function QuickAdd({
 }) {
   const [name, setName] = useState('');
   const [note, setNote] = useState<string | null>(null);
-  const onSubmit = async (event: FormEvent) => {
-    event.preventDefault();
-    if (!name.trim()) return;
-    const result = await onSave(name.trim());
-    if (!result.ok) {
-      setNote(result.error ?? 'Could not save.');
-      return;
+  const [pending, setPending] = useState(false);
+  const pendingRef = useRef(false);
+  const field = useRef<HTMLTextAreaElement | null>(null);
+  useEffect(() => autoGrow(field.current), [name]);
+  const submit = async () => {
+    // The ref blocks a second Enter before React re-renders with pending.
+    if (pendingRef.current) return;
+    pendingRef.current = true;
+    setPending(true);
+    let error: string | undefined;
+    try {
+      const result = await submitTitle(name, async (title) => {
+        const saved = await onSave(title);
+        error = saved.error;
+        return saved.ok;
+      });
+      if (result.outcome === 'saved') {
+        setName(result.next);
+        setNote(null);
+      } else if (result.outcome === 'failed') {
+        setNote(error ?? 'Could not save.');
+      }
+    } finally {
+      pendingRef.current = false;
+      setPending(false);
     }
-    setName('');
-    setNote(null);
+  };
+  const onSubmit = (event: FormEvent) => {
+    event.preventDefault();
+    void submit();
   };
   return (
     <form onSubmit={onSubmit} style={{ border: '2px solid var(--accent)', borderRadius: 12, padding: 10, background: 'var(--surface)' }}>
       <label className="sr-only" htmlFor="quick-add-title">Task title</label>
-      <input
+      <textarea
         id="quick-add-title"
+        ref={field}
+        rows={1}
         autoFocus
         value={name}
         placeholder="Task title"
+        aria-busy={pending || undefined}
         onChange={(event) => setName(event.target.value)}
         onKeyDown={(event) => {
-          if (event.key === 'Escape') onClose();
+          const action = titleKeyAction(event.nativeEvent);
+          if (action === 'submit') {
+            event.preventDefault();
+            void submit();
+          } else if (action === 'escape') {
+            event.preventDefault();
+            onClose();
+          }
         }}
-        style={{ width: '100%', border: 0, background: 'transparent', color: 'var(--fg)', outline: 'none' }}
+        style={titleTextareaStyle}
       />
       {note ? <p style={{ fontSize: 'var(--t-xs)', color: 'var(--fg)' }}>{note}</p> : null}
     </form>
