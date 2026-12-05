@@ -2,6 +2,7 @@
 
 import { useState, type KeyboardEvent, type ReactNode } from 'react';
 import { useMutation } from 'convex/react';
+import { TAB_PILL_HOST, TabPanelFade, TabPill, useTabDirection, useTabPillId } from '@/components/ui/tabMotion';
 import { api } from '@convex/_generated/api';
 import type { Id } from '@convex/_generated/dataModel';
 import { BRIEF_FIELDS, CONTEXT_LIMITS, type BriefFieldKey, type ContextView } from '@convex/_lib/projectContext';
@@ -94,6 +95,7 @@ function SubTabRow({
     onChange(next.id);
     event.currentTarget.querySelector<HTMLButtonElement>(`#context-tab-${next.id}`)?.focus();
   };
+  const pillId = useTabPillId('context');
   return (
     <div
       role="tablist"
@@ -115,13 +117,13 @@ function SubTabRow({
             aria-controls={`context-panel-${tab.id}`}
             tabIndex={selected ? 0 : -1}
             onClick={() => onChange(tab.id)}
-            className="shrink-0"
+            className={`shrink-0 ${TAB_PILL_HOST}`}
             style={{
               padding: '0 0 10px',
               marginBottom: -1,
               background: 'transparent',
               border: 0,
-              borderBottom: `2px solid ${selected ? 'var(--fg)' : 'transparent'}`,
+              borderBottom: '2px solid transparent',
               color: selected ? 'var(--fg)' : 'var(--muted)',
               fontFamily: 'var(--font-body)',
               fontSize: 14,
@@ -130,7 +132,11 @@ function SubTabRow({
               cursor: 'pointer',
             }}
           >
-            {tab.label}
+            {/* The underline slides between tabs; it sits on the 2px bottom edge. */}
+            {selected ? (
+              <TabPill layoutId={pillId} style={{ top: 'auto', bottom: -2, height: 2, borderRadius: 0, background: 'var(--fg)' }} />
+            ) : null}
+            <span>{tab.label}</span>
           </button>
         );
       })}
@@ -219,7 +225,7 @@ function BriefSection({
             </p>
           ) : null}
           <div className="flex flex-wrap items-center gap-3">
-            <PrimaryButton type="submit" disabled={busy}>
+            <PrimaryButton type="submit" loading={busy}>
               {busy ? 'Saving' : 'Save brief'}
             </PrimaryButton>
             <OutlineButton onClick={() => setDraft(null)} disabled={busy}>
@@ -337,8 +343,10 @@ export function ProjectContextTab({
   resources: ReactNode;
 }) {
   const [tab, setTab] = useState<ContextSubTab>('brief');
-  if (!staff) return <>{resources}</>;
   const { view } = context;
+  const subTabs = contextSubTabs(view);
+  const direction = useTabDirection(subTabs.findIndex((item) => item.id === tab));
+  if (!staff) return <>{resources}</>;
   const section = () => {
     if (tab === 'resources') return resources;
     if (context.error) {
@@ -357,10 +365,16 @@ export function ProjectContextTab({
   };
   return (
     <div className="flex flex-col gap-6" data-testid="project-context">
-      <SubTabRow tabs={contextSubTabs(view)} active={tab} onChange={setTab} />
-      <div role="tabpanel" id={`context-panel-${tab}`} aria-labelledby={`context-tab-${tab}`}>
+      <SubTabRow tabs={subTabs} active={tab} onChange={setTab} />
+      <TabPanelFade
+        panelKey={tab}
+        direction={direction}
+        role="tabpanel"
+        id={`context-panel-${tab}`}
+        aria-labelledby={`context-tab-${tab}`}
+      >
         {section()}
-      </div>
+      </TabPanelFade>
     </div>
   );
 }

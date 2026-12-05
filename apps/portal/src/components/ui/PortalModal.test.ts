@@ -72,3 +72,28 @@ describe('pinned modal footer', () => {
     assert.equal(editForm.includes('Save milestone'), false);
   });
 });
+
+describe('modal motion', () => {
+  const render = (props: Partial<ComponentProps<typeof PortalModal>>) =>
+    renderToStaticMarkup(createElement(PinnedModal, { label: 'Motion', onClose: () => undefined, ...props }, createElement('p', null, 'Body')));
+  const scrimTag = (markup: string) => markup.match(/<div[^>]*data-portal-scrim[^>]*>/)?.[0] ?? '';
+  const dialogTag = (markup: string) => markup.match(/<div[^>]*role="dialog"[^>]*>/)?.[0] ?? '';
+
+  it('fades the scrim in and scales a center dialog from 0.96', () => {
+    const html = render({});
+    assert.match(scrimTag(html), /opacity:0/);
+    assert.match(dialogTag(html), /scale\(0\.96\)/);
+  });
+
+  it('slides a phone bottom sheet up from below and a top sheet down from above', () => {
+    assert.match(dialogTag(render({ narrow: true, sheet: 'bottom' })), /translateY\(100%\)/);
+    assert.match(dialogTag(render({ narrow: true, sheet: 'top' })), /translateY\(-100%\)/);
+  });
+
+  it('keeps a hidden modal mounted with no shell', () => {
+    const html = render({ hidden: true });
+    assert.equal(html.includes('role="dialog"'), false);
+    assert.match(html, /display:none/);
+    assert.match(html, /Body/);
+  });
+});

@@ -145,6 +145,7 @@ export function ResourceEditorSheet({
             type="submit"
             form={`${ids}-form`}
             disabled={!canSave}
+            loading={saving}
             testId="resource-editor-save"
           >
             {saving ? 'Saving…' : isNew ? 'Save draft' : 'Save changes'}

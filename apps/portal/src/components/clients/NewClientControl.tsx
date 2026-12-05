@@ -449,7 +449,7 @@ export function NewClientForm({
                     Use existing
                   </PrimaryButton>
                 ) : (
-                  <PrimaryButton type="submit" disabled={pending} testId="create-client" className={narrow ? 'w-full' : undefined}>
+                  <PrimaryButton type="submit" loading={pending} testId="create-client" className={narrow ? 'w-full' : undefined}>
                     {pending ? 'Creating…' : 'Create client'}
                   </PrimaryButton>
                 )}

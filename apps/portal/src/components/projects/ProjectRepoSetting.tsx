@@ -318,7 +318,7 @@ export function ProjectRepoSettingView({
                     setDraft(repo ?? '');
                   }}
                 />
-                <PrimaryButton type="submit" disabled={busy || clearing} testId="project-repo-save">
+                <PrimaryButton type="submit" disabled={clearing} loading={busy} testId="project-repo-save">
                   {busy ? 'Saving…' : 'Save repository'}
                 </PrimaryButton>
               </div>

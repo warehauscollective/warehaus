@@ -186,6 +186,26 @@ describe('dock active pill', () => {
     assert.match(dock, /portal-dock-track/);
     assert.equal(dock.includes('lg:gap-0'), false);
     const track = dock.slice(dock.indexOf('role="tablist"'), dock.indexOf('dockTabs.map'));
+    assert.ok(track.length > 0);
     assert.equal(track.includes('gap-1'), false);
+  });
+});
+
+describe('dock sliding pill', () => {
+  it('paints the active fill with one shared-layout pill that slides between tabs', () => {
+    const tabs = dock.slice(dock.indexOf('dockTabs.map'));
+    // One layoutId per dock instance, so the pill never jumps to another tablist.
+    assert.match(dock, /const pillId = useTabPillId\('dock'\)/);
+    assert.match(tabs, /\{isActive \? <TabPill layoutId=\{pillId\} className="dock-tab-pill"/);
+    // The tab itself is transparent; the pill carries the fill and covers the phone border.
+    assert.match(tabs, /background: 'transparent', borderColor: 'transparent'/);
+    assert.match(tabs, /TAB_PILL_HOST/);
+    assert.match(css, /\.dock-tab-pill\s*\{[^}]*inset:\s*-1px;[^}]*background:\s*var\(--dock-pill-active-bg\);/);
+    assert.match(css, /@media \(min-width:\s*1024px\)\s*\{[\s\S]*?\.dock-tab-pill\s*\{[^}]*inset:\s*0;/);
+    assert.match(css, /\.tab-pill-host > :not\(\[data-tab-pill\]\)\s*\{[^}]*z-index:\s*1;/);
+    // Tab semantics stay as they were.
+    assert.match(tabs, /role="tab"/);
+    assert.match(tabs, /aria-selected=\{isActive\}/);
+    assert.match(tabs, /aria-controls=\{`tabpanel-\$\{value\}`\}/);
   });
 });

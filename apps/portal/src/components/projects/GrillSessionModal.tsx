@@ -310,6 +310,16 @@ function RoundForm({
   onFinish?: () => void;
 }) {
   const [drafts, setDrafts] = useState<DraftAnswers>(initialDrafts);
+  // Which control started the pending action, so only that one shows the spinner.
+  const [pressed, setPressed] = useState<'send' | 'finish' | null>(null);
+  const send = () => {
+    setPressed('send');
+    onSend(answersPayload(round, drafts));
+  };
+  const finish = () => {
+    setPressed('finish');
+    onFinish?.();
+  };
   const earlier = answeredRounds(session);
   const number = session.rounds.length;
   const ready = canSend(round, drafts);
@@ -339,11 +349,11 @@ function RoundForm({
       >
         {phone ? (
           <>
-            <PrimaryButton testId="grill-send" height={42} paddingInline={16} disabled={!ready || busy} onClick={() => onSend(answersPayload(round, drafts))}>
+            <PrimaryButton testId="grill-send" height={42} paddingInline={16} disabled={!ready || busy} loading={busy && pressed === 'send'} onClick={send}>
               {GRILL_SEND}
             </PrimaryButton>
             {scope === 'milestone' && onFinish ? (
-              <OutlineButton testId="grill-finish" height={42} paddingInline={16} disabled={busy} onClick={onFinish}>
+              <OutlineButton testId="grill-finish" height={42} paddingInline={16} disabled={busy} loading={busy && pressed === 'finish'} onClick={finish}>
                 {GRILL_DONE}
               </OutlineButton>
             ) : null}
@@ -351,11 +361,11 @@ function RoundForm({
         ) : (
           <>
             {scope === 'milestone' && onFinish ? (
-              <OutlineButton testId="grill-finish" height={42} paddingInline={16} disabled={busy} onClick={onFinish}>
+              <OutlineButton testId="grill-finish" height={42} paddingInline={16} disabled={busy} loading={busy && pressed === 'finish'} onClick={finish}>
                 {GRILL_DONE}
               </OutlineButton>
             ) : null}
-            <PrimaryButton testId="grill-send" height={42} paddingInline={16} disabled={!ready || busy} onClick={() => onSend(answersPayload(round, drafts))}>
+            <PrimaryButton testId="grill-send" height={42} paddingInline={16} disabled={!ready || busy} loading={busy && pressed === 'send'} onClick={send}>
               {GRILL_SEND}
             </PrimaryButton>
           </>
@@ -498,7 +508,7 @@ export function GrillSessionView({
         <p style={muted}>{failedHelper(scope, session)}</p>
         <Actions phone={phone}>
           {phone ? null : close}
-          <PrimaryButton testId="grill-retry" height={42} paddingInline={16} disabled={busy} onClick={onRetry}>
+          <PrimaryButton testId="grill-retry" height={42} paddingInline={16} loading={busy} onClick={onRetry}>
             {GRILL_TRY_AGAIN}
           </PrimaryButton>
           {phone ? close : null}

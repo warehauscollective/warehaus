@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { useFixturePreview } from '@/components/providers/FixturePreviewProvider';
 import { openPortalHref } from '@/lib/nav/openPortalHref';
 import { rememberPortalReturn } from '@/lib/nav/portalReturn';
+import { rememberTileElement } from './PortalRouteSurface';
 
 /**
  * One row, one link. Preview stays on /preview and opens the existing
@@ -32,6 +33,7 @@ export function PortalRowLink({
         if (event.defaultPrevented) return;
         if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
         event.preventDefault();
+        rememberTileElement(event.currentTarget);
         if (href.startsWith('/tasks/')) rememberPortalReturn();
         const preview = fixtures || window.location.pathname.startsWith('/preview');
         if (preview) {
