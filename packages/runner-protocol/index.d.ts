@@ -8,6 +8,7 @@ export declare const RUNNER_PATHS: Readonly<{
   ping: '/agent/ping';
   unpair: '/agent/unpair';
   branchCleanup: '/agent/branch-cleanup';
+  grillRound: '/agent/grill-round';
 }>;
 export declare const RUNNER_APP_RELEASE_PATH: '/agent/app-release';
 export declare const RUNNER_PAIR_QUERY: 'runnerPair';
@@ -45,9 +46,18 @@ export type RunUsage = {
 export type RunAgent = { model?: string; effort?: string; usage?: RunUsage };
 export declare function runAgent(input: unknown): RunAgent | null;
 export declare const RUNNER_PROTOCOL_HEADER: 'x-runner-protocol';
-export declare const RUN_KINDS: readonly ['planning', 'task', 'build', 'design_check'];
+export declare const RUN_KINDS: readonly ['planning', 'task', 'build', 'design_check', 'grilling'];
 export type RunKind = (typeof RUN_KINDS)[number];
 export declare const DESIGN_CHECK_KIND: 'design_check';
+export declare const GRILLING_KIND: 'grilling';
+/** One question in a grilling round. `recommended` is worded so that yes accepts it. */
+export type GrillQuestion = { id: string; title: string; question: string; choices?: string[]; recommended: string };
+/** What a grilling turn saves: the brief on a milestone, or brief fields, terms and decisions on a project. */
+export type GrillSaves = {
+  brief?: string | { goal?: string; audience?: string; outOfScope?: string; doneWhen?: string };
+  terms?: Array<{ term: string; definition: string }>;
+  decisions?: Array<{ title: string; body?: string }>;
+};
 export declare function isRunKind(value: unknown): value is RunKind;
 export type DesignCheckFrame = {
   id: '1440-dark' | '1440-light' | '390-dark' | '390-light';
@@ -96,7 +106,15 @@ export declare function isMilestoneBranch(value: unknown): value is string;
 
 export type RunnerClient = {
   post(path: string, body: unknown): Promise<Record<string, unknown>>;
-  claim(input: { mode: string; repos: string[]; paused?: boolean; slots?: number; held?: string[] }): Promise<Record<string, unknown>>;
+  claim(input: {
+    mode: string;
+    repos: string[];
+    paused?: boolean;
+    slots?: number;
+    held?: string[];
+    /** This runner can work a grilling turn. Without it none is handed out. */
+    grilling?: boolean;
+  }): Promise<Record<string, unknown>>;
   ping(input?: { paused?: boolean; held?: string[] }): Promise<Record<string, unknown>>;
   appRelease(): Promise<Record<string, unknown>>;
   unpair(): Promise<Record<string, unknown>>;
@@ -126,6 +144,14 @@ export type RunnerClient = {
   }): Promise<Record<string, unknown>>;
   /** Ends a design check that ran, with its result. Throws when the report is not well formed. */
   reportDesignCheck(input: { runId: string; agent?: RunAgent } & DesignCheckReport): Promise<Record<string, unknown>>;
+  /** A grilling turn's result: the next round of questions, or done with the summary. Saves can come with either. */
+  reportGrillRound(
+    input:
+      | { runId: string; questions: GrillQuestion[]; done?: false; saves?: GrillSaves; agent?: RunAgent }
+      | { runId: string; done: true; summary: string; saves?: GrillSaves; agent?: RunAgent },
+  ): Promise<Record<string, unknown>>;
+  /** Ends a grilling turn that could not finish. The session is failed with the reason. */
+  failGrilling(input: { runId: string; reason: string; agent?: RunAgent }): Promise<Record<string, unknown>>;
   release(input: { runId: string; reason?: string; until?: number; agent?: RunAgent }): Promise<Record<string, unknown>>;
   reportBuild(body: Record<string, unknown>): Promise<Record<string, unknown>>;
   branchCleanup(input: { milestoneId: string; status: 'cleaned' | 'kept'; removed?: boolean; reason?: string }): Promise<Record<string, unknown>>;

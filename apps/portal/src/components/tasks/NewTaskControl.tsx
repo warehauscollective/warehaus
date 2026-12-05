@@ -6,7 +6,7 @@ import { MILESTONE_REQUIRED } from '@convex/_lib/milestoneTasks';
 import { userFacingErrorMessage } from '@convex/_lib/userFacingError';
 import { api } from '@convex/_generated/api';
 import type { Id } from '@convex/_generated/dataModel';
-import { WRITEBACK_OFF_ERROR, createTaskExternalId } from '@warehaus/portal-sync';
+import { createTaskExternalId } from '@warehaus/portal-sync';
 import { PortalModal } from '@/components/ui/PortalModal';
 import { GhostButton, PrimaryButton, Surface } from '@/components/ui/primitives';
 import { useSafeQuery } from '@/hooks/useSafeQuery';
@@ -20,10 +20,65 @@ type MilestoneChoice = { id: string; name: string; status: string };
 export const NEW_TASK_PICK_PROJECT = 'Choose a project. Nothing was sent.';
 export const NEW_TASK_NO_MILESTONES = 'This project has no open milestone. Create a milestone first.';
 
+type CreateTaskArgs = {
+  hostSlug?: string;
+  orgId: Id<'clients'>;
+  name: string;
+  status: string;
+  projectNotionId: string;
+  externalId: string;
+  milestoneId: Id<'milestones'>;
+  date?: string;
+};
+
+type AddTaskArgs = { hostSlug?: string; milestoneId: Id<'milestones'>; title: string };
+
+/**
+ * Saves a dashboard New task. With write-back on, `tasks.createTask` writes it
+ * through the Notion outbox. With write-back off, `milestones.addTask` stores a
+ * Portal-owned task inside the milestone and makes no Notion write. Returns the
+ * error to show in the note, or null when the task was saved.
+ */
+export async function submitNewTask(input: {
+  writebackEnabled: boolean;
+  hostSlug?: string;
+  project: NewTaskProject;
+  milestoneId: string;
+  title: string;
+  status: string;
+  due: string;
+  createTask: (args: CreateTaskArgs) => Promise<{ ok: true } | { ok: false; error: string }>;
+  addTask: (args: AddTaskArgs) => Promise<unknown>;
+}): Promise<string | null> {
+  const title = input.title.trim();
+  const milestoneId = input.milestoneId as Id<'milestones'>;
+  try {
+    if (!input.writebackEnabled) {
+      await input.addTask({ hostSlug: input.hostSlug, milestoneId, title });
+      return null;
+    }
+    const result = await input.createTask({
+      hostSlug: input.hostSlug,
+      orgId: input.project.orgId as Id<'clients'>,
+      name: title,
+      status: input.status || 'To Do',
+      projectNotionId: input.project.notionPageId,
+      externalId: createTaskExternalId(`${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`),
+      milestoneId,
+      ...(input.due ? { date: input.due } : {}),
+    });
+    if (!result.ok) return result.error;
+    return null;
+  } catch (err) {
+    return userFacingErrorMessage(err, 'Could not create the task');
+  }
+}
+
 /**
  * Dashboard New task. A task only exists inside a milestone, so the form asks
  * for the project and then the milestone. Nothing is preselected. Calls
- * createTask only when the deployment write-back flag is on.
+ * createTask when the deployment write-back flag is on, and milestones.addTask
+ * when it is off.
  */
 export function NewTaskControl({
   projects,
@@ -35,6 +90,7 @@ export function NewTaskControl({
   hostSlug?: string;
 }) {
   const createTask = useMutation(api.tasks.createTask);
+  const addTask = useMutation(api.milestones.addTask);
   const [open, setOpen] = useState(false);
   const [title, setTitle] = useState('');
   const [projectId, setProjectId] = useState('');
@@ -66,25 +122,12 @@ export function NewTaskControl({
       setNote(`${MILESTONE_REQUIRED} Nothing was sent.`);
       return;
     }
-    if (!writebackEnabled) {
-      setNote(WRITEBACK_OFF_ERROR);
-      return;
-    }
     setPending(true);
     setNote(null);
     try {
-      const result = await createTask({
-        hostSlug,
-        orgId: project.orgId as Id<'clients'>,
-        name: title.trim(),
-        status: status || 'To Do',
-        projectNotionId: project.notionPageId,
-        externalId: createTaskExternalId(`${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`),
-        milestoneId: milestoneId as Id<'milestones'>,
-        ...(due ? { date: due } : {}),
-      });
-      if (!result.ok) {
-        setNote(result.error);
+      const error = await submitNewTask({ writebackEnabled, hostSlug, project, milestoneId, title, status, due, createTask, addTask });
+      if (error) {
+        setNote(error);
         return;
       }
       setTitle('');
@@ -93,8 +136,6 @@ export function NewTaskControl({
       setProjectId('');
       setMilestoneId('');
       setOpen(false);
-    } catch (err) {
-      setNote(userFacingErrorMessage(err, 'Could not create the task'));
     } finally {
       setPending(false);
     }

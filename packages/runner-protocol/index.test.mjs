@@ -12,6 +12,7 @@ import {
   DESIGN_CHECK_SCREENSHOT_PATH,
   designCheckReport,
   FAILURE_OUTPUT_BYTES,
+  GRILLING_KIND,
   RUN_KINDS,
   RUNNER_PATHS,
   RUNNER_PROTOCOL_HEADER,
@@ -274,7 +275,7 @@ describe('design check contract', () => {
   });
 
   it('names the job kinds, and tells a job from nothing to do', () => {
-    assert.deepEqual([...RUN_KINDS], ['planning', 'task', 'build', 'design_check']);
+    assert.deepEqual([...RUN_KINDS], ['planning', 'task', 'build', 'design_check', 'grilling']);
     assert.equal(DESIGN_CHECK_KIND, 'design_check');
     for (const kind of RUN_KINDS) assert.equal(isRunKind(kind), true);
     for (const kind of ['none', 'deploy', '', null, undefined, 7]) assert.equal(isRunKind(kind), false);
@@ -397,6 +398,45 @@ describe('design check contract', () => {
     // A report that is not well formed never leaves the runner.
     assert.throws(() => api(fetch).reportDesignCheck({ runId: 'r2', result: 'pass', screens: [], findings: [], screenshots: [] }));
     assert.equal(seen.length, 1);
+  });
+});
+
+describe('grilling contract', () => {
+  const api = (fetch) => runnerClient({ url: 'u', token: 't', runnerId: 'r', fetch });
+  const question = { id: 'q1', title: 'Audience', question: 'Who is it for?', recommended: 'Staff' };
+
+  it('asks for grilling turns only when the runner says it takes them', async () => {
+    const { seen, fetch } = recorder();
+    await api(fetch).claim({ mode: 'headless', repos: [], grilling: true });
+    await api(fetch).claim({ mode: 'headless', repos: [] });
+    await api(fetch).claim({ mode: 'headless', repos: [], grilling: false });
+    assert.deepEqual(seen[0].body, { mode: 'headless', repos: [], grilling: true });
+    assert.deepEqual(seen[1].body, { mode: 'headless', repos: [] });
+    assert.deepEqual(seen[2].body, { mode: 'headless', repos: [] });
+    assert.equal(GRILLING_KIND, 'grilling');
+    assert.equal(isRunKind(GRILLING_KIND), true);
+  });
+
+  it('reports a round of questions to the grill round path, with saves and agent', async () => {
+    const { seen, fetch } = recorder();
+    const agent = { model: 'claude-opus-5-5', effort: 'high' };
+    await api(fetch).reportGrillRound({ runId: 'g1', questions: [question], saves: { brief: 'So far' }, agent });
+    assert.equal(seen[0].url, `u${RUNNER_PATHS.grillRound}`);
+    assert.equal(RUNNER_PATHS.grillRound, '/agent/grill-round');
+    assert.deepEqual(seen[0].body, { runId: 'g1', questions: [question], saves: { brief: 'So far' }, agent });
+  });
+
+  it('reports done with its summary and leaves questions off', async () => {
+    const { seen, fetch } = recorder();
+    await api(fetch).reportGrillRound({ runId: 'g1', done: true, summary: 'Settled', questions: [question] });
+    assert.deepEqual(seen[0].body, { runId: 'g1', done: true, summary: 'Settled' });
+  });
+
+  it('ends a grilling turn that could not finish through /agent/complete', async () => {
+    const { seen, fetch } = recorder();
+    await api(fetch).failGrilling({ runId: 'g1', reason: 'No JSON' });
+    assert.equal(seen[0].url, `u${RUNNER_PATHS.complete}`);
+    assert.deepEqual(seen[0].body, { runId: 'g1', kind: 'grilling', reason: 'No JSON' });
   });
 });
 

@@ -174,6 +174,14 @@ describe('milestone board access', () => {
     assert.equal(milestoneBoardReadOnly({ staff: false, status: 'Planning' }), true);
   });
 
+  it('keeps column quick-add on for staff on every status but Shipped, and off for a client', () => {
+    for (const status of ['Idea', 'Planning', 'Awaiting Go', 'Building', 'Ready to Ship', 'Parked']) {
+      assert.equal(milestoneBoardReadOnly({ staff: true, status }), false, status);
+      assert.equal(milestoneBoardReadOnly({ staff: false, status }), true, status);
+    }
+    assert.equal(milestoneBoardReadOnly({ staff: true, status: 'Shipped' }), true);
+  });
+
   it('lets only staff with the staff rules change a board that is not read-only', () => {
     assert.equal(boardCanChange({ staff: true, actor: 'staff', readOnly: false }), true);
     assert.equal(boardCanChange({ staff: true, actor: 'staff', readOnly: true }), false);

@@ -40,7 +40,10 @@ import { useSafeQuery } from '@/hooks/useSafeQuery';
 import { useFixtureMilestonePreview } from '@/lib/data/fixtureMilestonePreview';
 import { fixtureMilestones, shipPreviewIsPeter, withRows } from '@/lib/data/milestoneRoadmap';
 import { type PortalTask } from '@/lib/data/view-models';
-import { ContextIncompleteChip, GrillingPromptModal, ProjectContextTab, useProjectContext } from './ProjectContext';
+import { userFacingErrorMessage } from '@convex/_lib/userFacingError';
+import { ContextIncompleteChip, ProjectContextTab, useProjectContext } from './ProjectContext';
+import { GrillSessionModal } from './GrillSessionModal';
+import { grillSessionPreviewState, type GrillViewState } from './grillSessionView';
 import {
   FieldLabel,
   FieldValue,
@@ -247,6 +250,26 @@ export function ProjectRoadmap({
   const [shipPreview, setShipPreview] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [grillingOpen, setGrillingOpen] = useState(false);
+  const [grillingBusy, setGrillingBusy] = useState(false);
+  const [grillingError, setGrillingError] = useState<string | null>(null);
+  const [grillingPreview, setGrillingPreview] = useState<Exclude<GrillViewState, 'none'> | null>(null);
+  const startGrillSession = useMutation(api.grillSessions.start);
+  /** Start grilling: start (or reopen) the project's session, then open the modal. */
+  const startGrilling = async () => {
+    setGrillingError(null);
+    if (!fixtures) {
+      setGrillingBusy(true);
+      try {
+        await startGrillSession({ hostSlug, projectId: project.id as Id<'projects'> });
+      } catch (err) {
+        setGrillingError(userFacingErrorMessage(err, 'Could not start grilling.'));
+        return;
+      } finally {
+        setGrillingBusy(false);
+      }
+    }
+    setGrillingOpen(true);
+  };
   const searchParams = useSearchParams();
   const searchKey = searchParams.toString();
   const [needDismissed, setNeedDismissed] = useState(searchParams.get('banner') === 'dismissed');
@@ -264,6 +287,13 @@ export function ProjectRoadmap({
   // The address without the filter params, as last read. A filter pick rewrites the address and must not reset the rest.
   const pageSearchRead = useRef<string | null>(null);
   const phone = useMaxWidth(767);
+  useEffect(() => {
+    if (!fixtures || projectTab !== 'resources') return;
+    // `?grillSession=<state>` on the Context tab opens the project grilling modal in that Figma state.
+    const state = grillSessionPreviewState(window.location.search);
+    setGrillingPreview(state);
+    if (state) setGrillingOpen(true);
+  }, [fixtures, projectTab]);
   const projectContext = useProjectContext({ projectId: project.id, staff, fixtures, live, hostSlug });
   // The last list the query returned, and the project it was for.
   const rememberedMilestones = useRef<{ projectId: string; rows: MilestoneRoadmapView[] } | null>(null);
@@ -655,7 +685,7 @@ export function ProjectRoadmap({
             action={
               staff ? (
                 page && projectTab === 'resources' ? (
-                  <MilestoneListButton onClick={() => setGrillingOpen(true)}>Start grilling</MilestoneListButton>
+                  <MilestoneListButton onClick={() => void startGrilling()} disabled={grillingBusy}>Start grilling</MilestoneListButton>
                 ) : (
                   <div data-testid="project-heading-actions" className="flex min-w-0 flex-col items-start gap-6 lg:flex-row lg:items-center lg:gap-4">
                     <RunnerHealth
@@ -676,7 +706,20 @@ export function ProjectRoadmap({
           {page && staff && projectTab === 'resources' && projectContext.view?.summary.incomplete ? (
             <ContextIncompleteChip />
           ) : null}
-          {grillingOpen ? <GrillingPromptModal project={project} onClose={() => setGrillingOpen(false)} /> : null}
+          {page && staff && projectTab === 'resources' && grillingError ? (
+            <p role="alert" data-testid="project-grilling-error" style={{ margin: 0, fontSize: 12, lineHeight: '18px', color: 'var(--danger-text)' }}>
+              {grillingError}
+            </p>
+          ) : null}
+          {grillingOpen && staff ? (
+            <GrillSessionModal
+              target={{ kind: 'project', projectId: project.id, name: project.name }}
+              fixtures={fixtures}
+              fixtureState={grillingPreview}
+              hostSlug={hostSlug}
+              onClose={() => setGrillingOpen(false)}
+            />
+          ) : null}
           {page ? (
             <TabRow
               label="Project"

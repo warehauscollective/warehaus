@@ -1,9 +1,14 @@
 import {
+  buildPortalProjectCreate,
   buildProjectCreateProperties,
   clientIsStaffVisible,
+  isNotionPageId,
+  portalProjectPageId,
+  PROJECT_CREATE_CONVEX_STATUS,
+  projectCreateOwner,
+  type PortalProjectCreateDraft,
   IDEMPOTENCY_IN_PROGRESS_ERROR,
   planCreateResume,
-  planProjectCreateDispatch,
   projectCreateConvexFields,
   projectCreateIdempotencyKey,
   projectCreateStaffAllowed,
@@ -11,7 +16,14 @@ import {
 } from '@warehaus/portal-sync';
 import { v } from 'convex/values';
 import { internal } from './_generated/api';
-import { action, internalAction, internalQuery, type ActionCtx } from './_generated/server';
+import {
+  action,
+  internalAction,
+  internalMutation,
+  internalQuery,
+  type ActionCtx,
+  type QueryCtx,
+} from './_generated/server';
 import type { Id } from './_generated/dataModel';
 import {
   PortalAuthError,
@@ -22,9 +34,11 @@ import { userFacingErrorMessage } from './_lib/userFacingError';
 import { writebackAllowed } from './sync/notion';
 
 /**
- * Staff creates one project through the Notion outbox, then upserts that page
- * into Convex. No tasks, resources, or activity rows.
- * Write-back off returns before any Notion call. There is no second create flag.
+ * Staff creates one project. A client with a real Notion page goes through
+ * the Notion outbox, then that page is upserted into Convex. A client with no
+ * Notion page (the Warehaus Internal staff org, a client made in the Portal),
+ * or write-back off, gets a project the Portal owns, stored in Convex only.
+ * No tasks, resources, or activity rows.
  */
 export const prepare = internalQuery({
   args: {
@@ -72,16 +86,92 @@ export const prepare = internalQuery({
       throw new PortalAuthError('Client not found', 'FORBIDDEN');
     }
 
-    const built = buildProjectCreateProperties({
-      name: args.name,
-      clientNotionPageId: client.notionPageId,
-      externalId: args.externalId,
-      publish: args.publish,
-    });
-    if (!built.ok) {
-      return { ok: false as const, error: built.errors.join(' ') };
+    return prepareFor(client, args.name, args.externalId, args.publish);
+  },
+});
+
+type Prepared =
+  | {
+      ok: true;
+      orgId: Id<'clients'>;
+      clientNotionPageId: string;
+      draft: PortalProjectCreateDraft;
+      properties: ProjectCreateProperties | null;
     }
-    return { ok: true as const, orgId: client._id, properties: built.properties };
+  | { ok: false; error: string };
+
+/** Name and External ID checks for every client. The Notion properties only when the client has a Notion page. */
+function prepareFor(
+  client: { _id: Id<'clients'>; notionPageId: string },
+  name: string,
+  externalId: string,
+  publish: boolean,
+): Prepared {
+  const portal = buildPortalProjectCreate({ name, externalId, publish });
+  if (!portal.ok) return { ok: false, error: portal.errors.join(' ') };
+  let properties: ProjectCreateProperties | null = null;
+  if (isNotionPageId(client.notionPageId)) {
+    const built = buildProjectCreateProperties({
+      name,
+      clientNotionPageId: client.notionPageId,
+      externalId,
+      publish,
+    });
+    if (!built.ok) return { ok: false, error: built.errors.join(' ') };
+    properties = built.properties;
+  }
+  return {
+    ok: true,
+    orgId: client._id,
+    clientNotionPageId: client.notionPageId,
+    draft: portal.draft,
+    properties,
+  };
+}
+
+async function projectByExternalId(ctx: QueryCtx, externalId: string) {
+  return ctx.db
+    .query('projects')
+    .withIndex('by_externalId', (q) => q.eq('externalId', externalId))
+    .first();
+}
+
+/**
+ * A project the Portal owns: Convex only, no Notion page, no outbox. The
+ * External ID makes a retry return the same row. Indexed reads only.
+ */
+export const insertPortalProject = internalMutation({
+  args: {
+    orgId: v.id('clients'),
+    name: v.string(),
+    externalId: v.string(),
+    publish: v.boolean(),
+  },
+  handler: async (ctx, args): Promise<ProjectCreateResult> => {
+    const client = await ctx.db.get(args.orgId);
+    if (!client) return { ok: false, error: 'Client not found' };
+    const notionPageId = portalProjectPageId(args.externalId);
+    const existing = await projectByExternalId(ctx, args.externalId);
+    if (existing) {
+      if (existing.orgId !== args.orgId) {
+        return { ok: false, error: 'That External ID belongs to another client' };
+      }
+      return { ok: true, projectId: existing._id, notionPageId: existing.notionPageId, reused: true };
+    }
+    const at = Date.now();
+    const projectId = await ctx.db.insert('projects', {
+      orgId: args.orgId,
+      notionPageId,
+      externalId: args.externalId,
+      lastSyncedAt: at,
+      name: args.name,
+      status: PROJECT_CREATE_CONVEX_STATUS,
+      type: [],
+      archive: false,
+      publishToWarehaus: args.publish,
+      source: 'portal',
+    });
+    return { ok: true, projectId, notionPageId, reused: false };
   },
 });
 
@@ -101,11 +191,7 @@ export const createInNotion = action({
       return { ok: false, error: 'Not authenticated' };
     }
 
-    let prepared: {
-      ok: true;
-      orgId: typeof args.orgId;
-      properties: ProjectCreateProperties;
-    } | { ok: false; error: string };
+    let prepared: Prepared;
     try {
       prepared = await ctx.runQuery(internal.projectCreate.prepare, {
         authUserId: auth.subject,
@@ -129,12 +215,21 @@ type ProjectCreateResult = ProjectCreateOk | { ok: false; error: string; status?
 
 async function finishProjectCreate(
   ctx: ActionCtx,
-  prepared: { orgId: Id<'clients'>; properties: ProjectCreateProperties },
-  ): Promise<ProjectCreateResult> {
-  const gate = planProjectCreateDispatch({
+  ready: Extract<Prepared, { ok: true }>,
+): Promise<ProjectCreateResult> {
+  const owner = projectCreateOwner({
+    clientNotionPageId: ready.clientNotionPageId,
     writebackEnabled: writebackAllowed(),
   });
-  if (!gate.ok) return gate;
+  if (owner === 'portal' || !ready.properties) {
+    return ctx.runMutation(internal.projectCreate.insertPortalProject, {
+      orgId: ready.orgId,
+      name: ready.draft.name,
+      externalId: ready.draft.externalId,
+      publish: ready.draft.publish,
+    });
+  }
+  const prepared = { orgId: ready.orgId, properties: ready.properties };
 
   const queued = await ctx.runMutation(internal.sync.outbox.enqueue, {
     idempotencyKey: projectCreateIdempotencyKey(prepared.properties['External ID']),
@@ -223,14 +318,7 @@ export const prepareForToken = internalQuery({
     if (!client || !clientIsStaffVisible(client)) {
       return { ok: false as const, error: 'Client not found' };
     }
-    const built = buildProjectCreateProperties({
-      name: args.name,
-      clientNotionPageId: client.notionPageId,
-      externalId: args.externalId,
-      publish: args.publishToWarehaus === true,
-    });
-    if (!built.ok) return { ok: false as const, error: built.errors.join(' ') };
-    return { ok: true as const, orgId: client._id, properties: built.properties };
+    return prepareFor(client, args.name, args.externalId, args.publishToWarehaus === true);
   },
 });
 

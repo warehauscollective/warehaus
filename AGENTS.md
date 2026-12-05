@@ -21,6 +21,7 @@ Every plan or feature follows this. Cursor agents, Claude agents, and Grok bots 
   - By hand: any Warehaus staff member can mark the check passed or failed with a reason, through `milestones.overrideDesignCheck`. Who, when and why go on a staff-only Activity row. There is no button for it yet.
   - A milestone with no design task gets no check; its approval Ask opens on entering Ready to Ship.
   - How the runner works it: `tools/runner/README.md`, "The design check". Record: `docs/adr/0005-runner-takes-work-from-production.md`, amendments of 2026-11-29.
+- Grilling happens in the Portal (ADR-0010): Grill first on a milestone and Start grilling on a project open the grilling modal, the runner's Claude Code CLI writes each round of questions (only a runner that claims with `grilling: true`), and staff answer there. The Portal runs no model. The MCP grilling tools stay for bots.
 - Peter's feedback becomes iteration tasks in the same milestone ("Iteration N: …"). If the design changes, Product Design Lead updates Figma first so Figma and the build match. Rebuild and preview again on his Mac.
 
 ### Milestone status

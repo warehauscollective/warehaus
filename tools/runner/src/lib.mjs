@@ -609,13 +609,245 @@ export function parsePlanOutput(text) {
 }
 
 /**
- * The build agent for a claim. Planning is always Claude Code. A Cursor
+ * The build agent for a claim. Planning, design checks and grilling are always Claude Code. A Cursor
  * project builds with one cloud agent. Anything else stays on Claude Code.
  */
 export function selectDriver(work) {
-  if (work?.kind === 'planning' || work?.kind === 'design_check') return 'claude_code';
+  if (work?.kind === 'planning' || work?.kind === 'design_check' || work?.kind === 'grilling') return 'claude_code';
   if (work?.kind === 'build' || work?.driver === 'cursor') return 'cursor';
   return 'claude_code';
+}
+
+/**
+ * Limits on one grilling report, mirrored from the Portal
+ * (apps/portal/convex/_lib/grillSession.ts and grillRun.ts) so a bad round is
+ * failed here with a clear reason instead of refused there.
+ */
+export const GRILL_LIMITS = Object.freeze({
+  questions: 10,
+  choices: 6,
+  idBytes: 64,
+  titleBytes: 200,
+  questionBytes: 2 * 1024,
+  recommendedBytes: 2 * 1024,
+  choiceBytes: 500,
+  summaryBytes: 8 * 1024,
+  milestoneBriefBytes: 8 * 1024,
+  briefField: 1200,
+  terms: 20,
+  decisions: 20,
+  term: 80,
+  definition: 600,
+  decisionTitle: 200,
+  decisionBody: 2000,
+});
+
+const GRILL_BRIEF_FIELDS = Object.freeze(['goal', 'audience', 'outOfScope', 'doneWhen']);
+
+const MILESTONE_SAVE_RULES = [
+  'This is a milestone session. It saves only the milestone brief, as one text that replaces the one before:',
+  '',
+  '```json',
+  '{ "brief": "Every settled answer so far, as short plain lines. At most 8 KB." }',
+  '```',
+  '',
+  'Write the whole brief each time, the earlier brief included, not just this round.',
+].join('\n');
+
+const PROJECT_SAVE_RULES = [
+  'This is a project session. It saves brief fields, glossary terms and decisions:',
+  '',
+  '```json',
+  '{',
+  '  "brief": { "goal": "...", "audience": "...", "outOfScope": "...", "doneWhen": "..." },',
+  '  "terms": [{ "term": "Word", "definition": "What it means here." }],',
+  '  "decisions": [{ "title": "What was decided", "body": "Why, and what it rules out." }]',
+  '}',
+  '```',
+  '',
+  'Every part is optional. A brief field left out is not touched. A brief field is at most 1200 characters. At most 20 terms (a term at most 80 characters, its definition at most 600) and 20 decisions (a title at most 200 characters, a body at most 2000) per reply. Save only what was settled, not what you recommend.',
+].join('\n');
+
+function bytes(text) {
+  return Buffer.byteLength(text, 'utf8');
+}
+
+/**
+ * The prompt for one grilling round. `work` is the claim: `{ session }` with
+ * its target, project, milestone (on a milestone session), context, history,
+ * round and limits, and the grilling instructions.
+ */
+export function grillPrompt(template, work) {
+  const session = work?.session ?? {};
+  const milestone = session.milestone ?? null;
+  const project = session.project ?? {};
+  const isMilestone = session.target === 'milestone' && milestone != null;
+  const target = isMilestone
+    ? [
+        `Project: ${fenceUntrusted('PROJECT', project.name ?? '')}`,
+        '',
+        `Milestone: ${fenceUntrusted('NAME', milestone.name)}`,
+        '',
+        fenceUntrusted('OBJECTIVE', milestone.objective ?? ''),
+        '',
+        `Done when:\n${fenceUntrusted('GOALS', goalLines(milestone.goals))}`,
+        ...(briefBlock(milestone.brief) ? ['', `Milestone brief so far:\n${briefBlock(milestone.brief)}`] : []),
+      ].join('\n')
+    : `Project: ${fenceUntrusted('PROJECT', project.name ?? '')}`;
+  const context = session.context == null ? '(none)' : typeof session.context === 'string' ? session.context : JSON.stringify(session.context, null, 2);
+  return fill(template, {
+    instructions: fenceUntrusted('INSTRUCTIONS', session.instructions ?? ''),
+    targetLine: isMilestone ? 'one milestone of the project' : 'the whole project',
+    target,
+    context: fenceUntrusted('CONTEXT', context),
+    history: fenceUntrusted('HISTORY', session.history || 'No rounds yet.'),
+    round: String(session.round ?? 1),
+    maxRounds: String(session.maxRounds ?? 12),
+    maxQuestions: String(Math.min(session.maxQuestions ?? GRILL_LIMITS.questions, GRILL_LIMITS.questions)),
+    saveRules: isMilestone ? MILESTONE_SAVE_RULES : PROJECT_SAVE_RULES,
+  });
+}
+
+function isObject(value) {
+  return value != null && typeof value === 'object' && !Array.isArray(value);
+}
+
+/** A required text field within its byte limit, trimmed, or null. */
+function grillText(value, max) {
+  if (typeof value !== 'string') return null;
+  const text = value.trim();
+  return text && bytes(text) <= max ? text : null;
+}
+
+function readGrillQuestions(list) {
+  if (!Array.isArray(list) || list.length === 0) return { ok: false, error: 'A round needs at least one question.' };
+  if (list.length > GRILL_LIMITS.questions) return { ok: false, error: `A round holds at most ${GRILL_LIMITS.questions} questions.` };
+  const out = [];
+  const ids = new Set();
+  for (const row of list) {
+    if (!isObject(row)) return { ok: false, error: 'Every question is an object.' };
+    const id = grillText(row.id, GRILL_LIMITS.idBytes);
+    const title = grillText(row.title, GRILL_LIMITS.titleBytes);
+    const question = grillText(row.question, GRILL_LIMITS.questionBytes);
+    const recommended = grillText(row.recommended, GRILL_LIMITS.recommendedBytes);
+    if (!id || !title || !question || !recommended) {
+      return { ok: false, error: 'A question needs an id, a title, the question and a recommended answer, each within its limit.' };
+    }
+    if (ids.has(id)) return { ok: false, error: 'Two questions in the round share an id.' };
+    ids.add(id);
+    let choices;
+    if (row.choices !== undefined && row.choices !== null) {
+      if (!Array.isArray(row.choices) || row.choices.length > GRILL_LIMITS.choices) {
+        return { ok: false, error: `Choices are a list of at most ${GRILL_LIMITS.choices}.` };
+      }
+      choices = [];
+      for (const choice of row.choices) {
+        const text = grillText(choice, GRILL_LIMITS.choiceBytes);
+        if (!text) return { ok: false, error: `Every choice is text of at most ${GRILL_LIMITS.choiceBytes} bytes.` };
+        choices.push(text);
+      }
+    }
+    out.push({ id, title, question, ...(choices && choices.length > 0 ? { choices } : {}), recommended });
+  }
+  return { ok: true, questions: out };
+}
+
+function readGrillSaves(value, target) {
+  if (value === undefined || value === null) return { ok: true, saves: null };
+  if (!isObject(value)) return { ok: false, error: 'Saves are an object.' };
+  const saves = {};
+  if (value.brief !== undefined) {
+    if (typeof value.brief === 'string') {
+      if (target === 'project') return { ok: false, error: 'A project brief is an object of goal, audience, outOfScope and doneWhen.' };
+      const brief = value.brief.trim();
+      if (bytes(brief) > GRILL_LIMITS.milestoneBriefBytes) return { ok: false, error: 'The milestone brief is longer than 8 KB.' };
+      saves.brief = brief;
+    } else if (isObject(value.brief)) {
+      if (target === 'milestone') return { ok: false, error: 'A milestone grilling session saves only its brief, as text.' };
+      const brief = {};
+      for (const [key, raw] of Object.entries(value.brief)) {
+        if (!GRILL_BRIEF_FIELDS.includes(key) || typeof raw !== 'string') {
+          return { ok: false, error: 'A project brief is an object of goal, audience, outOfScope and doneWhen.' };
+        }
+        if (raw.trim().length > GRILL_LIMITS.briefField) return { ok: false, error: `A brief field is at most ${GRILL_LIMITS.briefField} characters.` };
+        brief[key] = raw.trim();
+      }
+      saves.brief = brief;
+    } else {
+      return { ok: false, error: 'The brief is text on a milestone, or an object of fields on a project.' };
+    }
+  }
+  const hasLists = value.terms !== undefined || value.decisions !== undefined;
+  if (hasLists && (target === 'milestone' || typeof saves.brief === 'string')) {
+    return { ok: false, error: 'A milestone grilling session saves only its brief, as text.' };
+  }
+  if (value.terms !== undefined) {
+    if (!Array.isArray(value.terms) || value.terms.length > GRILL_LIMITS.terms) {
+      return { ok: false, error: `Terms are a list of at most ${GRILL_LIMITS.terms} { term, definition }.` };
+    }
+    saves.terms = [];
+    for (const row of value.terms) {
+      const term = isObject(row) && typeof row.term === 'string' ? row.term.trim() : '';
+      const definition = isObject(row) && typeof row.definition === 'string' ? row.definition.trim() : '';
+      if (!term || !definition || term.length > GRILL_LIMITS.term || definition.length > GRILL_LIMITS.definition) {
+        return { ok: false, error: `A term is at most ${GRILL_LIMITS.term} characters with a definition of at most ${GRILL_LIMITS.definition}.` };
+      }
+      saves.terms.push({ term, definition });
+    }
+  }
+  if (value.decisions !== undefined) {
+    if (!Array.isArray(value.decisions) || value.decisions.length > GRILL_LIMITS.decisions) {
+      return { ok: false, error: `Decisions are a list of at most ${GRILL_LIMITS.decisions} { title, body? }.` };
+    }
+    saves.decisions = [];
+    for (const row of value.decisions) {
+      const title = isObject(row) && typeof row.title === 'string' ? row.title.trim() : '';
+      if (isObject(row) && row.body !== undefined && typeof row.body !== 'string') {
+        return { ok: false, error: 'A decision body is text.' };
+      }
+      const body = isObject(row) && typeof row.body === 'string' ? row.body.trim() : '';
+      if (!title || title.length > GRILL_LIMITS.decisionTitle || body.length > GRILL_LIMITS.decisionBody) {
+        return { ok: false, error: `A decision has a title of at most ${GRILL_LIMITS.decisionTitle} characters and a body of at most ${GRILL_LIMITS.decisionBody}.` };
+      }
+      saves.decisions.push({ title, ...(body ? { body } : {}) });
+    }
+  }
+  return { ok: true, saves: Object.keys(saves).length > 0 ? saves : null };
+}
+
+/**
+ * Reads one grilling round from a `claude -p` run: `{ questions, saves? }` or
+ * `{ done: true, summary, saves? }`, from the result's text, with prose around
+ * the object ignored. `target` ('milestone' or 'project'), when given, checks
+ * the saves' shape for it. Returns `{ ok: true, questions, saves? }`,
+ * `{ ok: true, done: true, summary, saves? }`, or `{ ok: false, error }`.
+ */
+export function parseGrillOutput(out, target = null) {
+  const raw = claudeText(out);
+  const start = raw.indexOf('{');
+  const end = raw.lastIndexOf('}');
+  if (start < 0 || end <= start) return { ok: false, error: 'The grilling turn did not return a JSON object.' };
+  let parsed;
+  try {
+    parsed = JSON.parse(raw.slice(start, end + 1));
+  } catch {
+    return { ok: false, error: 'The grilling turn did not return valid JSON.' };
+  }
+  if (!isObject(parsed)) return { ok: false, error: 'The grilling turn did not return a JSON object.' };
+  const saves = readGrillSaves(parsed.saves, target);
+  if (!saves.ok) return saves;
+  const withSaves = saves.saves ? { saves: saves.saves } : {};
+  if (parsed.done === true) {
+    // Questions beside done are dropped: the session is over, as the Portal reads it.
+    const summary = typeof parsed.summary === 'string' ? parsed.summary.trim() : '';
+    if (!summary) return { ok: false, error: 'A finished session needs a summary.' };
+    if (bytes(summary) > GRILL_LIMITS.summaryBytes) return { ok: false, error: 'The summary is longer than 8 KB.' };
+    return { ok: true, done: true, summary, ...withSaves };
+  }
+  if (parsed.done !== undefined && parsed.done !== false) return { ok: false, error: 'A grilling round has questions, or done with a summary.' };
+  const questions = readGrillQuestions(parsed.questions);
+  if (!questions.ok) return questions;
+  return { ok: true, questions: questions.questions, ...withSaves };
 }
 
 /** Commits matched to tasks by a `Portal-Task:` trailer. The first match wins. */

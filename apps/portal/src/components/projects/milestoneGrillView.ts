@@ -14,9 +14,15 @@ export const BRIEF_NONE_BODY =
   'No grilled answers yet. Grill first on an Idea or Planning milestone to add them before the tasks are written.';
 export const GRILL_FIRST = 'Grill first';
 export const GRILL_DONE = 'Done grilling, plan now';
-export const GRILL_COPY = 'Copy grilling prompt';
+/** Opens the grilling modal while grilling is open. Was Copy grilling prompt. */
+export const GRILL_ANSWER = 'Answer questions';
+/** The intro over each round in the grilling modal (Figma Organism/GrillingModal, Scope=milestone). */
 export const GRILL_MODAL_INTRO =
-  'Paste this into Grok or Claude. The bot asks about this milestone and saves the answers to its Brief. Planning stays on hold until you press Done grilling, plan now.';
+  'Answer each question, or accept the recommended answer. Send answers and the runner writes the next round. Done grilling, plan now ends it and starts planning.';
+export const GRILL_HOLD_BODY =
+  "Planning is on hold. Answer the runner's questions in the grilling window. The answers save to the Brief below, and the runner reads them when it plans and builds each task.";
+export const GRILL_OFFER_BODY =
+  'The runner writes the task list from the brief. Grill first to answer questions about this milestone before it plans. Planning waits until you are done.';
 
 function cleanQuestion(line: string): string {
   return line.replace(/^\s*(?:#+\s*|[-*]\s+|Q:\s*)/i, '').replace(/^\*\*(.*)\*\*$/, '$1').trim();

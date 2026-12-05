@@ -18,6 +18,8 @@ export const RUNNER_PATHS = Object.freeze({
   unpair: '/agent/unpair',
   // The runner's word on one merged milestone branch: cleaned, or kept with why.
   branchCleanup: '/agent/branch-cleanup',
+  // A grilling turn's result: the next round of questions, or done with its summary. Saves can ride on either.
+  grillRound: '/agent/grill-round',
 });
 
 /** The latest runner app build. The app asks between runs, with its runner secret. */
@@ -118,8 +120,15 @@ function withAgent(body, agent) {
  * build of a visual milestone at Ready to Ship, compared with its Figma
  * screens. `none` is the answer when there is nothing to do.
  */
-export const RUN_KINDS = Object.freeze(['planning', 'task', 'build', 'design_check']);
+export const RUN_KINDS = Object.freeze(['planning', 'task', 'build', 'design_check', 'grilling']);
 export const DESIGN_CHECK_KIND = 'design_check';
+/**
+ * A grilling turn: the runner reads a grilling session's target, the project
+ * context and the questions and answers so far, then reports the next round
+ * of questions or that the session is done. Only a runner that sends
+ * `grilling: true` with its claim is handed one; an older runner never is.
+ */
+export const GRILLING_KIND = 'grilling';
 
 /** Whether a claim's answer is a job this protocol knows, and not `none` or a kind from a newer Portal. */
 export function isRunKind(value) {
@@ -372,13 +381,15 @@ export function runnerClient({ url, token, runnerId, fetch: fetchImpl = globalTh
 
   return {
     post,
-    claim: ({ mode, repos, paused, slots, held }) =>
+    // `grilling: true` says this runner can work a grilling turn. Without it the Portal never hands one out.
+    claim: ({ mode, repos, paused, slots, held, grilling }) =>
       post(RUNNER_PATHS.claim, {
         mode,
         repos,
         ...(paused != null ? { paused } : {}),
         ...(slots != null ? { slots } : {}),
         ...(held != null ? { held } : {}),
+        ...(grilling === true ? { grilling: true } : {}),
       }),
     // The runner app sends `paused` on every call so the Portal can show Paused.
     // `held` is every run in progress: each one gets a sign of life (protocol 4).
@@ -420,6 +431,16 @@ export function runnerClient({ url, token, runnerId, fetch: fetchImpl = globalTh
       if (!checked.ok) throw new Error(checked.error);
       return post(RUNNER_PATHS.complete, withAgent({ runId, kind: DESIGN_CHECK_KIND, ...checked.report }, agent));
     },
+    // A grilling turn's result: `questions` for the next round, or `done: true` with the `summary`.
+    // `saves` can come with either: `{ brief }` on a milestone, `{ brief: { goal, ... }, terms, decisions }` on a project.
+    reportGrillRound: ({ runId, questions, done, summary, saves, agent }) =>
+      post(RUNNER_PATHS.grillRound, withAgent({
+        runId,
+        ...(done === true ? { done: true, summary } : { questions }),
+        ...(saves ? { saves } : {}),
+      }, agent)),
+    // The grilling turn could not finish. The session is failed with the reason.
+    failGrilling: ({ runId, reason, agent }) => post(RUNNER_PATHS.complete, withAgent({ runId, kind: GRILLING_KIND, reason }, agent)),
     // The task goes back to To do (a plan or a design check back to the queue) with no Ask.
     // A Portal that predates it answers 404, and the run stays open until the next claim hands it back.
     release: ({ runId, reason, until, agent }) =>
