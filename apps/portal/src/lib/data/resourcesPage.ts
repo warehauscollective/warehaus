@@ -18,14 +18,16 @@ import { useState } from 'react';
 import { api } from '@convex/_generated/api';
 import type { Id } from '@convex/_generated/dataModel';
 import { clientMayOpenGranolaRecap } from '@warehaus/portal-sync';
+import { PORTAL_RESOURCE_PAGE_PREFIX } from '@convex/_lib/portalResources';
 import type { ResourceTaskRow } from '@/components/resources/ResourceDetail';
 import { useFixturePreview } from '@/components/providers/FixturePreviewProvider';
 import { useSafeQuery } from '@/hooks/useSafeQuery';
 import { useStaffCrossOrg } from '@/hooks/useStaffCrossOrg';
 import { isConvexConfigured } from '@/lib/convex/client';
 import { isStudioProjectName, withoutClientLeaks } from '@/lib/data/clientDetail';
-import { FIXTURE_DOCS, FIXTURE_PROJECTS, FIXTURE_RESOURCES, FIXTURE_TASKS, FIXTURE_TASK_RESOURCES } from '@/lib/data/fixtures';
+import { FIXTURE_CLIENTS, FIXTURE_DOCS, FIXTURE_PROJECTS, FIXTURE_RESOURCES, FIXTURE_TASKS, FIXTURE_TASK_RESOURCES } from '@/lib/data/fixtures';
 import { resourceAttachmentMeta, resourceSourceLabel } from '@/lib/data/resourceList';
+import { uploadToConvexStorage, type ResourceAttachmentView } from '@/lib/data/resourceAttachments';
 import { staffRosterQueriesDeployed } from '@/lib/data/staffRoster';
 
 type StaffResource = FunctionReturnType<typeof api.sharedResources.listForStaff>[number];
@@ -57,7 +59,83 @@ export type ResourcesPage = {
   tasksFor: (resourceId: string) => { data: ResourceTaskRow[]; loading: boolean };
   attachmentCount: (row: ResourceRow) => number | undefined;
   attachmentCopy: (row: ResourceRow) => string;
+  /** Rich content of the open resource when it is a Portal resource. */
+  portalDetail: { data: PortalResourceView | null; loading: boolean };
+  /** Staff writes for Portal resources. */
+  editing: ResourceEditing;
 };
+
+/** A Portal resource's content, as the detail page and the editor read it. */
+export type PortalResourceView = {
+  id: string;
+  title: string;
+  body: string | null;
+  orgId: string | null;
+  /** Staff only: true for a Portal resource. Notion rows never reach the editor. */
+  editable: boolean;
+  published: boolean | null;
+  updatedAt: number | null;
+  /** Files and links in order. Files carry a download URL, never a storage id. */
+  attachments: ResourceAttachmentView[];
+};
+
+export type ResourceClientOption = { id: string; name: string };
+
+export type ResourceEditing = {
+  /** False in fixture preview: the editor opens, and save closes it without writing. */
+  live: boolean;
+  clientOptions: ResourceClientOption[];
+  /** Creates a draft. Resolves to the new id, or null when nothing was written (fixtures). */
+  create: (input: { orgId: string; title: string; body: string | null }) => Promise<string | null>;
+  update: (input: { resourceId: string; title: string; body: string | null }) => Promise<void>;
+  /** Publish a Portal resource to its client (after the confirm step), or take it back to a draft. */
+  setPublished: (resourceId: string, published: boolean) => Promise<void>;
+  /** Files and links on a Portal resource. Each call writes at once. */
+  attachments: ResourceAttachmentOps;
+};
+
+export type ResourceAttachmentOps = {
+  /** Mints an upload intent, sends the file with progress, then attaches it. */
+  uploadFile: (
+    resourceId: string,
+    file: File,
+    onProgress: (fraction: number) => void,
+    signal?: AbortSignal,
+  ) => Promise<void>;
+  addLink: (resourceId: string, url: string, title?: string) => Promise<void>;
+  remove: (attachmentId: string) => Promise<void>;
+  reorder: (resourceId: string, attachmentIds: string[]) => Promise<void>;
+};
+
+/** Fixture preview: nothing is written. Uploads report progress and finish. */
+const FIXTURE_ATTACHMENT_OPS: ResourceAttachmentOps = {
+  uploadFile: async (_resourceId, _file, onProgress) => {
+    onProgress(1);
+  },
+  addLink: async () => {},
+  remove: async () => {},
+  reorder: async () => {},
+};
+
+/** A row made in the Portal. Notion-synced rows are read-only. */
+export function isPortalResourceRow(row: Pick<ResourceRow, 'notionPageId'> & { origin?: string | null }): boolean {
+  if (row.origin === 'portal') return true;
+  return typeof row.notionPageId === 'string' && row.notionPageId.startsWith(PORTAL_RESOURCE_PAGE_PREFIX);
+}
+
+/** Unique clients from rows that carry an org and a client name, sorted by name. */
+export function resourceClientOptions(
+  rows: readonly { orgId?: string | null; clientName?: string | null }[],
+): ResourceClientOption[] {
+  const seen = new Map<string, string>();
+  for (const row of rows) {
+    const id = row.orgId?.trim();
+    const name = row.clientName?.trim();
+    if (!id || !name || seen.has(id)) continue;
+    seen.set(id, name);
+  }
+  return [...seen].map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name));
+}
 
 type Input = {
   isStaff: boolean;
@@ -83,7 +161,7 @@ function forViewer(rows: readonly ResourceRow[], isStaff: boolean): ResourceRow[
 }
 
 function liveCopy(row: ResourceRow): string {
-  const source = resourceSourceLabel(row.type);
+  const source = isPortalResourceRow(row) ? 'Portal resource' : resourceSourceLabel(row.type);
   const count = typeof row.attachedCount === 'number' ? row.attachedCount : 0;
   if (row.projectName) return resourceAttachmentMeta(source, row.projectName, Math.max(0, count - 1));
   return source;
@@ -140,6 +218,15 @@ export function fixtureResourcesPage(isStaff: boolean): ResourcesPage {
       if (tasks.length > 0) return resourceAttachmentMeta(resourceSourceLabel(row.type), tasks[0]?.name, tasks.length - 1);
       return liveCopy(row);
     },
+    portalDetail: { data: null, loading: false },
+    editing: {
+      live: false,
+      clientOptions: isStaff ? FIXTURE_CLIENTS.map((client) => ({ id: client.id, name: client.name })) : [],
+      create: async () => null,
+      update: async () => {},
+      setPublished: async () => {},
+      attachments: FIXTURE_ATTACHMENT_OPS,
+    },
   };
 }
 
@@ -164,8 +251,39 @@ function useLiveResourcesPage(input: Input & { enabled: boolean }): ResourcesPag
   );
   const retry = useMutation(api.sync.granola.retryImport);
   const [retrying, setRetrying] = useState(false);
+  const createResource = useMutation(api.portalResources.create);
+  const updateResource = useMutation(api.portalResources.update);
+  const setResourcePublished = useMutation(api.portalResources.setPublished);
+  const mintUploadUrl = useMutation(api.portalResources.generateUploadUrl);
+  const addFile = useMutation(api.portalResources.addFile);
+  const addLink = useMutation(api.portalResources.addLink);
+  const removeAttachment = useMutation(api.portalResources.removeAttachment);
+  const reorderAttachments = useMutation(api.portalResources.reorderAttachments);
 
   const source = (isStaff ? staff.resources ?? [] : clientRows.data ?? []) as ResourceRow[];
+  const openRow = openResourceId ? source.find((row) => row.id === openResourceId) ?? null : null;
+  const portalOpen = Boolean(on && resourceArgs && openRow && isPortalResourceRow(openRow));
+  const staffPortal = useSafeQuery<PortalResourceView>(
+    api.portalResources.getForStaff,
+    portalOpen && isStaff && resourceArgs ? resourceArgs : 'skip',
+  );
+  const clientPortal = useSafeQuery<Omit<PortalResourceView, 'orgId' | 'editable' | 'published'>>(
+    api.portalResources.getForClient,
+    portalOpen && !isStaff && resourceArgs ? resourceArgs : 'skip',
+  );
+  const portalState = isStaff ? staffPortal : clientPortal;
+  const portalData: PortalResourceView | null = portalState.data
+    ? {
+        id: String(portalState.data.id),
+        title: portalState.data.title,
+        body: portalState.data.body ?? null,
+        orgId: 'orgId' in portalState.data ? String(portalState.data.orgId) : null,
+        editable: 'editable' in portalState.data ? portalState.data.editable === true : false,
+        published: 'published' in portalState.data ? portalState.data.published === true : null,
+        updatedAt: portalState.data.updatedAt ?? null,
+        attachments: (portalState.data.attachments ?? []).map((item) => ({ ...item, id: String(item.id) })),
+      }
+    : null;
   const used = isStaff ? staffUsed : clientUsed;
   return {
     rows: forViewer(source, isStaff),
@@ -184,6 +302,69 @@ function useLiveResourcesPage(input: Input & { enabled: boolean }): ResourcesPag
       resourceId === openResourceId ? { data: used.data ?? [], loading: used.loading } : { data: [], loading: false },
     attachmentCount: (row) => (typeof row.attachedCount === 'number' ? row.attachedCount : undefined),
     attachmentCopy: liveCopy,
+    portalDetail: { data: portalData, loading: portalOpen && portalState.loading },
+    editing: {
+      live: on && isStaff,
+      clientOptions: isStaff
+        ? resourceClientOptions((staff.projects ?? []) as { orgId?: string | null; clientName?: string | null }[])
+        : [],
+      create: async ({ orgId, title, body }) => {
+        if (!on || !isStaff) return null;
+        const result = await createResource({
+          hostSlug,
+          orgId: orgId as Id<'clients'>,
+          title,
+          ...(body != null ? { body } : {}),
+        });
+        return String(result.id);
+      },
+      update: async ({ resourceId, title, body }) => {
+        if (!on || !isStaff) return;
+        await updateResource({
+          hostSlug,
+          resourceId: resourceId as Id<'sharedResources'>,
+          title,
+          ...(body != null ? { body } : {}),
+        });
+      },
+      setPublished: async (resourceId, published) => {
+        if (!on || !isStaff) return;
+        await setResourcePublished({ hostSlug, resourceId: resourceId as Id<'sharedResources'>, published });
+      },
+      attachments: {
+        uploadFile: async (resourceId, file, onProgress, signal) => {
+          if (!on || !isStaff) return;
+          const id = resourceId as Id<'sharedResources'>;
+          const { uploadUrl, intentId } = await mintUploadUrl({ hostSlug, resourceId: id, byteSize: file.size });
+          const storageId = await uploadToConvexStorage(uploadUrl, file, onProgress, signal);
+          await addFile({
+            hostSlug,
+            resourceId: id,
+            intentId,
+            storageId: storageId as Id<'_storage'>,
+            filename: file.name,
+            byteSize: file.size,
+            ...(file.type ? { mimeType: file.type } : {}),
+          });
+        },
+        addLink: async (resourceId, url, title) => {
+          if (!on || !isStaff) return;
+          await addLink({ hostSlug, resourceId: resourceId as Id<'sharedResources'>, url, ...(title ? { title } : {}) });
+        },
+        remove: async (attachmentId) => {
+          if (!on || !isStaff) return;
+          await removeAttachment({ hostSlug, attachmentId: attachmentId as Id<'resourceAttachments'> });
+        },
+        reorder: async (resourceId, attachmentIds) => {
+          if (!on || !isStaff) return;
+          await reorderAttachments({
+            hostSlug,
+            resourceId: resourceId as Id<'sharedResources'>,
+            attachmentIds: attachmentIds as Id<'resourceAttachments'>[],
+          });
+        },
+      },
+    },
   };
 }
 

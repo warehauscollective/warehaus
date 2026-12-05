@@ -25,3 +25,67 @@ describe('resources page fixture adapter', () => {
     assert.match(staff.attachmentCopy(notes), /\S/);
   });
 });
+
+describe('Portal resource editing seam', () => {
+  it('tells Portal resources from Notion rows', async () => {
+    const { isPortalResourceRow } = await import('./resourcesPage');
+    assert.equal(isPortalResourceRow({ notionPageId: 'portal-resource:abc' }), true);
+    assert.equal(isPortalResourceRow({ notionPageId: 'notion-1', origin: 'portal' }), true);
+    assert.equal(isPortalResourceRow({ notionPageId: 'notion-1', origin: 'notion' }), false);
+    assert.equal(isPortalResourceRow({ notionPageId: undefined }), false);
+  });
+
+  it('lists each client once, by name, from rows with an org and a name', async () => {
+    const { resourceClientOptions } = await import('./resourcesPage');
+    assert.deepEqual(
+      resourceClientOptions([
+        { orgId: 'b', clientName: 'Zed Co' },
+        { orgId: 'a', clientName: 'Acme' },
+        { orgId: 'a', clientName: 'Acme' },
+        { orgId: 'c', clientName: null },
+        { orgId: null, clientName: 'Orphan' },
+      ]),
+      [
+        { id: 'a', name: 'Acme' },
+        { id: 'b', name: 'Zed Co' },
+      ],
+    );
+  });
+
+  it('fixture preview opens the editor but writes nothing', async () => {
+    const staff = fixtureResourcesPage(true);
+    assert.equal(staff.editing.live, false);
+    assert.ok(staff.editing.clientOptions.length > 0);
+    assert.equal(await staff.editing.create({ orgId: 'c-north', title: 'New', body: null }), null);
+    assert.equal(fixtureResourcesPage(false).editing.clientOptions.length, 0);
+    assert.equal(staff.portalDetail.data, null);
+  });
+
+  it('a new Portal resource counts under All, Files & links and Drafts, not recaps', async () => {
+    const { resourceListStats, resourceMatchesFilter } = await import('./resourceList');
+    const portal = { type: null, publishToWarehaus: false, portal: true };
+    assert.equal(resourceMatchesFilter(portal, 'all'), true);
+    assert.equal(resourceMatchesFilter(portal, 'files-links'), true);
+    assert.equal(resourceMatchesFilter(portal, 'draft-recap'), true);
+    const stats = resourceListStats([portal], true);
+    assert.equal(stats.files, 1);
+    assert.equal(stats.drafts, 1);
+    assert.equal(stats.meetings, 0);
+  });
+
+  it('a published Portal resource leaves Drafts', async () => {
+    const { resourceListStats, resourceMatchesFilter } = await import('./resourceList');
+    const portal = { type: null, publishToWarehaus: true, portal: true };
+    assert.equal(resourceMatchesFilter(portal, 'draft-recap'), false);
+    assert.equal(resourceListStats([portal], true).drafts, 0);
+  });
+
+  it('clients never count or open a Portal draft', async () => {
+    const { resourceListStats } = await import('./resourceList');
+    const { clientMayOpenResource } = await import('./resourcesPage');
+    assert.equal(resourceListStats([{ type: null, publishToWarehaus: false, portal: true }], false).drafts, 0);
+    const draft = { id: 'r1', name: 'Brand handoff', notionPageId: 'portal-resource:x', publishToWarehaus: false };
+    assert.equal(clientMayOpenResource(draft as never), false);
+    assert.equal(clientMayOpenResource({ ...draft, publishToWarehaus: true } as never), true);
+  });
+});

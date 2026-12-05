@@ -87,7 +87,7 @@ export function createMilestoneDecision(input: {
   name: string;
   objective: string;
   goals: readonly string[];
-  /** Missing means Planning. A new milestone cannot start at Shipped. */
+  /** Missing means Idea. A new milestone cannot start at Shipped. */
   status?: string;
   publishToWarehaus?: boolean;
   approval?: string;

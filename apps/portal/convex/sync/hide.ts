@@ -1,6 +1,7 @@
 import { isGranolaPortalPage } from '@warehaus/portal-sync';
 import { v } from 'convex/values';
 import { notionWriteAllowedForTask } from '../_lib/milestoneReview';
+import { isPortalResource } from '../_lib/portalResources';
 import { internalMutation, internalQuery } from '../_generated/server';
 import type { Id } from '../_generated/dataModel';
 
@@ -97,7 +98,7 @@ export const hideSyncedPage = internalMutation({
         .query('sharedResources')
         .withIndex('by_notionPageId', (q) => q.eq('notionPageId', args.notionPageId))
         .unique();
-      if (!existing) return empty;
+      if (!existing || isPortalResource(existing)) return empty;
       await ctx.db.patch(existing._id, stamp);
       return { hidden: true, authUserIds: [], orgId: existing.orgId, projectId: undefined };
     }
@@ -143,6 +144,7 @@ export const hideClientChildren = internalMutation({
       .withIndex('by_orgId', (q) => q.eq('orgId', orgId))
       .collect();
     for (const row of resources) {
+      if (isPortalResource(row)) continue;
       if (row.syncHiddenReason === 'gate' || row.syncHiddenReason === 'trashed') continue;
       await ctx.db.patch(row._id, stamp);
     }
@@ -215,6 +217,7 @@ export const clearAncestorHides = internalMutation({
         .collect();
       for (const row of rows) {
         if (row.syncHiddenReason !== 'ancestor') continue;
+        if (table === 'sharedResources' && isPortalResource(row as { origin?: string; notionPageId?: string })) continue;
         await ctx.db.patch(row._id, { syncHiddenAt: undefined, syncHiddenReason: undefined });
       }
     }
@@ -308,6 +311,7 @@ export const hideUnseen = internalMutation({
       const rows = await ctx.db.query('sharedResources').collect();
       for (const row of rows) {
         if (isGranolaPortalPage(row.notionPageId)) continue;
+        if (isPortalResource(row)) continue;
         if (seen.has(row.notionPageId) || row.syncHiddenReason === 'trashed') continue;
         await ctx.db.patch(row._id, stamp);
         concealed += 1;

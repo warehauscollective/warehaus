@@ -417,17 +417,52 @@ function roadmapDesignGate(inputs: readonly RoadmapTaskInput[], milestone: Doc<'
   return { visual: gate.visual, buildLocked: gate.buildLocked, phase: gate.phase, doneDesign: gate.doneDesign };
 }
 
+/**
+ * What every milestone on one project reads the same way: each task's roadmap
+ * row (with its resource count) and the staff resource picker. Built once per
+ * list, not once per milestone, so a load reads each task's resources once.
+ */
+type RoadmapShared = {
+  inputsById: ReadonlyMap<string, RoadmapTaskInput>;
+  resourceChoices: { id: string; title: string }[] | null;
+};
+
+async function roadmapShared(
+  ctx: QueryCtx,
+  project: Doc<'projects'>,
+  tasks: readonly Doc<'tasks'>[],
+  audience: 'staff' | 'client',
+  orgVisible: boolean,
+): Promise<RoadmapShared> {
+  const inputs = await roadmapTasks(ctx, project.orgId, tasks, audience, orgVisible);
+  const inputsById = new Map(inputs.map((input) => [input.id as string, input]));
+  if (audience !== 'staff') return { inputsById, resourceChoices: null };
+  const choices = await ctx.db
+    .query('sharedResources')
+    .withIndex('by_orgId', (q) => q.eq('orgId', project.orgId))
+    .collect();
+  const resourceChoices = choices
+    .filter((resource) => resource.orgId === project.orgId)
+    .filter((resource) => !resource.projectId || resource.projectId === project._id)
+    .map((resource) => ({ id: resource._id, title: resource.title }))
+    .sort((a, b) => a.title.localeCompare(b.title));
+  return { inputsById, resourceChoices };
+}
+
 async function toRoadmap(
   ctx: QueryCtx,
   milestone: Doc<'milestones'>,
   tasks: readonly Doc<'tasks'>[],
   audience: 'staff' | 'client',
   orgVisible: boolean,
+  shared: RoadmapShared,
   /** The project has a deploy target, so a merged milestone can point at Deploy to main. */
   deployable = false,
 ): Promise<MilestoneRoadmapView> {
   const mergeRun = audience === 'staff' ? mergeRunView(milestone, deployable) : null;
-  const inputs = await roadmapTasks(ctx, milestone.orgId, tasks, audience, orgVisible);
+  const inputs = tasks
+    .map((task) => shared.inputsById.get(task._id as string))
+    .filter((input): input is RoadmapTaskInput => input != null);
   const roadmap = buildRoadmap({
     audience,
     milestoneId: milestone._id,
@@ -489,15 +524,7 @@ async function toRoadmap(
       .filter((task) => !task.milestoneId)
       .map((task) => ({ id: task._id, name: task.name }))
       .sort((a, b) => a.name.localeCompare(b.name));
-    const choices = await ctx.db
-      .query('sharedResources')
-      .withIndex('by_orgId', (q) => q.eq('orgId', milestone.orgId))
-      .collect();
-    view.resourceChoices = choices
-      .filter((resource) => resource.orgId === milestone.orgId)
-      .filter((resource) => !resource.projectId || resource.projectId === milestone.projectId)
-      .map((resource) => ({ id: resource._id, title: resource.title }))
-      .sort((a, b) => a.title.localeCompare(b.title));
+    view.resourceChoices = shared.resourceChoices ?? [];
   }
   return roadmapViewForAudience(view, audience);
 }
@@ -532,9 +559,10 @@ async function listOnProject(
       .collect()
   ).filter((task) => task.archivedAt == null);
   const deployable = deployTargetFor(project.agentRepo) != null;
+  const shared = await roadmapShared(ctx, project, tasks, audience, orgVisible);
   const views: MilestoneRoadmapView[] = [];
   for (const milestone of visible) {
-    views.push(await toRoadmap(ctx, milestone, tasks, audience, orgVisible, deployable));
+    views.push(await toRoadmap(ctx, milestone, tasks, audience, orgVisible, shared, deployable));
   }
   return views;
 }
@@ -562,11 +590,13 @@ export const listArchivedForProject = adminQuery({
       .withIndex('by_orgId_projectId', (q) => q.eq('orgId', project.orgId).eq('projectId', project._id))
       .collect();
     const byId = new Map(tasks.map((task) => [task._id as string, task]));
+    const shared = await roadmapShared(ctx, project, tasks, 'staff', true);
+    const deployable = deployTargetFor(project.agentRepo) != null;
     const views: MilestoneRoadmapView[] = [];
     for (const milestone of milestones) {
       // The tasks archived with the milestone show on its card. Tasks archived earlier stay out.
       const shown = tasks.filter((task) => task.archivedAt == null || task.archivedAt === milestone.archivedAt);
-      views.push(await toRoadmap(ctx, milestone, shown, 'staff', true, deployTargetFor(project.agentRepo) != null));
+      views.push(await toRoadmap(ctx, milestone, shown, 'staff', true, shared, deployable));
     }
     return {
       milestones: views.map((view, index) => ({ ...view, archivedAt: milestones[index]?.archivedAt ?? null })),
@@ -704,7 +734,9 @@ async function insertMilestone(
     ...(args.createdByContactId ? { createdByContactId: args.createdByContactId } : {}),
     ...(args.createdVia ? { createdVia: args.createdVia } : {}),
     branch: await uniqueMilestoneBranch(ctx, created.milestone.name),
-    // A milestone made here has no tasks yet, whoever made it. The runner plans it.
+    // A milestone starts at Idea, so no planning run is queued on create. It is
+    // queued when the milestone enters Planning. A caller that names Planning
+    // explicitly still gets a queued plan here, since the milestone has no tasks yet.
     ...(planningForNewMilestone({ taskCount: 0, status: created.milestone.status })
       ? { planning: 'queued' as const, planningIteration: 1 }
       : {}),

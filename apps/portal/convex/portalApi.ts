@@ -667,7 +667,8 @@ export const createMilestone = internalMutation({
       publishToWarehaus: created.milestone.publishToWarehaus,
       createdVia: via.createdVia,
       branch: await uniqueMilestoneBranch(ctx, created.milestone.name),
-      // A bot that sends its own task list skips planning. One that sends none is planned.
+      // A bot milestone with no status starts at Idea and is not queued for planning.
+      // One sent at Planning with no task list is planned; a sent task list skips planning.
       ...(planningForNewMilestone({ taskCount: proposed.tasks.length, status: created.milestone.status })
         ? { planning: 'queued' as const, planningIteration: 1 }
         : {}),

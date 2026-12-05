@@ -6,6 +6,8 @@ export type ResourceListInput = {
   type?: string | null;
   publishToWarehaus?: boolean;
   attachedCount?: number | null;
+  /** Made in the Portal (origin 'portal'). A draft until staff publish it. */
+  portal?: boolean;
 };
 
 export function isMeetingResource(type: string | null | undefined): boolean {
@@ -14,6 +16,16 @@ export function isMeetingResource(type: string | null | undefined): boolean {
 
 export function isDraftRecap(row: ResourceListInput): boolean {
   return isMeetingResource(row.type) && row.publishToWarehaus === false;
+}
+
+/** A Portal resource staff have not published yet. Only staff see it. */
+export function isPortalDraft(row: ResourceListInput): boolean {
+  return row.portal === true && row.publishToWarehaus === false;
+}
+
+/** Anything a client cannot see yet: a draft recap or a Portal draft. */
+export function isDraftResource(row: ResourceListInput): boolean {
+  return isDraftRecap(row) || isPortalDraft(row);
 }
 
 export function isPublishedRecap(row: ResourceListInput): boolean {
@@ -51,7 +63,7 @@ export function resourceAttachmentMeta(
 }
 
 export function resourceMatchesFilter(row: ResourceListInput, filter: ResourceListFilter): boolean {
-  if (filter === 'draft-recap') return isDraftRecap(row);
+  if (filter === 'draft-recap') return isDraftResource(row);
   if (filter === 'meeting-notes') return isMeetingResource(row.type);
   if (filter === 'files-links') return !isMeetingResource(row.type);
   return true;
@@ -59,12 +71,12 @@ export function resourceMatchesFilter(row: ResourceListInput, filter: ResourceLi
 
 /**
  * Counts from the rows this audience can already see.
- * Clients never receive unpublished rows, so draft recaps stay at 0
- * instead of repeating a staff-only total.
+ * Clients never receive unpublished rows, so drafts stay at 0 instead of
+ * repeating a staff-only total. Drafts count draft recaps and Portal drafts.
  */
 export function resourceListStats(rows: readonly ResourceListInput[], staff: boolean) {
   const meetings = rows.filter((row) => isMeetingResource(row.type));
-  const drafts = staff ? rows.filter((row) => isDraftRecap(row)) : [];
+  const drafts = staff ? rows.filter((row) => isDraftResource(row)) : [];
   const published = staff ? rows.filter((row) => isPublishedRecap(row)) : meetings;
   const attachedKnown = meetings.some((row) => typeof row.attachedCount === 'number');
   const attached = attachedKnown

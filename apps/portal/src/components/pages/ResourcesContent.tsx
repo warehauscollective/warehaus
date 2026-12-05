@@ -8,17 +8,19 @@ import { resourceKind } from '@/components/tasks/AttachedResourceRow';
 import { PortalTilePane, PortalWorkspace } from '@/components/layout/PortalWorkspace';
 import { NavBreadcrumb } from '@/components/nav/NavBreadcrumb';
 import { ResourceDetail } from '@/components/resources/ResourceDetail';
+import { ResourceEditorSheet } from '@/components/resources/ResourceEditorSheet';
 import { usePortalView } from '@/components/providers/PortalViewProvider';
 import { tenantEyebrow, usePortalData } from '@/hooks/usePortalData';
 import { usePortalAuth } from '@/hooks/usePortalAuth';
 import { getHostSlugFromLocation } from '@/lib/auth/host-slug';
 import { useMaxWidth } from '@/lib/design/useMaxWidth';
 import { clientSafeResourceText } from '@warehaus/portal-sync';
-import { clientMayOpenResource, useResourcesPage, type ResourceRow } from '@/lib/data/resourcesPage';
+import { clientMayOpenResource, isPortalResourceRow, useResourcesPage, type ResourceRow } from '@/lib/data/resourcesPage';
 import { PublishChip } from '@/components/sync/SyncChip';
 import {
   attachedHint,
   isDraftRecap,
+  isPortalDraft,
   isMeetingResource,
   resourceListStats,
   resourceMatchesFilter,
@@ -34,7 +36,6 @@ const LONG_RESOURCE_STAFF =
   'Kickoff and wireframe review with the full Northwind Foods marketing and operations team · Sep 29';
 const LONG_RESOURCE_CLIENT =
   'Kickoff and wireframe review with the full Northwind Foods team · Sep 29';
-const WRITEBACK_RESOURCE = 'Creating a resource stays off until write-back is enabled';
 
 function LockedStateButton({ label }: { label: string }) {
   return (
@@ -249,7 +250,9 @@ export function ResourcesContent() {
     : activeSection === 'meeting-notes' || activeSection === 'files-links'
       ? activeSection
       : 'all';
-  const visible = rows.filter((row) => resourceMatchesFilter(row, isStaff || filter !== 'draft-recap' ? filter : 'all'));
+  const visible = rows.filter((row) =>
+    resourceMatchesFilter({ ...row, portal: isPortalResourceRow(row) }, isStaff || filter !== 'draft-recap' ? filter : 'all'),
+  );
   useEffect(() => {
     if (keepDraft.current) {
       keepDraft.current = false;
@@ -277,6 +280,55 @@ export function ResourcesContent() {
     window.addEventListener('wh-portal-nav', onNav);
     return () => window.removeEventListener('wh-portal-nav', onNav);
   }, [pathname]);
+
+  const [editor, setEditor] = useState<null | { kind: 'new' } | { kind: 'edit'; resourceId: string }>(null);
+  const openResource = (id: string) => {
+    setOpenResourceId(id);
+    const url = new URL(window.location.href);
+    url.searchParams.set('tab', 'resources');
+    url.searchParams.set('resource', id);
+    window.history.replaceState(window.history.state, '', `${url.pathname}?${url.searchParams.toString()}`);
+  };
+  const editedRow = editor?.kind === 'edit' ? rows.find((item) => item.id === editor.resourceId) ?? null : null;
+  const editedDetail = editor?.kind === 'edit' && page.portalDetail.data?.id === editor.resourceId ? page.portalDetail.data : null;
+  const editorSheet = !isStaff || !editor ? null : editor.kind === 'new' ? (
+    <ResourceEditorSheet
+      key="new"
+      mode={{ kind: 'new' }}
+      initial={{ title: '', body: null, orgId: '' }}
+      clients={page.editing.clientOptions}
+      attachments={{ saved: [], ops: page.editing.attachments }}
+      onClose={() => setEditor(null)}
+      onSave={async (value, resourceId) => {
+        if (!resourceId) return page.editing.create(value);
+        await page.editing.update({ resourceId, title: value.title, body: value.body });
+        return resourceId;
+      }}
+      onSaved={(id) => {
+        setEditor(null);
+        if (id) openResource(id);
+      }}
+    />
+  ) : editedDetail?.editable ? (
+    <ResourceEditorSheet
+      key={editedDetail.id}
+      mode={{
+        kind: 'edit',
+        resourceId: editedDetail.id,
+        published: editedDetail.published === true,
+        clientName: editedRow?.clientName ?? null,
+      }}
+      initial={{ title: editedDetail.title, body: editedDetail.body, orgId: editedDetail.orgId ?? '' }}
+      clients={page.editing.clientOptions}
+      attachments={{ saved: editedDetail.attachments, ops: page.editing.attachments }}
+      onClose={() => setEditor(null)}
+      onSave={async (value) => {
+        await page.editing.update({ resourceId: editedDetail.id, title: value.title, body: value.body });
+        return editedDetail.id;
+      }}
+      onSaved={() => setEditor(null)}
+    />
+  ) : null;
 
   const pathDocId = pathId(pathname, '/docs/') ?? navDocId;
   const pathResourceId = pathId(pathname, '/resources/');
@@ -326,6 +378,8 @@ export function ResourcesContent() {
       window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}`);
     };
     const heading = allowed && shownName ? shownName : 'Resource';
+    const portal = Boolean(row) && isPortalResourceRow(row as ResourceRow);
+    const portalDetail = portal && page.portalDetail.data?.id === row?.id ? page.portalDetail.data : null;
     return (
       <PortalWorkspace
         eyebrow={tenantEyebrow(data.tenant, 'Resources')}
@@ -365,12 +419,31 @@ export function ResourcesContent() {
                       syncHidden: row.syncHidden,
                     }
                   : {}),
+                ...(portal
+                  ? {
+                      portal: true,
+                      body: portalDetail?.body ?? null,
+                      bodyLoading: page.portalDetail.loading,
+                      attachments: portalDetail?.attachments ?? [],
+                    }
+                  : {}),
               }}
               tasks={taskState.data ?? []}
               tasksLoading={taskState.loading}
               onOpenTask={(taskId) => openPortalHref(`/tasks/${taskId}`)}
+              onEdit={
+                isStaff && portal && portalDetail?.editable
+                  ? () => setEditor({ kind: 'edit', resourceId: row.id })
+                  : undefined
+              }
+              onSetPublished={
+                isStaff && portal && portalDetail?.editable
+                  ? (published) => page.editing.setPublished(row.id, published)
+                  : undefined
+              }
             />
           )}
+          {editorSheet}
         </PortalTilePane>
       </PortalWorkspace>
     );
@@ -380,13 +453,14 @@ export function ResourcesContent() {
     type: row.type,
     publishToWarehaus: isStaff ? row.publishToWarehaus : true,
     attachedCount: page.attachmentCount(row),
+    portal: isPortalResourceRow(row),
   }));
   const stats = resourceListStats(counted, isStaff);
   const chips: Array<{ key: ResourceListFilter; label: string; count: number }> = [
     { key: 'all', label: 'All', count: stats.total },
     { key: 'meeting-notes', label: 'Meeting notes', count: stats.meetings },
     { key: 'files-links', label: 'Files & links', count: stats.files },
-    ...(isStaff ? [{ key: 'draft-recap' as const, label: 'Draft recap', count: stats.drafts }] : []),
+    ...(isStaff ? [{ key: 'draft-recap' as const, label: 'Drafts', count: stats.drafts }] : []),
   ];
   const chooseFilter = (key: ResourceListFilter) => {
     if (key === 'draft-recap') {
@@ -406,7 +480,7 @@ export function ResourcesContent() {
       title="Resources"
       actions={
         isStaff ? (
-          <PrimaryButton disabled solidWhenDisabled title={WRITEBACK_RESOURCE}>
+          <PrimaryButton testId="add-resource" onClick={() => setEditor({ kind: 'new' })}>
             Add resource
           </PrimaryButton>
         ) : undefined
@@ -421,7 +495,7 @@ export function ResourcesContent() {
             {[
               { label: 'Meeting notes', value: stats.meetings, hint: attachedHint(stats.attached, isStaff) },
               ...(isStaff
-                ? [{ label: 'Draft recaps', value: stats.drafts, hint: 'Not visible to clients' }]
+                ? [{ label: 'Drafts', value: stats.drafts, hint: 'Not visible to clients' }]
                 : []),
               { label: 'Published recaps', value: stats.published, hint: isStaff ? 'Client-safe only' : 'Shared with you' },
             ].map((stat) => (
@@ -524,13 +598,15 @@ export function ResourcesContent() {
                     {visible.map((row) => {
                       const kind = resourceKind(row.type ?? null);
                       const meeting = isMeetingResource(row.type);
-                      const draft = isStaff && isDraftRecap(row);
-                      const recap = meeting ? (draft ? 'Draft recap' : 'Recap published') : null;
+                      const portalRow = isPortalResourceRow(row);
+                      const draft = isStaff && (isDraftRecap(row) || isPortalDraft({ ...row, portal: portalRow }));
+                      const recap = meeting ? (draft ? 'Draft recap' : 'Recap published') : portalRow && draft ? 'Draft' : null;
                       const when = row.updatedAt ?? row.lastSyncedAt ?? null;
                       const marks = (
                         <span className="inline-flex flex-wrap items-center gap-2">
                           {recap ? (
                             <span
+                              data-testid={draft ? 'resource-draft-badge' : undefined}
                               className="ds-mono inline-flex items-center whitespace-nowrap"
                               style={{
                                 border: draft ? '1px dashed var(--border-2)' : '1px solid var(--border-2)',
@@ -555,13 +631,7 @@ export function ResourcesContent() {
                             data-testid="resource-row"
                             className="flex w-full items-center gap-4 py-6 text-left"
                             style={{ background: 'transparent', color: 'inherit' }}
-                            onClick={() => {
-                              setOpenResourceId(row.id);
-                              const url = new URL(window.location.href);
-                              url.searchParams.set('tab', 'resources');
-                              url.searchParams.set('resource', row.id);
-                              window.history.replaceState(window.history.state, '', `${url.pathname}?${url.searchParams.toString()}`);
-                            }}
+                            onClick={() => openResource(row.id)}
                           >
                             <span
                               className="inline-flex shrink-0 items-center justify-center"
@@ -606,6 +676,7 @@ export function ResourcesContent() {
             </div>
           </section>
         </div>
+        {editorSheet}
       </PortalTilePane>
     </PortalWorkspace>
   );

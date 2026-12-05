@@ -122,15 +122,16 @@ describe('the project page milestone list carries each milestone type', () => {
       const plain = await run(true);
       assert.deepEqual(typed.reads.unindexed(), []);
       assert.deepEqual(signature(typed.reads.unbounded()), signature(plain.reads.unbounded()));
-      // The list's unbounded reads as they stood before the type was added. A new one fails here.
+      // The list's unbounded reads. A new one fails here. Task resources and
+      // shared resources are read once per list, not once per milestone.
       const counts: Record<string, number> = {};
       for (const line of signature(typed.reads.unbounded())) counts[line] = (counts[line] ?? 0) + 1;
       assert.deepEqual(counts, {
         'milestones.by_orgId_projectId collect': 1,
         'tasks.by_orgId_projectId collect': 1,
         'milestoneResources.by_orgId_milestoneId collect': MILESTONES,
-        'taskResources.by_orgId_taskId collect': MILESTONES * LIVE_TASKS,
-        ...(audience === 'staff' ? { 'sharedResources.by_orgId collect': MILESTONES } : {}),
+        'taskResources.by_orgId_taskId collect': LIVE_TASKS,
+        ...(audience === 'staff' ? { 'sharedResources.by_orgId collect': 1 } : {}),
       });
     });
   }
