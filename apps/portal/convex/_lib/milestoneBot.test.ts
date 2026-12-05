@@ -55,9 +55,9 @@ describe('proposed tasks', () => {
 });
 
 describe('status and source of a bot milestone', () => {
-  it('starts at Planning and refuses Building', () => {
-    assert.deepEqual(statusForBotCreate(null), { ok: true, status: 'Planning' });
-    assert.deepEqual(statusForBotCreate(undefined), { ok: true, status: 'Planning' });
+  it('starts at Idea and refuses Building', () => {
+    assert.deepEqual(statusForBotCreate(null), { ok: true, status: 'Idea' });
+    assert.deepEqual(statusForBotCreate(undefined), { ok: true, status: 'Idea' });
     assert.deepEqual(statusForBotCreate('Idea'), { ok: true, status: 'Idea' });
     assert.deepEqual(statusForBotCreate('Awaiting Go'), { ok: true, status: 'Awaiting Go' });
     assert.deepEqual(statusForBotCreate('Building'), { ok: false, reason: BOT_STATUS_BUILDING });

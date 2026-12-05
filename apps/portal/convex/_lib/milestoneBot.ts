@@ -78,14 +78,14 @@ export function createdViaDecision(input: {
 
 /**
  * Status of a milestone a bot creates. A stated status is kept, except
- * Building, which the runner claims. With no status it starts at Planning,
+ * Building, which the runner claims. With no status it starts at Idea,
  * whether or not the call includes tasks.
  */
 export function statusForBotCreate(
   stated: string | null | undefined,
 ): { ok: true; status: string } | { ok: false; reason: string } {
   if (stated === 'Building') return { ok: false, reason: BOT_STATUS_BUILDING };
-  return { ok: true, status: stated ? stated : 'Planning' };
+  return { ok: true, status: stated ? stated : 'Idea' };
 }
 
 export function noteDecision(body: unknown): { ok: true; body: string } | { ok: false; reason: string } {
