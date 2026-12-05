@@ -74,25 +74,71 @@ export function createProjectExternalId(entropy: string): string {
   return externalId;
 }
 
+function projectNameErrors(name: string): string[] {
+  if (!name) return ['Name is required'];
+  if (UNSAFE_TEXT.test(name)) return ['Name must be client-safe'];
+  if (name.length > 2000) return ['Name is too long'];
+  return [];
+}
+
+function projectExternalIdErrors(externalId: string): string[] {
+  return EXTERNAL_ID.test(externalId) ? [] : ['External ID must start with wh_prj_'];
+}
+
+/** Synthetic page id prefix for a project the Portal owns. It has no Notion page. */
+export const PORTAL_PROJECT_PAGE_PREFIX = 'portal-project:';
+
+export function portalProjectPageId(externalId: string): string {
+  return `${PORTAL_PROJECT_PAGE_PREFIX}${externalId}`;
+}
+
+/** A project created in Convex only. A Notion pull never hides it and nothing writes it to Notion. */
+export function isPortalOwnedProject(row: { notionPageId?: string | null } | null | undefined): boolean {
+  return typeof row?.notionPageId === 'string' && row.notionPageId.startsWith(PORTAL_PROJECT_PAGE_PREFIX);
+}
+
+/**
+ * Where a staff project create goes. A client with a real Notion page and
+ * write-back on goes through the Notion outbox. Any other client (the staff
+ * org, a client made in the Portal) or write-back off gets a project the
+ * Portal owns, stored in Convex only.
+ */
+export function projectCreateOwner(input: {
+  clientNotionPageId: string;
+  writebackEnabled: boolean;
+}): 'notion' | 'portal' {
+  if (!input.writebackEnabled) return 'portal';
+  return isNotionPageId(input.clientNotionPageId) ? 'notion' : 'portal';
+}
+
+export type PortalProjectCreateDraft = { name: string; externalId: string; publish: boolean };
+
+/** Name and External ID checks for a project the Portal owns. No Client relation is needed. */
+export function buildPortalProjectCreate(input: {
+  name: string;
+  externalId: string;
+  publish: boolean;
+}): { ok: true; draft: PortalProjectCreateDraft } | { ok: false; errors: string[] } {
+  const name = input.name.trim();
+  const errors = [...projectNameErrors(name), ...projectExternalIdErrors(input.externalId)];
+  if (errors.length > 0) return { ok: false, errors };
+  return { ok: true, draft: { name, externalId: input.externalId, publish: input.publish } };
+}
+
 export function buildProjectCreateProperties(input: {
   name: string;
   clientNotionPageId: string;
   externalId: string;
   publish: boolean;
 }): ProjectCreateBuild {
-  const errors: string[] = [];
   const name = input.name.trim();
-  if (!name) errors.push('Name is required');
-  else if (UNSAFE_TEXT.test(name)) errors.push('Name must be client-safe');
-  else if (name.length > 2000) errors.push('Name is too long');
-
-  if (!isNotionPageId(input.clientNotionPageId)) {
-    errors.push('Client must be a Notion page from the Clients data source');
-  }
-
-  if (!EXTERNAL_ID.test(input.externalId)) {
-    errors.push('External ID must start with wh_prj_');
-  }
+  const errors = [
+    ...projectNameErrors(name),
+    ...(isNotionPageId(input.clientNotionPageId)
+      ? []
+      : ['Client must be a Notion page from the Clients data source']),
+    ...projectExternalIdErrors(input.externalId),
+  ];
 
   if (errors.length > 0) return { ok: false, errors };
 

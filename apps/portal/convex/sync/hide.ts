@@ -1,4 +1,4 @@
-import { isGranolaPortalPage } from '@warehaus/portal-sync';
+import { isGranolaPortalPage, isPortalOwnedProject } from '@warehaus/portal-sync';
 import { v } from 'convex/values';
 import { notionWriteAllowedForTask } from '../_lib/milestoneReview';
 import { isPortalResource } from '../_lib/portalResources';
@@ -288,6 +288,8 @@ export const hideUnseen = internalMutation({
     if (args.table === 'projects') {
       const rows = await ctx.db.query('projects').collect();
       for (const row of rows) {
+        // A project the Portal owns has no Notion page, so a pull never sees it.
+        if (isPortalOwnedProject(row)) continue;
         if (seen.has(row.notionPageId) || row.syncHiddenReason === 'trashed') continue;
         await ctx.db.patch(row._id, stamp);
         concealed += 1;
