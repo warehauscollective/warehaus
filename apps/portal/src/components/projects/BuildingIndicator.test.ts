@@ -85,6 +85,39 @@ describe('DotMatrix', () => {
     assert.equal(pickDotMatrixAnimation(() => 0.9999999), 'echo-rings');
   });
 
+  it('with Math.random stubbed, only returns the ten listed slugs and covers more than one', () => {
+    const allowed = new Set([
+      'core-echo', 'column-flux', 'square-spiral', 'drift-tl', 'drift-tr',
+      'drift-br', 'drift-bl', 'frame-chase', 'serpent', 'echo-rings',
+    ]);
+    assert.deepEqual(new Set(DOT_MATRIX_ANIMATIONS.map((spec) => spec.slug)), allowed);
+    const original = Math.random;
+    let seed = 1;
+    Math.random = () => {
+      seed = (seed * 16807) % 2147483647;
+      return (seed - 1) / 2147483646;
+    };
+    try {
+      const seen = new Set<string>();
+      for (let i = 0; i < 500; i++) {
+        const slug = pickDotMatrixAnimation();
+        assert.ok(allowed.has(slug), slug);
+        seen.add(slug);
+      }
+      assert.ok(seen.size > 1, `only picked ${[...seen].join(', ')}`);
+    } finally {
+      Math.random = original;
+    }
+  });
+
+  it('no inline colour other than the neutral token, for every animation', () => {
+    for (const spec of DOT_MATRIX_ANIMATIONS) {
+      const html = render({ size: 12, animation: spec.slug });
+      const colours = [...html.matchAll(/(?:^|[;"\s])(color|background(?:-color)?|fill|stroke):([^;"]+)/g)].map((m) => m[2]);
+      assert.deepEqual([...new Set(colours)], ['var(--fg)'], spec.slug);
+    }
+  });
+
   it('server markup carries no animation, so hydration matches the client pick', () => {
     const html = render({ size: 12 });
     assert.match(html, /data-testid="dot-matrix"/);
