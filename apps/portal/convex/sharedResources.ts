@@ -11,6 +11,7 @@ import type { Id } from './_generated/dataModel';
 import type { QueryCtx } from './_generated/server';
 import { adminQuery, clientQuery } from './_lib/wrappers';
 import { PortalAuthError } from './_lib/identity';
+import { isPortalResource } from './_lib/portalResources';
 
 async function attachmentLinks(ctx: QueryCtx, orgId: Id<'clients'>, resourceId: Id<'sharedResources'>) {
   return ctx.db
@@ -68,6 +69,7 @@ function toClientResource(
     externalId?: string;
     lastSyncedAt: number;
     notionPageId: string;
+    origin?: string;
   },
   projectName: string | null,
 ) {
@@ -86,6 +88,8 @@ function toClientResource(
     mimeType: row.mimeType ?? null,
     byteSize: row.byteSize ?? null,
     updatedAt: row.lastSyncedAt,
+    /** 'portal': made and edited in the Portal, never sent to Notion. */
+    origin: isPortalResource(row) ? ('portal' as const) : ('notion' as const),
   };
 }
 
@@ -105,6 +109,7 @@ function clientResourceView(
     externalId?: string;
     lastSyncedAt: number;
     notionPageId: string;
+    origin?: string;
   },
   projectName: string | null,
 ) {
