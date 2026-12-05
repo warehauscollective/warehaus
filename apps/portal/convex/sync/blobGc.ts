@@ -24,6 +24,7 @@ export const listGcCandidates = internalQuery({
     return rows
       .filter(
         (r) =>
+          r.origin !== 'portal' &&
           Boolean(r.blobPathname) && (!r.publishToWarehaus || r.archive),
       )
       .map((r) => ({

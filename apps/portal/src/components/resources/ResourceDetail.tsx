@@ -1,11 +1,19 @@
 'use client';
 
-import type { ReactNode } from 'react';
-import { Pill, PortalCheckbox, Surface } from '@/components/ui/primitives';
+import { useState, type ReactNode } from 'react';
+import { userFacingErrorMessage } from '@convex/_lib/userFacingError';
+import { Pill, PortalCheckbox, PrimaryButton, Surface } from '@/components/ui/primitives';
+import { PortalModal } from '@/components/ui/PortalModal';
+import { ConfirmFrame } from '@/components/projects/milestoneDetailsEdit';
+import { useMaxWidth } from '@/lib/design/useMaxWidth';
 import { PublishChip, SyncChip } from '@/components/sync/SyncChip';
 import { staffNotesHref } from '@warehaus/portal-sync';
 import { notionNotesHref, recapSections, resourceMeta, usedInTasksSubtitle } from '@/lib/data/resourceDetail';
 import { taskStatusColor } from '@/lib/data/view-models';
+import { Icon } from '@/components/ui/Icon';
+import { RichTextContent } from './RichTextContent';
+import { ResourceAttachmentList } from './ResourceAttachments';
+import type { ResourceAttachmentView } from '@/lib/data/resourceAttachments';
 import { displayedTaskStatus } from '@/lib/data/taskStatus';
 
 export type ResourceTaskRow = {
@@ -36,6 +44,13 @@ export type ResourceDetailModel = {
   /** Staff-only Notion link for the full note. Clients do not receive this. */
   notesUrl?: string | null;
   syncHidden?: boolean;
+  /** Made in the Portal: rich content, editable by staff, never sent to Notion. */
+  portal?: boolean;
+  /** Portal resources: the stored rich-text JSON. */
+  body?: string | null;
+  bodyLoading?: boolean;
+  /** Portal resources: files and links in order. */
+  attachments?: readonly ResourceAttachmentView[];
 };
 
 function LockedButton({ label, testId }: { label: string; testId: string }) {
@@ -96,12 +111,30 @@ export function ResourceDetail({
   tasks,
   tasksLoading,
   onOpenTask,
+  onEdit,
+  onSetPublished,
 }: {
   resource: ResourceDetailModel;
   tasks: ResourceTaskRow[];
   tasksLoading: boolean;
   onOpenTask: (taskId: string) => void;
+  /** Staff, Portal resources only. Notion-synced resources stay read-only. */
+  onEdit?: () => void;
+  /** Staff, Portal resources only. Publish (after the confirm step) or unpublish. */
+  onSetPublished?: (published: boolean) => Promise<void>;
 }) {
+  if (resource.portal) {
+    return (
+      <PortalResourceDetail
+        resource={resource}
+        tasks={tasks}
+        tasksLoading={tasksLoading}
+        onOpenTask={onOpenTask}
+        onEdit={resource.staff ? onEdit : undefined}
+        onSetPublished={resource.staff ? onSetPublished : undefined}
+      />
+    );
+  }
   const notesHref = resource.staff
     ? staffNotesHref(resource.notesUrl) ?? notionNotesHref(resource.notionPageId)
     : null;
@@ -294,56 +327,280 @@ export function ResourceDetail({
           .where-lives-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; overflow-wrap: normal; }
         }
       `}</style>
-      <Section title="Used in tasks" subtitle={tasksLoading ? 'Loading tasks…' : usedInTasksSubtitle(tasks.length)} testId="used-in-tasks">
-        {tasksLoading ? null : tasks.length === 0 ? (
-          <div
-            style={{
-              border: '1px dashed var(--border)',
-              borderRadius: 18,
-              padding: '20px 16px',
-            }}
-          >
-            <p style={{ fontSize: 14, fontWeight: 500 }}>Not used in any task yet</p>
-            <p style={{ fontSize: 14, color: 'var(--muted)', marginTop: 6 }}>
-              {resource.staff
-                ? 'Open a task and use Attach to link this resource.'
-                : 'Warehaus will show a task here when this resource is shared on it.'}
-            </p>
-          </div>
-        ) : (
-          <ul>
-            {tasks.map((task) => {
-              const due = formatDue(task.date);
-              return (
-                <li key={task.id} style={{ borderTop: '1px solid var(--border)' }}>
+      <UsedInTasks resource={resource} tasks={tasks} tasksLoading={tasksLoading} onOpenTask={onOpenTask} />
+    </div>
+  );
+}
+
+function UsedInTasks({
+  resource,
+  tasks,
+  tasksLoading,
+  onOpenTask,
+}: {
+  resource: ResourceDetailModel;
+  tasks: ResourceTaskRow[];
+  tasksLoading: boolean;
+  onOpenTask: (taskId: string) => void;
+}) {
+  return (
+    <Section title="Used in tasks" subtitle={tasksLoading ? 'Loading tasks…' : usedInTasksSubtitle(tasks.length)} testId="used-in-tasks">
+      {tasksLoading ? null : tasks.length === 0 ? (
+        <div
+          style={{
+            border: '1px dashed var(--border)',
+            borderRadius: 18,
+            padding: '20px 16px',
+          }}
+        >
+          <p style={{ fontSize: 14, fontWeight: 500 }}>Not used in any task yet</p>
+          <p style={{ fontSize: 14, color: 'var(--muted)', marginTop: 6 }}>
+            {resource.staff
+              ? 'Open a task and use Attach to link this resource.'
+              : 'Warehaus will show a task here when this resource is shared on it.'}
+          </p>
+        </div>
+      ) : (
+        <ul>
+          {tasks.map((task) => {
+            const due = formatDue(task.date);
+            return (
+              <li key={task.id} style={{ borderTop: '1px solid var(--border)' }}>
+                <button
+                  type="button"
+                  onClick={() => onOpenTask(task.id)}
+                  className="flex w-full flex-wrap items-center gap-2 text-left"
+                  style={{ background: 'none', border: 0, padding: '1rem 0', color: 'inherit', cursor: 'pointer' }}
+                >
+                  {resource.staff ? <PortalCheckbox checked={task.isDone === true} disabled /> : null}
+                  <span className="min-w-0 flex-1 basis-40">
+                    <span className="used-in-title block">{task.name}</span>
+                    <span className="used-in-meta">
+                      {[task.projectName, due ? `Due ${due}` : null].filter(Boolean).join(' · ') || 'Task'}
+                    </span>
+                  </span>
+                  <span className="used-in-chips flex max-w-full flex-wrap items-center gap-2">
+                    {task.stage === 'Awaiting Go' ? <Pill color="var(--danger)">Awaiting Go</Pill> : task.stage ? <Pill>{task.stage}</Pill> : null}
+                    <Pill color={taskStatusColor(displayedTaskStatus(task.status, task.stage), task.isDone === true)}>{displayedTaskStatus(task.status, task.stage)}</Pill>
+                    {resource.staff && task.category ? <Pill>{task.category}</Pill> : null}
+                    {resource.staff && task.publishToWarehaus != null && !task.projectInternal ? (
+                      <PublishChip published={task.publishToWarehaus} />
+                    ) : null}
+                  </span>
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </Section>
+  );
+}
+
+const portalButton = {
+  fontSize: 14,
+  fontWeight: 500,
+  padding: '12px 16px',
+  borderRadius: 9,
+  border: '1px solid var(--border-2, var(--border))',
+  background: 'transparent',
+  color: 'var(--fg)',
+  cursor: 'pointer',
+} as const;
+
+/** Detail for a resource made in the Portal (Figma: Organism/Resource detail, State=portal-*). */
+function PortalResourceDetail({
+  resource,
+  tasks,
+  tasksLoading,
+  onOpenTask,
+  onEdit,
+  onSetPublished,
+}: {
+  resource: ResourceDetailModel;
+  tasks: ResourceTaskRow[];
+  tasksLoading: boolean;
+  onOpenTask: (taskId: string) => void;
+  onEdit?: () => void;
+  onSetPublished?: (published: boolean) => Promise<void>;
+}) {
+  const published = resource.publishToWarehaus === true;
+  const phone = useMaxWidth(480);
+  const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [publishError, setPublishError] = useState<string | null>(null);
+  const writePublished = async (next: boolean) => {
+    if (!onSetPublished || busy) return;
+    setBusy(true);
+    setPublishError(null);
+    try {
+      await onSetPublished(next);
+      setConfirming(false);
+    } catch (err) {
+      setPublishError(userFacingErrorMessage(err, next ? 'Could not publish the resource' : 'Could not unpublish the resource'));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const meta = [
+    'Portal resource',
+    resource.staff ? resource.clientName : resource.projectName,
+    resource.updatedAt != null ? `Edited ${resourceMeta(null, resource.updatedAt)}` : null,
+  ].filter(Boolean).join(' · ');
+  return (
+    <div className="flex h-full min-h-0 flex-col gap-6 overflow-y-auto" data-testid="resource-detail" data-portal-resource="" data-page-scroll="">
+      <Surface style={{ padding: '2rem', borderRadius: '2.25rem' }}>
+        <h2 className="resource-card-title" style={{ fontSize: 26, fontWeight: 600, lineHeight: '32px' }}>{resource.name}</h2>
+        <p className="ds-mono" style={{ fontSize: 12, color: 'var(--muted)', marginTop: 8 }}>{meta}</p>
+        {resource.staff ? (
+          <>
+            <div className="mt-4 flex flex-wrap items-center gap-2">
+              <PublishChip published={published} />
+              <span
+                className="ds-mono inline-flex items-center gap-1 whitespace-nowrap"
+                data-testid="resource-source-portal"
+                style={{ border: '1px solid var(--border)', borderRadius: 999, padding: '4px 10px', fontSize: 11 }}
+              >
+                <span style={{ color: 'var(--faint)' }}>SOURCE</span> portal
+              </span>
+            </div>
+            {onEdit || onSetPublished ? (
+              <div className="mt-6 flex flex-wrap items-center gap-2">
+                {onEdit ? (
+                  <button type="button" data-testid="edit-resource" onClick={onEdit} style={portalButton}>
+                    Edit
+                  </button>
+                ) : null}
+                {onSetPublished && !published ? (
+                  <PrimaryButton
+                    testId="publish-resource"
+                    height={42}
+                    paddingInline={16}
+                    disabled={busy}
+                    onClick={() => {
+                      setPublishError(null);
+                      setConfirming(true);
+                    }}
+                  >
+                    Publish to client
+                  </PrimaryButton>
+                ) : null}
+                {onSetPublished && published ? (
                   <button
                     type="button"
-                    onClick={() => onOpenTask(task.id)}
-                    className="flex w-full flex-wrap items-center gap-2 text-left"
-                    style={{ background: 'none', border: 0, padding: '1rem 0', color: 'inherit', cursor: 'pointer' }}
+                    data-testid="unpublish-resource"
+                    disabled={busy}
+                    onClick={() => void writePublished(false)}
+                    style={{ ...portalButton, border: '1px solid transparent', color: 'var(--muted)', cursor: busy ? 'wait' : 'pointer' }}
                   >
-                    {resource.staff ? <PortalCheckbox checked={task.isDone === true} disabled /> : null}
-                    <span className="min-w-0 flex-1 basis-40">
-                      <span className="used-in-title block">{task.name}</span>
-                      <span className="used-in-meta">
-                        {[task.projectName, due ? `Due ${due}` : null].filter(Boolean).join(' · ') || 'Task'}
-                      </span>
-                    </span>
-                    <span className="used-in-chips flex max-w-full flex-wrap items-center gap-2">
-                      {task.stage === 'Awaiting Go' ? <Pill color="var(--danger)">Awaiting Go</Pill> : task.stage ? <Pill>{task.stage}</Pill> : null}
-                      <Pill color={taskStatusColor(displayedTaskStatus(task.status, task.stage), task.isDone === true)}>{displayedTaskStatus(task.status, task.stage)}</Pill>
-                      {resource.staff && task.category ? <Pill>{task.category}</Pill> : null}
-                      {resource.staff && task.publishToWarehaus != null && !task.projectInternal ? (
-                        <PublishChip published={task.publishToWarehaus} />
-                      ) : null}
-                    </span>
+                    {busy ? 'Unpublishing…' : 'Unpublish'}
                   </button>
-                </li>
-              );
-            })}
-          </ul>
+                ) : null}
+              </div>
+            ) : null}
+            {publishError && !confirming ? (
+              <p role="alert" data-testid="resource-publish-error" className="mt-3" style={{ color: 'var(--danger-text)', fontSize: 14, lineHeight: '21px' }}>
+                {publishError}
+              </p>
+            ) : null}
+          </>
+        ) : null}
+      </Surface>
+
+      {resource.staff && !published ? (
+        <div
+          data-testid="portal-draft-notice"
+          className="flex gap-3"
+          style={{ background: 'var(--surface-2)', border: '1px solid var(--border)', borderRadius: 18, padding: '16px 24px' }}
+        >
+          <Icon name="InfoCircle" color="muted" className="shrink-0" />
+          <span>
+            <strong style={{ fontSize: 14, lineHeight: '20px' }}>Draft. Only staff can see this resource</strong>
+            <span className="mt-1 block" style={{ fontSize: 13, lineHeight: '19px', color: 'var(--muted)' }}>
+              {resource.clientName ?? 'The client'} sees it after you publish it. Portal resources live in the Portal only and are never sent to Notion.
+            </span>
+          </span>
+        </div>
+      ) : null}
+
+      <Section
+        title="Content"
+        subtitle={resource.staff ? 'Rich text, exactly as the client sees it' : 'Shared by Warehaus'}
+        testId="portal-resource-content"
+      >
+        {resource.bodyLoading ? (
+          <p aria-busy="true" style={{ color: 'var(--muted)', fontSize: 14 }}>Loading…</p>
+        ) : (
+          <RichTextContent
+            value={resource.body}
+            empty={
+              <p style={{ fontSize: 14, color: 'var(--muted)' }}>
+                {resource.staff ? 'No content yet. Use Edit to add a description.' : 'No description.'}
+              </p>
+            }
+          />
         )}
       </Section>
+
+      <Section
+        title="Files & links"
+        subtitle={resource.staff ? 'Downloads and links the client can open' : 'Download files and open links'}
+        testId="portal-resource-files"
+      >
+        {resource.bodyLoading ? (
+          <p aria-busy="true" style={{ color: 'var(--muted)', fontSize: 14 }}>Loading…</p>
+        ) : (
+          <ResourceAttachmentList items={resource.attachments ?? []} staff={resource.staff} />
+        )}
+      </Section>
+
+      <UsedInTasks resource={resource} tasks={tasks} tasksLoading={tasksLoading} onOpenTask={onOpenTask} />
+
+      {confirming && onSetPublished ? (
+        <PortalModal
+          testId="resource-publish-confirm"
+          label="Publish to client?"
+          onClose={() => {
+            if (!busy) setConfirming(false);
+          }}
+          narrow={phone}
+          sheet="bottom"
+          width={640}
+          header="default"
+          focusCancel
+          showFooter={false}
+        >
+          <ConfirmFrame
+            busy={busy}
+            error={publishError}
+            confirmLabel="Publish"
+            onCancel={() => setConfirming(false)}
+            onConfirm={() => void writePublished(true)}
+          >
+            <p style={{ fontSize: 14, lineHeight: '21px' }}>
+              {resource.clientName ? `${resource.clientName}’s client users` : 'Client users'} will see {resource.name} in their Portal.
+            </p>
+            <div className="mt-3" style={{ border: '1px solid var(--border)', borderRadius: 14, padding: '4px 16px' }}>
+              {(
+                [
+                  ['THEY SEE', 'Title, content, files and links, read only'],
+                  ['HIDDEN', 'Other drafts, staff-only resources and Notion notes'],
+                  ['WHO', resource.clientName ? `Client users on ${resource.clientName}` : 'Client users on this client'],
+                ] as const
+              ).map(([label, value], index) => (
+                <div key={label} className="flex gap-3 py-3" style={{ borderTop: index === 0 ? 'none' : '1px solid var(--border)' }}>
+                  <span style={{ width: 120, flex: '0 0 auto', fontFamily: 'var(--font-mono)', fontSize: 12, lineHeight: '18px', color: 'var(--muted)' }}>{label}</span>
+                  <span style={{ fontSize: 14, lineHeight: '21px' }}>{value}</span>
+                </div>
+              ))}
+            </div>
+            <p className="mt-3 flex items-center gap-2" style={{ fontFamily: 'var(--font-mono)', fontSize: 12, lineHeight: '18px', color: 'var(--muted)' }}>
+              <Icon name="Eye" color="muted" size="xs" className="shrink-0" />
+              Nothing changes until you confirm. You can unpublish any time.
+            </p>
+          </ConfirmFrame>
+        </PortalModal>
+      ) : null}
     </div>
   );
 }
