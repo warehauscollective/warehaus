@@ -124,6 +124,20 @@ describe('milestone loop frames', () => {
     assert.match(detail, /props\.staff \? \(\s*<MilestoneLoopLive/);
   });
 
+  it('puts the loop, Grill and Review cards at the top of the left column, with Details on the right', () => {
+    const detail = readFileSync(new URL('./MilestoneDetailView.tsx', import.meta.url), 'utf8');
+    const row = detail.indexOf('<div className="flex flex-col gap-6 lg:flex-row lg:items-start">');
+    const fields = detail.indexOf('{edits.fields}', row);
+    const left = detail.indexOf('<div className="flex min-w-0 flex-1 flex-col gap-6">', fields);
+    const delivering = detail.indexOf('What we’re delivering', left);
+    assert.ok(row > 0 && fields > row && left > fields && delivering > left);
+    for (const card of ['{loop}', '<MilestoneGrillCard', '<MilestoneReviewLive']) {
+      const at = detail.indexOf(card, row);
+      assert.ok(at > left && at < delivering, card);
+      assert.equal(detail.lastIndexOf(card, row), -1, `${card} renders above the columns`);
+    }
+  });
+
   it('offers Try again on empty and failed only, and a task Rerun on blocked only', () => {
     for (const kind of ['generating', 'drafted', 'awaiting', 'empty', 'failed', 'building', 'cursor', 'blocked']) {
       const model = fixtureLoopModel(kind);

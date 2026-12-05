@@ -538,17 +538,6 @@ export function MilestoneDetailView({
 
       {tab === 'overview' ? (
         <div className="flex flex-col gap-6">
-          {loop}
-          {staff ? (
-            <MilestoneGrillCard
-              milestone={milestone}
-              busy={grillBusy}
-              error={grillError}
-              onOpen={() => setGrillModal(true)}
-              onStart={() => void grillWrite(mutations.startGrilling, () => setGrillModal(true))}
-              onFinish={() => void grillWrite(mutations.finishGrilling)}
-            />
-          ) : null}
           {staff && grillModal ? (
             <GrillSessionModal
               target={{ kind: 'milestone', milestoneId: milestone.id, name: milestone.name }}
@@ -561,14 +550,25 @@ export function MilestoneDetailView({
               }}
             />
           ) : null}
-          {staff && milestone.review && !loop ? (
-            <MilestoneReviewLive milestone={milestone} hostSlug={hostSlug} isPeter={isPeter} phone={phone} />
-          ) : null}
         <div className="flex flex-col gap-6 lg:flex-row lg:items-start">
           <div className="order-first w-full lg:order-last lg:w-[292px] lg:shrink-0">
             {edits.fields}
           </div>
           <div className="flex min-w-0 flex-1 flex-col gap-6">
+            {loop}
+            {staff ? (
+              <MilestoneGrillCard
+                milestone={milestone}
+                busy={grillBusy}
+                error={grillError}
+                onOpen={() => setGrillModal(true)}
+                onStart={() => void grillWrite(mutations.startGrilling, () => setGrillModal(true))}
+                onFinish={() => void grillWrite(mutations.finishGrilling)}
+              />
+            ) : null}
+            {staff && milestone.review && !loop ? (
+              <MilestoneReviewLive milestone={milestone} hostSlug={hostSlug} isPeter={isPeter} phone={phone} />
+            ) : null}
             <Panel>
               <h2 style={{ fontSize: 20, lineHeight: '30px', fontWeight: 500 }}>What we’re delivering</h2>
               <p data-testid="milestone-objective" style={{ marginTop: 16, fontSize: 15, lineHeight: '23px' }}>{milestone.objective}</p>

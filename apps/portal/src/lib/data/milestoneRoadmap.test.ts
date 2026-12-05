@@ -644,7 +644,7 @@ describe('MilestoneDetailView', () => {
     }
   });
 
-  it('offers play on Idea, Planning, Awaiting Go and Building, and nowhere else', () => {
+  it('offers play on Idea, Planning, Awaiting Go, Building and Ready to Ship, and nowhere else', () => {
     const next = { Idea: 'Planning', Planning: 'Awaiting Go', 'Awaiting Go': 'Building', Building: 'Ready to Ship' } as const;
     for (const status of ['Idea', 'Planning', 'Awaiting Go', 'Building'] as const) {
       for (const html of [
@@ -661,7 +661,17 @@ describe('MilestoneDetailView', () => {
         assert.equal(trigger.slice(0, triggerEnd).includes('milestone-status-play'), false, status);
       }
     }
-    for (const status of ['Ready to Ship', 'Shipped', 'Parked'] as const) {
+    // Ready to Ship: play is the Shipped pick and replaces the chevron.
+    for (const html of [
+      renderTile({ staff: true, milestone: tileMilestone({ status: 'Ready to Ship' }) }),
+      renderDetail(tileMilestone({ status: 'Ready to Ship' })),
+    ]) {
+      const play = html.match(/<button[^>]*data-testid="milestone-status-play"[^>]*>/)?.[0] ?? '';
+      assert.match(play, /aria-label="Move to Shipped"/);
+      assert.match(play, /data-next="Shipped"/);
+      assert.equal(/data-testid="milestone-status(-edit)?-chevron"/.test(html), false);
+    }
+    for (const status of ['Shipped', 'Parked'] as const) {
       assert.equal(renderTile({ staff: true, milestone: tileMilestone({ status }) }).includes('milestone-status-play'), false, status);
       assert.equal(renderDetail(tileMilestone({ status })).includes('milestone-status-play'), false, status);
     }

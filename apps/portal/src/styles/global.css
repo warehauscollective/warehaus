@@ -873,6 +873,16 @@ body:has([data-dock-layer='task']):not(:has(.portal-modal-scrim:not([data-dock-l
   background: var(--fg);
   color: var(--bg);
 }
+/* Play on Ready to Ship when Shipped cannot be picked: focusable for its tip, does nothing. */
+.ds-scope .milestone-play[aria-disabled='true'] {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+.ds-scope .milestone-play[aria-disabled='true']:hover .milestone-play-box,
+.ds-scope .milestone-play[aria-disabled='true']:focus-visible .milestone-play-box {
+  background: var(--surface-2);
+  color: inherit;
+}
 .ds-scope .milestone-play:focus-visible {
   outline: 2px solid var(--info);
   outline-offset: 2px;

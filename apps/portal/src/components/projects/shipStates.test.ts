@@ -308,6 +308,34 @@ describe('milestone tile ship states', () => {
   });
 });
 
+describe('play on Ready to Ship in the ship fixtures', () => {
+  const play = (html: string) => /<button[^>]*data-testid="milestone-status-play"[^>]*>/.exec(html)?.[0] ?? '';
+
+  for (const [where, render, chevron] of [
+    ['tile', (m: MilestoneRoadmapView, isPeter: boolean) => tile(m, { isPeter }), 'milestone-status-chevron'],
+    ['page', (m: MilestoneRoadmapView, isPeter: boolean) => page(m, { isPeter, preview: 'ship' }), 'milestone-status-edit-chevron'],
+  ] as const) {
+    it(`${where}: shows the play to Shipped in place of the chevron, live for Peter`, () => {
+      const html = render(fixture('confirm'), true);
+      assert.match(play(html), /data-next="Shipped"/);
+      assert.match(play(html), /aria-label="Move to Shipped"/);
+      assert.equal(/aria-disabled/.test(play(html)), false);
+      assert.equal(html.includes(`data-testid="${chevron}"`), false);
+    });
+
+    it(`${where}: disables it with Only Peter can ship for other staff`, () => {
+      const html = render(fixture('locked'), false);
+      assert.match(play(html), /aria-disabled="true"/);
+      assert.match(html, new RegExp(`data-testid="milestone-status-play-tip"[^>]*>${SHIP_ONLY_PETER}<`));
+      assert.equal(html.includes(`data-testid="${chevron}"`), false);
+    });
+
+    it(`${where}: hides it while the merge runs`, () => {
+      assert.equal(play(render(fixture('merging'), true)), '');
+    });
+  }
+});
+
 describe('milestone page ship states', () => {
   it('opens the confirm step for Peter only', () => {
     assert.ok(page(fixture('confirm'), { isPeter: true, preview: 'ship-confirm' }).includes('milestone-ship-confirm'));
