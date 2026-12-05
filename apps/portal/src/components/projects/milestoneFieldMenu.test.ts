@@ -183,6 +183,7 @@ function installDom(): TestDoc {
     HTMLElement: function HTMLElement() {},
     HTMLIFrameElement: function HTMLIFrameElement() {},
     Element: function Element() {},
+    SVGElement: function SVGElement() {},
     Node: function Node() {},
     innerWidth: 1440,
     innerHeight: 900,
@@ -205,6 +206,8 @@ function installDom(): TestDoc {
   target.HTMLElement = view.HTMLElement;
   target.HTMLIFrameElement = view.HTMLIFrameElement;
   target.Element = view.Element;
+  // motion.dev checks for SVGElement before it animates the modal shell.
+  target.SVGElement = view.SVGElement;
   target.Node = view.Node;
   target.ResizeObserver = ResizeObserver;
   target.IS_REACT_ACT_ENVIRONMENT = true;

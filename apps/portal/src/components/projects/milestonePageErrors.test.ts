@@ -750,6 +750,7 @@ function installDom(): TestDoc {
     HTMLElement: function HTMLElement() {},
     HTMLIFrameElement: function HTMLIFrameElement() {},
     Element: function Element() {},
+    SVGElement: function SVGElement() {},
     Node: function Node() {},
     scrollY: 0,
     scrollTo() {},
@@ -768,6 +769,8 @@ function installDom(): TestDoc {
   target.HTMLElement = view.HTMLElement;
   target.HTMLIFrameElement = view.HTMLIFrameElement;
   target.Element = view.Element;
+  // motion.dev checks for SVGElement before it animates the modal shell.
+  target.SVGElement = view.SVGElement;
   target.Node = view.Node;
   target.ResizeObserver = class {
     observe() {}
