@@ -32,7 +32,7 @@ export const LOOP_UPDATED = 'Updated just now';
 export const LOOP_DRAFTS = 'All drafts · editable';
 export const LOOP_DRAFT = 'DRAFT';
 
-export type LoopKind = 'generating' | 'drafted' | 'empty' | 'failed' | 'building' | 'cursor' | 'blocked';
+export type LoopKind = 'generating' | 'drafted' | 'awaiting' | 'empty' | 'failed' | 'building' | 'cursor' | 'blocked';
 
 export type LoopTask = {
   id: string;
@@ -69,7 +69,7 @@ export type LoopModel = {
   taskSummary?: string;
   showTasks: boolean;
   addTask: boolean;
-  /** "↵ to add · Manual" beside the add field. Drafted and failed show it. Empty does not. */
+  /** "↵ to add · Manual" beside the add field. Every add field shows it except Empty. */
   addHint?: boolean;
   awaiting: 'hidden' | 'enabled' | 'disabled';
   awaitingReason?: string;
@@ -151,6 +151,25 @@ export function fixtureLoopModel(kind: string): LoopModel | null {
       desktopStamp: LOOP_UPDATED,
     };
   }
+  if (kind === 'awaiting') {
+    // Awaiting Go reuses the drafted layout: the plan waits for Go, and staff can still add a task by hand.
+    return {
+      kind: 'awaiting',
+      eyebrow: 'AWAITING GO',
+      eyebrowTone: 'muted',
+      heading: '6 tasks',
+      body: 'The plan is ready and waits for Go. You can still add a task.',
+      tasks: tasks.map((task) => ({ ...task, draft: true })),
+      showTasks: true,
+      addTask: true,
+      addHint: true,
+      awaiting: 'hidden',
+      tryAgain: false,
+      retry: false,
+      subtitle: 'Milestone · 6 tasks',
+      desktopStamp: LOOP_UPDATED,
+    };
+  }
   if (kind === 'empty') {
     return {
       kind: 'empty',
@@ -212,7 +231,8 @@ export function fixtureLoopModel(kind: string): LoopModel | null {
       }),
       taskSummary: '3 done · 1 in progress · 2 to do',
       showTasks: true,
-      addTask: false,
+      addTask: true,
+      addHint: true,
       awaiting: 'hidden',
       tryAgain: false,
       retry: false,
@@ -238,7 +258,8 @@ export function fixtureLoopModel(kind: string): LoopModel | null {
       }),
       taskSummary: '3 done · 1 blocked · 2 to do',
       showTasks: true,
-      addTask: false,
+      addTask: true,
+      addHint: true,
       awaiting: 'hidden',
       tryAgain: false,
       retry: false,
@@ -659,18 +680,31 @@ export function liveLoopModel(milestone: MilestoneRoadmapView, progress: Progres
   } else if (milestone.status === 'Building') {
     const blocked = rows.some((row) => row.blockedReason) || progress?.run?.status === 'failed' || progress?.run?.blockedReason;
     kind = blocked ? 'blocked' : 'building';
+  } else if (milestone.status === 'Awaiting Go') {
+    kind = 'awaiting';
   }
   if (!kind) return null;
-  if (kind === 'generating' || kind === 'empty' || kind === 'failed' || kind === 'drafted') {
+  if (kind === 'generating' || kind === 'empty' || kind === 'failed' || kind === 'drafted' || kind === 'awaiting') {
     const base = fixtureLoopModel(kind);
     if (!base) return null;
-    if (kind !== 'drafted') return { ...base, desktopStamp: undefined };
+    if (kind !== 'drafted' && kind !== 'awaiting') return { ...base, desktopStamp: undefined };
     const tasks = rows.map((row, index) => ({
       id: row.id,
       order: index + 1,
       title: row.name,
       draft: true,
     }));
+    if (kind === 'awaiting') {
+      const count = `${tasks.length} ${tasks.length === 1 ? 'task' : 'tasks'}`;
+      return {
+        ...base,
+        desktopStamp: undefined,
+        heading: count,
+        subtitle: `Milestone · ${count}`,
+        tasks,
+        showTasks: tasks.length > 0,
+      };
+    }
     const drafted = `${tasks.length} drafted ${tasks.length === 1 ? 'task' : 'tasks'}`;
     return {
       ...base,
@@ -738,7 +772,8 @@ export function liveLoopModel(milestone: MilestoneRoadmapView, progress: Progres
       tasks,
       taskSummary: `${done} done · ${blockedCount} blocked · ${todoCount} to do`,
       showTasks: tasks.length > 0,
-      addTask: false,
+      addTask: true,
+      addHint: true,
       awaiting: 'hidden',
       tryAgain: false,
       // Each Blocked task has its own Rerun. The card keeps one only when no task carries the block.
@@ -764,7 +799,8 @@ export function liveLoopModel(milestone: MilestoneRoadmapView, progress: Progres
     tasks,
     taskSummary: `${done} done · ${activeCount} in progress · ${blockedCount} blocked · ${todoCount} to do`.replace(' · 0 blocked', ''),
     showTasks: tasks.length > 0,
-    addTask: false,
+    addTask: true,
+    addHint: true,
     awaiting: 'hidden',
     tryAgain: false,
     retry: false,
