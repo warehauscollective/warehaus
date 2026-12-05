@@ -116,6 +116,9 @@ import { uniqueMilestoneBranch } from './_lib/milestoneBranchStore';
 import { planningRunsInWindow, queuePlanning } from './planningQueue';
 import { grillHoldsPlanning, milestoneBrief } from './_lib/milestoneGrill';
 import { pendingBranchCleanups, reportBranchCleanup } from './_lib/branchCleanupStore';
+import { GRILL_DEFAULT_FAILURE, GRILL_NOT_A_GRILL, readGrillReport, savedCounts } from './_lib/grillRun';
+import { failLostTarget, grillSessionPayload, grillTargetRows, requeueGrillSession, writeGrillSaves } from './_lib/grillRunStore';
+import { SESSION_NOT_RUNNING, addRoundDecision, failSessionDecision, finishSessionDecision } from './_lib/grillSession';
 
 /** Building milestones looked at for one claim. Oldest first. */
 const CLAIM_MILESTONE_SCAN = 25;
@@ -131,11 +134,20 @@ function failure(status: number, error: string): Failure {
   return { ok: false, status, error };
 }
 
+/** The milestone a run works on, or null. A project grilling run has none. */
+async function runMilestone(ctx: QueryCtx | MutationCtx, run: Doc<'agentRuns'>): Promise<Doc<'milestones'> | null> {
+  return run.milestoneId ? ctx.db.get(run.milestoneId) : null;
+}
+
+/**
+ * One line on a milestone's run feed. A run with no milestone (a project
+ * grilling turn) has no feed, so nothing is written and null comes back.
+ */
 export async function writeEvent(
   ctx: MutationCtx,
   input: {
     orgId: Id<'clients'>;
-    milestoneId: Id<'milestones'>;
+    milestoneId: Id<'milestones'> | undefined;
     runId?: Id<'agentRuns'>;
     type: string;
     summary: string;
@@ -144,6 +156,7 @@ export async function writeEvent(
     at: number;
   },
 ) {
+  if (!input.milestoneId) return null;
   return ctx.db.insert('agentEvents', {
     orgId: input.orgId,
     milestoneId: input.milestoneId,
@@ -367,8 +380,29 @@ async function designCheckTasks(ctx: MutationCtx, milestone: Doc<'milestones'>) 
   return linked.ok ? linked.rows : [];
 }
 
+/**
+ * A grilling turn's payload, or null when its session is no longer this run's
+ * to work. A session whose milestone or project is gone is failed here.
+ */
+async function grillRunPayload(ctx: MutationCtx, run: Doc<'agentRuns'>) {
+  const session = run.grillSessionId ? await ctx.db.get(run.grillSessionId) : null;
+  if (!session || session.status !== 'running' || session.runId !== run._id) return null;
+  const rows = await grillTargetRows(ctx, session);
+  if (!rows) {
+    await failLostTarget(ctx, session, Date.now());
+    return null;
+  }
+  return {
+    kind: 'grilling' as const,
+    driver: 'claude_code' as const,
+    runId: run._id,
+    session: await grillSessionPayload(ctx, session, rows),
+  };
+}
+
 async function runPayload(ctx: MutationCtx, run: Doc<'agentRuns'>) {
-  const milestone = await ctx.db.get(run.milestoneId);
+  if (run.kind === 'grilling') return grillRunPayload(ctx, run);
+  const milestone = await runMilestone(ctx, run);
   if (!milestone) return null;
   const branch = await branchFor(ctx, milestone);
   if (run.kind === 'planning') {
@@ -465,6 +499,8 @@ export const claimNext = internalMutation({
     signsOfLife: v.optional(v.boolean()),
     /** Protocol 6: the runner can run a design check. Absent for an older runner, which is never handed one. */
     designChecks: v.optional(v.boolean()),
+    /** The runner can work a grilling turn. Absent for an older runner, which is never handed one. */
+    grilling: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const repos = runnerRepos(args.repos);
@@ -495,6 +531,48 @@ export const claimNext = internalMutation({
     const inspected = new Map<string, number>();
     const roomFor = (projectId: string) => (inspected.get(projectId) ?? 0) < CLAIM_PER_PROJECT;
     const noteProject = (projectId: string) => inspected.set(projectId, (inspected.get(projectId) ?? 0) + 1);
+
+    if (args.grilling === true) {
+      // Staff wait in the grilling modal for each round, so a queued session goes first. Oldest first.
+      const sessions = await ctx.db
+        .query('grillSessions')
+        .withIndex('by_status', (q) => q.eq('status', 'queued'))
+        .take(CLAIM_MILESTONE_SCAN);
+      for (const session of sessions) {
+        const rows = await grillTargetRows(ctx, session);
+        if (!rows) {
+          await failLostTarget(ctx, session, now);
+          continue;
+        }
+        const projectId = rows.project._id;
+        if (!roomFor(projectId)) continue;
+        if (!(await served(projectId))) continue;
+        noteProject(projectId);
+        const runId = await ctx.db.insert('agentRuns', {
+          orgId: session.orgId,
+          ...(rows.milestone ? { milestoneId: rows.milestone._id } : {}),
+          grillSessionId: session._id,
+          kind: 'grilling',
+          runnerId: args.runnerId,
+          tool: 'claude_code',
+          mode,
+          status: 'running',
+          startedAt: now,
+          ...(args.signsOfLife ? { aliveAt: now } : {}),
+        });
+        await ctx.db.patch(session._id, { status: 'running', runId, updatedAt: now });
+        await writeEvent(ctx, {
+          orgId: session.orgId,
+          milestoneId: rows.milestone?._id,
+          runId,
+          type: 'run',
+          summary: `Grilling turn started · round ${session.rounds.length + 1} · ${args.runnerId} · ${runToolLabel('claude_code')}`,
+          at: now,
+        });
+        const payload = await runPayload(ctx, (await ctx.db.get(runId)) as Doc<'agentRuns'>);
+        if (payload) return { ok: true as const, resumed: false, ...payload };
+      }
+    }
 
     const queued = await ctx.db
       .query('milestones')
@@ -817,7 +895,7 @@ export const completeTask = internalMutation({
     if (!owned.ok) return owned;
     const { run } = owned;
     if (run.kind !== 'task' || !run.taskId) return failure(400, 'That run is not a task run');
-    const milestone = await ctx.db.get(run.milestoneId);
+    const milestone = await runMilestone(ctx, run);
     if (run.status !== 'running') {
       await settleRun(ctx, run, Date.now());
       return {
@@ -951,7 +1029,7 @@ export const writePlannedTasks = internalMutation({
     if (!owned.ok) return owned;
     const { run } = owned;
     if (run.kind !== 'planning') return failure(400, PLAN_NOT_PLANNING);
-    const milestone = await ctx.db.get(run.milestoneId);
+    const milestone = await runMilestone(ctx, run);
     if (run.status !== 'running') {
       await settleRun(ctx, run, Date.now());
       return { ok: true as const, duplicate: true, taskIds: [] as Id<'tasks'>[], milestoneStatus: milestone?.status ?? null };
@@ -1044,7 +1122,7 @@ export const failPlanning = internalMutation({
     const reason = eventSummary(typeof args.reason === 'string' && args.reason.trim() ? args.reason : 'The planning run failed');
     const why = reason.ok ? reason.summary : 'The planning run failed';
     await ctx.db.patch(run._id, { status: 'failed', endedAt: now, blockedReason: why, settledAt: now, ...agent.patch });
-    const milestone = await ctx.db.get(run.milestoneId);
+    const milestone = await runMilestone(ctx, run);
     if (milestone?.planning === 'running') {
       await ctx.db.patch(milestone._id, { planning: 'blocked', planningBlockedReason: why, loopChangedAt: now });
       await openAsk(ctx, milestone, {
@@ -1118,7 +1196,7 @@ export const saveDesignCheckScreenshot = internalMutation({
     const { run } = owned;
     if (run.kind !== 'design_check') return failure(400, DESIGN_CHECK_NOT_A_CHECK);
     if (run.status !== 'running') return failure(409, RUN_ENDED);
-    const milestone = await ctx.db.get(run.milestoneId);
+    const milestone = await runMilestone(ctx, run);
     if (!milestone) return failure(404, 'Milestone not found');
     const saved = await keepDesignCheckScreenshot(ctx, {
       run,
@@ -1160,7 +1238,7 @@ export const reportDesignCheck = internalMutation({
     const agent = runAgentPatch(args.agent);
     if (!agent.ok) return failure(400, agent.reason);
     const now = Date.now();
-    const milestone = await ctx.db.get(run.milestoneId);
+    const milestone = await runMilestone(ctx, run);
     if (!milestone || !designCheckPending(milestone)) {
       await ctx.db.patch(run._id, { status: 'cancelled', endedAt: now, settledAt: now, blockedReason: DESIGN_CHECK_NOT_WANTED, ...agent.patch });
       await dropDesignCheckDraft(ctx, run._id);
@@ -1212,6 +1290,119 @@ export const reportDesignCheck = internalMutation({
 });
 
 /**
+ * A grilling turn's result: the next round of questions, or done with the
+ * session's summary. Saves can come with either: the brief on a milestone,
+ * brief fields, glossary terms and decisions on a project. Everything is
+ * checked before anything is written. Questions put the session to
+ * awaiting_answers for staff; done closes it. The run succeeds either way,
+ * and the next answered round is a new claim. A repeat for a run that already
+ * ended writes nothing.
+ */
+export const reportGrillRound = internalMutation({
+  args: {
+    runnerId: v.string(),
+    runId: v.string(),
+    questions: v.optional(v.any()),
+    done: v.optional(v.any()),
+    summary: v.optional(v.any()),
+    saves: v.optional(v.any()),
+    agent: v.optional(v.any()),
+  },
+  handler: async (ctx, args) => {
+    const owned = await ownedRun(ctx, args.runnerId, args.runId);
+    if (!owned.ok) return owned;
+    const { run } = owned;
+    if (run.kind !== 'grilling') return failure(400, GRILL_NOT_A_GRILL);
+    if (run.status !== 'running') {
+      await settleRun(ctx, run, Date.now());
+      return { ok: true as const, duplicate: true };
+    }
+    const agent = runAgentPatch(args.agent);
+    if (!agent.ok) return failure(400, agent.reason);
+    const now = Date.now();
+    const session = run.grillSessionId ? await ctx.db.get(run.grillSessionId) : null;
+    if (!session || session.status !== 'running' || session.runId !== run._id) {
+      // Staff cancelled the session while the turn ran. The run is over and holds nothing.
+      await ctx.db.patch(run._id, { status: 'cancelled', endedAt: now, settledAt: now, blockedReason: SESSION_NOT_RUNNING, ...agent.patch });
+      return failure(409, SESSION_NOT_RUNNING);
+    }
+    const read = readGrillReport(session.target, args);
+    if (!read.ok) return failure(400, read.reason);
+    const { report } = read;
+    const decision = report.kind === 'round' ? addRoundDecision(session, report.questions) : finishSessionDecision(session, report.summary);
+    if (!decision.ok) return failure(400, decision.reason);
+    const rows = await grillTargetRows(ctx, session);
+    if (!rows) {
+      await failLostTarget(ctx, session, now);
+      await ctx.db.patch(run._id, { status: 'cancelled', endedAt: now, settledAt: now, blockedReason: SESSION_NOT_RUNNING, ...agent.patch });
+      return failure(409, SESSION_NOT_RUNNING);
+    }
+    if (report.saves) {
+      const saved = await writeGrillSaves(ctx, rows, report.saves, `runner:${args.runnerId}`, now);
+      if (!saved.ok) return failure(409, saved.reason);
+    }
+    let summary: string;
+    if (report.kind === 'round' && 'rounds' in decision) {
+      await ctx.db.patch(session._id, { rounds: decision.rounds, status: decision.status, runId: undefined, updatedAt: now });
+      summary = `Grilling round ${decision.rounds.length} ready · ${report.questions.length} questions`;
+    } else {
+      const summaryText = 'summary' in decision ? decision.summary : session.summary;
+      await ctx.db.patch(session._id, { status: 'done', summary: summaryText, runId: undefined, updatedAt: now });
+      summary = 'Grilling done · summary saved';
+    }
+    await ctx.db.patch(run._id, { status: 'succeeded', endedAt: now, settledAt: now, ...agent.patch });
+    await writeEvent(ctx, { orgId: run.orgId, milestoneId: run.milestoneId, runId: run._id, type: 'note', summary, at: now });
+    return {
+      ok: true as const,
+      duplicate: false,
+      status: report.kind === 'round' ? ('awaiting_answers' as const) : ('done' as const),
+      saved: savedCounts(report.saves),
+    };
+  },
+});
+
+/**
+ * Ends a grilling turn that could not finish. The session is failed with the
+ * reason, credentials masked, and staff can start a new one. A repeat for a
+ * run that already ended writes nothing.
+ */
+export const failGrilling = internalMutation({
+  args: { runnerId: v.string(), runId: v.string(), reason: v.optional(v.any()), agent: v.optional(v.any()) },
+  handler: async (ctx, args) => {
+    const owned = await ownedRun(ctx, args.runnerId, args.runId);
+    if (!owned.ok) return owned;
+    const { run } = owned;
+    if (run.kind !== 'grilling') return failure(400, GRILL_NOT_A_GRILL);
+    if (run.status !== 'running') {
+      await settleRun(ctx, run, Date.now());
+      return { ok: true as const, duplicate: true };
+    }
+    const agent = runAgentPatch(args.agent);
+    if (!agent.ok) return failure(400, agent.reason);
+    const now = Date.now();
+    const reason = eventSummary(typeof args.reason === 'string' && args.reason.trim() ? args.reason : GRILL_DEFAULT_FAILURE);
+    const why = reason.ok ? reason.summary : GRILL_DEFAULT_FAILURE;
+    await ctx.db.patch(run._id, { status: 'failed', endedAt: now, blockedReason: why, settledAt: now, ...agent.patch });
+    const session = run.grillSessionId ? await ctx.db.get(run.grillSessionId) : null;
+    if (session && session.runId === run._id) {
+      const decision = failSessionDecision(session, why);
+      if (decision.ok && decision.wrote) {
+        await ctx.db.patch(session._id, { status: decision.status, reason: decision.reason, runId: undefined, updatedAt: now });
+      }
+    }
+    await writeEvent(ctx, {
+      orgId: run.orgId,
+      milestoneId: run.milestoneId,
+      runId: run._id,
+      type: 'failed',
+      summary: `Grilling turn stopped · ${why}`,
+      at: now,
+    });
+    return { ok: true as const, duplicate: false };
+  },
+});
+
+/**
  * The runner hands a run back untouched, because Claude hit the account usage
  * limit. The run is cancelled and settled, so it holds nothing. A task goes
  * back to To do and a plan back to the queue, with no Ask: the
@@ -1224,7 +1415,9 @@ export const releaseRun = internalMutation({
     const owned = await ownedRun(ctx, args.runnerId, args.runId);
     if (!owned.ok) return owned;
     const { run } = owned;
-    if (run.kind !== 'task' && run.kind !== 'planning' && run.kind !== 'design_check') return failure(400, RELEASE_KIND_INVALID);
+    if (run.kind !== 'task' && run.kind !== 'planning' && run.kind !== 'design_check' && run.kind !== 'grilling') {
+      return failure(400, RELEASE_KIND_INVALID);
+    }
     if (run.status !== 'running') {
       await settleRun(ctx, run, Date.now());
       return { ok: true as const, duplicate: true };
@@ -1234,7 +1427,7 @@ export const releaseRun = internalMutation({
     const now = Date.now();
     const why = releaseReason(args.reason);
     await ctx.db.patch(run._id, { status: 'cancelled', endedAt: now, settledAt: now, blockedReason: why, ...agent.patch });
-    const milestone = await ctx.db.get(run.milestoneId);
+    const milestone = await runMilestone(ctx, run);
     let summary = `Run handed back · ${why}`;
     if (run.kind === 'task' && run.taskId) {
       const task = await ctx.db.get(run.taskId);
@@ -1256,6 +1449,9 @@ export const releaseRun = internalMutation({
     } else if (run.kind === 'design_check') {
       await dropDesignCheckDraft(ctx, run._id);
       summary = `Design check handed back · ${why}`;
+    } else if (run.kind === 'grilling') {
+      await requeueGrillSession(ctx, run, now);
+      summary = `Grilling went back to the queue · ${why}`;
     }
     await writeEvent(ctx, {
       orgId: run.orgId,
@@ -1293,7 +1489,7 @@ export const releaseStuckRuns = internalMutation({
         .unique();
       if (run.kind === 'build' && cursorBuildTooLong({ agentStartedAt: run.agentStartedAt, startedAt: run.startedAt, now })) {
         // One Cursor agent per milestone, and none past 2 hours: blocked with an Ask waiting on Peter.
-        const long = await ctx.db.get(run.milestoneId);
+        const long = await runMilestone(ctx, run);
         if (long) {
           await blockCursorBuild(ctx, run, long, run.runnerId, CURSOR_BUILD_TOO_LONG, now, false, 'failed');
           released += 1;
@@ -1302,7 +1498,7 @@ export const releaseStuckRuns = internalMutation({
       }
       if (!runIsStuck({ lastSeenAt: runner?.lastSeenAt, startedAt: run.startedAt, now, aliveAt: run.aliveAt })) continue;
       const why = stuckRunReason(run.aliveAt);
-      const milestone = await ctx.db.get(run.milestoneId);
+      const milestone = await runMilestone(ctx, run);
       if (run.kind === 'build' && milestone) {
         await blockCursorBuild(ctx, run, milestone, run.runnerId, why, now, false, 'stalled');
         released += 1;
@@ -1310,7 +1506,10 @@ export const releaseStuckRuns = internalMutation({
       }
       await ctx.db.patch(run._id, { status: 'cancelled', endedAt: now, blockedReason: why });
       if (run.kind === 'design_check') await dropDesignCheckDraft(ctx, run._id);
-      if (run.kind === 'task' && run.taskId) {
+      if (run.kind === 'grilling') {
+        // Staff are waiting on the round: the next claim takes the session again. No Ask.
+        await requeueGrillSession(ctx, run, now);
+      } else if (run.kind === 'task' && run.taskId) {
         const task = await ctx.db.get(run.taskId);
         if (task && !task.isDone && task.claimedBy === run.runnerId) {
           await ctx.db.patch(task._id, {
@@ -1520,7 +1719,7 @@ export const reportBuild = internalMutation({
     if (!owned.ok) return owned;
     const { run } = owned;
     if (run.kind !== 'build') return failure(400, 'That run is not a build');
-    const milestone = await ctx.db.get(run.milestoneId);
+    const milestone = await runMilestone(ctx, run);
     if (run.status !== 'running') {
       // The runner saw the agent end. A report that it is still running settles nothing.
       if (args.status === 'failed' || args.status === 'finished') await settleRun(ctx, run, Date.now());
@@ -2079,7 +2278,7 @@ export const runnerHealth = adminQuery({
         .withIndex('by_runner_status', (q) => q.eq('runnerId', id).eq('status', 'running'))
         .take(HEALTH_RUN_SCAN);
       for (const run of runs) {
-        const milestone = await ctx.db.get(run.milestoneId);
+        const milestone = await runMilestone(ctx, run);
         if (milestone && milestone.projectId === project._id) {
           working = { milestoneId: milestone._id, milestoneName: milestone.name };
           break;

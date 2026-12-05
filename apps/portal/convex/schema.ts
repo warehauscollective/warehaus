@@ -652,7 +652,10 @@ export default defineSchema({
    */
   agentRuns: defineTable({
     orgId: v.id('clients'),
-    milestoneId: v.id('milestones'),
+    /** Absent only on a grilling run for a project grilling session, which has no milestone. */
+    milestoneId: v.optional(v.id('milestones')),
+    /** Set on a grilling run: the session it writes the next round of. */
+    grillSessionId: v.optional(v.id('grillSessions')),
     /** Absent on a planning run and on a design check. */
     taskId: v.optional(v.id('tasks')),
     /**
