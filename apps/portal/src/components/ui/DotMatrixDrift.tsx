@@ -8,38 +8,56 @@
  * selling this component as a standalone reusable component is not.
  *
  * Trimmed to the one animation the Portal uses: the 3x3 diagonal wave from the
- * top-left corner (`createDiagonalWave3Component(..., 'tl-br')`), with its
- * `dmx-ripple-3` keyframes, 1500ms cycle and default speed 1.15. The timing and
- * opacity steps live in `src/styles/global.css` under `.dmx-drift`.
+ * top-left corner, retimed to the Figma spec on Atom/Indicator/Building
+ * (1302:28943, milestone Building Dot Matrix, 2026-12-05): three diagonal
+ * bands, unlit 0.5, lit 1.0, a 1200ms cycle at speed 1 with bands 200ms apart
+ * and a 400ms rest before the sweep repeats. The keyframes and timing live in
+ * `src/styles/global.css` under `.dmx-drift`. The still frame (reduced motion)
+ * is Figma's still-drift: every dot at full opacity.
  */
 'use client';
 
 import { useEffect, useState, type CSSProperties } from 'react';
 
 const N = 3;
-/** Drift TL's default speed. The CSS cycle is 1500ms / speed. */
-const SPEED = 1.15;
-/** Still-frame opacity of the brightest band, from the source's idle frame. */
-const STILL_PEAK = 0.88;
-/** Floor so the top-left dot still reads in the still frame. */
-const STILL_FLOOR = 0.16;
+/** Playback speed. The CSS cycle is 1200ms / speed; Figma times it at 1. */
+const SPEED = 1;
+/** Still-frame opacity of the brightest dots, from Figma's still-drift frame. */
+const STILL_PEAK = 1;
+/** Lowest still-frame opacity. Figma's still-drift lights every dot fully. */
+const STILL_FLOOR = 1;
 
-/** The diagonal band of a dot, 0 (top-left) to 1 (bottom-right). */
+/**
+ * The diagonal band of a dot, 0 (top-left) to 2 (bottom-right), as in Figma:
+ * band 0 = dots 1-1, 1-2, 2-1; band 1 = 1-3, 2-2, 3-1; band 2 = 2-3, 3-2, 3-3.
+ * The CSS delays each band by band x 200ms.
+ */
 export function driftPath(index: number): number {
   const row = Math.floor(index / N);
   const col = index % N;
-  return (row + col) / (2 * (N - 1));
+  const diagonal = row + col;
+  return diagonal <= 1 ? 0 : diagonal === 2 ? 1 : 2;
 }
 
-/** Still-frame opacity: the idle gradient from the source, with a visible floor. */
+/** Still-frame opacity: Figma's still-drift frame, never below the floor. */
 export function driftStillOpacity(index: number): number {
-  return Math.round(Math.max(STILL_FLOOR, driftPath(index) * STILL_PEAK) * 100) / 100;
+  return Math.round(Math.max(STILL_FLOOR, (driftPath(index) / 2) * STILL_PEAK) * 100) / 100;
 }
 
-/** Dot and gap for a grid `size` px square: four dots across, gaps half a dot. */
-export function driftLayout(size: number): { dot: number; gap: number } {
-  const dot = size / 4;
-  return { dot, gap: dot / 2 };
+/**
+ * Dot, gap and inset for a grid `size` px square, all whole pixels so no dot
+ * lands on a half pixel and blurs. Figma draws dots a quarter of the frame
+ * with gaps of half a dot (3px dots, 1.5px gaps at 12px); here the dot is a
+ * quarter of the frame rounded, kept small enough to leave at least a 1px gap,
+ * the gap is the whole pixels left over, and the inset is the whole-pixel
+ * margin that centres the grid in the frame (any odd pixel goes right and
+ * bottom). 12px: 3px dots, 1px gaps. 14px: 4px dots, 1px gaps.
+ */
+export function driftLayout(size: number): { dot: number; gap: number; inset: number } {
+  const dot = Math.max(1, Math.min(Math.round(size / 4), Math.floor((size - 2) / 3)));
+  const gap = Math.max(0, Math.floor((size - 3 * dot) / 2));
+  const inset = Math.max(0, Math.floor((size - 3 * dot - 2 * gap) / 2));
+  return { dot, gap, inset };
 }
 
 function usePrefersReducedMotion(): boolean {
@@ -74,11 +92,12 @@ export function DotMatrixDrift({
 }) {
   const reduced = usePrefersReducedMotion();
   const isStill = still || reduced;
-  const { dot, gap } = driftLayout(size);
+  const { dot, gap, inset } = driftLayout(size);
   const style = {
     width: size,
     height: size,
     gap,
+    padding: inset ? `${inset}px 0 0 ${inset}px` : undefined,
     color,
     '--dmx-speed': 1 / SPEED,
     '--dmx-dot': `${dot}px`,
