@@ -44,6 +44,9 @@ export const MOTION_TRANSITION = {
   exit: { duration: MOTION_DURATION.fast, ease: MOTION_EASE.exit },
 } as const satisfies Record<string, Transition>;
 
+/** How far a page rises as it fades in, in px. */
+export const PAGE_RISE_PX = 8;
+
 /** Scale applied by `whileTap` on buttons. */
 export const PRESS_SCALE = 0.97;
 
@@ -60,7 +63,7 @@ export const scaleVariants: Variants = {
 };
 
 export const pageVariants: Variants = {
-  initial: { opacity: 0, y: 8 },
+  initial: { opacity: 0, y: PAGE_RISE_PX },
   animate: { opacity: 1, y: 0, transition: MOTION_TRANSITION.slow },
   exit: { opacity: 0, y: -4, transition: MOTION_TRANSITION.exit },
 };
