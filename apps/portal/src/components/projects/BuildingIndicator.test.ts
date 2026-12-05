@@ -71,9 +71,33 @@ describe('DotMatrixDrift', () => {
     assert.match(html, /--dmx-speed:1[;"]/);
   });
 
-  it('a 12px grid is 3px dots with 1.5px gaps, a 14px grid 3.5px dots with 1.75px gaps', () => {
-    assert.deepEqual(driftLayout(12), { dot: 3, gap: 1.5 });
-    assert.deepEqual(driftLayout(14), { dot: 3.5, gap: 1.75 });
+  it('lays the grid out in whole pixels: 12px is 3px dots and 1px gaps, 14px is 4px dots and 1px gaps', () => {
+    assert.deepEqual(driftLayout(12), { dot: 3, gap: 1, inset: 0 });
+    assert.deepEqual(driftLayout(14), { dot: 4, gap: 1, inset: 0 });
+    assert.deepEqual(driftLayout(16), { dot: 4, gap: 2, inset: 0 });
+    for (let size = 6; size <= 32; size++) {
+      const { dot, gap, inset } = driftLayout(size);
+      for (const value of [dot, gap, inset]) assert.ok(Number.isInteger(value), `${size}px: ${value} is not a whole pixel`);
+      assert.ok(gap >= 1, `${size}px: dots touch`);
+      assert.ok(inset + 3 * dot + 2 * gap <= size, `${size}px: grid overflows`);
+    }
+  });
+
+  it('renders whole-pixel dots and gaps at the board card size', () => {
+    const html = renderToStaticMarkup(createElement(DotMatrixDrift, { size: 14, color: 'var(--info)' }));
+    assert.match(html, /--dmx-dot:4px/);
+    assert.match(html, /gap:1px/);
+    assert.doesNotMatch(html, /\d\.\d+px/);
+  });
+
+  it('the stylesheet start-aligns the grid so no dot sits on a half pixel', () => {
+    const css = readFileSync(new URL('../../styles/global.css', import.meta.url), 'utf8');
+    const drift = css.match(/\.dmx-drift \{([^}]*)\}/)?.[1] ?? '';
+    assert.match(drift, /justify-content: start;/);
+    assert.match(drift, /align-content: start;/);
+    assert.doesNotMatch(drift, /overflow/);
+    const indicator = css.match(/\.building-indicator \{([^}]*)\}/)?.[1] ?? '';
+    assert.doesNotMatch(indicator, /overflow|opacity/);
   });
 
   it('the stylesheet runs one ripple per full cycle at the Figma timing and opacities', () => {

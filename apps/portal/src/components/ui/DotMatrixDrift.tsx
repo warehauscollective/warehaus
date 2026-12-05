@@ -44,10 +44,20 @@ export function driftStillOpacity(index: number): number {
   return Math.round(Math.max(STILL_FLOOR, (driftPath(index) / 2) * STILL_PEAK) * 100) / 100;
 }
 
-/** Dot and gap for a grid `size` px square: four dots across, gaps half a dot. */
-export function driftLayout(size: number): { dot: number; gap: number } {
-  const dot = size / 4;
-  return { dot, gap: dot / 2 };
+/**
+ * Dot, gap and inset for a grid `size` px square, all whole pixels so no dot
+ * lands on a half pixel and blurs. Figma draws dots a quarter of the frame
+ * with gaps of half a dot (3px dots, 1.5px gaps at 12px); here the dot is a
+ * quarter of the frame rounded, kept small enough to leave at least a 1px gap,
+ * the gap is the whole pixels left over, and the inset is the whole-pixel
+ * margin that centres the grid in the frame (any odd pixel goes right and
+ * bottom). 12px: 3px dots, 1px gaps. 14px: 4px dots, 1px gaps.
+ */
+export function driftLayout(size: number): { dot: number; gap: number; inset: number } {
+  const dot = Math.max(1, Math.min(Math.round(size / 4), Math.floor((size - 2) / 3)));
+  const gap = Math.max(0, Math.floor((size - 3 * dot) / 2));
+  const inset = Math.max(0, Math.floor((size - 3 * dot - 2 * gap) / 2));
+  return { dot, gap, inset };
 }
 
 function usePrefersReducedMotion(): boolean {
@@ -82,11 +92,12 @@ export function DotMatrixDrift({
 }) {
   const reduced = usePrefersReducedMotion();
   const isStill = still || reduced;
-  const { dot, gap } = driftLayout(size);
+  const { dot, gap, inset } = driftLayout(size);
   const style = {
     width: size,
     height: size,
     gap,
+    padding: inset ? `${inset}px 0 0 ${inset}px` : undefined,
     color,
     '--dmx-speed': 1 / SPEED,
     '--dmx-dot': `${dot}px`,

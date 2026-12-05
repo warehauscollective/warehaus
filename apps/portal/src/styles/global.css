@@ -1015,8 +1015,11 @@ body:has([data-dock-layer='task']):not(:has(.portal-modal-scrim:not([data-dock-l
   flex: 0 0 auto;
   grid-template-columns: repeat(3, var(--dmx-dot));
   grid-template-rows: repeat(3, var(--dmx-dot));
-  align-content: center;
-  justify-content: center;
+  /* Whole-pixel layout: start-aligned, the component pads with a whole-pixel
+     inset. Centring an odd leftover would put every dot on a half pixel. */
+  box-sizing: border-box;
+  align-content: start;
+  justify-content: start;
   vertical-align: middle;
 }
 .dmx-drift-dot {
