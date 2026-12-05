@@ -68,6 +68,31 @@ describe('runner protocol', () => {
     assert.equal('agent' in (older.landed()[0]![1] as Record<string, unknown>), false);
   });
 
+  it('lands the grilling claim flag, a grilling round and a failed grilling turn on the mutations the portal expects', async () => {
+    const { client, landed } = wired();
+    const agent = { model: 'claude-opus-5-5', effort: 'high' };
+    const question = { id: 'q1', title: 'Audience', question: 'Who is it for?', recommended: 'Staff' };
+    await client.claim({ mode: 'headless', repos: ['warehauscollective/warehaus'], grilling: true });
+    await client.claim({ mode: 'headless', repos: ['warehauscollective/warehaus'] });
+    await client.reportGrillRound({ runId: 'g1', questions: [question], saves: { brief: 'So far' }, agent });
+    await client.reportGrillRound({ runId: 'g2', done: true, summary: 'Settled', saves: { terms: [{ term: 'Ask', definition: 'A note' }] } });
+    await client.failGrilling({ runId: 'g3', reason: 'No JSON', agent });
+    const names = landed().map(([name]) => String(name).split(/[:.]/).pop());
+    assert.deepEqual(names, ['claimNext', 'claimNext', 'reportGrillRound', 'reportGrillRound', 'failGrilling']);
+    assert.equal((landed()[0]![1] as { grilling?: boolean }).grilling, true);
+    // An older runner sends no flag, so the portal never hands it a grilling turn.
+    assert.equal('grilling' in (landed()[1]![1] as Record<string, unknown>), false);
+    assert.deepEqual(landed()[2]![1], { runnerId: 'mac-mini', runId: 'g1', questions: [question], saves: { brief: 'So far' }, agent });
+    assert.deepEqual(landed()[3]![1], {
+      runnerId: 'mac-mini',
+      runId: 'g2',
+      done: true,
+      summary: 'Settled',
+      saves: { terms: [{ term: 'Ask', definition: 'A note' }] },
+    });
+    assert.deepEqual(landed()[4]![1], { runnerId: 'mac-mini', runId: 'g3', reason: 'No JSON', agent });
+  });
+
   it('throws the portal error text on a refused call', async () => {
     const client = runnerClient({
       url: 'https://portal.test',

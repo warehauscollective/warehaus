@@ -6,9 +6,11 @@
  *   POST /agent/claim     next planning job, design check (protocol 6), task, or Cursor build
  *   POST /agent/events    one short line for the run feed
  *   POST /agent/tasks     the task list from a planning run
- *   POST /agent/complete  end a task run, a planning run that failed, or a design check: its result, or that it could not run
+ *   POST /agent/complete  end a task run, a planning run that failed, a design check (its result, or that it could not run),
+ *                         or a grilling turn that could not finish (`kind: 'grilling'`)
+ *   POST /agent/grill-round  a grilling turn's result: the next round of questions, or done with its summary, with any saves
  *   POST /agent/design-check/screenshot  one screenshot of a running design check, as the raw PNG (protocol 6)
- *   POST /agent/release   hand a task, planning or design check run back untouched (Claude hit its usage limit)
+ *   POST /agent/release   hand a task, planning, design check or grilling run back untouched (Claude hit its usage limit)
  *   POST /agent/build     progress from the one Cursor agent on a milestone
  *   POST /agent/ping      the runner saying it is alive, with the runs it holds (protocol 4). Hands out nothing.
  *                         Its answer, and a claim's, names held runs staff stopped (protocol 5)
@@ -32,6 +34,7 @@ import {
   DESIGN_CHECK_SCREEN,
   DESIGN_CHECK_SCREENSHOT_MAX_BYTES,
   DESIGN_CHECK_SCREENSHOT_PATH,
+  GRILLING_KIND,
   RUNNER_APP_RELEASE_PATH,
   RUNNER_PAIR_PATHS,
   RUNNER_PATHS,
@@ -64,6 +67,7 @@ export const AGENT_ROUTES = [
   '/agent/unpair',
   DESIGN_CHECK_SCREENSHOT_PATH,
   RUNNER_PATHS.branchCleanup,
+  RUNNER_PATHS.grillRound,
   RUNNER_APP_RELEASE_PATH,
 ] as const;
 export const AGENT_PAIR_ROUTES = [RUNNER_PAIR_PATHS.start, RUNNER_PAIR_PATHS.poll] as const;
@@ -194,6 +198,8 @@ export const agentHttp = httpAction(async (ctx, request) => {
       ...(signsOfLife ? { signsOfLife: true } : {}),
       // Protocol 6: a design check is a new kind of answer. An older runner would not know what to do with it.
       ...(runnerTakesDesignChecks(protocolVersion) ? { designChecks: true } : {}),
+      // A grilling turn is a new kind of answer too. Only a runner that asks for it is handed one.
+      ...(body.grilling === true ? { grilling: true } : {}),
     });
     return json({ ...result, ...stop, ...cleanup }, 200);
   }
@@ -218,9 +224,31 @@ export const agentHttp = httpAction(async (ctx, request) => {
     return result.ok ? json(result, 200) : json({ error: result.error }, result.status);
   }
   if (path === DESIGN_CHECK_SCREENSHOT_PATH) return designCheckScreenshot(ctx, request, runnerId);
+  if (path === RUNNER_PATHS.grillRound) {
+    const result = await ctx.runMutation(internal.agent.reportGrillRound, {
+      runnerId,
+      runId: field(body, 'runId'),
+      // Checked and cut down by readGrillReport before anything is written.
+      ...(body.questions !== undefined ? { questions: body.questions } : {}),
+      ...(body.done !== undefined ? { done: body.done } : {}),
+      ...(body.summary !== undefined ? { summary: body.summary } : {}),
+      ...(body.saves !== undefined ? { saves: body.saves } : {}),
+      ...(body.agent !== undefined ? { agent: body.agent } : {}),
+    });
+    return result.ok ? json(result, 200) : json({ error: result.error }, result.status);
+  }
   if (path === '/agent/complete') {
     if (body.kind === 'planning') {
       const result = await ctx.runMutation(internal.agent.failPlanning, {
+        runnerId,
+        runId: field(body, 'runId'),
+        ...(body.reason !== undefined ? { reason: body.reason } : {}),
+        ...(body.agent !== undefined ? { agent: body.agent } : {}),
+      });
+      return result.ok ? json(result, 200) : json({ error: result.error }, result.status);
+    }
+    if (body.kind === GRILLING_KIND) {
+      const result = await ctx.runMutation(internal.agent.failGrilling, {
         runnerId,
         runId: field(body, 'runId'),
         ...(body.reason !== undefined ? { reason: body.reason } : {}),

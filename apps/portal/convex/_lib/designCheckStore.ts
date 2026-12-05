@@ -157,7 +157,7 @@ export async function saveDesignCheckScreenshot(
   if (!check) {
     await ctx.db.insert('designChecks', {
       orgId: run.orgId,
-      milestoneId: run.milestoneId,
+      milestoneId: milestone._id,
       runId: run._id,
       runnerId: run.runnerId,
       iteration: currentIteration(milestone.iteration),
@@ -217,7 +217,7 @@ export async function recordDesignCheck(
   } else {
     checkId = await ctx.db.insert('designChecks', {
       orgId: run.orgId,
-      milestoneId: run.milestoneId,
+      milestoneId: milestone._id,
       runId: run._id,
       runnerId: run.runnerId,
       iteration: currentIteration(milestone.iteration),

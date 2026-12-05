@@ -12,16 +12,17 @@ export async function runRows(ctx: QueryCtx, runs: Doc<'agentRuns'>[]): Promise<
   const milestones = new Map<Id<'milestones'>, Doc<'milestones'> | null>();
   for (const run of runs) {
     if (run.taskId && !tasks.has(run.taskId)) tasks.set(run.taskId, await ctx.db.get(run.taskId));
-    if (!run.taskId && !milestones.has(run.milestoneId)) milestones.set(run.milestoneId, await ctx.db.get(run.milestoneId));
+    // A project grilling run has no milestone.
+    if (!run.taskId && run.milestoneId && !milestones.has(run.milestoneId)) milestones.set(run.milestoneId, await ctx.db.get(run.milestoneId));
   }
   return runs.map((run) => {
     const task = run.taskId ? tasks.get(run.taskId) ?? null : null;
     return {
       runId: run._id,
-      milestoneId: run.milestoneId,
+      milestoneId: run.milestoneId ?? null,
       kind: run.kind,
       status: run.status,
-      title: runTitle({ kind: run.kind, task, milestoneName: milestones.get(run.milestoneId)?.name ?? null }),
+      title: runTitle({ kind: run.kind, task, milestoneName: run.milestoneId ? (milestones.get(run.milestoneId)?.name ?? null) : null }),
       startedAt: run.startedAt,
       endedAt: run.endedAt ?? null,
       model: run.model ?? null,
