@@ -29,6 +29,7 @@ import {
 import { CloseoutToastHost } from '@/components/closeout/closeoutToast';
 import { ArchivedMilestoneRow, ArchivedTaskRow, type ArchivedProjectView, type ArchivedTask } from './ArchivedView';
 import { useMutation } from 'convex/react';
+import { TabPanelFade, useTabDirection } from '@/components/ui/tabMotion';
 import { isPeterEmail } from '@convex/_lib/milestoneReview';
 import { usePortalAuth } from '@/hooks/usePortalAuth';
 import { api } from '@convex/_generated/api';
@@ -100,6 +101,8 @@ const APPROVAL_LABEL = {
 } as const;
 
 type ProjectTab = 'milestones' | 'resources' | 'activity' | 'details' | 'deploys';
+/** Tab row order, for the panel's direction of travel. */
+const PROJECT_TAB_ORDER: ProjectTab[] = ['milestones', 'resources', 'activity', 'details', 'deploys'];
 
 function mergePatch(milestone: MilestoneRoadmapView, patch: FixturePatch | undefined): MilestoneRoadmapView {
   if (!patch) return milestone;
@@ -241,6 +244,7 @@ export function ProjectRoadmap({
   const [patches, setPatches] = useState<Record<string, FixturePatch>>({});
   const [created, setCreated] = useState<MilestoneRoadmapView[]>([]);
   const [projectTab, setProjectTab] = useState<ProjectTab>('milestones');
+  const projectTabDirection = useTabDirection(PROJECT_TAB_ORDER.indexOf(projectTab));
   const [openMilestoneId, setOpenMilestoneId] = useState<string | null>(null);
   const [detailsPreview, setDetailsPreview] = useState<string | null>(null);
   const [loopPreview, setLoopPreview] = useState<string | null>(null);
@@ -735,7 +739,9 @@ export function ProjectRoadmap({
               ]}
             />
           ) : null}
-          <div
+          <TabPanelFade
+            panelKey={page ? projectTab : 'tile'}
+            direction={projectTabDirection}
             role={page ? 'tabpanel' : undefined}
             id={page ? tabIds('project', projectTab).panel : undefined}
             aria-labelledby={page ? tabIds('project', projectTab).tab : undefined}
@@ -952,7 +958,7 @@ export function ProjectRoadmap({
               ) : null}
             </div>
           ) : null}
-          </div>
+          </TabPanelFade>
         </>
       )}
 

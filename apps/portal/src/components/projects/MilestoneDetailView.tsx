@@ -11,6 +11,7 @@ import type { MilestoneRoadmapView } from '@convex/_lib/milestones';
 import { ProjectBreadcrumb } from '@/components/nav/ProjectBreadcrumb';
 import { OutlineButton } from '@/components/ui/primitives';
 import { useSafeQuery } from '@/hooks/useSafeQuery';
+import { TabPanelFade, useTabDirection } from '@/components/ui/tabMotion';
 import { useMaxWidth } from '@/lib/design/useMaxWidth';
 import { FIXTURE_PROJECTS } from '@/lib/data/fixtures';
 import { useMilestoneDetailEdits, type MoveTarget, type OwnerChoice } from './milestoneDetailsEdit';
@@ -50,6 +51,8 @@ import { grillSessionPreviewState, type GrillPreviewState, type GrillSessionData
 import { grillCard } from './milestoneGrillView';
 
 type MilestoneTab = 'overview' | 'tasks' | 'activity' | 'reviews';
+/** Tab row order, for the panel's direction of travel. */
+const MILESTONE_TAB_ORDER: MilestoneTab[] = ['overview', 'tasks', 'reviews', 'activity'];
 
 export const TASKS_TITLE = 'Tasks';
 
@@ -367,6 +370,7 @@ export function MilestoneDetailView({
 }) {
   const { save, setPublish, attachTask, detachTask } = mutations;
   const [tab, setTab] = useState<MilestoneTab>('overview');
+  const tabDirection = useTabDirection(MILESTONE_TAB_ORDER.indexOf(tab));
   const [editing, setEditing] = useState(false);
   const [more, setMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -534,7 +538,13 @@ export function MilestoneDetailView({
           { id: 'activity', label: 'Activity' },
         ]}
       />
-      <div role="tabpanel" id={tabIds('milestone', tab).panel} aria-labelledby={tabIds('milestone', tab).tab}>
+      <TabPanelFade
+        panelKey={tab}
+        direction={tabDirection}
+        role="tabpanel"
+        id={tabIds('milestone', tab).panel}
+        aria-labelledby={tabIds('milestone', tab).tab}
+      >
 
       {tab === 'overview' ? (
         <div className="flex flex-col gap-6">
@@ -862,7 +872,7 @@ export function MilestoneDetailView({
           />
         </div>
       ) : null}
-      </div>
+      </TabPanelFade>
 
       {edits.overlay}
       {editing && staff && !locked ? (

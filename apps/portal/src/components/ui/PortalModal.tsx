@@ -1,7 +1,26 @@
 'use client';
 
 import { Icon } from '@/components/ui/Icon';
-import { useEffect, useRef, type CSSProperties, type ReactElement, type ReactNode } from 'react';
+import {
+  MOTION_DURATION,
+  MOTION_EASE,
+  MOTION_SPRING,
+  MOTION_TRANSITION,
+  reducedVariants,
+  scaleVariants,
+  useReducedMotionSafe,
+} from '@/lib/design/motion';
+import { AnimatePresence, animate, motion, useIsPresent, type Transition, type Variants } from 'motion/react';
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  type CSSProperties,
+  type ReactElement,
+  type ReactNode,
+} from 'react';
 import { createPortal } from 'react-dom';
 
 export type ModalFrame = {
@@ -12,18 +31,86 @@ export type ModalFrame = {
   keep?: boolean;
 };
 
+/**
+ * Inside a stack, `swap` is true while one frame hands over to another.
+ * The scrim then stays put and only the panels cross-fade.
+ */
+const ModalStackContext = createContext<{ swap: boolean } | null>(null);
+
 /** Renders the top open frame. A kept frame stays mounted without its shell. */
 export function PortalModalStack({ frames }: { frames: readonly ModalFrame[] }) {
   const active = [...frames].reverse().find((frame) => frame.open);
-  if (!active && !frames.some((frame) => frame.keep)) return null;
+  // The frame shown at the last commit. A new frame that mounts while one was
+  // already showing is a swap, not a fresh open.
+  const shownRef = useRef<string | null>(null);
+  const swap = Boolean(active) && shownRef.current !== null;
+  useEffect(() => {
+    shownRef.current = active?.key ?? null;
+  });
   return (
-    <>
-      {frames.map((frame) => {
-        if (!frame.keep && frame !== active) return null;
-        return <span key={frame.key} style={{ display: 'contents' }}>{frame.node}</span>;
-      })}
-    </>
+    <ModalStackContext.Provider value={{ swap }}>
+      <AnimatePresence>
+        {frames.map((frame) => {
+          if (!frame.keep && frame !== active) return null;
+          return <span key={frame.key} style={{ display: 'contents' }}>{frame.node}</span>;
+        })}
+      </AnimatePresence>
+    </ModalStackContext.Provider>
   );
+}
+
+type PanelMotion = 'center' | 'top' | 'bottom' | 'reduced';
+
+/** Panel entry and exit: a center dialog scales from 0.96, a sheet slides from its edge. */
+const SHEET_EXIT: Transition = { duration: MOTION_DURATION.base, ease: MOTION_EASE.exit };
+const PANEL_VARIANTS: Record<PanelMotion, Variants> = {
+  center: scaleVariants,
+  bottom: {
+    initial: { y: '100%' },
+    animate: { y: 0, transition: MOTION_SPRING.modal },
+    exit: { y: '100%', transition: SHEET_EXIT },
+  },
+  top: {
+    initial: { y: '-100%' },
+    animate: { y: 0, transition: MOTION_SPRING.modal },
+    exit: { y: '-100%', transition: SHEET_EXIT },
+  },
+  reduced: reducedVariants,
+};
+const INSTANT: Transition = { duration: 0 };
+
+/** Attributes a leaving copy must not carry: ids, test ids, dialog roles, form links. */
+const GHOST_STRIP = ['id', 'name', 'form', 'data-testid', 'role', 'aria-modal', 'aria-label', 'data-portal-scrim', 'data-dock-layer', 'tabindex'];
+
+/**
+ * Callers unmount a dialog on close, so there is nothing left to animate.
+ * Copy the shell as it unmounts and play the exit on the copy, then drop it.
+ * The copy is inert and ignores the pointer. If the shell is still in the
+ * page a tick later (Strict Mode replaying effects), nothing plays.
+ */
+function playExitGhost(scrim: HTMLElement, panelMotion: PanelMotion) {
+  const parent = scrim.parentNode;
+  if (!parent || typeof scrim.cloneNode !== 'function') return;
+  const next = scrim.nextSibling;
+  const ghost = scrim.cloneNode(true) as HTMLElement;
+  queueMicrotask(() => {
+    if (scrim.isConnected) return;
+    for (const el of [ghost, ...ghost.querySelectorAll<HTMLElement>('*')]) {
+      for (const attr of GHOST_STRIP) el.removeAttribute(attr);
+    }
+    ghost.setAttribute('aria-hidden', 'true');
+    ghost.inert = true;
+    ghost.style.pointerEvents = 'none';
+    if (next && next.parentNode === parent) parent.insertBefore(ghost, next);
+    else parent.appendChild(ghost);
+    const { transition, ...target } = PANEL_VARIANTS[panelMotion].exit as { transition?: Transition; opacity?: number; scale?: number; y?: string };
+    const done = (run: { then: (onResolve: () => void, onReject?: () => void) => unknown }) =>
+      new Promise<void>((resolve) => { run.then(resolve, resolve); });
+    const runs = [done(animate(ghost, { opacity: 0 }, MOTION_TRANSITION.exit))];
+    const panel = ghost.querySelector<HTMLElement>('.portal-modal-panel');
+    if (panel) runs.push(done(animate(panel, target, transition)));
+    void Promise.all(runs).then(() => ghost.remove());
+  });
 }
 
 type Sheet = 'center' | 'top' | 'bottom';
@@ -131,6 +218,14 @@ export function PortalModal({
   sheetClearance?: string;
 }) {
   const panelRef = useRef<HTMLDivElement>(null);
+  const scrimRef = useRef<HTMLDivElement>(null);
+  const stack = useContext(ModalStackContext);
+  const swap = stack?.swap ?? false;
+  const reduced = useReducedMotionSafe();
+  // False once a parent AnimatePresence (the stack) is playing this dialog out.
+  const isPresent = useIsPresent();
+  const presentRef = useRef(isPresent);
+  presentRef.current = isPresent;
   const closeRef = useRef(onClose);
   const lockedRef = useRef(locked);
   const confirmRef = useRef(onConfirm);
@@ -167,6 +262,8 @@ export function PortalModal({
       }
     }
     const onKey = (event: KeyboardEvent) => {
+      // A stack frame playing its exit no longer takes keys.
+      if (!presentRef.current) return;
       if (event.key === 'Escape') {
         // A portaled field menu calls preventDefault before this listener.
         // That closes the menu and leaves this dialog open.
@@ -207,6 +304,20 @@ export function PortalModal({
   }, [hidden, cover, confirmOnEnter, focusCancel, focusPanel, narrow, sheet, topAligned]);
 
   const isSheet = !topAligned && placement !== 'center';
+  const panelMotion: PanelMotion = reduced ? 'reduced' : isSheet ? (placement as 'top' | 'bottom') : 'center';
+  const panelMotionRef = useRef(panelMotion);
+  panelMotionRef.current = panelMotion;
+
+  // Exit path for callers that unmount on close. A stack frame plays its own
+  // exit through AnimatePresence, so it skips this.
+  useLayoutEffect(() => {
+    const scrimNode = scrimRef.current;
+    return () => {
+      if (!presentRef.current || !scrimNode || scrimNode.hidden) return;
+      playExitGhost(scrimNode, panelMotionRef.current);
+    };
+  }, []);
+
   const pinned = Boolean(footer) || showFooter;
   /** Dock track plus its bottom offset. Centered dialogs stop above it. */
   const dockClearance = 'calc(82px + env(safe-area-inset-bottom, 0px))';
@@ -220,8 +331,17 @@ export function PortalModal({
     justifyContent: 'center',
     padding: isSheet ? (sheetClearance ? `0 0 ${sheetClearance} 0` : 0) : topAligned ? (narrow ? '56px 20px 24px' : '72px 20px 24px') : pinned ? `24px 24px ${dockClearance}` : 24,
   };
+  // A swap keeps the scrim where it is. A fresh open fades it in.
+  const scrimShown = { opacity: 1 };
+  const scrimGone = { opacity: 0 };
   const node = (
-    <div
+    <motion.div
+      key="portal-modal"
+      ref={scrimRef}
+      initial={swap ? scrimShown : scrimGone}
+      animate={hidden ? (swap ? scrimShown : scrimGone) : scrimShown}
+      exit={{ opacity: 0, transition: swap ? INSTANT : MOTION_TRANSITION.exit }}
+      transition={hidden ? INSTANT : MOTION_TRANSITION.base}
       hidden={hidden || undefined}
       className={hidden ? undefined : 'ds-scope portal-modal-scrim'}
       data-portal-scrim={hidden ? undefined : ''}
@@ -237,10 +357,15 @@ export function PortalModal({
         event.preventDefault();
         closeRef.current();
       }}
-      style={hidden ? { display: 'none' } : scrim}
+      style={hidden ? { display: 'none' } : isPresent ? scrim : { ...scrim, pointerEvents: 'none' }}
     >
-      <div
+      <motion.div
         ref={panelRef}
+        variants={PANEL_VARIANTS[panelMotion]}
+        initial="initial"
+        animate={hidden ? 'initial' : 'animate'}
+        exit="exit"
+        transition={INSTANT}
         role={hidden ? undefined : 'dialog'}
         aria-modal={hidden ? undefined : true}
         aria-label={hidden ? undefined : label}
@@ -301,10 +426,17 @@ export function PortalModal({
         {!hidden && showFooter ? (
           <ModalFooter narrow={isSheet} confirmLabel={confirmLabel} onClose={onClose} onConfirm={onConfirm} />
         ) : null}
-      </div>
-    </div>
+      </motion.div>
+    </motion.div>
   );
-  return cover ? node : mountLayer(node);
+  // propagate: when the stack plays this frame out, the scrim and panel exit too.
+  // A dialog opened from inside a stack frame is a fresh open, not a swap.
+  const layer = (
+    <ModalStackContext.Provider value={null}>
+      <AnimatePresence propagate>{node}</AnimatePresence>
+    </ModalStackContext.Provider>
+  );
+  return cover ? layer : mountLayer(layer);
 }
 
 function ModalHeader({

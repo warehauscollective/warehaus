@@ -11,6 +11,7 @@ import { ActivityContent } from '@/components/pages/ActivityContent';
 import { AccountContent } from '@/components/pages/AccountContent';
 import { tabPanelShellLayout } from './tabPanelShellLayout';
 import { PortalPanelBoundary } from './PortalPanelBoundary';
+import { PortalRouteSurface } from './PortalRouteSurface';
 import { PortalTabSidebar } from './PortalSidebar';
 
 function renderPortalPanel(tab: PortalTab) {
@@ -95,7 +96,9 @@ export function PortalSwipeWorkspace() {
         panelStyle={{ overflowY: 'hidden', touchAction: 'pan-x pan-y' }}
         renderPanel={(tab) => (
           <TabPanelShell tab={tab}>
-            <PortalPanelBoundary label={tab}>{renderPortalPanel(tab)}</PortalPanelBoundary>
+            <PortalRouteSurface tab={tab}>
+              <PortalPanelBoundary label={tab}>{renderPortalPanel(tab)}</PortalPanelBoundary>
+            </PortalRouteSurface>
           </TabPanelShell>
         )}
       />

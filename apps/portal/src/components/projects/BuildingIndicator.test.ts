@@ -4,7 +4,7 @@ import { describe, it } from 'node:test';
 import React, { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { runnerHealthCopy } from '@convex/_lib/runnerHealth';
-import { DotMatrixDrift, driftLayout, driftPath, driftStillOpacity } from '@/components/ui/DotMatrixDrift';
+import { DOT_MATRIX_ANIMATIONS, DotMatrix, driftLayout, pickDotMatrixAnimation } from '@/components/ui/DotMatrix';
 import { BuildingIndicator } from './BuildingIndicator';
 import { RunnerStatusChip, runnerHealthFixture } from './RunnerStatus';
 
@@ -14,16 +14,18 @@ Object.assign(globalThis, { React });
 const NOW = 1_800_000_000_000;
 const indicator = (state: 'live' | 'queued' | 'blocked' | 'stalled', still = false) =>
   renderToStaticMarkup(createElement(BuildingIndicator, { state, still }));
-const dots = (html: string) => html.match(/class="dmx-drift-dot"/g)?.length ?? 0;
+const dots = (html: string) => html.match(/class="dmx-dot( dmx-dot-core)?"/g)?.length ?? 0;
+const css = () => readFileSync(new URL('../../styles/global.css', import.meta.url), 'utf8');
 
 describe('BuildingIndicator', () => {
-  it('live renders the Drift TL grid in info blue, animated, with role and label kept', () => {
+  it('live renders the dot matrix in the neutral foreground, with role and label kept', () => {
     const html = indicator('live');
     assert.match(html, /role="img"/);
     assert.match(html, /aria-label="Building now"/);
     assert.match(html, /data-state="live"/);
-    assert.match(html, /data-testid="dot-matrix-drift"/);
-    assert.match(html, /color:var\(--info\)/);
+    assert.match(html, /data-testid="dot-matrix"/);
+    assert.match(html, /color:var\(--fg\)/);
+    assert.doesNotMatch(html, /--info/);
     assert.equal(dots(html), 9);
     assert.doesNotMatch(html, /data-still/);
     assert.doesNotMatch(html, /building-indicator-dot/);
@@ -39,7 +41,7 @@ describe('BuildingIndicator', () => {
       assert.match(html, /role="img"/);
       assert.match(html, new RegExp(`aria-label="${label}"`));
       assert.match(html, /class="building-indicator-dot"/);
-      assert.doesNotMatch(html, /dot-matrix-drift/);
+      assert.doesNotMatch(html, /dot-matrix/);
     });
   }
 
@@ -50,25 +52,96 @@ describe('BuildingIndicator', () => {
   });
 });
 
-describe('DotMatrixDrift', () => {
-  it('three Figma bands run from the top-left to the bottom-right', () => {
+describe('DotMatrix', () => {
+  const render = (props: Parameters<typeof DotMatrix>[0]) => renderToStaticMarkup(createElement(DotMatrix, props));
+
+  it('offers the ten 3x3 loaders Peter picked, each with nine whole-ms delays', () => {
     assert.deepEqual(
-      Array.from({ length: 9 }, (_, i) => driftPath(i)),
-      [0, 0, 1, 0, 1, 2, 1, 2, 2],
+      DOT_MATRIX_ANIMATIONS.map((spec) => spec.title),
+      ['Core Echo', 'Column Flux', 'Square Spiral', 'Drift TL', 'Drift TR', 'Drift BR', 'Drift BL', 'Frame Chase', 'Serpent', 'Echo Rings'],
     );
+    for (const spec of DOT_MATRIX_ANIMATIONS) {
+      assert.equal(spec.delays.length, 9, spec.slug);
+      for (const delay of spec.delays) assert.ok(Number.isInteger(delay) && delay >= 0, `${spec.slug}: ${delay}`);
+    }
   });
 
-  it('the still frame is Figma still-drift: every dot at full opacity', () => {
-    const still = Array.from({ length: 9 }, (_, i) => driftStillOpacity(i));
-    assert.deepEqual(still, [1, 1, 1, 1, 1, 1, 1, 1, 1]);
-    const html = renderToStaticMarkup(createElement(DotMatrixDrift, { size: 12, color: 'var(--info)', still: true }));
-    assert.equal(html.match(/--dmx-still:1/g)?.length, 9);
+  it('takes the per-dot timing from the registry source', () => {
+    const delays = (slug: string) => DOT_MATRIX_ANIMATIONS.find((spec) => spec.slug === slug)!.delays;
+    // Drift TL: band (row + col) / 4 x 0.19 x 1500 / 1.15.
+    assert.deepEqual(delays('drift-tl'), [0, 62, 124, 62, 124, 186, 124, 186, 248]);
+    assert.deepEqual(delays('drift-br'), [248, 186, 124, 186, 124, 62, 124, 62, 0]);
+    // Square Spiral: inward clockwise order x 0.038 x 1500 / 1.15.
+    assert.deepEqual(delays('square-spiral'), [0, 50, 99, 347, 397, 149, 297, 248, 198]);
+    // Core Echo: Manhattan ring x 0.11 x 1500 / 1.75.
+    assert.deepEqual(delays('core-echo'), [189, 94, 189, 94, 0, 94, 189, 94, 189]);
+    // Serpent: snake order x 0.085 x 1500 / 1.75.
+    assert.deepEqual(delays('serpent'), [0, 73, 146, 364, 291, 219, 437, 510, 583]);
+  });
+
+  it('picks uniformly across all ten', () => {
+    const seen = new Set(DOT_MATRIX_ANIMATIONS.map((_, i) => pickDotMatrixAnimation(() => (i + 0.5) / 10)));
+    assert.equal(seen.size, 10);
+    assert.equal(pickDotMatrixAnimation(() => 0.9999999), 'echo-rings');
+  });
+
+  it('with Math.random stubbed, only returns the ten listed slugs and covers more than one', () => {
+    const allowed = new Set([
+      'core-echo', 'column-flux', 'square-spiral', 'drift-tl', 'drift-tr',
+      'drift-br', 'drift-bl', 'frame-chase', 'serpent', 'echo-rings',
+    ]);
+    assert.deepEqual(new Set(DOT_MATRIX_ANIMATIONS.map((spec) => spec.slug)), allowed);
+    const original = Math.random;
+    let seed = 1;
+    Math.random = () => {
+      seed = (seed * 16807) % 2147483647;
+      return (seed - 1) / 2147483646;
+    };
+    try {
+      const seen = new Set<string>();
+      for (let i = 0; i < 500; i++) {
+        const slug = pickDotMatrixAnimation();
+        assert.ok(allowed.has(slug), slug);
+        seen.add(slug);
+      }
+      assert.ok(seen.size > 1, `only picked ${[...seen].join(', ')}`);
+    } finally {
+      Math.random = original;
+    }
+  });
+
+  it('no inline colour other than the neutral token, for every animation', () => {
+    for (const spec of DOT_MATRIX_ANIMATIONS) {
+      const html = render({ size: 12, animation: spec.slug });
+      const colours = [...html.matchAll(/(?:^|[;"\s])(color|background(?:-color)?|fill|stroke):([^;"]+)/g)].map((m) => m[2]);
+      assert.deepEqual([...new Set(colours)], ['var(--fg)'], spec.slug);
+    }
+  });
+
+  it('server markup carries no animation, so hydration matches the client pick', () => {
+    const html = render({ size: 12 });
+    assert.match(html, /data-testid="dot-matrix"/);
+    assert.doesNotMatch(html, /data-animation/);
+    assert.doesNotMatch(html, /--dmx-delay/);
+    assert.equal(dots(html), 9);
+  });
+
+  it('a forced animation renders its slug and per-dot delays in the neutral foreground', () => {
+    const html = render({ size: 12, animation: 'serpent' });
+    assert.match(html, /data-animation="serpent"/);
+    assert.match(html, /color:var\(--fg\)/);
     assert.match(html, /aria-hidden="true"/);
+    assert.equal(html.match(/--dmx-delay:\d+ms/g)?.length, 9);
   });
 
-  it('runs at speed 1 so the CSS cycle is the Figma 1200ms', () => {
-    const html = renderToStaticMarkup(createElement(DotMatrixDrift, { size: 12, color: 'var(--info)' }));
-    assert.match(html, /--dmx-speed:1[;"]/);
+  it('Frame Chase runs the core pulse on the centre dot', () => {
+    const html = render({ size: 12, animation: 'frame-chase' });
+    assert.equal(html.match(/class="dmx-dot dmx-dot-core"/g)?.length, 1);
+    assert.equal(html.match(/--dmx-delay/g)?.length, 8);
+  });
+
+  it('still marks the grid still', () => {
+    assert.match(render({ size: 12, still: true, animation: 'drift-tl' }), /data-still="true"/);
   });
 
   it('lays the grid out in whole pixels: 12px is 3px dots and 1px gaps, 14px is 4px dots and 1px gaps', () => {
@@ -84,45 +157,49 @@ describe('DotMatrixDrift', () => {
   });
 
   it('renders whole-pixel dots and gaps at the board card size', () => {
-    const html = renderToStaticMarkup(createElement(DotMatrixDrift, { size: 14, color: 'var(--info)' }));
+    const html = render({ size: 14, animation: 'core-echo' });
     assert.match(html, /--dmx-dot:4px/);
     assert.match(html, /gap:1px/);
     assert.doesNotMatch(html, /\d\.\d+px/);
   });
 
   it('the stylesheet start-aligns the grid so no dot sits on a half pixel', () => {
-    const css = readFileSync(new URL('../../styles/global.css', import.meta.url), 'utf8');
-    const drift = css.match(/\.dmx-drift \{([^}]*)\}/)?.[1] ?? '';
-    assert.match(drift, /justify-content: start;/);
-    assert.match(drift, /align-content: start;/);
-    assert.doesNotMatch(drift, /overflow/);
-    const indicator = css.match(/\.building-indicator \{([^}]*)\}/)?.[1] ?? '';
+    const grid = css().match(/\.dmx \{([^}]*)\}/)?.[1] ?? '';
+    assert.match(grid, /justify-content: start;/);
+    assert.match(grid, /align-content: start;/);
+    assert.doesNotMatch(grid, /overflow/);
+    const indicator = css().match(/\.building-indicator \{([^}]*)\}/)?.[1] ?? '';
     assert.doesNotMatch(indicator, /overflow|opacity/);
   });
 
-  it('the stylesheet runs one ripple per full cycle at the Figma timing and opacities', () => {
-    const css = readFileSync(new URL('../../styles/global.css', import.meta.url), 'utf8');
-    const drift = css.match(/\.dmx-drift \{([^}]*)\}/)?.[1] ?? '';
-    assert.match(drift, /--dmx-cycle: 1200ms;/);
-    assert.match(drift, /--dmx-band-step: 200ms;/);
-    const base = Number(drift.match(/--dmx-opacity-base: ([\d.]+);/)?.[1]);
-    assert.ok(base >= 0.5, `unlit dots at ${base}, Figma says 0.5`);
-    assert.match(drift, /--dmx-opacity-peak: 1;/);
-    assert.match(
-      css,
-      /animation: dmx-ripple-3 calc\(var\(--dmx-cycle\) \* var\(--dmx-speed, 1\)\) cubic-bezier\(0\.42, 0, 0\.58, 1\) infinite;/,
-    );
-    assert.match(css, /animation-delay: calc\(var\(--dmx-path, 0\) \* var\(--dmx-band-step\) \* var\(--dmx-speed, 1\)\);/);
-    // Rise 150ms, hold 100ms, fall 150ms of the 1200ms cycle, then rest.
-    const frames = css.match(/@keyframes dmx-ripple-3 \{([\s\S]*?)\n\}/)?.[1] ?? '';
-    assert.match(frames, /0%,\s*33\.333%,\s*100% \{\s*opacity: var\(--dmx-opacity-base\);/);
-    assert.match(frames, /12\.5%,\s*20\.833% \{\s*opacity: var\(--dmx-opacity-peak\);/);
+  it('the stylesheet animates every one of the ten on an infinite loop', () => {
+    const sheet = css();
+    for (const spec of DOT_MATRIX_ANIMATIONS) {
+      const rule = new RegExp(`\\.dmx\\[data-animation='${spec.slug}'\\] \\.dmx-dot[^{]*\\{([^}]*)\\}`);
+      const body = sheet.match(rule)?.[1] ?? '';
+      assert.match(body, /animation-name: dmx-[a-z0-9-]+;/, spec.slug);
+      assert.match(body, /animation-duration: \d+ms;/, spec.slug);
+      assert.match(body, /animation-iteration-count: infinite;/, spec.slug);
+    }
+    assert.match(sheet, /\.dmx-dot \{[^}]*animation-delay: var\(--dmx-delay, 0ms\);/);
   });
 
-  it('the stylesheet stops the animation under reduced motion and drops the old pulse', () => {
-    const css = readFileSync(new URL('../../styles/global.css', import.meta.url), 'utf8');
-    assert.match(css, /@media \(prefers-reduced-motion: reduce\) \{\s*\.dmx-drift-dot \{\s*animation: none;/);
-    assert.doesNotMatch(css, /building-pulse/);
+  it('keyframes use literal opacities across the registry range, never var()', () => {
+    const sheet = css();
+    for (const name of ['dmx-ripple-3', 'dmx-spiral-snake', 'dmx-center-ripple', 'dmx-ripple-echo']) {
+      const frames = sheet.match(new RegExp(`@keyframes ${name} \\{([\\s\\S]*?)\\n\\}`))?.[1] ?? '';
+      assert.ok(frames, `${name} missing`);
+      assert.doesNotMatch(frames, /var\(/, name);
+      const values = [...frames.matchAll(/opacity: ([\d.]+);/g)].map((m) => Number(m[1]));
+      assert.ok(Math.min(...values) <= 0.06, `${name} floor ${Math.min(...values)}`);
+      assert.ok(Math.max(...values) >= 0.98, `${name} peak ${Math.max(...values)}`);
+    }
+  });
+
+  it('the stylesheet stops the animation under reduced motion and drops the old drift', () => {
+    const sheet = css();
+    assert.match(sheet, /@media \(prefers-reduced-motion: reduce\) \{\s*\.dmx \.dmx-dot,\s*\.dmx\[data-animation\] \.dmx-dot \{\s*animation: none;/);
+    assert.doesNotMatch(sheet, /dmx-drift|building-pulse/);
   });
 });
 
@@ -130,17 +207,18 @@ describe('RunnerStatusChip', () => {
   const chip = (state: 'working' | 'ready') =>
     renderToStaticMarkup(createElement(RunnerStatusChip, { copy: runnerHealthCopy(runnerHealthFixture(state, NOW), NOW), compact: true }));
 
-  it('uses Drift TL while the runner is working', () => {
+  it('uses the neutral dot matrix while the runner is working', () => {
     const html = chip('working');
-    assert.match(html, /data-testid="dot-matrix-drift"/);
+    assert.match(html, /data-testid="dot-matrix"/);
     assert.match(html, /data-runner-dot="warning"/);
-    assert.match(html, /color:var\(--warning\)/);
+    assert.match(html, /color:var\(--fg\)/);
+    assert.doesNotMatch(html, /color:var\(--warning\)/);
     assert.doesNotMatch(html, /<circle/);
   });
 
   it('keeps the dot glyph otherwise', () => {
     const html = chip('ready');
-    assert.doesNotMatch(html, /dot-matrix-drift/);
+    assert.doesNotMatch(html, /dot-matrix/);
     assert.match(html, /data-runner-dot="ready"/);
   });
 });

@@ -80,6 +80,7 @@ import { AgentDriverSetting } from '@/components/projects/AgentDriverSetting';
 import { ProjectRepoSetting } from '@/components/projects/ProjectRepoSetting';
 import { TaskDetailModal } from '@/components/tasks/TaskDetailModal';
 import { PROJECT_UNAVAILABLE } from '@warehaus/portal-sync';
+import { rememberTileElement, useRouteSurfaceKey } from '@/components/layout/PortalRouteSurface';
 
 const SECTION_TITLE: Record<string, string> = {
   all: 'All projects',
@@ -329,6 +330,9 @@ export function ProjectsContent() {
     if (openProject) router.push(`/projects/${openProject.id}`);
     else router.push('/projects');
   };
+
+  // The task route keeps its project behind the task modal; the modal animates.
+  useRouteSurfaceKey(selectedId ? `project:${selectedId}` : 'list', { suppress: routeTaskId != null });
 
   const holdProject = keepProjectWhileLoading({
     fixtures,
@@ -636,7 +640,8 @@ export function ProjectsContent() {
                       <button
                         type="button"
                         data-testid="project-row"
-                        onClick={() => {
+                        onClick={(event) => {
+                          rememberTileElement(event.currentTarget);
                           setTaskView('board');
                           setOpenId(project.id);
                           setSearchParams({ project: project.id, taskView: 'board' });

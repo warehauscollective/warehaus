@@ -274,7 +274,7 @@ export function NewTaskControl({
                 ) : null}
                 <div className="mt-2 flex justify-end gap-2">
                   <GhostButton onClick={() => setOpen(false)}>Close</GhostButton>
-                  <PrimaryButton type="submit" disabled={pending}>
+                  <PrimaryButton type="submit" loading={pending}>
                     {pending ? 'Saving…' : 'Save task'}
                   </PrimaryButton>
                 </div>

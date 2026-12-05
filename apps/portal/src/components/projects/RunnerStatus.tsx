@@ -33,7 +33,7 @@ import {
   type RunnerHealthView,
 } from '@convex/_lib/runnerHealth';
 import { addUsage, emptyUsageTotals, usageAverages, type RunRow } from '@convex/_lib/agentRun';
-import { DotMatrixDrift } from '@/components/ui/DotMatrixDrift';
+import { DotMatrix } from '@/components/ui/DotMatrix';
 import { PortalModal } from '@/components/ui/PortalModal';
 import { OutlineButton, PrimaryButton } from '@/components/ui/primitives';
 import { useSafeQuery } from '@/hooks/useSafeQuery';
@@ -261,7 +261,7 @@ export function RunnerStatusChip({
       >
         {copy.state === 'working' ? (
           <span data-runner-dot={copy.dot} style={{ display: 'inline-flex', flex: '0 0 auto' }}>
-            <DotMatrixDrift size={12} color={DOT_COLOR[copy.dot]} />
+            <DotMatrix size={12} />
           </span>
         ) : (
           <RunnerDotGlyph dot={copy.dot} />
