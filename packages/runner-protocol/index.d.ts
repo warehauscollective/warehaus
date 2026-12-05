@@ -22,6 +22,7 @@ export declare const RUNNER_PROTOCOL_MIN: number;
 export declare const STOP_RUN_PROTOCOL: number;
 export declare const DESIGN_CHECK_PROTOCOL: number;
 export declare const RUN_USAGE_PROTOCOL: number;
+export declare const GRILLING_PROTOCOL: number;
 export declare const RUN_USAGE_COUNTS: readonly [
   'inputTokens',
   'outputTokens',

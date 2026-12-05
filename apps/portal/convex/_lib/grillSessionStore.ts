@@ -5,7 +5,8 @@
 
 import type { Doc, Id } from '../_generated/dataModel';
 import type { MutationCtx, QueryCtx } from '../_generated/server';
-import { answerRoundDecision, cancelSessionDecision, startSessionDecision, type GrillAnswer } from './grillSession';
+import { agentRepo } from './agentRun';
+import { answerRoundDecision, cancelSessionDecision, carriedRounds, startSessionDecision, type GrillAnswer } from './grillSession';
 import { startGrilling } from './milestoneGrillStore';
 
 export type GrillTarget = { kind: 'milestone'; milestoneId: Id<'milestones'> } | { kind: 'project'; projectId: Id<'projects'> };
@@ -32,7 +33,10 @@ export async function latestSessionForTarget(ctx: QueryCtx | MutationCtx, target
 
 /**
  * Start a session, or return the open one. On a milestone the grilling step is
- * opened too, so planning stays held while the session runs.
+ * opened too, so planning stays held while the session runs. A project with no
+ * repository is refused: no runner would ever claim the session. After a
+ * failed or cancelled session the new one starts with its answered rounds, so
+ * Try again picks up from the last round.
  */
 export async function startSession(
   ctx: MutationCtx,
@@ -45,9 +49,11 @@ export async function startSession(
   if (target.kind === 'milestone') {
     const milestone = await ctx.db.get(target.milestoneId);
     if (!milestone) return { ok: false, reason: TARGET_NOT_FOUND };
+    const project = await ctx.db.get(milestone.projectId);
     const decision = startSessionDecision({
       target: { kind: 'milestone', status: milestone.status, planning: milestone.planning ?? null },
       open,
+      hasRepo: agentRepo(project?.agentRepo) != null,
     });
     if (!decision.ok) return decision;
     if (!decision.create && open) return { ok: true, sessionId: open._id, created: false };
@@ -57,7 +63,7 @@ export async function startSession(
   } else {
     const project = await ctx.db.get(target.projectId);
     if (!project) return { ok: false, reason: TARGET_NOT_FOUND };
-    const decision = startSessionDecision({ target: { kind: 'project' }, open });
+    const decision = startSessionDecision({ target: { kind: 'project' }, open, hasRepo: agentRepo(project.agentRepo) != null });
     if (!decision.ok) return decision;
     if (!decision.create && open) return { ok: true, sessionId: open._id, created: false };
     orgId = project.orgId;
@@ -67,7 +73,7 @@ export async function startSession(
     target: target.kind,
     ...(target.kind === 'milestone' ? { milestoneId: target.milestoneId } : { projectId: target.projectId }),
     status: 'queued',
-    rounds: [],
+    rounds: carriedRounds(open),
     createdBy: by,
     createdAt: now,
     updatedAt: now,

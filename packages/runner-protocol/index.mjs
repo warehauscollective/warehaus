@@ -67,6 +67,12 @@ export const STOP_RUN_PROTOCOL = 5;
 export const DESIGN_CHECK_PROTOCOL = 6;
 /** The first version that sends `agent` with a run's result. */
 export const RUN_USAGE_PROTOCOL = 7;
+/**
+ * The first version that can work a grilling turn. Grilling shipped on
+ * version 7 and is switched on by `grilling: true` on a claim, not a new
+ * version, so a runner below this is never handed one.
+ */
+export const GRILLING_PROTOCOL = 7;
 export const RUNNER_PROTOCOL_MIN = 2;
 export const RUNNER_PROTOCOL_HEADER = 'x-runner-protocol';
 

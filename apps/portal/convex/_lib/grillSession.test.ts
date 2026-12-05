@@ -7,6 +7,8 @@ import {
   ANSWER_UNKNOWN,
   GRILL_ANSWER_MAX_BYTES,
   GRILL_MAX_QUESTIONS,
+  GRILL_NO_REPOSITORY,
+  GRILL_PICKUP_GRACE_MS,
   GRILL_MAX_ROUNDS,
   GRILL_REASON_MAX_BYTES,
   GRILL_SUMMARY_MAX_BYTES,
@@ -21,6 +23,8 @@ import {
   SUMMARY_EMPTY,
   SUMMARY_TOO_LONG,
   addRoundDecision,
+  carriedRounds,
+  grillWaitReason,
   answerRoundDecision,
   cancelSessionDecision,
   failSessionDecision,
@@ -32,7 +36,11 @@ import {
   type GrillRound,
   type GrillSessionState,
 } from './grillSession';
+import { GRILLING_PROTOCOL } from '@warehaus/runner-protocol';
+import { STUCK_RUN_AFTER_MS } from './agentRun';
+import { RUN_SILENT_BLOCK_AFTER_MS } from './buildRun';
 import { GRILL_PLAN_RUNNING, GRILL_WRONG_STATUS, briefBytes } from './milestoneGrill';
+import { RUNNER_READY_WITHIN_MS } from './runnerHealth';
 
 const q = (id: string, extra: Partial<GrillQuestion> = {}): GrillQuestion => ({
   id,
@@ -90,6 +98,108 @@ describe('startSessionDecision', () => {
 
   it('lets a project start with no status rule', () => {
     assert.deepEqual(startSessionDecision({ target: { kind: 'project' }, open: null }), { ok: true, create: true });
+  });
+
+  it('refuses a new session when the project has no repository', () => {
+    assert.deepEqual(startSessionDecision({ target: { kind: 'project' }, open: null, hasRepo: false }), {
+      ok: false,
+      reason: GRILL_NO_REPOSITORY,
+    });
+    assert.deepEqual(startSessionDecision({ target: { kind: 'milestone', status: 'Idea' }, open: { status: 'failed' }, hasRepo: false }), {
+      ok: false,
+      reason: GRILL_NO_REPOSITORY,
+    });
+    assert.deepEqual(startSessionDecision({ target: { kind: 'project' }, open: null, hasRepo: true }), { ok: true, create: true });
+  });
+
+  it('still returns an open session when the project has no repository, so staff can cancel it', () => {
+    assert.deepEqual(startSessionDecision({ target: { kind: 'project' }, open: { status: 'queued' }, hasRepo: false }), {
+      ok: true,
+      create: false,
+    });
+    assert.deepEqual(startSessionDecision({ target: { kind: 'milestone', status: 'Planning' }, open: { status: 'queued' }, hasRepo: false }), {
+      ok: true,
+      create: false,
+    });
+  });
+
+  it('checks the milestone status before the repository', () => {
+    assert.deepEqual(startSessionDecision({ target: { kind: 'milestone', status: 'Building' }, open: null, hasRepo: false }), {
+      ok: false,
+      reason: GRILL_WRONG_STATUS,
+    });
+  });
+});
+
+describe('carriedRounds', () => {
+  const answered = (id: string): GrillRound => ({ questions: [q(id)], answers: [{ id, answer: `A ${id}`, acceptedRecommended: false }] });
+
+  it('carries the answered rounds of a failed or cancelled session', () => {
+    for (const status of ['failed', 'cancelled'] as const) {
+      const rounds = [answered('a'), answered('b')];
+      assert.deepEqual(carriedRounds({ status, rounds }), rounds);
+    }
+  });
+
+  it('drops a round still waiting on answers', () => {
+    assert.deepEqual(carriedRounds({ status: 'cancelled', rounds: [answered('a'), { questions: [q('b')] }] }), [answered('a')]);
+  });
+
+  it('starts empty with no earlier session, or after a done one', () => {
+    assert.deepEqual(carriedRounds(null), []);
+    assert.deepEqual(carriedRounds({ status: 'done', rounds: [answered('a')] }), []);
+  });
+});
+
+describe('grillWaitReason', () => {
+  const now = 10_000_000_000;
+  const live = { lastSeenAt: now - 60_000, protocolVersion: GRILLING_PROTOCOL };
+  const queued = (runners: Parameters<typeof grillWaitReason>[0]['runners'], updatedAt = now) =>
+    grillWaitReason({ status: 'queued', updatedAt, now, runners });
+
+  it('says no runner is online with no runners, or none seen inside the window', () => {
+    assert.deepEqual(queued([]), { reason: 'no_runner_online', onlineRunners: 0 });
+    assert.deepEqual(queued([{ lastSeenAt: null }, { lastSeenAt: now - RUNNER_READY_WITHIN_MS }]), {
+      reason: 'no_runner_online',
+      onlineRunners: 0,
+    });
+  });
+
+  it('says runners are paused when every online runner is paused', () => {
+    assert.deepEqual(queued([{ ...live, pausedAt: now - 1000 }, { lastSeenAt: now - RUNNER_READY_WITHIN_MS - 1 }]), {
+      reason: 'runners_paused',
+      onlineRunners: 1,
+    });
+  });
+
+  it('asks for an update when no awake online runner speaks the grilling protocol', () => {
+    assert.deepEqual(queued([{ ...live, protocolVersion: GRILLING_PROTOCOL - 1 }, { lastSeenAt: live.lastSeenAt }]), {
+      reason: 'runner_update_needed',
+      onlineRunners: 2,
+    });
+    // A paused runner that could grill does not count.
+    assert.deepEqual(queued([{ ...live, pausedAt: now }, { ...live, protocolVersion: GRILLING_PROTOCOL - 1 }]), {
+      reason: 'runner_update_needed',
+      onlineRunners: 2,
+    });
+  });
+
+  it('is picking up inside the grace window, and busy after it', () => {
+    assert.deepEqual(queued([live], now - GRILL_PICKUP_GRACE_MS + 1), { reason: 'picking_up', onlineRunners: 1 });
+    assert.deepEqual(queued([live], now - GRILL_PICKUP_GRACE_MS), { reason: 'runners_busy', onlineRunners: 1 });
+  });
+
+  it('is working while the run shows signs of life, and stalled once the stuck sweep would block it', () => {
+    const running = (runAliveAt: number | null, updatedAt = now) =>
+      grillWaitReason({ status: 'running', updatedAt, now, runners: [live], runAliveAt });
+    assert.deepEqual(running(now - RUN_SILENT_BLOCK_AFTER_MS + 1), { reason: 'working', onlineRunners: 1 });
+    assert.deepEqual(running(now - RUN_SILENT_BLOCK_AFTER_MS), { reason: 'stalled', onlineRunners: 1 });
+  });
+
+  it('falls back to the session age when the run has no sign of life', () => {
+    const running = (updatedAt: number) => grillWaitReason({ status: 'running', updatedAt, now, runners: [], runAliveAt: null });
+    assert.deepEqual(running(now - STUCK_RUN_AFTER_MS + 1), { reason: 'working', onlineRunners: 0 });
+    assert.deepEqual(running(now - STUCK_RUN_AFTER_MS), { reason: 'stalled', onlineRunners: 0 });
   });
 });
 
