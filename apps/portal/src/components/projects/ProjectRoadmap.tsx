@@ -44,7 +44,7 @@ import { type PortalTask } from '@/lib/data/view-models';
 import { userFacingErrorMessage } from '@convex/_lib/userFacingError';
 import { ContextIncompleteChip, ProjectContextTab, useProjectContext } from './ProjectContext';
 import { GrillSessionModal } from './GrillSessionModal';
-import { grillSessionPreviewState, type GrillViewState } from './grillSessionView';
+import { grillSessionPreviewState, type GrillPreviewState } from './grillSessionView';
 import {
   FieldLabel,
   FieldValue,
@@ -256,7 +256,7 @@ export function ProjectRoadmap({
   const [grillingOpen, setGrillingOpen] = useState(false);
   const [grillingBusy, setGrillingBusy] = useState(false);
   const [grillingError, setGrillingError] = useState<string | null>(null);
-  const [grillingPreview, setGrillingPreview] = useState<Exclude<GrillViewState, 'none'> | null>(null);
+  const [grillingPreview, setGrillingPreview] = useState<GrillPreviewState | null>(null);
   const startGrillSession = useMutation(api.grillSessions.start);
   /** Start grilling: start (or reopen) the project's session, then open the modal. */
   const startGrilling = async () => {

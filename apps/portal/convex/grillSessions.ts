@@ -6,8 +6,10 @@
 
 import { v } from 'convex/values';
 import type { Id } from './_generated/dataModel';
+import { grillWaitReason } from './_lib/grillSession';
 import { PortalAuthError } from './_lib/identity';
 import { answerSession, cancelSession, latestSessionForTarget, startSession, type GrillTarget } from './_lib/grillSessionStore';
+import { registeredRunners } from './_lib/runnerRegistryStore';
 import { adminMutation, adminQuery } from './_lib/wrappers';
 
 export const TARGET_ONE = 'Name one milestone or one project.';
@@ -27,7 +29,10 @@ function targetFrom(args: { milestoneId?: Id<'milestones'>; projectId?: Id<'proj
 
 /**
  * The latest grilling session on a milestone or a project, or null, with the
- * runner working it while one is. Staff only.
+ * runner working it while one is. A queued or running session also carries
+ * `wait`: why it is still waiting and how many runners are online. That costs
+ * at most 10 indexed runner reads and the session's run; a session waiting on
+ * answers or closed skips them. Staff only.
  */
 export const forTarget = adminQuery({
   args: targetArgs,
@@ -35,7 +40,17 @@ export const forTarget = adminQuery({
     const session = await latestSessionForTarget(ctx, targetFrom(args));
     if (!session) return null;
     const run = session.runId ? await ctx.db.get(session.runId) : null;
-    return { ...session, runnerId: run?.runnerId ?? null };
+    const runnerId = run?.runnerId ?? null;
+    if (session.status !== 'queued' && session.status !== 'running') return { ...session, runnerId, wait: null };
+    const runners = await registeredRunners(ctx);
+    const wait = grillWaitReason({
+      status: session.status,
+      updatedAt: session.updatedAt,
+      now: Date.now(),
+      runners,
+      runAliveAt: run?.aliveAt ?? null,
+    });
+    return { ...session, runnerId, wait };
   },
 });
 

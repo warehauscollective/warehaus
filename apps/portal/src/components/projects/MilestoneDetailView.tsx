@@ -47,7 +47,7 @@ import type { ArchivedTask } from './ArchivedView';
 import { MilestoneRunFeedLive } from './MilestoneRunFeed';
 import { MilestoneBriefSection, MilestoneGrillCard } from './MilestoneGrill';
 import { GrillSessionModal } from './GrillSessionModal';
-import { grillSessionPreviewState, type GrillSessionData, type GrillViewState } from './grillSessionView';
+import { grillSessionPreviewState, type GrillPreviewState, type GrillSessionData } from './grillSessionView';
 import { grillCard } from './milestoneGrillView';
 
 type MilestoneTab = 'overview' | 'tasks' | 'activity' | 'reviews';
@@ -378,7 +378,7 @@ export function MilestoneDetailView({
   const [grillModal, setGrillModal] = useState(false);
   const [grillBusy, setGrillBusy] = useState(false);
   const [grillError, setGrillError] = useState<string | null>(null);
-  const [grillPreview, setGrillPreview] = useState<Exclude<GrillViewState, 'none'> | null>(null);
+  const [grillPreview, setGrillPreview] = useState<GrillPreviewState | null>(null);
   useEffect(() => {
     if (!fixtures) return;
     // `?grillSession=<state>` opens the grilling modal in that Figma state.

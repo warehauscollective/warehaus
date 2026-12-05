@@ -1,20 +1,30 @@
 /**
- * The in-app grilling modal as staff see it: which state a session is in, the
- * copy for each state and the answer form's rules. Pure, so the markup tests
+ * The in-app grilling modal as staff see it: a chat thread of runner
+ * questions and staff answers. Which state a session is in, the copy for each
+ * state and wait reason, and the composer's rules. Pure, so the markup tests
  * and the fixture previews share one reading. Copy matches Figma
  * Organism/GrillingModal (1376:37035) character for character.
  *
+ * `loading` is the session not read yet; `none` is no session. A queued or
+ * running session carries `wait` from `api.grillSessions.forTarget`: why it
+ * still waits (no runner online, paused, busy, update needed, picking up, or
+ * stalled) and how many runners are online. Sending, a send error and the
+ * cancel confirm are modal states on top of the session state.
+ *
  * The runner's Claude Code writes the rounds; the Portal runs no model.
  */
-import type { GrillAnswer, GrillQuestion, GrillRound, GrillSessionStatus } from '@convex/_lib/grillSession';
+import type { GrillAnswer, GrillQuestion, GrillRound, GrillSessionStatus, GrillWaitReason } from '@convex/_lib/grillSession';
 import { GRILL_MODAL_INTRO } from './milestoneGrillView';
 
 export type GrillScope = 'milestone' | 'project';
 
-/** Figma State values. `none` is no session yet. */
-export type GrillViewState = 'none' | 'queued' | 'thinking' | 'questions' | 'history' | 'done' | 'failed';
+/** Figma State values. `loading` is the session not read yet; `none` is no session. */
+export type GrillViewState = 'loading' | 'none' | 'queued' | 'thinking' | 'questions' | 'history' | 'done' | 'failed';
 
-export const GRILL_VIEW_STATES: readonly Exclude<GrillViewState, 'none'>[] = ['queued', 'thinking', 'questions', 'history', 'done', 'failed'];
+export const GRILL_VIEW_STATES: readonly Exclude<GrillViewState, 'none' | 'loading'>[] = ['queued', 'thinking', 'questions', 'history', 'done', 'failed'];
+
+/** Why an open session still waits, and how many runners are online. */
+export type GrillWait = { reason: GrillWaitReason; onlineRunners: number };
 
 /** What the modal reads from `api.grillSessions.forTarget`. */
 export type GrillSessionData = {
@@ -27,6 +37,8 @@ export type GrillSessionData = {
   updatedAt: number;
   /** The runner working the session, while one is. */
   runnerId?: string | null;
+  /** Queued or running only: why it still waits. Null otherwise. */
+  wait?: GrillWait | null;
 };
 
 export const GRILL_MODAL_TITLE: Record<GrillScope, string> = { milestone: 'Grill first', project: 'Start grilling' };
@@ -58,9 +70,134 @@ export const GRILL_ACCEPT = 'Accept recommended';
 export const GRILL_ACCEPTED_PLACEHOLDER = 'Accepted. Type here to answer differently.';
 export const GRILL_ANSWER_PLACEHOLDER = 'Type your answer';
 export const GRILL_RECOMMENDED_NOTE = '(recommended)';
+export const GRILL_RETRY = 'Retry';
+export const GRILL_SENDING = 'Sending answers';
+export const GRILL_SENDING_STATUS = 'Sending';
+export const GRILL_NOT_SENT = 'Not sent';
+export const GRILL_SEND_ERROR = 'Your answers did not send. They are still here. Check your connection, then retry.';
+export const GRILL_ANSWER_BELOW = 'Answer below';
+export const GRILL_LOADING = 'Loading grilling';
+export const GRILL_CANCEL = 'Cancel grilling';
+export const GRILL_CANCEL_TITLE = 'Cancel grilling?';
+export const GRILL_CANCEL_BODY = 'The runner stops and asks nothing more. Answers you already sent stay saved.';
+export const GRILL_KEEP_WAITING = 'Keep waiting';
+export const GRILL_RUNNER_LABEL = 'RUNNER';
+export const GRILL_STAFF_LABEL = 'YOU';
+export const GRILL_DONE_DIVIDER = 'DONE';
+export const GRILL_NO_REPO_TITLE = 'No runner repository';
+export const GRILL_NO_REPO_BODY =
+  'This project has no runner repository, so a runner cannot grill it. Add the repository in Project details, then start grilling again.';
+export const GRILL_OPEN_PROJECT_DETAILS = 'Open project details';
+export const GRILL_NONE_TITLE = 'Grilling has not started';
+export const GRILL_NONE_BODY = 'Start grilling queues it. The first free runner picks it up, and its Claude Code writes the questions here.';
 
-/** Which Figma state a session shows. */
+/** The runner name in the Runner field, or the fallback when none has claimed it. */
+export const GRILL_RUNNER_NONE = 'None yet';
+
+/** Icon names from the Icon atom (Iconsax Linear). */
+export type GrillStatusIcon = 'Clock' | 'Monitor' | 'Refresh' | 'Warning2' | 'TickCircle' | 'CloseCircle' | 'Code';
+
+/** One wait reason as the queued or thinking bubble shows it. */
+export type GrillWaitCopy = {
+  title: string;
+  body: string;
+  icon: GrillStatusIcon;
+  /** Warning draws the bubble with the warning border. */
+  tone: 'default' | 'warning';
+};
+
+/** The closing sentence of a queued wait: a milestone can also skip to planning. */
+const KEEP_WAITING_TAIL: Record<GrillScope, string> = {
+  milestone: 'Keep waiting, cancel, or skip the questions with Done grilling, plan now.',
+  project: 'Keep waiting or cancel.',
+};
+
+/** "6 minutes", "1 hour". Under a minute reads "under a minute". */
+export function grillDuration(ms: number): string {
+  const minutes = Math.floor(Math.max(0, ms) / 60_000);
+  if (minutes < 1) return 'under a minute';
+  if (minutes < 60) return plural(minutes, 'minute', 'minutes');
+  return plural(Math.floor(minutes / 60), 'hour', 'hours');
+}
+
+/**
+ * The bubble copy for a wait reason. Stalled names the round the runner took
+ * and how long it has been quiet (`detail`). `working` is the normal thinking
+ * state and has no wait copy.
+ */
+export function grillWaitCopy(
+  reason: GrillWaitReason,
+  scope: GrillScope,
+  detail: { round: number; quietFor: string } = { round: 1, quietFor: 'a while' },
+): GrillWaitCopy | null {
+  switch (reason) {
+    case 'picking_up':
+      return { title: GRILL_QUEUED_TITLE, body: GRILL_QUEUED_HELPER, icon: 'Clock', tone: 'default' };
+    case 'no_runner_online':
+      return {
+        title: 'No runner is online',
+        body: `Grilling is queued, but no runner is online to pick it up. Open the Warehaus Runner app on a Mac and grilling starts on its own. ${KEEP_WAITING_TAIL[scope]}`,
+        icon: 'Monitor',
+        tone: 'warning',
+      };
+    case 'runners_paused':
+    case 'runners_busy':
+      return {
+        title: 'Every runner is busy',
+        body: `Grilling is queued. The online runners are paused or working on other jobs, so grilling starts when one is free. ${KEEP_WAITING_TAIL[scope]}`,
+        icon: 'Clock',
+        tone: 'default',
+      };
+    case 'runner_update_needed':
+      return {
+        title: 'Runners need an update',
+        body: `Grilling is queued, but the online runners are too old to grill. Update the Warehaus Runner app on the Mac and grilling starts on its own. ${KEEP_WAITING_TAIL[scope]}`,
+        icon: 'Refresh',
+        tone: 'warning',
+      };
+    case 'stalled':
+      return {
+        title: 'The runner went quiet',
+        body: `The runner took round ${detail.round} but has sent no sign of life for ${detail.quietFor}. Its Mac may be asleep or offline. Keep waiting, or try again to put grilling back in the queue. Your answers so far are saved.`,
+        icon: 'Warning2',
+        tone: 'warning',
+      };
+    case 'working':
+      return null;
+  }
+}
+
+/** The Runners field on a queued bubble: how many are online and why none grills. */
+export function grillRunnersLine(wait: GrillWait | null | undefined): string {
+  if (!wait || wait.reason === 'picking_up') return GRILL_RUNNER_NONE;
+  const online = `${wait.onlineRunners} online`;
+  switch (wait.reason) {
+    case 'no_runner_online':
+      return 'None online';
+    case 'runners_paused':
+      return `${online} · paused`;
+    case 'runners_busy':
+      return `${online} · busy`;
+    case 'runner_update_needed':
+      return `${online} · too old to grill`;
+    default:
+      return online;
+  }
+}
+
+/** Queued shows "RUNNER" while one is picking it up, "RUNNERS" when it explains why none is. */
+export function grillRunnersLabel(wait: GrillWait | null | undefined): string {
+  return !wait || wait.reason === 'picking_up' ? 'RUNNER' : 'RUNNERS';
+}
+
+/** True when a running session's runner has gone quiet. */
+export function isStalled(session: Pick<GrillSessionData, 'status' | 'wait'>): boolean {
+  return session.status === 'running' && session.wait?.reason === 'stalled';
+}
+
+/** Which Figma state a session shows. `undefined` is not read yet; `null` is no session. */
 export function grillViewState(session: Pick<GrillSessionData, 'status' | 'rounds'> | null | undefined): GrillViewState {
+  if (session === undefined) return 'loading';
   if (!session) return 'none';
   switch (session.status) {
     case 'queued':
@@ -110,6 +247,11 @@ export function roundHeading(number: number, questions: number): string {
 /** "ROUND 1 · 3 ANSWERS" over an earlier round. */
 export function earlierRoundHeading(number: number, answers: number): string {
   return `ROUND ${number} · ${plural(answers, 'ANSWER', 'ANSWERS')}`;
+}
+
+/** "ROUND 2" over the bubble that waits on the next round. */
+export function nextRoundHeading(session: Pick<GrillSessionData, 'rounds'>): string {
+  return `ROUND ${answeredRounds(session).length + 1}`;
 }
 
 /** "Writing round 2". */
@@ -228,10 +370,81 @@ export function answersPayload(round: GrillRound, drafts: DraftAnswers): GrillAn
   });
 }
 
-/** `?grillSession=queued|thinking|questions|history|done|failed` opens the modal in that state in fixture previews. */
-export function grillSessionPreviewState(search: string | null | undefined): Exclude<GrillViewState, 'none'> | null {
+/** The first question with no answer yet, or the last question when every one is answered. */
+export function firstUnanswered(round: GrillRound, drafts: DraftAnswers): string | null {
+  const open = round.questions.find((q) => !isAnswered(draftFor(drafts, q.id)));
+  return open?.id ?? round.questions[round.questions.length - 1]?.id ?? null;
+}
+
+/** The next unanswered question after `from`, wrapping round; null when every one is answered. */
+export function nextUnanswered(round: GrillRound, drafts: DraftAnswers, from: string | null): string | null {
+  const start = Math.max(0, round.questions.findIndex((q) => q.id === from));
+  for (let step = 1; step <= round.questions.length; step += 1) {
+    const q = round.questions[(start + step) % round.questions.length]!;
+    if (!isAnswered(draftFor(drafts, q.id))) return q.id;
+  }
+  return null;
+}
+
+/** "ANSWERING Q2 · TOKENS" over the composer. */
+export function composerHeading(round: GrillRound, active: string | null): string {
+  const index = round.questions.findIndex((q) => q.id === active);
+  if (index < 0) return '';
+  return `ANSWERING Q${index + 1} · ${round.questions[index]!.title.toUpperCase()}`;
+}
+
+/** What the staff bubble under a question shows for a draft, or null while it is empty. */
+export function draftBubble(question: GrillQuestion, draft: DraftAnswer): { text: string; recommended: boolean } | null {
+  if (draft.accepted) return { text: question.recommended, recommended: true };
+  const text = draft.text.trim();
+  return text ? { text, recommended: false } : null;
+}
+
+/**
+ * What a key in the composer does. Cmd/Ctrl+Enter sends once every question
+ * is answered. Plain Enter on an answered question moves to the next
+ * unanswered one; Shift+Enter and Enter on an empty answer type a new line.
+ */
+export function composerKeyAction(
+  key: { key: string; metaKey?: boolean; ctrlKey?: boolean; shiftKey?: boolean; isComposing?: boolean },
+  state: { canSend: boolean; answered: boolean; hasNext: boolean; sending: boolean },
+): 'send' | 'next' | null {
+  if (key.key !== 'Enter' || key.isComposing || state.sending) return null;
+  if (key.metaKey || key.ctrlKey) return state.canSend ? 'send' : null;
+  if (key.shiftKey) return null;
+  return state.answered && state.hasNext ? 'next' : null;
+}
+
+/**
+ * The `?grillSession=` previews: every session state, plus the wait reasons,
+ * loading, the cancel confirm, sending, a send error and a project with no
+ * runner repository, named as the Figma State values.
+ */
+export const GRILL_PREVIEW_STATES = [
+  'loading',
+  'queued',
+  'no-runner',
+  'runners-paused',
+  'runners-busy',
+  'runner-outdated',
+  'no-repo',
+  'cancel-confirm',
+  'thinking',
+  'stalled',
+  'questions',
+  'history',
+  'sending',
+  'send-error',
+  'done',
+  'failed',
+] as const;
+
+export type GrillPreviewState = (typeof GRILL_PREVIEW_STATES)[number];
+
+/** `?grillSession=<state>` opens the modal in that state in fixture previews. */
+export function grillSessionPreviewState(search: string | null | undefined): GrillPreviewState | null {
   const value = new URLSearchParams(search ?? '').get('grillSession');
-  return GRILL_VIEW_STATES.find((state) => state === value) ?? null;
+  return GRILL_PREVIEW_STATES.find((state) => state === value) ?? null;
 }
 
 const FIXTURE_AT = Date.parse('2026-12-05T15:42:00Z');
@@ -241,20 +454,20 @@ const ROUND_ONE: GrillQuestion[] = [
     id: 'audience',
     title: 'Who it is for',
     question: 'Who reads the runner numbers first?',
-    choices: ['Staff on the milestone page', 'Peter on the Dashboard', 'Clients on the shared view'],
+    choices: ['Staff', 'Peter', 'Clients'],
     recommended: 'Staff on the milestone page. Peter sees the same numbers, clients do not.',
   },
   {
     id: 'done',
     title: 'Done looks like',
     question: 'What tells you this milestone is done?',
-    recommended: 'Each run shows queue time, build time and tokens, and a slow run is flagged.',
+    recommended: 'Each run shows its timings.',
   },
   {
     id: 'scope',
     title: 'Out of scope',
     question: 'Are runner hardware or plan changes part of this milestone?',
-    choices: ['Yes', 'No, software only'],
+    choices: ['Software only', 'Software and hardware'],
     recommended: 'No, software only.',
   },
 ];
@@ -284,10 +497,9 @@ const ROUND_TWO: GrillQuestion[] = [
 
 const FIXTURE_SUMMARY: Record<GrillScope, string> = {
   milestone: [
-    'Who it is for: Staff on the milestone page. Peter sees the same numbers, clients do not.',
+    'Who it is for: Staff on the milestone page. Peter sees the same numbers.',
     'Done looks like: Each run shows its timings, and the runner page lists the slowest five runs this week.',
     'Out of scope: Runner hardware and plan changes.',
-    'Still open: None.',
   ].join('\n'),
   project: [
     'Audience: Warehaus staff running client work. Clients see published milestones only.',
@@ -297,24 +509,36 @@ const FIXTURE_SUMMARY: Record<GrillScope, string> = {
   ].join('\n'),
 };
 
+/** The answered rounds a fixture carries before its current state. */
+function fixtureRoundOne(): GrillRound {
+  return { questions: ROUND_ONE, answers: ROUND_ONE_ANSWERS };
+}
+
 /** One fixture session per Figma state, for `?grillSession=` previews. */
-export function fixtureGrillSession(state: Exclude<GrillViewState, 'none'>, scope: GrillScope, now = FIXTURE_AT): GrillSessionData {
-  const base = { _id: `fixture-grill-${scope}`, createdAt: now - 5 * 60_000, updatedAt: now, runnerId: null };
+export function fixtureGrillSession(state: Exclude<GrillViewState, 'none' | 'loading'>, scope: GrillScope, now = FIXTURE_AT): GrillSessionData {
+  const base = { _id: `fixture-grill-${scope}`, createdAt: now - 5 * 60_000, updatedAt: now, runnerId: null, wait: null };
   switch (state) {
     case 'queued':
-      return { ...base, status: 'queued', rounds: [], updatedAt: now };
+      return { ...base, status: 'queued', rounds: [], updatedAt: now, wait: { reason: 'picking_up', onlineRunners: 1 } };
     case 'thinking':
-      return { ...base, status: 'running', rounds: [{ questions: ROUND_ONE, answers: ROUND_ONE_ANSWERS }], updatedAt: now - 12_000, runnerId: 'peter-mbp-prod' };
+      return {
+        ...base,
+        status: 'running',
+        rounds: [fixtureRoundOne()],
+        updatedAt: now - 40_000,
+        runnerId: 'Studio Mac',
+        wait: { reason: 'working', onlineRunners: 1 },
+      };
     case 'questions':
       return { ...base, status: 'awaiting_answers', rounds: [{ questions: ROUND_ONE }] };
     case 'history':
-      return { ...base, status: 'awaiting_answers', rounds: [{ questions: ROUND_ONE, answers: ROUND_ONE_ANSWERS }, { questions: ROUND_TWO }] };
+      return { ...base, status: 'awaiting_answers', rounds: [fixtureRoundOne(), { questions: ROUND_TWO }] };
     case 'done':
       return {
         ...base,
         status: 'done',
         rounds: [
-          { questions: ROUND_ONE, answers: ROUND_ONE_ANSWERS },
+          fixtureRoundOne(),
           { questions: ROUND_TWO, answers: [
             { id: 'slow', answer: 'Flag only for now.', acceptedRecommended: true },
             { id: 'tokens', answer: 'Both, with the cost in USD.', acceptedRecommended: true },
@@ -326,14 +550,14 @@ export function fixtureGrillSession(state: Exclude<GrillViewState, 'none'>, scop
       return {
         ...base,
         status: 'failed',
-        rounds: [{ questions: ROUND_ONE, answers: ROUND_ONE_ANSWERS }],
-        reason: 'The runner lost its Claude Code session while writing round 2 (exit code 1).',
+        rounds: [fixtureRoundOne()],
+        reason: "The runner's Claude Code exited before it wrote round 2.",
       };
   }
 }
 
 /** Fixture drafts that match the Figma round: Q1 accepted, Q2 typed, Q3 empty. */
-export function fixtureDrafts(state: Exclude<GrillViewState, 'none'>): DraftAnswers {
+export function fixtureDrafts(state: Exclude<GrillViewState, 'none' | 'loading'> | GrillPreviewState): DraftAnswers {
   if (state === 'questions') {
     return {
       audience: { text: '', accepted: true },
@@ -341,5 +565,54 @@ export function fixtureDrafts(state: Exclude<GrillViewState, 'none'>): DraftAnsw
     };
   }
   if (state === 'history') return { slow: { text: '', accepted: true } };
+  if (state === 'sending' || state === 'send-error') return { slow: { text: '', accepted: true }, tokens: { text: 'Both', accepted: false } };
   return {};
+}
+
+/** Everything a `?grillSession=` preview shows: the session and the modal state on top of it. */
+export type GrillPreview = {
+  /** Undefined while loading. */
+  session: GrillSessionData | null | undefined;
+  drafts: DraftAnswers;
+  sending: boolean;
+  sendError: boolean;
+  confirmCancel: boolean;
+  noRepo: boolean;
+};
+
+/** The fixture for a preview state. */
+export function fixturePreview(state: GrillPreviewState, scope: GrillScope, now = FIXTURE_AT): GrillPreview {
+  const flags = { drafts: fixtureDrafts(state), sending: false, sendError: false, confirmCancel: false, noRepo: false };
+  const queued = (reason: GrillWaitReason, ago: number, onlineRunners: number): GrillSessionData => ({
+    ...fixtureGrillSession('queued', scope, now),
+    updatedAt: now - ago,
+    wait: { reason, onlineRunners },
+  });
+  switch (state) {
+    case 'loading':
+      return { ...flags, session: undefined };
+    case 'no-runner':
+      return { ...flags, session: queued('no_runner_online', 4 * 60_000, 0) };
+    case 'runners-paused':
+      return { ...flags, session: queued('runners_paused', 6 * 60_000, 2) };
+    case 'runners-busy':
+      return { ...flags, session: queued('runners_busy', 6 * 60_000, 2) };
+    case 'runner-outdated':
+      return { ...flags, session: queued('runner_update_needed', 3 * 60_000, 1) };
+    case 'no-repo':
+      return { ...flags, session: null, noRepo: true };
+    case 'cancel-confirm':
+      return { ...flags, session: fixtureGrillSession('queued', scope, now), confirmCancel: true };
+    case 'stalled':
+      return {
+        ...flags,
+        session: { ...fixtureGrillSession('thinking', scope, now), updatedAt: now - 6 * 60_000, wait: { reason: 'stalled', onlineRunners: 0 } },
+      };
+    case 'sending':
+      return { ...flags, session: fixtureGrillSession('history', scope, now), sending: true };
+    case 'send-error':
+      return { ...flags, session: fixtureGrillSession('history', scope, now), sendError: true };
+    default:
+      return { ...flags, session: fixtureGrillSession(state, scope, now) };
+  }
 }

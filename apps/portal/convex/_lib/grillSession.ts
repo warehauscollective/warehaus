@@ -8,7 +8,11 @@
  * milestone follows the milestone grilling rule in `milestoneGrill.ts`.
  */
 
+import { GRILLING_PROTOCOL } from '@warehaus/runner-protocol';
+import { STUCK_RUN_AFTER_MS } from './agentRun';
+import { RUN_SILENT_BLOCK_AFTER_MS } from './buildRun';
 import { GRILL_PLAN_RUNNING, GRILL_WRONG_STATUS, briefBytes } from './milestoneGrill';
+import { RUNNER_READY_WITHIN_MS } from './runnerHealth';
 
 export const GRILL_MAX_ROUNDS = 12;
 export const GRILL_MAX_QUESTIONS = 10;
@@ -37,6 +41,7 @@ export const QUESTION_INVALID = 'A question needs an id, a title, the question a
 export const QUESTION_ID_DUPLICATE = 'Two questions in the round share an id.';
 export const SUMMARY_EMPTY = 'A finished session needs a summary.';
 export const SUMMARY_TOO_LONG = 'The summary is longer than 8 KB.';
+export const GRILL_NO_REPOSITORY = 'This project has no repository for a runner, so grilling cannot start.';
 
 export type GrillSessionStatus = 'queued' | 'running' | 'awaiting_answers' | 'done' | 'failed' | 'cancelled';
 export type GrillQuestion = { id: string; title: string; question: string; choices?: string[]; recommended: string };
@@ -62,20 +67,25 @@ function clip(text: string, maxBytes: number): string {
 
 /**
  * Start a session. A milestone must be Idea or Planning with no plan being
- * written. An open session on the same target is returned as it is.
+ * written. An open session on the same target is returned as it is. A new
+ * session needs the project to have a repository (`hasRepo`): no runner is
+ * ever handed one without it, so it would sit queued forever.
  */
 export function startSessionDecision(input: {
   target: { kind: 'milestone'; status: string; planning?: string | null } | { kind: 'project' };
   open: { status: GrillSessionStatus } | null;
+  /** False when the project has no repository for a runner. Absent reads as true. */
+  hasRepo?: boolean;
 }): { ok: true; create: false } | { ok: true; create: true } | Fail {
   if (input.target.kind === 'milestone') {
     const { status, planning } = input.target;
     if (status !== 'Idea' && status !== 'Planning') return { ok: false, reason: GRILL_WRONG_STATUS };
     if (input.open && isOpenSession(input.open.status)) return { ok: true, create: false };
     if (planning === 'running') return { ok: false, reason: GRILL_PLAN_RUNNING };
-    return { ok: true, create: true };
+  } else if (input.open && isOpenSession(input.open.status)) {
+    return { ok: true, create: false };
   }
-  if (input.open && isOpenSession(input.open.status)) return { ok: true, create: false };
+  if (input.hasRepo === false) return { ok: false, reason: GRILL_NO_REPOSITORY };
   return { ok: true, create: true };
 }
 
@@ -204,4 +214,66 @@ export function renderSessionHistory(session: { rounds: GrillRound[] }): string 
     return lines.join('\n');
   });
   return blocks.join('\n\n');
+}
+
+/**
+ * Why an open session is still waiting, for the grilling modal. A queued
+ * session waits on a runner to claim it; a running one on the runner's turn.
+ */
+export type GrillWaitReason =
+  | 'no_runner_online'
+  | 'runners_paused'
+  | 'runner_update_needed'
+  | 'runners_busy'
+  | 'picking_up'
+  | 'stalled'
+  | 'working';
+
+export type GrillWaitRunner = { lastSeenAt?: number | null; pausedAt?: number | null; protocolVersion?: number | null };
+
+/** A queued session younger than this reads as being picked up; after it, every ready runner reads as busy. */
+export const GRILL_PICKUP_GRACE_MS = 2 * 60_000;
+
+/**
+ * Why a queued or running session is still waiting. `runners` are the live
+ * registered runners. A runner is online when seen inside the window the
+ * runner status chip uses (10 minutes). A queued session checks, in order:
+ * none online, every online runner paused, none on a protocol that grills,
+ * then picking up for its first 2 minutes and busy after. A running session
+ * is stalled once the stuck sweep would block its run: 15 minutes after its
+ * last sign of life, or 30 minutes after the session last moved when the run
+ * has none. Pure.
+ */
+export function grillWaitReason(input: {
+  status: 'queued' | 'running';
+  updatedAt: number;
+  now: number;
+  runners: readonly GrillWaitRunner[];
+  runAliveAt?: number | null;
+}): { reason: GrillWaitReason; onlineRunners: number } {
+  const online = input.runners.filter((r) => r.lastSeenAt != null && input.now - r.lastSeenAt < RUNNER_READY_WITHIN_MS);
+  const onlineRunners = online.length;
+  if (input.status === 'running') {
+    const stalled =
+      input.runAliveAt != null
+        ? input.now - input.runAliveAt >= RUN_SILENT_BLOCK_AFTER_MS
+        : input.now - input.updatedAt >= STUCK_RUN_AFTER_MS;
+    return { reason: stalled ? 'stalled' : 'working', onlineRunners };
+  }
+  if (onlineRunners === 0) return { reason: 'no_runner_online', onlineRunners };
+  const awake = online.filter((r) => r.pausedAt == null);
+  if (awake.length === 0) return { reason: 'runners_paused', onlineRunners };
+  if (!awake.some((r) => (r.protocolVersion ?? 1) >= GRILLING_PROTOCOL)) return { reason: 'runner_update_needed', onlineRunners };
+  const reason = input.now - input.updatedAt < GRILL_PICKUP_GRACE_MS ? 'picking_up' : 'runners_busy';
+  return { reason, onlineRunners };
+}
+
+/**
+ * The answered rounds of an ended session, carried into the next one so Try
+ * again picks up from the last round. A round still waiting on answers is
+ * dropped: the runner asks it again.
+ */
+export function carriedRounds(previous: { status: GrillSessionStatus; rounds: GrillRound[] } | null): GrillRound[] {
+  if (!previous || (previous.status !== 'failed' && previous.status !== 'cancelled')) return [];
+  return previous.rounds.filter((round) => round.answers != null).slice(0, GRILL_MAX_ROUNDS);
 }

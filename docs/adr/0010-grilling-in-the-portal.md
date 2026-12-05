@@ -15,6 +15,14 @@ Grilling settles what a milestone or a project is before the runner plans it. Un
 5. **Done grilling, plan now still ends milestone grilling.** It cancels the open session, then calls `milestones.finishGrilling`, which releases planning. The settled answers are in the milestone Brief, which the runner reads when it plans and builds each task.
 6. **The copy-prompt modal is gone.** The MCP grilling tools (`get_grilling_instructions`, `save_project_brief`, `save_milestone_brief` and the rest) stay, because bots still use them.
 
+## Amendment, 2026-12-05: why a session is waiting
+
+Built in the Portal milestone "Grill me Feature". Sessions sat at "Waiting for a runner" with no reason given, and some never left the queue.
+
+- **Wait reasons.** `grillSessions.forTarget` returns `wait: { reason, onlineRunners }` for a queued or running session (null otherwise), from `grillWaitReason` in `convex/_lib/grillSession.ts`. A queued session is `no_runner_online` (no registered runner seen in the last 10 minutes, the runner status chip's window), `runners_paused` (every online runner paused), `runner_update_needed` (no awake online runner on protocol 7, `GRILLING_PROTOCOL`, or later), `picking_up` (in its first 2 minutes) or `runners_busy` (after that). A running session is `stalled` once the stuck sweep would block its run (15 minutes without a sign of life, or 30 minutes when the run sends none) and `working` before. It costs at most 10 indexed runner reads and the session's run.
+- **Repository check.** A new session on a project with no repository, or on a milestone whose project has none, is refused with "This project has no repository for a runner, so grilling cannot start." No runner is ever handed such a session, so it sat queued forever. An open session is still returned so staff can cancel it.
+- **Try again keeps the answers.** After a failed or cancelled session, the new session starts with that session's answered rounds. A round still waiting on answers is dropped and the runner asks again.
+
 ## Consequences
 
 - Staff never leave the Portal to grill, and every round and answer is kept on the session.
