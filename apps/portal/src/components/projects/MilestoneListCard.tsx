@@ -15,7 +15,7 @@ import { useMaxWidth } from '@/lib/design/useMaxWidth';
 import { StatusMenu } from './milestoneDetailsEdit';
 import { useBuildRunState } from './BuildingIndicator';
 import { DesignChangesDialog, type DesignChangesInput } from './DesignChangesDialog';
-import { ShipConfirm, ShipNote, TileStatusControl, useMilestoneStatusMoves, useShip } from './MilestoneStatusControl';
+import { ShipConfirm, ShipNote, TileStatusControl, shipPlayLock, useMilestoneStatusMoves, useShip } from './MilestoneStatusControl';
 import { APPROVE_CONFIRM_COPY, APPROVE_CONFIRM_TITLE, RECORDING_APPROVAL, SAVING_APPROVAL_COPY } from './MilestoneReview';
 import {
   MilestoneListButton,
@@ -407,6 +407,10 @@ export function MilestoneListCard({
         setStageMenuOpen(false);
         moves.play();
       }}
+      // Ready to Ship: play is the Shipped pick, with the menu's rules.
+      shipPlay={moves.shipPlay}
+      onShipPlay={() => pickStatus('Shipped')}
+      shipPlayDisabled={shipPlayLock({ canClose, openCount, peterOnly: ship.peterOnly })}
       buttonRef={chipRef}
       bare={canDeploy || canApproveDesign || designApproved}
       buildState={buildState}

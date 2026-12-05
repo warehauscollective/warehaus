@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { describe, it } from 'node:test';
 import type { MilestoneRoadmapView } from '@convex/_lib/milestones';
 import { MilestoneDetailView } from './ProjectRoadmap';
+import { MilestoneListCard } from './MilestoneListCard';
 
 Object.assign(globalThis, { React });
 
@@ -361,6 +362,220 @@ describe('milestone page mutation errors', () => {
       root?.unmount();
     });
   });
+});
+
+const PULL = 'https://github.com/warehauscollective/warehaus/pull/212';
+
+/**
+ * Play on Ready to Ship is the Shipped pick (Portal milestone More UI Changes):
+ * no chevron, and the menu's rules for Shipped.
+ */
+describe('play on Ready to Ship', () => {
+  type Shape = { canClose: boolean; openCount?: number; prUrl?: string | null; isPeter?: boolean };
+  const ready = (shape: Shape): MilestoneRoadmapView =>
+    ({ ...milestone, status: 'Ready to Ship', canClose: shape.canClose, openCount: shape.openCount ?? 0, prUrl: shape.prUrl ?? null }) as MilestoneRoadmapView;
+
+  async function mountPage(shape: Shape, calls: string[]) {
+    const document = installDom();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    let root: Root | null = null;
+    await act(async () => {
+      root = createRoot(container as unknown as Element);
+      root.render(
+        createElement(MilestoneDetailView, {
+          milestone: ready(shape),
+          project: { id: 'p-site', name: 'Northwind site' },
+          tasks: [],
+          staff: true,
+          fixtures: false,
+          isPeter: shape.isPeter ?? false,
+          viewerEmail: 'alex@warehaus.co',
+          resourceChoices: [],
+          onBack: () => undefined,
+          onFixture: () => undefined,
+          mutations: {
+            save: async () => undefined,
+            setPublish: async () => undefined,
+            setStatus: async (args) => {
+              calls.push(`status:${args.status}:from:${args.expectedStatus}`);
+            },
+            advance: async (args) => {
+              calls.push(`advance:${args.expectedStatus}`);
+            },
+            ship: async () => {
+              calls.push('ship');
+            },
+            attachTask: async () => undefined,
+            detachTask: async () => undefined,
+          },
+        }),
+      );
+    });
+    return { document, container, unmount: () => act(async () => root?.unmount()) };
+  }
+
+  async function mountTile(shape: Shape, calls: string[]) {
+    const document = installDom();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    let root: Root | null = null;
+    await act(async () => {
+      root = createRoot(container as unknown as Element);
+      root.render(
+        createElement(MilestoneListCard, {
+          milestone: ready(shape),
+          staff: true,
+          isPeter: shape.isPeter ?? false,
+          fixtures: false,
+          onOpen: () => undefined,
+          onSetStatus: async (status, expected) => {
+            calls.push(`status:${status}:from:${expected}`);
+          },
+          onAdvance: async (expected) => {
+            calls.push(`advance:${expected}`);
+          },
+          onShip: async () => {
+            calls.push('ship');
+          },
+        }),
+      );
+    });
+    return { document, container, unmount: () => act(async () => root?.unmount()) };
+  }
+
+  const mounts = [
+    ['milestone page', mountPage, 'milestone-status-edit-chevron'],
+    ['tile', mountTile, 'milestone-status-chevron'],
+  ] as const;
+
+  for (const [where, mount, chevron] of mounts) {
+    it(`${where}: shows play in place of the chevron and sets Shipped when the milestone can close`, async () => {
+      const calls: string[] = [];
+      const { container, unmount } = await mount({ canClose: true }, calls);
+      assert.equal(findByTestId(container, chevron), null);
+      const play = findByTestId(container, 'milestone-status-play');
+      assert.equal(play?.getAttribute('aria-label'), 'Move to Shipped');
+      assert.equal(play?.getAttribute('aria-disabled'), null);
+      assert.equal(textOf(findByTestId(container, 'milestone-status-play-tip')!), 'Next: Shipped');
+      await click(play);
+      // The Shipped pick, never the server play.
+      assert.deepEqual(calls, ['status:Shipped:from:Ready to Ship']);
+      await unmount();
+    });
+
+    it(`${where}: disables play with the open tasks while the milestone cannot close`, async () => {
+      const calls: string[] = [];
+      const { container, unmount } = await mount({ canClose: false, openCount: 2 }, calls);
+      assert.equal(findByTestId(container, chevron), null);
+      const play = findByTestId(container, 'milestone-status-play');
+      assert.equal(play?.getAttribute('aria-disabled'), 'true');
+      assert.equal(textOf(findByTestId(container, 'milestone-status-play-tip')!), '2 open tasks. Use Mark complete to close them out.');
+      await click(play);
+      assert.deepEqual(calls, []);
+      await unmount();
+    });
+
+    it(`${where}: opens the ship confirm step for Peter on an open pull request`, async () => {
+      const calls: string[] = [];
+      const { document, container, unmount } = await mount({ canClose: true, prUrl: PULL, isPeter: true }, calls);
+      const play = findByTestId(container, 'milestone-status-play');
+      assert.equal(play?.getAttribute('aria-disabled'), null);
+      await click(play);
+      assert.deepEqual(calls, []);
+      assert.ok(findByTestId(document.body, 'milestone-ship-confirm'));
+      await unmount();
+    });
+
+    it(`${where}: disables play with Only Peter can ship for other staff`, async () => {
+      const calls: string[] = [];
+      const { document, container, unmount } = await mount({ canClose: true, prUrl: PULL, isPeter: false }, calls);
+      const play = findByTestId(container, 'milestone-status-play');
+      assert.equal(play?.getAttribute('aria-disabled'), 'true');
+      assert.equal(textOf(findByTestId(container, 'milestone-status-play-tip')!), 'Only Peter can ship');
+      await click(play);
+      assert.deepEqual(calls, []);
+      assert.equal(findByTestId(document.body, 'milestone-ship-confirm'), null);
+      await unmount();
+    });
+  }
+
+  it('keeps the chevron and the server play on other statuses', async () => {
+    for (const [mountAt, chevron] of [
+      [mountPageAt, 'milestone-status-edit-chevron'],
+      [mountTileAt, 'milestone-status-chevron'],
+    ] as const) {
+      const calls: string[] = [];
+      const { container, unmount } = await mountAt('Building', calls);
+      assert.ok(findByTestId(container, chevron));
+      const play = findByTestId(container, 'milestone-status-play');
+      assert.equal(play?.getAttribute('aria-label'), 'Move to Ready to Ship');
+      await click(play);
+      assert.deepEqual(calls, ['advance:Building']);
+      await unmount();
+    }
+  });
+
+  async function mountPageAt(status: MilestoneRoadmapView['status'], calls: string[]) {
+    const document = installDom();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    let root: Root | null = null;
+    await act(async () => {
+      root = createRoot(container as unknown as Element);
+      root.render(
+        createElement(MilestoneDetailView, {
+          milestone: { ...milestone, status },
+          project: { id: 'p-site', name: 'Northwind site' },
+          tasks: [],
+          staff: true,
+          fixtures: false,
+          viewerEmail: 'alex@warehaus.co',
+          resourceChoices: [],
+          onBack: () => undefined,
+          onFixture: () => undefined,
+          mutations: {
+            save: async () => undefined,
+            setPublish: async () => undefined,
+            setStatus: async (args) => {
+              calls.push(`status:${args.status}:from:${args.expectedStatus}`);
+            },
+            advance: async (args) => {
+              calls.push(`advance:${args.expectedStatus}`);
+            },
+            attachTask: async () => undefined,
+            detachTask: async () => undefined,
+          },
+        }),
+      );
+    });
+    return { container, unmount: () => act(async () => root?.unmount()) };
+  }
+
+  async function mountTileAt(status: MilestoneRoadmapView['status'], calls: string[]) {
+    const document = installDom();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    let root: Root | null = null;
+    await act(async () => {
+      root = createRoot(container as unknown as Element);
+      root.render(
+        createElement(MilestoneListCard, {
+          milestone: { ...milestone, status },
+          staff: true,
+          fixtures: false,
+          onOpen: () => undefined,
+          onSetStatus: async (next, expected) => {
+            calls.push(`status:${next}:from:${expected}`);
+          },
+          onAdvance: async (expected) => {
+            calls.push(`advance:${expected}`);
+          },
+        }),
+      );
+    });
+    return { container, unmount: () => act(async () => root?.unmount()) };
+  }
 });
 
 async function click(node: TestNode | null) {

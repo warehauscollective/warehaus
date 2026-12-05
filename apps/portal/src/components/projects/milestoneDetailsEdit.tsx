@@ -15,7 +15,7 @@ import { Icon } from '@/components/ui/Icon';
 import { PortalModal, type PortalModalHeader } from '@/components/ui/PortalModal';
 import { OutlineButton, PrimaryButton } from '@/components/ui/primitives';
 import { FieldLabel, Panel, fieldStyle } from './milestoneChrome';
-import { ShipConfirm, ShipNote, StatusPlayButton, useMilestoneStatusMoves, useShip } from './MilestoneStatusControl';
+import { ShipConfirm, ShipNote, StatusPlayButton, shipPlayLock, useMilestoneStatusMoves, useShip } from './MilestoneStatusControl';
 import { BuildingIndicator, BuildingPhaseSuffix, BuildRunSuffix, useBuildRunState } from './BuildingIndicator';
 import { DeploySuffix } from './DeploySuffix';
 import type { BuildingPhase } from '@convex/_lib/designGate';
@@ -228,6 +228,8 @@ export function useMilestoneDetailEdits({
   });
   const statusNow: MilestoneStatus = preview === 'locked' ? 'Awaiting Go' : moves.shown;
   const buildState = useBuildRunState(statusNow, milestone.buildRun, staff);
+  // Ready to Ship: play is the Shipped pick, in place of the chevron. Hidden while the merge runs.
+  const shipPlay = staff && moves.shipPlay && statusNow === 'Ready to Ship' && !ship.locked;
   const taskCount = milestone.rows.length;
 
   useEffect(() => {
@@ -506,8 +508,19 @@ export function useMilestoneDetailEdits({
                 moves.clearError();
                 openOverlay(shown?.kind === 'status' ? null : { kind: 'status' });
               }}
+              hideChevron={shipPlay}
               after={
-                moves.playTo && preview !== 'locked' && !ship.locked ? (
+                shipPlay ? (
+                  <StatusPlayButton
+                    next="Shipped"
+                    disabled={shipPlayLock({ canClose, openCount, peterOnly: ship.peterOnly })}
+                    onPlay={() => {
+                      setTone((current) => ({ ...current, status: 'idle' }));
+                      setFieldError(null);
+                      pickStatus('Shipped');
+                    }}
+                  />
+                ) : moves.playTo && preview !== 'locked' && !ship.locked ? (
                   <StatusPlayButton
                     next={moves.playTo}
                     onPlay={() => {
@@ -1136,6 +1149,7 @@ function ValueButton({
   after,
   leading,
   trailing,
+  hideChevron = false,
 }: {
   fieldLabel: string;
   label: string;
@@ -1150,6 +1164,8 @@ function ValueButton({
   locked?: boolean;
   onClick: () => void;
   after?: ReactNode;
+  /** No chevron: the status on Ready to Ship, where the play button takes its place. */
+  hideChevron?: boolean;
 }) {
   return (
     <div
@@ -1199,8 +1215,12 @@ function ValueButton({
             <span className="ml-auto text-[var(--muted)]" aria-hidden>
               <Icon name="Lock" size="sm" />
             </span>
-          ) : (
-            <span className="ml-auto text-[var(--muted)] opacity-100 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100" aria-hidden>
+          ) : hideChevron ? null : (
+            <span
+              className="ml-auto text-[var(--muted)] opacity-100 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100"
+              aria-hidden
+              data-testid={`${testId}-chevron`}
+            >
               <Icon name="ArrowDown2" size="sm" />
             </span>
           )}

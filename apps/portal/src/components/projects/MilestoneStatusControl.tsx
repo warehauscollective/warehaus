@@ -1,8 +1,9 @@
 'use client';
 
-import { useEffect, useRef, useState, type CSSProperties, type ReactNode, type Ref } from 'react';
+import { useEffect, useId, useRef, useState, type CSSProperties, type ReactNode, type Ref } from 'react';
 import { nextStatus, statusOptionLock, type MilestoneStatus } from '@convex/_lib/milestoneStatus';
 import { userFacingErrorMessage } from '@convex/_lib/userFacingError';
+import { shippedLockedReason } from '@convex/_lib/closeout';
 import { TaskGlyph } from '@/components/tasks/TaskGlyph';
 import { Icon } from '@/components/ui/Icon';
 import { PortalToast } from '@/components/ui/PortalToast';
@@ -25,6 +26,7 @@ import {
   SHIP_FAILED,
   SHIP_MERGING,
   SHIP_ON_MAIN_NOTE,
+  SHIP_ONLY_PETER,
   SHIP_RETRY,
   SHIP_VIEW_LOG,
   shipConfirmLead,
@@ -51,6 +53,26 @@ export function statusPlayTip(next: MilestoneStatus): string {
 /** Accessible name of the play button. */
 export function statusPlayLabel(next: MilestoneStatus): string {
   return `Move to ${next}`;
+}
+
+/**
+ * Why the play on Ready to Ship is disabled, or null when Shipped can be
+ * picked. Play there is the Shipped pick, so it follows the menu's rules:
+ * "Only Peter can ship" on an open pull request for other staff, and the open
+ * tasks while the milestone cannot close.
+ */
+export function shipPlayLock({
+  canClose,
+  openCount = 0,
+  peterOnly,
+}: {
+  canClose: boolean;
+  openCount?: number;
+  peterOnly: boolean;
+}): string | null {
+  if (peterOnly) return SHIP_ONLY_PETER;
+  if (statusOptionLock('Shipped', canClose)) return shippedLockedReason(openCount);
+  return null;
 }
 
 export function milestoneStatusGlyph(status: MilestoneStatus): string {
@@ -155,6 +177,13 @@ export function useMilestoneStatusMoves({
     clearError: () => setError(null),
     /** The next status play moves to. Null hides the button. Hidden while saving. */
     playTo: saving ? null : nextStatus(shown),
+    /**
+     * Play on Ready to Ship: the Shipped pick, client side. It never calls
+     * `onAdvance` (the server play stops at Ready to Ship). The caller routes
+     * it through its Shipped pick so the lock, Peter-only and confirm rules
+     * apply. Hidden while saving.
+     */
+    shipPlay: !saving && shown === 'Ready to Ship',
     play,
     pick,
     toast: toastNode,
@@ -166,16 +195,30 @@ export function useMilestoneStatusMoves({
  * hit area on phones (see `.milestone-play` in global.css). Enter and Space
  * advance, as on any button.
  */
-export function StatusPlayButton({ next, onPlay }: { next: MilestoneStatus; onPlay: () => void }) {
+export function StatusPlayButton({
+  next,
+  onPlay,
+  disabled = null,
+}: {
+  next: MilestoneStatus;
+  onPlay: () => void;
+  /** Why the move cannot be made. Set, the button stays focusable, does nothing, and its tip reads the reason. */
+  disabled?: string | null;
+}) {
+  const tipId = useId();
   return (
     <span className="milestone-play-wrap">
       <button
         type="button"
         className="milestone-play"
         data-testid="milestone-status-play"
+        data-next={next}
         aria-label={statusPlayLabel(next)}
+        aria-disabled={disabled ? true : undefined}
+        aria-describedby={disabled ? tipId : undefined}
         onClick={(event) => {
           event.stopPropagation();
+          if (disabled) return;
           onPlay();
         }}
       >
@@ -183,8 +226,8 @@ export function StatusPlayButton({ next, onPlay }: { next: MilestoneStatus; onPl
           <Icon name="Play" size="2xs" />
         </span>
       </button>
-      <span role="tooltip" className="milestone-play-tip ds-mono" data-testid="milestone-status-play-tip">
-        {statusPlayTip(next)}
+      <span id={tipId} role="tooltip" className="milestone-play-tip ds-mono" data-testid="milestone-status-play-tip">
+        {disabled ?? statusPlayTip(next)}
       </span>
     </span>
   );
@@ -221,6 +264,9 @@ export function TileStatusControl({
   onToggle,
   playTo,
   onPlay,
+  shipPlay = false,
+  onShipPlay,
+  shipPlayDisabled = null,
   buttonRef,
   bare = false,
   buildState = null,
@@ -236,6 +282,11 @@ export function TileStatusControl({
   onToggle: () => void;
   playTo: MilestoneStatus | null;
   onPlay: () => void;
+  /** Ready to Ship: play is the Shipped pick and replaces the chevron. */
+  shipPlay?: boolean;
+  onShipPlay?: () => void;
+  /** Why Shipped cannot be picked. Disables the play with this tip. */
+  shipPlayDisabled?: string | null;
   buttonRef?: Ref<HTMLButtonElement>;
   /** Inside the status and approve box, which draws the outline itself. */
   bare?: boolean;
@@ -247,6 +298,8 @@ export function TileStatusControl({
   deploy?: DeployMark | null;
 }) {
   const indicator = buildState && !saving ? buildState : null;
+  const showShip = shipPlay && !locked && onShipPlay != null;
+  const showPlay = (playTo != null && !locked) || showShip;
   return (
     <div
       className="milestone-status-control ds-mono w-full lg:ml-auto lg:w-max lg:min-w-[174px]"
@@ -260,7 +313,7 @@ export function TileStatusControl({
         alignItems: 'center',
         gap: 8,
         height: 34,
-        padding: playTo && !locked ? '4px 6px 4px 12px' : '4px 12px',
+        padding: showPlay ? '4px 6px 4px 12px' : '4px 12px',
         border: bare ? 0 : '1px solid var(--border-2)',
         borderRadius: bare ? 0 : 9,
         background: bare ? 'transparent' : 'var(--surface)',
@@ -285,11 +338,17 @@ export function TileStatusControl({
           {saving ? null : <DeploySuffix status={status} mark={deploy} />}
           <BuildRunSuffix state={indicator} />
         </span>
-        <span className="text-[var(--muted)]" aria-hidden style={{ display: 'inline-flex' }}>
-          <Icon name="ArrowDown2" size="xs" />
-        </span>
+        {showShip ? null : (
+          <span className="text-[var(--muted)]" aria-hidden data-testid="milestone-status-chevron" style={{ display: 'inline-flex' }}>
+            <Icon name="ArrowDown2" size="xs" />
+          </span>
+        )}
       </button>
-      {playTo && !locked ? <StatusPlayButton next={playTo} onPlay={onPlay} /> : null}
+      {showShip ? (
+        <StatusPlayButton next="Shipped" onPlay={onShipPlay} disabled={shipPlayDisabled} />
+      ) : playTo && !locked ? (
+        <StatusPlayButton next={playTo} onPlay={onPlay} />
+      ) : null}
     </div>
   );
 }
