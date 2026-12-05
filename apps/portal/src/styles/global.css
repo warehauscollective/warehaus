@@ -1023,21 +1023,16 @@ body:has([data-dock-layer='task']):not(:has(.portal-modal-scrim:not([data-dock-l
 }
 
 /*
- * Drift TL (Dot Matrix dotm-3x3-3, see src/components/ui/DotMatrixDrift.tsx).
- * Figma spec: Atom/Indicator/Building (1302:28943), milestone Building Dot
- * Matrix, 2026-12-05. A 3x3 grid in three diagonal bands from the top-left:
- * band 0 = dots 1-1, 1-2, 2-1; band 1 = 1-3, 2-2, 3-1; band 2 = 2-3, 3-2, 3-3.
- * Unlit dots sit at 0.5 and a lit band at 1.0; nothing goes below 0.5.
- * One animation iteration is the whole 1200ms cycle. Each band rises for 150ms,
- * holds for 100ms and falls for 150ms (0% to 33.33% of the cycle), ease-in-out.
- * Bands start 200ms apart (animation-delay = band x step), so the last band is
- * back at 0.5 at 800ms and the grid rests for 400ms before the sweep repeats.
+ * Dot Matrix 3x3 loaders (registry items dotm-3x3-*, see
+ * src/components/ui/DotMatrix.tsx). Milestone Dot Matrix Animation,
+ * 2026-12-05: each grid plays one of ten loaders, picked per mount, in the
+ * neutral --fg token. Durations are the registry's per-class multiplier x the
+ * 1500ms base cycle / the item's default speed (1.15 for Square Spiral and the
+ * Drifts, 1.75 for the rest). Per-dot delays come from the component as
+ * --dmx-delay. Keyframe opacities are literal, from the registry's 3x3 range
+ * (base 0.06, mid 0.32, peak 1), so every keyframe animates.
  */
-.dmx-drift {
-  --dmx-cycle: 1200ms;
-  --dmx-band-step: 200ms;
-  --dmx-opacity-base: 0.5;
-  --dmx-opacity-peak: 1;
+.dmx {
   display: inline-grid;
   flex: 0 0 auto;
   grid-template-columns: repeat(3, var(--dmx-dot));
@@ -1049,35 +1044,152 @@ body:has([data-dock-layer='task']):not(:has(.portal-modal-scrim:not([data-dock-l
   justify-content: start;
   vertical-align: middle;
 }
-.dmx-drift-dot {
+.dmx-dot {
   width: var(--dmx-dot);
   height: var(--dmx-dot);
   border-radius: 999px;
   background: currentColor;
-  opacity: var(--dmx-opacity-base);
-  animation: dmx-ripple-3 calc(var(--dmx-cycle) * var(--dmx-speed, 1)) cubic-bezier(0.42, 0, 0.58, 1) infinite;
-  animation-delay: calc(var(--dmx-path, 0) * var(--dmx-band-step) * var(--dmx-speed, 1));
+  /* Registry resting opacity: (base + mid) / 2. */
+  opacity: 0.19;
+  animation-delay: var(--dmx-delay, 0ms);
+  animation-fill-mode: backwards;
   will-change: opacity;
 }
-.dmx-drift[data-still] .dmx-drift-dot {
-  animation: none;
-  opacity: var(--dmx-still);
+/* .dmx-center-ripple-3: 0.82 x 1500 / 1.75. */
+.dmx[data-animation='core-echo'] .dmx-dot {
+  animation-name: dmx-center-ripple;
+  animation-duration: 703ms;
+  animation-timing-function: ease-in-out;
+  animation-iteration-count: infinite;
 }
+/* .dmx-path-3 by column: 0.68 x 1500 / 1.75. */
+.dmx[data-animation='column-flux'] .dmx-dot {
+  animation-name: dmx-ripple-3;
+  animation-duration: 583ms;
+  animation-timing-function: cubic-bezier(0.42, 0, 0.58, 1);
+  animation-iteration-count: infinite;
+}
+/* .dmx-spiral-snake-3: 0.78 x 1500 / 1.15. */
+.dmx[data-animation='square-spiral'] .dmx-dot {
+  animation-name: dmx-spiral-snake;
+  animation-duration: 1017ms;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+}
+/* .dmx-path-3 by diagonal: 0.68 x 1500 / 1.15. */
+.dmx[data-animation='drift-tl'] .dmx-dot,
+.dmx[data-animation='drift-tr'] .dmx-dot,
+.dmx[data-animation='drift-br'] .dmx-dot,
+.dmx[data-animation='drift-bl'] .dmx-dot {
+  animation-name: dmx-ripple-3;
+  animation-duration: 887ms;
+  animation-timing-function: cubic-bezier(0.42, 0, 0.58, 1);
+  animation-iteration-count: infinite;
+}
+/* .dmx-frame-chase-3: 0.98 x 1500 / 1.75. */
+.dmx[data-animation='frame-chase'] .dmx-dot {
+  animation-name: dmx-ripple-3;
+  animation-duration: 840ms;
+  animation-timing-function: cubic-bezier(0.42, 0, 0.58, 1);
+  animation-iteration-count: infinite;
+}
+/* .dmx-core-pulse-3 (Frame Chase centre): 0.46 x 1500 / 1.75. */
+.dmx[data-animation='frame-chase'] .dmx-dot-core {
+  animation-duration: 394ms;
+}
+/* .dmx-snake-path-3: 1.04 x 1500 / 1.75. */
+.dmx[data-animation='serpent'] .dmx-dot {
+  animation-name: dmx-ripple-3;
+  animation-duration: 891ms;
+  animation-timing-function: cubic-bezier(0.42, 0, 0.58, 1);
+  animation-iteration-count: infinite;
+}
+/* .dmx-ripple-echo-3: 1.06 x 1500 / 1.75. */
+.dmx[data-animation='echo-rings'] .dmx-dot {
+  animation-name: dmx-ripple-echo;
+  animation-duration: 909ms;
+  animation-timing-function: ease-in-out;
+  animation-iteration-count: infinite;
+}
+.dmx[data-still] .dmx-dot {
+  animation: none;
+  opacity: 1;
+}
+/* Registry dmx-ripple-3: a sharp pulse in the first fifth, then rest. */
 @keyframes dmx-ripple-3 {
   0%,
-  33.333%,
+  20%,
   100% {
-    opacity: var(--dmx-opacity-base);
+    opacity: 0.06;
   }
-  12.5%,
-  20.833% {
-    opacity: var(--dmx-opacity-peak);
+  3%,
+  17% {
+    opacity: 0.22;
+  }
+  6%,
+  14% {
+    opacity: 0.56;
+  }
+  10% {
+    opacity: 1;
+  }
+}
+/* Registry dmx-spiral-snake: a bright head with a fading tail. */
+@keyframes dmx-spiral-snake {
+  0%,
+  100% {
+    opacity: 0.03;
+  }
+  8% {
+    opacity: 1;
+  }
+  16% {
+    opacity: 0.63;
+  }
+  24% {
+    opacity: 0.41;
+  }
+  32% {
+    opacity: 0.19;
+  }
+  40% {
+    opacity: 0.05;
+  }
+}
+/* Registry dmx-center-origin-ripple. */
+@keyframes dmx-center-ripple {
+  0%,
+  100% {
+    opacity: 0.04;
+  }
+  34% {
+    opacity: 1;
+  }
+  60% {
+    opacity: 0.19;
+  }
+}
+/* Registry dmx-ripple-echo: a peak, a dip, then a second echo. */
+@keyframes dmx-ripple-echo {
+  0%,
+  100% {
+    opacity: 0.04;
+  }
+  28% {
+    opacity: 0.98;
+  }
+  56% {
+    opacity: 0.32;
+  }
+  78% {
+    opacity: 0.78;
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .dmx-drift-dot {
+  .dmx .dmx-dot,
+  .dmx[data-animation] .dmx-dot {
     animation: none;
-    opacity: var(--dmx-still);
+    opacity: 1;
   }
 }
 @media (max-width: 767px) {
