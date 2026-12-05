@@ -39,7 +39,7 @@ import {
   removeSavedConfig,
   runSetup,
 } from './setup.mjs';
-import { DESIGN_CHECK_KIND, isRunKind, runnerClient, stopRequests } from '../../../packages/runner-protocol/index.mjs';
+import { DESIGN_CHECK_KIND, GRILLING_KIND, isRunKind, runnerClient, stopRequests } from '../../../packages/runner-protocol/index.mjs';
 import {
   agentLabel,
   agentSettings,
@@ -49,12 +49,14 @@ import {
   claudeText,
   clonePath,
   failureOutput,
+  grillPrompt,
   HEARTBEAT_MS,
   idleDelayMs,
   RECHECK_MS,
   CLAIM_ERROR_WAIT_MS,
   idleWait,
   parseArgs,
+  parseGrillOutput,
   parsePlanOutput,
   planPrompt,
   RELEASED,
@@ -432,6 +434,52 @@ async function doPlanning(config, work) {
   return 'done';
 }
 
+/**
+ * One grilling round. Read-only like planning: the agent reads the target, the
+ * project context and the earlier rounds, and prints the next round or done.
+ * It runs in the milestone's worktree when the claim names its branch, else in
+ * the project's checkout. The Portal applies the saves.
+ */
+async function doGrilling(config, work) {
+  const session = work.session ?? {};
+  const label = session.milestone?.name ?? session.project?.name ?? 'project';
+  say(`Grilling · round ${session.round ?? 1} · ${label} · ${agentLabel(config)}`);
+  const checkout = ensureClone(session.project?.repo, runnerHome);
+  const dir = session.milestone?.branch ? ensureWorktree(checkout, session.milestone.branch) : checkout;
+  if (stops.stopped(work.runId)) return STOPPED;
+  const ran = await runClaudePlan(config, dir, grillPrompt(readFileSync(join(prompts, 'grill.md'), 'utf8'), work), work.runId);
+  if (stops.stopped(work.runId)) {
+    say('Stopped. Nothing further is reported for this run.');
+    return STOPPED;
+  }
+  const agent = runAgent(config, ran.out);
+  const round = parseGrillOutput(ran.out, session.target === 'milestone' ? 'milestone' : 'project');
+  const limit = round.ok ? null : usageLimitFrom(`${claudeText(ran.out)}\n${ran.err}`);
+  if (limit) {
+    holdForUsage(limit);
+    await releaseRun(config, work.runId, limit, agent);
+    return RELEASED;
+  }
+  if (!round.ok) {
+    say(`No usable grilling round: ${round.error}`);
+    await client(config).failGrilling({ runId: work.runId, reason: round.error, agent });
+    return 'failed';
+  }
+  const { ok: _ok, ...report } = round;
+  try {
+    await client(config).reportGrillRound({ runId: work.runId, ...report, agent });
+  } catch (error) {
+    // Staff cancelled the session while the round ran. The Portal has closed the run already.
+    if (error.status === 409) {
+      say('The grilling session was cancelled. Nothing further is reported.');
+      return STOPPED;
+    }
+    throw error;
+  }
+  say(round.done ? 'Grilling done · summary sent' : `Sent round ${session.round ?? 1} · ${round.questions.length} questions`);
+  return 'done';
+}
+
 /** The capture script the check's agent runs, through a one-line file in the worktree. */
 const captureScript = join(here, 'designCapture.mjs');
 
@@ -798,11 +846,13 @@ async function main() {
   /** One run in its own slot. It reports working and finished with its run id, then frees the slot. */
   function startRun(work) {
     const driver = selectDriver(work);
+    // A grilling turn carries its milestone, if any, inside its session.
+    const runMilestone = work.kind === GRILLING_KIND ? work.session?.milestone : work.milestone;
     const about = {
       runId: work.runId,
       kind: work.kind,
-      milestoneId: work.milestone?.id ?? null,
-      milestone: work.milestone?.name ?? '',
+      milestoneId: runMilestone?.id ?? null,
+      milestone: runMilestone?.name ?? work.session?.project?.name ?? '',
       ...(work.kind === 'task' ? { taskOrder: work.task?.order ?? null, task: work.task?.title ?? '' } : {}),
     };
     slots.start(work.runId);
@@ -819,6 +869,7 @@ async function main() {
           status = buildStillRunning ? 'running' : 'done';
         } else if (work.kind === 'task') status = (await doTask(config, work)) ?? 'failed';
         else if (work.kind === DESIGN_CHECK_KIND) status = await doDesignCheck(config, work);
+        else if (work.kind === GRILLING_KIND) status = await doGrilling(config, work);
         else status = await doPlanning(config, work);
       } catch (error) {
         say(error.message);
@@ -835,7 +886,9 @@ async function main() {
                 ? api.completeTask({ runId: work.runId, status: blocked ? 'blocked' : 'failed', cause: 'failed', reason })
                 : work.kind === DESIGN_CHECK_KIND
                   ? api.failDesignCheck({ runId: work.runId, reason })
-                  : api.failPlanning({ runId: work.runId, reason });
+                  : work.kind === GRILLING_KIND
+                    ? api.failGrilling({ runId: work.runId, reason })
+                    : api.failPlanning({ runId: work.runId, reason });
           await failure.catch((failed) => say(failed.message));
           status = blocked ? 'blocked' : 'failed';
         }
@@ -900,11 +953,12 @@ async function main() {
           repos: config.repos,
           slots: slots.size,
           held: slots.held(),
+          grilling: true,
           ...(supervised ? { paused: false } : {}),
         }),
       );
       // The claim's own run starts first, so its branch counts as in use.
-      if (work.kind !== 'task' && work.kind !== 'planning' && work.kind !== 'build') await tidy(config, work);
+      if (work.kind !== 'task' && work.kind !== 'planning' && work.kind !== 'build' && work.kind !== GRILLING_KIND) await tidy(config, work);
       failures = 0;
     } catch (error) {
       say(error.message);
