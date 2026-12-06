@@ -600,7 +600,7 @@ type TestNode = {
   disabled?: boolean;
   childNodes: TestNode[];
   children: TestNode[];
-  style: Record<string, string>;
+  style: Record<string, string> & { setProperty: (name: string, value: string) => void };
   attributes: Record<string, string>;
   parentNode: TestNode | null;
   parentElement: TestNode | null;
@@ -650,7 +650,11 @@ function createNode(tag: string): TestNode {
     tagName: tag === '#text' ? undefined : tag.toUpperCase(),
     childNodes: [],
     children: [],
-    style: {},
+    style: Object.defineProperty({} as TestNode['style'], 'setProperty', {
+      value(this: Record<string, string>, name: string, value: string) {
+        this[name] = value;
+      },
+    }),
     attributes: {},
     parentNode: null,
     parentElement: null,

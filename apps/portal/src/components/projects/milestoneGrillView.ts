@@ -101,3 +101,24 @@ export function grillCard(milestone: Pick<MilestoneRoadmapView, 'status' | 'plan
   if (milestone.planning === 'running') return null;
   return 'offer';
 }
+
+/** The grill button under the status trigger on Idea and Planning. */
+export const STATUS_GRILL_START = 'Grill to docs';
+export const STATUS_GRILL_OPEN = 'Continue grilling';
+
+export type StatusGrillAction = { label: string; mode: 'start' | 'open' };
+
+/**
+ * The per-phase grill button in the status box, on the tile and in the
+ * details. `start` begins a milestone grilling session; `open` reopens the
+ * grilling modal while one is open. Null on Awaiting Go and later, and while a
+ * plan is being written.
+ */
+export function statusGrillAction(
+  milestone: Pick<MilestoneRoadmapView, 'status' | 'planning' | 'grill'>,
+): StatusGrillAction | null {
+  const card = grillCard(milestone);
+  if (card === 'offer') return { label: STATUS_GRILL_START, mode: 'start' };
+  if (card === 'hold') return { label: STATUS_GRILL_OPEN, mode: 'open' };
+  return null;
+}
