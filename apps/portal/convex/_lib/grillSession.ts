@@ -229,7 +229,13 @@ export type GrillWaitReason =
   | 'stalled'
   | 'working';
 
-export type GrillWaitRunner = { lastSeenAt?: number | null; pausedAt?: number | null; protocolVersion?: number | null };
+export type GrillWaitRunner = {
+  lastSeenAt?: number | null;
+  pausedAt?: number | null;
+  protocolVersion?: number | null;
+  /** Its last claim sent `grilling: true`. */
+  grilling?: boolean | null;
+};
 
 /** A queued session younger than this reads as being picked up; after it, every ready runner reads as busy. */
 export const GRILL_PICKUP_GRACE_MS = 2 * 60_000;
@@ -238,7 +244,8 @@ export const GRILL_PICKUP_GRACE_MS = 2 * 60_000;
  * Why a queued or running session is still waiting. `runners` are the live
  * registered runners. A runner is online when seen inside the window the
  * runner status chip uses (10 minutes). A queued session checks, in order:
- * none online, every online runner paused, none on a protocol that grills,
+ * none online, every online runner paused, none whose last claim said it can
+ * grill (grilling is switched on by `grilling: true`, not a protocol version),
  * then picking up for its first 2 minutes and busy after. A running session
  * is stalled once the stuck sweep would block its run: 15 minutes after its
  * last sign of life, or 30 minutes after the session last moved when the run
@@ -263,9 +270,14 @@ export function grillWaitReason(input: {
   if (onlineRunners === 0) return { reason: 'no_runner_online', onlineRunners };
   const awake = online.filter((r) => r.pausedAt == null);
   if (awake.length === 0) return { reason: 'runners_paused', onlineRunners };
-  if (!awake.some((r) => (r.protocolVersion ?? 1) >= GRILLING_PROTOCOL)) return { reason: 'runner_update_needed', onlineRunners };
+  if (!awake.some(canGrill)) return { reason: 'runner_update_needed', onlineRunners };
   const reason = input.now - input.updatedAt < GRILL_PICKUP_GRACE_MS ? 'picking_up' : 'runners_busy';
   return { reason, onlineRunners };
+}
+
+/** A runner that said it can grill, on a protocol that grills. */
+function canGrill(runner: GrillWaitRunner): boolean {
+  return runner.grilling === true && (runner.protocolVersion ?? 1) >= GRILLING_PROTOCOL;
 }
 
 /**
