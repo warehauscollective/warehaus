@@ -9,7 +9,7 @@ import {
   type BuildRunState,
 } from '@convex/_lib/buildRun';
 import { BUILDING_PHASE_SUFFIX, type BuildingPhase } from '@convex/_lib/designGate';
-import { DotMatrix } from '@/components/ui/DotMatrix';
+import { DotMatrix, DotMatrixTriangle } from '@/components/ui/DotMatrix';
 
 /** How often a tile rechecks the clock, so a quiet run turns Stalled without a new query result. */
 export const BUILD_CLOCK_TICK_MS = 30_000;
@@ -68,6 +68,35 @@ export function BuildingIndicator({ state, size = 12, still = false }: { state: 
       style={{ width: size, height: size }}
     >
       {state === 'live' ? <DotMatrix size={size} still={still} /> : <span className="building-indicator-dot" />}
+    </span>
+  );
+}
+
+/**
+ * The status icon for Idea, Planning and Awaiting Go: the triangle of dots.
+ * Active (a planning run queued or running) loops one triangle animation,
+ * picked at random on mount. Otherwise every dot is held solid in --fg.
+ */
+export function StatusTriangleIndicator({
+  active,
+  size = 12,
+  status = 'Planning',
+}: {
+  active: boolean;
+  size?: number;
+  /** The accessible name when not active. */
+  status?: string;
+}) {
+  return (
+    <span
+      className="building-indicator"
+      data-testid="status-triangle"
+      data-active={active ? 'true' : undefined}
+      role="img"
+      aria-label={active ? 'Planning now' : status}
+      style={{ width: size, height: size }}
+    >
+      <DotMatrixTriangle size={size} active={active} />
     </span>
   );
 }

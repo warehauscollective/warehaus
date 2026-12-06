@@ -15,8 +15,8 @@ import { Icon } from '@/components/ui/Icon';
 import { PortalModal, type PortalModalHeader } from '@/components/ui/PortalModal';
 import { OutlineButton, PrimaryButton } from '@/components/ui/primitives';
 import { FieldLabel, Panel, fieldStyle } from './milestoneChrome';
-import { MergingGlyph, STATUS_BOX_INSET, ShipConfirm, ShipNote, StatusPlayButton, shipPlayLock, statusButtonRadiusVar, statusTriggerLabel, useMilestoneStatusMoves, useShip } from './MilestoneStatusControl';
-import { BuildingIndicator, BuildingPhaseSuffix, BuildRunSuffix, useBuildRunState } from './BuildingIndicator';
+import { MergingGlyph, STATUS_BOX_INSET, ShipConfirm, ShipNote, StatusPlayButton, planningActive, shipPlayLock, statusButtonRadiusVar, statusTriggerLabel, useMilestoneStatusMoves, useShip, usesTriangle } from './MilestoneStatusControl';
+import { BuildingIndicator, BuildingPhaseSuffix, BuildRunSuffix, StatusTriangleIndicator, useBuildRunState } from './BuildingIndicator';
 import { DeploySuffix } from './DeploySuffix';
 import { statusGrillAction } from './milestoneGrillView';
 import type { BuildingPhase } from '@convex/_lib/designGate';
@@ -501,7 +501,13 @@ export function useMilestoneDetailEdits({
               valueTestId="milestone-status"
               label={statusTriggerLabel({ status: statusNow, saving: moves.saving, mergeRun: ship.run })}
               leading={
-                ship.locked ? <MergingGlyph /> : buildState && !moves.saving ? <BuildingIndicator state={buildState} /> : null
+                ship.locked ? (
+                  <MergingGlyph />
+                ) : moves.saving ? null : buildState ? (
+                  <BuildingIndicator state={buildState} />
+                ) : usesTriangle(statusNow) ? (
+                  <StatusTriangleIndicator active={planningActive(statusNow, milestone.planning)} status={statusNow} />
+                ) : null
               }
               trailing={
                 moves.saving || ship.locked ? null : (

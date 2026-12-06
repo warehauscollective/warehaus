@@ -330,7 +330,7 @@ export function MilestoneListCard({
     onSet: (next, expected) => onSetStatus?.(next, expected),
   });
   const ship = useShip({ milestone, staff, isPeter, onShip, onRetry: onRetryShip, openConfirm: staff && shipPreview === 'confirm' });
-  const stage = milestoneTileStatus({ status: moves.shown });
+  const stage = milestoneTileStatus({ status: moves.shown, planning: milestone.planning });
   const buildState = useBuildRunState(moves.shown, milestone.buildRun, staff);
   const subtasks = boardTaskCounts(milestone).nested;
   const awaitingMerge = staff && milestone.approval === 'approved' && milestone.status !== 'Shipped';
@@ -429,9 +429,10 @@ export function MilestoneListCard({
       buildState={buildState}
       phase={milestone.designGate?.phase}
       deploy={milestone.deploy}
+      planning={milestone.planning}
     />
   ) : (
-    <StatusChip label={stage.label} glyph={stage.glyph} live={buildState === 'live'} />
+    <StatusChip label={stage.label} glyph={stage.glyph} live={buildState === 'live'} triangle={stage.triangle} active={stage.active} />
   );
   const approveButton = canDeploy ? (
     <button
