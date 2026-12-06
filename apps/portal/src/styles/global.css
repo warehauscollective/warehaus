@@ -1185,9 +1185,248 @@ body:has([data-dock-layer='task']):not(:has(.portal-modal-scrim:not([data-dock-l
     opacity: 0.78;
   }
 }
+/*
+ * Dot Matrix triangle loaders (registry items dotm-triangle-*, see
+ * DotMatrixTriangle in src/components/ui/DotMatrix.tsx). Milestone Idea and
+ * Planning icon and animations, 2026-12-06: Idea, Planning and Awaiting Go
+ * show the registry's ten-dot triangle, one of fifteen loaders picked per
+ * mount, looped while the status is in process. The component sets the loop
+ * (--dmx-duration, the item's cycle) and each dot's phase (--dmx-delay, zero
+ * or negative so every dot starts mid-loop). Each dmxt-* keyframe is the
+ * item's opacity formula sampled over one loop for a dot at phase 0; the
+ * stepped items (Core Spokes, Vertex Chase, Column Rake) hold each step.
+ * Not active, or reduced motion: data-still, every dot at full opacity.
+ */
+.dmx.dmx-tri {
+  display: inline-block;
+  position: relative;
+}
+.dmx-tri .dmx-dot {
+  position: absolute;
+}
+.dmx-tri[data-animation] .dmx-dot {
+  animation-duration: var(--dmx-duration, 1500ms);
+  animation-delay: var(--dmx-delay, 0ms);
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+  animation-fill-mode: both;
+}
+.dmx-tri[data-animation='core-spokes'] .dmx-dot {
+  animation-name: dmxt-core-spokes;
+}
+.dmx-tri[data-animation='altitude-wave'] .dmx-dot {
+  animation-name: dmxt-altitude-wave;
+}
+.dmx-tri[data-animation='corner-bounce'] .dmx-dot {
+  animation-name: dmxt-corner-bounce;
+}
+.dmx-tri[data-animation='vertex-chase'] .dmx-dot {
+  animation-name: dmxt-vertex-chase;
+}
+.dmx-tri[data-animation='oblique-weave'] .dmx-dot {
+  animation-name: dmxt-oblique-weave;
+}
+.dmx-tri[data-animation='corona-tier'] .dmx-dot {
+  animation-name: dmxt-corona-tier;
+}
+.dmx-tri[data-animation='column-rake'] .dmx-dot {
+  animation-name: dmxt-column-rake;
+}
+.dmx-tri[data-animation='shelf-descent'] .dmx-dot {
+  animation-name: dmxt-shelf-descent;
+}
+.dmx-tri[data-animation='skew-drift'] .dmx-dot {
+  animation-name: dmxt-skew-drift;
+}
+.dmx-tri[data-animation='serpent-zip'] .dmx-dot {
+  animation-name: dmxt-serpent-zip;
+}
+.dmx-tri[data-animation='pillar-sweep'] .dmx-dot {
+  animation-name: dmxt-pillar-sweep;
+}
+.dmx-tri[data-animation='infinity-trace'] .dmx-dot {
+  animation-name: dmxt-infinity-trace;
+}
+.dmx-tri[data-animation='hollow-shell'] .dmx-dot {
+  animation-name: dmxt-hollow-shell;
+}
+.dmx-tri[data-animation='pivot-ray'] .dmx-dot {
+  animation-name: dmxt-pivot-ray;
+}
+.dmx-tri[data-animation='twin-perimeter'] .dmx-dot {
+  animation-name: dmxt-twin-perimeter;
+}
+.dmx-tri[data-animation='core-spokes'] .dmx-dot,
+.dmx-tri[data-animation='vertex-chase'] .dmx-dot,
+.dmx-tri[data-animation='column-rake'] .dmx-dot {
+  animation-timing-function: step-end;
+}
+/* The heart some items hold at a fixed opacity (Core Spokes 0.24, Hollow Shell 0.1, ...). */
+.dmx-tri[data-animation] .dmx-dot-hold {
+  animation: none;
+  opacity: var(--dmx-hold, 0.19);
+}
+/* Not active: every dot solid in --fg, never the resting or base opacity. */
+.dmx-tri[data-still] .dmx-dot,
+.dmx-tri[data-still] .dmx-dot-hold {
+  animation: none;
+  opacity: 1;
+}
+@keyframes dmxt-core-spokes {
+  0% { opacity: 0.96; }
+  11.11% { opacity: 0.72; }
+  22.22% { opacity: 0.52; }
+  33.33% { opacity: 0.34; }
+  44.44% { opacity: 0.2; }
+  55.56%, 100% { opacity: 0.08; }
+}
+@keyframes dmxt-altitude-wave {
+  0%, 100% { opacity: 0.08; }
+  5%, 95% { opacity: 0.09; }
+  10%, 90% { opacity: 0.11; }
+  15%, 85% { opacity: 0.15; }
+  20%, 80% { opacity: 0.23; }
+  25%, 75% { opacity: 0.33; }
+  30%, 70% { opacity: 0.46; }
+  35%, 65% { opacity: 0.6; }
+  40%, 60% { opacity: 0.72; }
+  45%, 55% { opacity: 0.8; }
+  50% { opacity: 0.83; }
+}
+@keyframes dmxt-corner-bounce {
+  0%, 50%, 100% { opacity: 0.94; }
+  5%, 95% { opacity: 0.13; }
+  10%, 40%, 60%, 90% { opacity: 0.15; }
+  45%, 55% { opacity: 0.11; }
+}
+@keyframes dmxt-vertex-chase {
+  0% { opacity: 0.96; }
+  33.33% { opacity: 0.52; }
+  66.67%, 100% { opacity: 0.3; }
+}
+@keyframes dmxt-oblique-weave {
+  0%, 5%, 100% { opacity: 0.96; }
+  10% { opacity: 0.86; }
+  15% { opacity: 0.63; }
+  20%, 80% { opacity: 0.41; }
+  25%, 75% { opacity: 0.27; }
+  30%, 45%, 70% { opacity: 0.16; }
+  35% { opacity: 0.1; }
+  40% { opacity: 0.09; }
+  50% { opacity: 0.21; }
+  55% { opacity: 0.22; }
+  60% { opacity: 0.19; }
+  65% { opacity: 0.14; }
+  85% { opacity: 0.58; }
+  90% { opacity: 0.76; }
+  95% { opacity: 0.95; }
+}
+@keyframes dmxt-corona-tier {
+  0%, 5%, 95%, 100% { opacity: 0.96; }
+  10%, 90% { opacity: 0.91; }
+  15%, 85% { opacity: 0.76; }
+  20%, 80% { opacity: 0.51; }
+  25%, 75% { opacity: 0.25; }
+  30%, 70% { opacity: 0.14; }
+}
+@keyframes dmxt-column-rake {
+  0% { opacity: 0.94; }
+  10% { opacity: 0.68; }
+  20% { opacity: 0.42; }
+  30% { opacity: 0.24; }
+  40%, 100% { opacity: 0.07; }
+}
+@keyframes dmxt-shelf-descent {
+  0%, 5%, 95%, 100% { opacity: 0.96; }
+  10%, 90% { opacity: 0.93; }
+  15%, 85% { opacity: 0.82; }
+  20%, 80% { opacity: 0.59; }
+  25%, 75% { opacity: 0.32; }
+  30%, 70% { opacity: 0.15; }
+  35%, 65% { opacity: 0.13; }
+}
+@keyframes dmxt-skew-drift {
+  0%, 90%, 100% { opacity: 0.96; }
+  5% { opacity: 0.91; }
+  10% { opacity: 0.84; }
+  15%, 85% { opacity: 0.71; }
+  20%, 80% { opacity: 0.46; }
+  25%, 75% { opacity: 0.21; }
+  30%, 70% { opacity: 0.09; }
+  35%, 60%, 65% { opacity: 0.06; }
+  40% { opacity: 0.22; }
+  45%, 50% { opacity: 0.23; }
+  55% { opacity: 0.12; }
+}
+@keyframes dmxt-serpent-zip {
+  0%, 100% { opacity: 0.95; }
+  5% { opacity: 0.92; }
+  10% { opacity: 0.84; }
+  15% { opacity: 0.72; }
+  20% { opacity: 0.58; }
+  25% { opacity: 0.43; }
+  30% { opacity: 0.3; }
+  35% { opacity: 0.2; }
+  40% { opacity: 0.14; }
+  45%, 95% { opacity: 0.13; }
+}
+@keyframes dmxt-pillar-sweep {
+  0%, 100% { opacity: 0.96; }
+  5%, 95% { opacity: 0.58; }
+  10%, 90% { opacity: 0.21; }
+  15%, 85% { opacity: 0.12; }
+  20%, 80% { opacity: 0.07; }
+}
+@keyframes dmxt-infinity-trace {
+  0%, 100% { opacity: 0.95; }
+  5% { opacity: 0.92; }
+  10% { opacity: 0.83; }
+  15% { opacity: 0.71; }
+  20% { opacity: 0.56; }
+  25% { opacity: 0.41; }
+  30% { opacity: 0.26; }
+  35% { opacity: 0.15; }
+  40% { opacity: 0.08; }
+  45%, 95% { opacity: 0.06; }
+}
+@keyframes dmxt-hollow-shell {
+  0%, 50%, 100% { opacity: 0.49; }
+  5%, 45% { opacity: 0.71; }
+  10%, 40% { opacity: 0.88; }
+  15%, 35% { opacity: 0.96; }
+  55%, 95% { opacity: 0.29; }
+  60%, 90% { opacity: 0.22; }
+}
+@keyframes dmxt-pivot-ray {
+  0%, 100% { opacity: 0.96; }
+  5%, 95% { opacity: 0.82; }
+  10%, 90% { opacity: 0.25; }
+  15%, 85% { opacity: 0.08; }
+}
+@keyframes dmxt-twin-perimeter {
+  0%, 100% { opacity: 0.94; }
+  5% { opacity: 0.93; }
+  10% { opacity: 0.9; }
+  15% { opacity: 0.85; }
+  20% { opacity: 0.79; }
+  25% { opacity: 0.71; }
+  30% { opacity: 0.63; }
+  35% { opacity: 0.55; }
+  40% { opacity: 0.46; }
+  45% { opacity: 0.38; }
+  50% { opacity: 0.3; }
+  55% { opacity: 0.23; }
+  60% { opacity: 0.16; }
+  65% { opacity: 0.12; }
+  70% { opacity: 0.09; }
+  75%, 95% { opacity: 0.08; }
+}
 @media (prefers-reduced-motion: reduce) {
   .dmx .dmx-dot,
-  .dmx[data-animation] .dmx-dot {
+  .dmx[data-animation] .dmx-dot,
+  .dmx-tri .dmx-dot,
+  .dmx-tri[data-animation] .dmx-dot,
+  .dmx-tri[data-animation] .dmx-dot-hold {
     animation: none;
     opacity: 1;
   }

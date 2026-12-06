@@ -198,7 +198,7 @@ describe('DotMatrix', () => {
 
   it('the stylesheet stops the animation under reduced motion and drops the old drift', () => {
     const sheet = css();
-    assert.match(sheet, /@media \(prefers-reduced-motion: reduce\) \{\s*\.dmx \.dmx-dot,\s*\.dmx\[data-animation\] \.dmx-dot \{\s*animation: none;/);
+    assert.match(sheet, /@media \(prefers-reduced-motion: reduce\) \{\s*\.dmx \.dmx-dot,\s*\.dmx\[data-animation\] \.dmx-dot,?[^{]*\{\s*animation: none;/);
     assert.doesNotMatch(sheet, /dmx-drift|building-pulse/);
   });
 });
