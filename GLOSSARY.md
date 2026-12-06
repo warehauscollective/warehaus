@@ -28,6 +28,10 @@ _Avoid_: auth sync, auth write-back
 The write kind that records a Shared Resource's durable file link on its Notion page.
 _Avoid_: blob write-back, URL sync
 
+**New resource**:
+A link resource staff create from Attach resources or Add resource on the Resources page. It is written to the Notion Resources database first, then copied into the Portal, and is hidden from the client until Visible to client is on.
+_Avoid_: Portal draft (a Convex-only resource made in the resource editor)
+
 ## Milestones
 
 **Milestone task set**:

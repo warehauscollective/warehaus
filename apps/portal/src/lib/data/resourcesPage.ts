@@ -63,6 +63,17 @@ export type ResourcesPage = {
   portalDetail: { data: PortalResourceView | null; loading: boolean };
   /** Staff writes for Portal resources. */
   editing: ResourceEditing;
+  /** Add resource: the New resource form, with the Project picker. */
+  newResource: ResourceNewForm;
+};
+
+export type ResourceProjectOption = { id: string; name: string };
+
+export type ResourceNewForm = {
+  /** True in fixture preview: the form returns a local row and writes nothing. */
+  fixtures: boolean;
+  /** Projects staff may add a link to: the tenant's, or every visible client's on the staff tenant. */
+  projectOptions: ResourceProjectOption[];
 };
 
 /** A Portal resource's content, as the detail page and the editor read it. */
@@ -85,8 +96,6 @@ export type ResourceEditing = {
   /** False in fixture preview: the editor opens, and save closes it without writing. */
   live: boolean;
   clientOptions: ResourceClientOption[];
-  /** Creates a draft. Resolves to the new id, or null when nothing was written (fixtures). */
-  create: (input: { orgId: string; title: string; body: string | null }) => Promise<string | null>;
   update: (input: { resourceId: string; title: string; body: string | null }) => Promise<void>;
   /** Publish a Portal resource to its client (after the confirm step), or take it back to a draft. */
   setPublished: (resourceId: string, published: boolean) => Promise<void>;
@@ -133,6 +142,28 @@ export function resourceClientOptions(
     const name = row.clientName?.trim();
     if (!id || !name || seen.has(id)) continue;
     seen.set(id, name);
+  }
+  return [...seen].map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/**
+ * Projects for the New resource form's picker, sorted by label. Rows hidden by
+ * sync are left out. When the rows span more than one client, each label leads
+ * with the client name so two clients' projects of the same name stay apart.
+ */
+export function resourceProjectOptions(
+  rows: readonly { id?: string | null; name?: string | null; clientName?: string | null; syncHidden?: boolean | null }[],
+): ResourceProjectOption[] {
+  const usable = rows.filter((row) => row.id && row.name?.trim() && row.syncHidden !== true);
+  const clients = new Set(usable.map((row) => row.clientName?.trim() || ''));
+  const prefix = clients.size > 1;
+  const seen = new Map<string, string>();
+  for (const row of usable) {
+    const id = row.id as string;
+    if (seen.has(id)) continue;
+    const name = (row.name as string).trim();
+    const client = row.clientName?.trim();
+    seen.set(id, prefix && client ? `${client} · ${name}` : name);
   }
   return [...seen].map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name));
 }
@@ -222,10 +253,21 @@ export function fixtureResourcesPage(isStaff: boolean): ResourcesPage {
     editing: {
       live: false,
       clientOptions: isStaff ? FIXTURE_CLIENTS.map((client) => ({ id: client.id, name: client.name })) : [],
-      create: async () => null,
       update: async () => {},
       setPublished: async () => {},
       attachments: FIXTURE_ATTACHMENT_OPS,
+    },
+    newResource: {
+      fixtures: true,
+      projectOptions: isStaff
+        ? resourceProjectOptions(
+            FIXTURE_PROJECTS.map((project) => ({
+              id: project.id,
+              name: project.name,
+              clientName: FIXTURE_CLIENTS.find((client) => client.id === project.orgId)?.name ?? null,
+            })),
+          )
+        : [],
     },
   };
 }
@@ -251,7 +293,6 @@ function useLiveResourcesPage(input: Input & { enabled: boolean }): ResourcesPag
   );
   const retry = useMutation(api.sync.granola.retryImport);
   const [retrying, setRetrying] = useState(false);
-  const createResource = useMutation(api.portalResources.create);
   const updateResource = useMutation(api.portalResources.update);
   const setResourcePublished = useMutation(api.portalResources.setPublished);
   const mintUploadUrl = useMutation(api.portalResources.generateUploadUrl);
@@ -308,16 +349,6 @@ function useLiveResourcesPage(input: Input & { enabled: boolean }): ResourcesPag
       clientOptions: isStaff
         ? resourceClientOptions((staff.projects ?? []) as { orgId?: string | null; clientName?: string | null }[])
         : [],
-      create: async ({ orgId, title, body }) => {
-        if (!on || !isStaff) return null;
-        const result = await createResource({
-          hostSlug,
-          orgId: orgId as Id<'clients'>,
-          title,
-          ...(body != null ? { body } : {}),
-        });
-        return String(result.id);
-      },
       update: async ({ resourceId, title, body }) => {
         if (!on || !isStaff) return;
         await updateResource({
@@ -364,6 +395,14 @@ function useLiveResourcesPage(input: Input & { enabled: boolean }): ResourcesPag
           });
         },
       },
+    },
+    newResource: {
+      fixtures: false,
+      projectOptions: isStaff
+        ? resourceProjectOptions(
+            (staff.projects ?? []) as { id?: string | null; name?: string | null; clientName?: string | null; syncHidden?: boolean | null }[],
+          )
+        : [],
     },
   };
 }

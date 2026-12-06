@@ -9,6 +9,7 @@ import { PortalTilePane, PortalWorkspace } from '@/components/layout/PortalWorks
 import { NavBreadcrumb } from '@/components/nav/NavBreadcrumb';
 import { ResourceDetail } from '@/components/resources/ResourceDetail';
 import { ResourceEditorSheet } from '@/components/resources/ResourceEditorSheet';
+import { NewResourceForm } from '@/components/resources/NewResourceForm';
 import { usePortalView } from '@/components/providers/PortalViewProvider';
 import { tenantEyebrow, usePortalData } from '@/hooks/usePortalData';
 import { usePortalAuth } from '@/hooks/usePortalAuth';
@@ -282,7 +283,8 @@ export function ResourcesContent() {
     return () => window.removeEventListener('wh-portal-nav', onNav);
   }, [pathname]);
 
-  const [editor, setEditor] = useState<null | { kind: 'new' } | { kind: 'edit'; resourceId: string }>(null);
+  const [editor, setEditor] = useState<null | { kind: 'edit'; resourceId: string }>(null);
+  const [creating, setCreating] = useState(false);
   const openResource = (id: string) => {
     setOpenResourceId(id);
     const url = new URL(window.location.href);
@@ -290,27 +292,24 @@ export function ResourcesContent() {
     url.searchParams.set('resource', id);
     window.history.replaceState(window.history.state, '', `${url.pathname}?${url.searchParams.toString()}`);
   };
-  const editedRow = editor?.kind === 'edit' ? rows.find((item) => item.id === editor.resourceId) ?? null : null;
-  const editedDetail = editor?.kind === 'edit' && page.portalDetail.data?.id === editor.resourceId ? page.portalDetail.data : null;
-  const editorSheet = !isStaff || !editor ? null : editor.kind === 'new' ? (
-    <ResourceEditorSheet
-      key="new"
-      mode={{ kind: 'new' }}
-      initial={{ title: '', body: null, orgId: '' }}
-      clients={page.editing.clientOptions}
-      attachments={{ saved: [], ops: page.editing.attachments }}
-      onClose={() => setEditor(null)}
-      onSave={async (value, resourceId) => {
-        if (!resourceId) return page.editing.create(value);
-        await page.editing.update({ resourceId, title: value.title, body: value.body });
-        return resourceId;
-      }}
-      onSaved={(id) => {
-        setEditor(null);
-        if (id) openResource(id);
-      }}
-    />
-  ) : editedDetail?.editable ? (
+  // Add resource: a link written to the Notion Resources database first, then copied in.
+  const newResourceForm =
+    isStaff && creating ? (
+      <NewResourceForm
+        project={{ kind: 'picker', options: page.newResource.projectOptions }}
+        fixtures={page.newResource.fixtures}
+        hostSlug={hostSlug}
+        onClose={() => setCreating(false)}
+        onCreated={(resource) => {
+          setCreating(false);
+          // A fixture row is local to the form and never reaches the list.
+          if (!page.newResource.fixtures) openResource(resource.id);
+        }}
+      />
+    ) : null;
+  const editedRow = editor ? rows.find((item) => item.id === editor.resourceId) ?? null : null;
+  const editedDetail = editor && page.portalDetail.data?.id === editor.resourceId ? page.portalDetail.data : null;
+  const editorSheet = !isStaff || !editor ? null : editedDetail?.editable ? (
     <ResourceEditorSheet
       key={editedDetail.id}
       mode={{
@@ -485,7 +484,7 @@ export function ResourcesContent() {
       title="Resources"
       actions={
         isStaff ? (
-          <PrimaryButton testId="add-resource" onClick={() => setEditor({ kind: 'new' })}>
+          <PrimaryButton testId="add-resource" onClick={() => setCreating(true)}>
             Add resource
           </PrimaryButton>
         ) : undefined
@@ -685,6 +684,7 @@ export function ResourcesContent() {
           </section>
         </div>
         {editorSheet}
+        {newResourceForm}
       </PortalTilePane>
     </PortalWorkspace>
   );

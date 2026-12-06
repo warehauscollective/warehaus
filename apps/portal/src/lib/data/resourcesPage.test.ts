@@ -56,9 +56,34 @@ describe('Portal resource editing seam', () => {
     const staff = fixtureResourcesPage(true);
     assert.equal(staff.editing.live, false);
     assert.ok(staff.editing.clientOptions.length > 0);
-    assert.equal(await staff.editing.create({ orgId: 'c-north', title: 'New', body: null }), null);
+    assert.equal('create' in staff.editing, false);
     assert.equal(fixtureResourcesPage(false).editing.clientOptions.length, 0);
     assert.equal(staff.portalDetail.data, null);
+  });
+
+  it('Add resource opens the New resource form with staff project choices, never a client', () => {
+    const staff = fixtureResourcesPage(true);
+    assert.equal(staff.newResource.fixtures, true);
+    assert.ok(staff.newResource.projectOptions.length > 0);
+    assert.equal(fixtureResourcesPage(false).newResource.projectOptions.length, 0);
+  });
+
+  it('lists projects for the picker, leaving out rows hidden by sync', async () => {
+    const { resourceProjectOptions } = await import('./resourcesPage');
+    assert.deepEqual(
+      resourceProjectOptions([
+        { id: 'p2', name: 'Site', clientName: 'Zed Co' },
+        { id: 'p1', name: 'App', clientName: 'Acme' },
+        { id: 'p1', name: 'App', clientName: 'Acme' },
+        { id: 'p3', name: 'Old', clientName: 'Acme', syncHidden: true },
+        { id: null, name: 'No id', clientName: 'Acme' },
+      ]),
+      [
+        { id: 'p1', name: 'Acme · App' },
+        { id: 'p2', name: 'Zed Co · Site' },
+      ],
+    );
+    assert.deepEqual(resourceProjectOptions([{ id: 'p1', name: 'App', clientName: 'Acme' }]), [{ id: 'p1', name: 'App' }]);
   });
 
   it('a new Portal resource counts under All, Files & links and Drafts, not recaps', async () => {
