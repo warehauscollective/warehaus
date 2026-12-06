@@ -767,6 +767,12 @@ export default defineSchema({
     protocolVersion: v.optional(v.number()),
     /** Set while the runner app on that Mac is paused. Cleared when it resumes. */
     pausedAt: v.optional(v.number()),
+    /**
+     * Whether the runner's last claim said it can work a grilling turn
+     * (`grilling: true`). Grilling is not a protocol version, so an older
+     * runner app on the same version leaves this false or absent.
+     */
+    grilling: v.optional(v.boolean()),
   })
     .index('by_runnerId', ['runnerId'])
     .index('by_registeredAt', ['registeredAt']),
