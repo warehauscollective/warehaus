@@ -12,13 +12,18 @@
     "./portal": {
       "types": "./src/portal.ts",
       "default": "./src/portal.ts"
+    },
+    "./mogbot": {
+      "types": "./src/mogbot.ts",
+      "default": "./src/mogbot.ts"
     }
   },
   "files": [
     "src"
   ],
   "scripts": {
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "node --import tsx --test 'src/**/*.test.ts'"
   },
   "devDependencies": {
     "@warehaus/typescript-config": "*",

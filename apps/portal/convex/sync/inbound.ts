@@ -34,6 +34,7 @@ import {
   type WebhookDecision,
 } from '../_lib/inboundWebhook';
 import { deployTargetFor } from '../_lib/deploy';
+import { openApprovalAsk } from '../_lib/designCheckStore';
 import { queueBranchCleanup } from '../_lib/branchCleanupStore';
 import { changeMilestoneStatus } from '../_lib/milestoneLifecycle';
 import { mergeRunActive, mergedByPortalLine, mergedOnGithubLine } from '../_lib/shipMerge';
@@ -194,6 +195,58 @@ async function linkForTaskUrl(
     .first();
 }
 
+/** The feed line for a new commit on a milestone branch at Ready to Ship. */
+export function branchUpdatedLine(sha: string): string {
+  return `Branch updated · ${sha.slice(0, 7)}`;
+}
+
+export const APPROVAL_RESET_LINE = 'New commit after approval · approve again';
+
+/**
+ * A new commit on the branch of a milestone at Ready to Ship, from Mogbot or
+ * anywhere. Called only when `sha` differs from the stored previewCommit, before
+ * the caller stores it, so a retry of the same delivery finds nothing to do.
+ * It posts the feed line, and when Peter approved an earlier commit it sends
+ * approval back to unreviewed and reopens his approval Ask.
+ */
+async function reflectBranchPush(
+  ctx: MutationCtx,
+  milestone: Doc<'milestones'>,
+  input: { sha: string; at: number; prUrl?: string },
+): Promise<void> {
+  await ctx.db.insert('agentEvents', {
+    orgId: milestone.orgId,
+    milestoneId: milestone._id,
+    type: 'note',
+    summary: branchUpdatedLine(input.sha),
+    key: `push:${input.sha}`,
+    at: input.at,
+  });
+  if (milestone.approval !== 'approved') return;
+  // The newest review is the approval. One indexed row, never a scan.
+  const review = await ctx.db
+    .query('milestoneReviews')
+    .withIndex('by_milestone_iteration', (q) => q.eq('milestoneId', milestone._id))
+    .order('desc')
+    .first();
+  if (review?.decision === 'approve' && review.commit === input.sha) return;
+  await ctx.db.patch(milestone._id, {
+    approval: 'unreviewed',
+    approverContactId: undefined,
+    decidedAt: undefined,
+  });
+  await ctx.db.insert('agentEvents', {
+    orgId: milestone.orgId,
+    milestoneId: milestone._id,
+    type: 'note',
+    summary: APPROVAL_RESET_LINE,
+    key: `approval-reset:${input.sha}`,
+    at: input.at,
+  });
+  const current = (await ctx.db.get(milestone._id)) ?? milestone;
+  await openApprovalAsk(ctx, current, { addedBy: 'GitHub', at: input.at, prUrl: input.prUrl ?? null });
+}
+
 /**
  * What a delivery for a `milestone/<slug>` branch writes on that milestone.
  * A pull request stores its link, number, title and head commit. A merge into
@@ -218,10 +271,18 @@ async function applyMilestoneInbound(
   if (inbound.kind === 'deploy') {
     const checked = assertStaffPreviewLink(inbound.url);
     if (!checked.ok) return { wrote: false, shipped: false };
-    // An approved or shipped milestone keeps no preview.
-    if (milestone.status === 'Shipped' || milestone.approval === 'approved') return { wrote: false, shipped: false };
+    // A shipped milestone keeps no preview, and an approved one keeps the preview of the commit Peter approved.
+    if (milestone.status === 'Shipped') return { wrote: false, shipped: false };
+    // An approval with no stored commit has nothing to compare, so it keeps no preview either.
+    if (milestone.approval === 'approved' && (!milestone.previewCommit || milestone.previewCommit === inbound.sha)) {
+      return { wrote: false, shipped: false };
+    }
     if (milestone.previewUrl === checked.href && milestone.previewCommit === inbound.sha) {
       return { wrote: false, shipped: false };
+    }
+    // The build of a newer commit can arrive before GitHub's synchronize event.
+    if (milestone.status === 'Ready to Ship' && milestone.previewCommit !== inbound.sha) {
+      await reflectBranchPush(ctx, milestone, { sha: inbound.sha, at: now });
     }
     await ctx.db.patch(milestone._id, {
       previewUrl: checked.href,
@@ -246,6 +307,13 @@ async function applyMilestoneInbound(
   // A merge that lands while Peter's merge run is active is the Portal's: it ships in his
   // name without waiting for the report, which then only adds the merge commit.
   const portalMerge = inbound.merged && mergeRunActive(milestone.mergeRunStatus);
+  let pushed = false;
+
+  // A new commit at Ready to Ship: the feed line, and approval back to unreviewed when it was approved.
+  if (!inbound.merged && milestone.status === 'Ready to Ship' && milestone.previewCommit !== inbound.sha) {
+    await reflectBranchPush(ctx, milestone, { sha: inbound.sha, at: now, prUrl: inbound.prUrl });
+    pushed = true;
+  }
 
   const patch: Record<string, unknown> = {};
   if (milestone.prUrl !== inbound.prUrl) patch.prUrl = inbound.prUrl;
@@ -286,7 +354,7 @@ async function applyMilestoneInbound(
       await ctx.scheduler.runAfter(0, internal.deploys.refreshMain, { projectId: milestone.projectId });
     }
   }
-  if (Object.keys(patch).length === 0 && !shipped) return { wrote: false, shipped: false };
+  if (Object.keys(patch).length === 0 && !shipped && !pushed) return { wrote: false, shipped: false };
   return { wrote: true, shipped };
 }
 

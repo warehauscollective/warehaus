@@ -90,6 +90,10 @@ _Avoid_: release, live version
 The mark staff see on a Shipped milestone whose merge is later than the deployed commit. These are what the Deploy to main counter counts. Clients see such a milestone as Ready to Ship until it is deployed.
 _Avoid_: pending release, unreleased
 
+**Mogbot**:
+The outside app on Peter's Mac, after Ship Studio, that opens a milestone branch's live preview for review and editing and pushes his edits back to the same `milestone/<slug>` branch. The Portal hands it a `mogbot://open` link, staff only, while the milestone is Building or Ready to Ship. The Portal sees Mogbot's pushes through its GitHub webhook, like any other push to the branch. Contract: `docs/mogbot.md`.
+_Avoid_: Ship Studio, Mogbot integration, editor app
+
 ## Tasks
 
 **Task change**:

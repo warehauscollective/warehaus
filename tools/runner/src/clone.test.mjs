@@ -4,7 +4,7 @@
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, it } from 'node:test';
@@ -70,5 +70,68 @@ describe('runner clones', () => {
     };
     const dir = repoTools({ exec }).ensureWorktree(join(home, 'repos/owner/same'), 'milestone/some-work');
     assert.equal(dir, join(home, 'worktrees/owner/same/milestone-some-work'));
+  });
+});
+
+describe('an existing milestone worktree before a run', () => {
+  const branch = 'milestone/mogbot-edits';
+  const repo = join(home, 'repos/owner/synced');
+  const dir = cloneWorktreePath(home, 'owner/synced', branch);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, '.git'), 'gitdir: elsewhere\n');
+
+  /** A fake git: `behind` and `ahead` count commits against origin, `dirty` is the status output. */
+  function fakeGit({ behind = 0, ahead = 0, dirty = '', remote = true } = {}) {
+    const calls = [];
+    const ok = (stdout = '') => ({ status: 0, stdout, stderr: '' });
+    const exec = (program, args, options) => {
+      calls.push(args.join(' '));
+      assert.equal(options.cwd, dir);
+      const [cmd] = args;
+      if (cmd === 'branch') return ok(`${branch}\n`);
+      if (cmd === 'fetch') return ok();
+      if (cmd === 'rev-parse') return remote ? ok('abc\n') : { status: 1, stdout: '', stderr: '' };
+      if (cmd === 'rev-list') return ok(`${args[2].startsWith('HEAD..') ? behind : ahead}\n`);
+      if (cmd === 'status') return ok(dirty);
+      if (cmd === 'merge') return ok();
+      return { status: 1, stdout: '', stderr: `unexpected git ${args.join(' ')}` };
+    };
+    return { calls, tools: repoTools({ exec }) };
+  }
+  const blocked = (error) => error.reason === 'The milestone branch moved on origin and cannot fast-forward';
+  const neverRewrites = (calls) => {
+    for (const call of calls) assert.doesNotMatch(call, /^(reset|rebase|push)|--force|-f\b/, call);
+  };
+
+  it('fetches the branch and changes nothing when it is up to date', () => {
+    const { calls, tools } = fakeGit();
+    assert.equal(tools.ensureWorktree(repo, branch), dir);
+    assert.ok(calls.includes(`fetch origin ${branch} --quiet`));
+    assert.equal(calls.some((call) => call.startsWith('merge')), false);
+    // No remote branch yet: nothing to sync either.
+    const fresh = fakeGit({ remote: false });
+    assert.equal(fresh.tools.ensureWorktree(repo, branch), dir);
+    assert.equal(fresh.calls.some((call) => call.startsWith('merge')), false);
+  });
+
+  it('fast-forwards to origin when Mogbot pushed commits', () => {
+    const { calls, tools } = fakeGit({ behind: 2 });
+    assert.equal(tools.ensureWorktree(repo, branch), dir);
+    assert.ok(calls.includes(`merge --ff-only --quiet origin/${branch}`), calls.join('\n'));
+    neverRewrites(calls);
+  });
+
+  it('blocks the run when the branch and origin have diverged', () => {
+    const { calls, tools } = fakeGit({ behind: 1, ahead: 1 });
+    assert.throws(() => tools.ensureWorktree(repo, branch), blocked);
+    assert.equal(calls.some((call) => call.startsWith('merge')), false);
+    neverRewrites(calls);
+  });
+
+  it('blocks the run when origin moved and the worktree has uncommitted changes', () => {
+    const { calls, tools } = fakeGit({ behind: 1, dirty: ' M feature.txt\n' });
+    assert.throws(() => tools.ensureWorktree(repo, branch), blocked);
+    assert.equal(calls.some((call) => call.startsWith('merge')), false);
+    neverRewrites(calls);
   });
 });

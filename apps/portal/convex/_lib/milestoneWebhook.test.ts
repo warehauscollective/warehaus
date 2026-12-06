@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { applyInbound } from '../sync/inbound';
+import { reviewForApi } from '../milestones';
+import { applyInbound, githubWebhook, vercelWebhook } from '../sync/inbound';
 import { pullRequestUrl } from './agentRun';
 import {
   decideGitHubWebhook,
@@ -14,7 +15,7 @@ import {
 } from './inboundWebhook';
 import { branchCandidate, uniqueMilestoneBranch } from './milestoneBranchStore';
 import { memoryCtx, type MemoryCtx } from './memoryCtx.testkit';
-import { seedMilestone, seedMilestoneWorld } from './seedRows.testkit';
+import { seedContact, seedMilestone, seedMilestoneWorld } from './seedRows.testkit';
 
 const SECRET = 'webhook-secret-for-tests';
 const SHA = 'a'.repeat(40);
@@ -338,5 +339,224 @@ describe('branch names', () => {
     for (const value of ['https://example.com/pull/1', 'https://github.com/a/b/issues/1', 'javascript:alert(1)', 140, null]) {
       assert.equal(pullRequestUrl(value), null, String(value));
     }
+  });
+});
+
+describe('a push to the branch at Ready to Ship (Mogbot or anywhere)', () => {
+  const OLD = 'b'.repeat(40);
+  const NEW = 'c'.repeat(40);
+
+  function syncBody(sha: string) {
+    return JSON.stringify({
+      action: 'synchronize',
+      pull_request: {
+        number: 140,
+        title: 'Client experience launch',
+        body: 'One pull request for the whole milestone.',
+        merged: false,
+        head: { sha, ref: BRANCH },
+        base: { ref: 'main' },
+      },
+      repository: { full_name: 'warehauscollective/warehaus', default_branch: 'main' },
+    });
+  }
+
+  async function githubRequest(rawBody: string, delivery: string) {
+    return new Request('https://example.test/github/webhook', {
+      method: 'POST',
+      headers: {
+        'x-hub-signature-256': await githubSignatureHeader(rawBody, SECRET),
+        'x-github-event': 'pull_request',
+        'x-github-delivery': delivery,
+      },
+      body: rawBody,
+    });
+  }
+
+  async function vercelRequest(sha: string) {
+    const rawBody = JSON.stringify({
+      id: `evt_${sha.slice(0, 7)}`,
+      type: 'deployment.succeeded',
+      payload: {
+        project: { name: 'warehaus-portal' },
+        deployment: {
+          id: `dpl_${sha.slice(0, 7)}`,
+          name: 'warehaus-portal',
+          url: `warehaus-portal-${sha.slice(0, 7)}-warehaus-collective.vercel.app`,
+          meta: { githubCommitSha: sha, githubCommitRef: BRANCH, githubOrg: 'warehauscollective', githubRepo: 'warehaus' },
+        },
+      },
+    });
+    return new Request('https://example.test/vercel/webhook', {
+      method: 'POST',
+      headers: { 'x-vercel-signature': await vercelSignatureHeader(rawBody, SECRET) },
+      body: rawBody,
+    });
+  }
+
+  /** The webhook's one mutation, run for real against the same store. */
+  function runApply(t: MemoryCtx) {
+    return {
+      respond: (call: { name: string; args: unknown }) =>
+        call.name === 'sync/inbound:applyInbound' ? t.call(applyInbound, call.args as Record<string, unknown>) : undefined,
+    };
+  }
+
+  async function withSecrets(fn: () => Promise<void>) {
+    const previous = [process.env.GITHUB_WEBHOOK_SECRET, process.env.VERCEL_WEBHOOK_SECRET];
+    process.env.GITHUB_WEBHOOK_SECRET = SECRET;
+    process.env.VERCEL_WEBHOOK_SECRET = SECRET;
+    try {
+      await fn();
+    } finally {
+      if (previous[0] === undefined) delete process.env.GITHUB_WEBHOOK_SECRET;
+      else process.env.GITHUB_WEBHOOK_SECRET = previous[0];
+      if (previous[1] === undefined) delete process.env.VERCEL_WEBHOOK_SECRET;
+      else process.env.VERCEL_WEBHOOK_SECRET = previous[1];
+    }
+  }
+
+  /** Approved at OLD, with the review row that holds the approved commit. */
+  function approvedWorld(milestone: Record<string, unknown> = {}) {
+    const w = world({
+      milestone: {
+        previewCommit: OLD,
+        previewPrNumber: 140,
+        previewPrTitle: 'Client experience launch',
+        previewBranch: BRANCH,
+        prUrl: 'https://github.com/warehauscollective/warehaus/pull/140',
+        iteration: 1,
+        ...milestone,
+      },
+    });
+    const peter = seedContact(w.t, w.orgId, { email: 'peter@warehaus.co', role: 'Warehaus Staff', name: 'Peter' });
+    w.t.seed('milestoneReviews', {
+      orgId: w.orgId,
+      milestoneId: w.milestoneId,
+      iteration: 1,
+      decision: 'approve',
+      notes: '',
+      decidedBy: peter,
+      decidedAt: 1,
+      source: 'portal',
+      prNumber: 140,
+      commit: OLD,
+      createdTaskIds: [],
+    });
+    w.t.reads.reset();
+    return w;
+  }
+
+  const notes = (t: MemoryCtx) => t.rows('agentEvents').map((row) => row.summary);
+  const asks = (t: MemoryCtx) => t.rows('milestoneNotes').filter((row) => row.open === true && row.reason === 'approval');
+
+  it('writes one Branch updated line, and a repeat delivery writes nothing', async () => {
+    const { t, milestone } = world({ milestone: { approval: 'unreviewed', previewCommit: OLD } });
+    await withSecrets(async () => {
+      const first = await t.callHttp(githubWebhook, await githubRequest(syncBody(NEW), 'push-1'), runApply(t));
+      assert.equal(first.status, 200);
+      assert.deepEqual(notes(t), ['Branch updated · ccccccc']);
+      assert.equal(t.rows('agentEvents')[0]?.key, `push:${NEW}`);
+      assert.equal(milestone()?.previewCommit, NEW);
+      // GitHub retries the same delivery, then sends the same commit under a new id.
+      await t.callHttp(githubWebhook, await githubRequest(syncBody(NEW), 'push-1'), runApply(t));
+      await t.callHttp(githubWebhook, await githubRequest(syncBody(NEW), 'push-2'), runApply(t));
+    });
+    assert.equal(t.rows('agentEvents').length, 1);
+    assert.equal(milestone()?.approval, 'unreviewed');
+    assert.deepEqual(t.reads.unbounded(), []);
+    assert.deepEqual(t.reads.unindexed(), []);
+  });
+
+  it('sends approval back to unreviewed on a new commit and opens one approval Ask', async () => {
+    const { t, milestone } = approvedWorld({ decidedAt: 5 });
+    await withSecrets(async () => {
+      await t.callHttp(githubWebhook, await githubRequest(syncBody(NEW), 'push-3'), runApply(t));
+      await t.callHttp(githubWebhook, await githubRequest(syncBody(NEW), 'push-4'), runApply(t));
+    });
+    assert.equal(milestone()?.approval, 'unreviewed');
+    assert.equal(milestone()?.decidedAt, undefined);
+    assert.equal(milestone()?.approverContactId, undefined);
+    assert.equal(milestone()?.previewCommit, NEW);
+    assert.deepEqual(notes(t), ['Branch updated · ccccccc', 'New commit after approval · approve again']);
+    assert.equal(asks(t).length, 1);
+    assert.deepEqual(t.reads.unbounded(), []);
+    assert.deepEqual(t.reads.unindexed(), []);
+  });
+
+  it('lets Peter approve the same iteration again at the new commit', async () => {
+    const { t, milestone } = approvedWorld({ localPreviewUrl: 'http://localhost:3100' });
+    await withSecrets(async () => {
+      await t.callHttp(githubWebhook, await githubRequest(syncBody(NEW), 'push-9'), runApply(t));
+    });
+    assert.equal(milestone()?.approval, 'unreviewed');
+    const again = await t.call<{ ok: boolean; error?: string; idempotent?: boolean }>(reviewForApi, {
+      milestoneId: milestone()?._id,
+      iteration: 1,
+      decision: 'approve',
+      notes: '',
+      taskIds: [],
+      tokenName: 'grok-bot',
+    });
+    assert.equal(again.ok, true, again.error ?? '');
+    assert.equal(again.idempotent, false);
+    assert.equal(milestone()?.approval, 'approved');
+    const reviews = t.rows('milestoneReviews');
+    assert.equal(reviews.length, 1);
+    assert.equal(reviews[0]?.commit, NEW);
+    assert.equal(asks(t).length, 0);
+  });
+
+  it('attaches the Vercel build of a new commit to an approved milestone and resets approval once', async () => {
+    const { t, milestone } = approvedWorld();
+    await withSecrets(async () => {
+      await t.callHttp(vercelWebhook, await vercelRequest(NEW), runApply(t));
+      // GitHub's synchronize for the same commit lands after the build.
+      await t.callHttp(githubWebhook, await githubRequest(syncBody(NEW), 'push-5'), runApply(t));
+    });
+    assert.equal(milestone()?.approval, 'unreviewed');
+    assert.equal(milestone()?.previewCommit, NEW);
+    assert.equal(milestone()?.previewUrl, `https://warehaus-portal-ccccccc-warehaus-collective.vercel.app`);
+    assert.deepEqual(notes(t), [
+      'Branch updated · ccccccc',
+      'New commit after approval · approve again',
+      'Vercel preview ready · ccccccc',
+    ]);
+    assert.equal(asks(t).length, 1);
+    assert.deepEqual(t.reads.unbounded(), []);
+    assert.deepEqual(t.reads.unindexed(), []);
+  });
+
+  it('changes nothing for the commit Peter approved', async () => {
+    const { t, milestone } = approvedWorld();
+    const before = JSON.stringify(milestone());
+    await withSecrets(async () => {
+      await t.callHttp(githubWebhook, await githubRequest(syncBody(OLD), 'push-6'), runApply(t));
+      await t.callHttp(vercelWebhook, await vercelRequest(OLD), runApply(t));
+    });
+    assert.equal(JSON.stringify(milestone()), before);
+    assert.equal(t.rows('agentEvents').length, 0);
+    assert.equal(asks(t).length, 0);
+  });
+
+  it('keeps approval when the stored commit is behind but the approved review names this commit', async () => {
+    const { t, milestone } = approvedWorld({ previewCommit: 'd'.repeat(40) });
+    await withSecrets(async () => {
+      await t.callHttp(githubWebhook, await githubRequest(syncBody(OLD), 'push-7'), runApply(t));
+    });
+    assert.equal(milestone()?.approval, 'approved');
+    assert.deepEqual(notes(t), ['Branch updated · bbbbbbb']);
+    assert.equal(asks(t).length, 0);
+  });
+
+  it('adds no line for a push during Building', async () => {
+    const { t, milestone } = world({ milestone: { status: 'Building', approval: 'unreviewed', previewCommit: OLD } });
+    await withSecrets(async () => {
+      await t.callHttp(githubWebhook, await githubRequest(syncBody(NEW), 'push-8'), runApply(t));
+    });
+    assert.equal(milestone()?.previewCommit, NEW);
+    assert.equal(t.rows('agentEvents').length, 0);
+    assert.deepEqual(t.reads.unbounded(), []);
+    assert.deepEqual(t.reads.unindexed(), []);
   });
 });

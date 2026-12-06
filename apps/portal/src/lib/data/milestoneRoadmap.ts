@@ -147,6 +147,10 @@ export function fixtureMilestones(
   );
 }
 
+/** The deep link the server would build for the fixture branch (buildMogbotLink). */
+export const FIXTURE_MOGBOT_URL =
+  'mogbot://open?repo=warehauscollective%2Fwarehaus&branch=milestone%2Forder-ahead&milestone=m-launch&local=http%3A%2F%2Flocalhost%3A3200';
+
 const PREVIEW_REVIEW_AT = Date.parse('2026-11-03T15:00:00Z');
 
 /** Fixture Peter tile: Ready to Ship with a review preview so Approve attaches under the stage. */
@@ -412,10 +416,12 @@ export function applyFixtureMilestonePreview(
   if (params.get('tiles') === 'links' || params.get('tiles') === 'ready') {
     const ready = params.get('tiles') === 'ready';
     return next.map((milestone, index) => {
-      if (index !== 0) return { ...milestone, localPreviewUrl: null, figmaUrl: null };
+      if (index !== 0) return { ...milestone, localPreviewUrl: null, figmaUrl: null, mogbotUrl: null };
       return {
         ...milestone,
         localPreviewUrl: 'http://localhost:3200',
+        // Staff only, like the local preview: the card shows it to staff alone (docs/mogbot.md).
+        mogbotUrl: FIXTURE_MOGBOT_URL,
         figmaUrl: 'https://www.figma.com/design/TS3DcaCgrIdYf0jhvnMy3k/Portal',
         figmaFrameUrls: [
           'https://www.figma.com/design/TS3DcaCgrIdYf0jhvnMy3k/Warehaus-Studio?node-id=1352-10004',
