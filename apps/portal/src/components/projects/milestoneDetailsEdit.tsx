@@ -15,7 +15,7 @@ import { Icon } from '@/components/ui/Icon';
 import { PortalModal, type PortalModalHeader } from '@/components/ui/PortalModal';
 import { OutlineButton, PrimaryButton } from '@/components/ui/primitives';
 import { FieldLabel, Panel, fieldStyle } from './milestoneChrome';
-import { ShipConfirm, ShipNote, StatusPlayButton, shipPlayLock, useMilestoneStatusMoves, useShip } from './MilestoneStatusControl';
+import { MergingGlyph, ShipConfirm, ShipNote, StatusPlayButton, shipPlayLock, statusTriggerLabel, useMilestoneStatusMoves, useShip } from './MilestoneStatusControl';
 import { BuildingIndicator, BuildingPhaseSuffix, BuildRunSuffix, useBuildRunState } from './BuildingIndicator';
 import { DeploySuffix } from './DeploySuffix';
 import type { BuildingPhase } from '@convex/_lib/designGate';
@@ -490,10 +490,12 @@ export function useMilestoneDetailEdits({
               fieldLabel="STATUS"
               testId="milestone-status-edit"
               valueTestId="milestone-status"
-              label={moves.saving ? `${statusNow}…` : statusNow}
-              leading={buildState && !moves.saving ? <BuildingIndicator state={buildState} /> : null}
+              label={statusTriggerLabel({ status: statusNow, saving: moves.saving, mergeRun: ship.run })}
+              leading={
+                ship.locked ? <MergingGlyph /> : buildState && !moves.saving ? <BuildingIndicator state={buildState} /> : null
+              }
               trailing={
-                moves.saving ? null : (
+                moves.saving || ship.locked ? null : (
                   <>
                     <BuildingPhaseSuffix status={statusNow} phase={milestone.designGate?.phase} />
                     <DeploySuffix status={statusNow} mark={milestone.deploy} />
@@ -548,7 +550,7 @@ export function useMilestoneDetailEdits({
               <StatusMenu current={statusNow} canClose={canClose} openCount={openCount} onPick={pickStatus} onClose={() => closeOverlay(true)} buildState={buildState} phase={milestone.designGate?.phase} peterOnly={ship.peterOnly} />
             </Popover>
           ) : null}
-          {ship.run ? (
+          {ship.run && ship.run.state !== 'merging' ? (
             <div style={{ marginTop: 8 }}>
               <ShipNote run={ship.run} onRetry={ship.retry} retrying={ship.retrying} error={ship.retryError} />
             </div>

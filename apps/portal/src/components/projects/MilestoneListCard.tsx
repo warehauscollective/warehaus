@@ -402,6 +402,7 @@ export function MilestoneListCard({
       open={stageMenuOpen && !ship.locked}
       onToggle={toggleMenu}
       locked={ship.locked}
+      mergeRun={ship.run}
       playTo={moves.playTo}
       onPlay={() => {
         setStageMenuOpen(false);
@@ -619,7 +620,7 @@ export function MilestoneListCard({
             </TileStagePopover>
           ) : null}
         </div>
-        {ship.run ? (
+        {ship.run && ship.run.state !== 'merging' ? (
           <div className={narrow ? 'w-full' : 'w-full lg:w-[174px]'}>
             <ShipNote run={ship.run} onRetry={ship.retry} retrying={ship.retrying} error={ship.retryError} />
           </div>
