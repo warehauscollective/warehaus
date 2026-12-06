@@ -67,7 +67,7 @@ describe('Open in Mogbot on the review card', () => {
   it('never imports the native bridge or reads the user agent', () => {
     for (const file of ['./MilestoneReview.tsx', './MilestoneListCard.tsx']) {
       const source = readFileSync(new URL(file, import.meta.url), 'utf8');
-      assert.equal(source.includes('@warehaus/native-bridge'), false, file);
+      assert.equal(source.includes(['@warehaus', 'native-bridge'].join('/')), false, file);
       assert.equal(/userAgent/.test(source), false, file);
     }
   });
