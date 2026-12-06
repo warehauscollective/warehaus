@@ -15,7 +15,7 @@ import { Icon } from '@/components/ui/Icon';
 import { PortalModal, type PortalModalHeader } from '@/components/ui/PortalModal';
 import { OutlineButton, PrimaryButton } from '@/components/ui/primitives';
 import { FieldLabel, Panel, fieldStyle } from './milestoneChrome';
-import { MergingGlyph, ShipConfirm, ShipNote, StatusPlayButton, shipPlayLock, statusTriggerLabel, useMilestoneStatusMoves, useShip } from './MilestoneStatusControl';
+import { MergingGlyph, STATUS_BOX_INSET, ShipConfirm, ShipNote, StatusPlayButton, shipPlayLock, statusButtonRadiusVar, statusTriggerLabel, useMilestoneStatusMoves, useShip } from './MilestoneStatusControl';
 import { BuildingIndicator, BuildingPhaseSuffix, BuildRunSuffix, useBuildRunState } from './BuildingIndicator';
 import { DeploySuffix } from './DeploySuffix';
 import { statusGrillAction } from './milestoneGrillView';
@@ -557,7 +557,7 @@ export function useMilestoneDetailEdits({
                 setOverlay(null);
                 onGrill(grillAction.mode);
               }}
-              style={{ boxSizing: 'border-box', width: '100%', height: 36, marginTop: 8, border: '1px solid var(--border-2)', borderRadius: 10, background: 'transparent', color: 'var(--fg)', fontSize: 13, cursor: grillBusy ? 'default' : 'pointer', opacity: grillBusy ? 0.6 : 1 }}
+              style={{ boxSizing: 'border-box', width: '100%', height: 36, marginTop: 8, border: '1px solid var(--border-2)', borderRadius: PICKER_RADIUS, background: 'transparent', color: 'var(--fg)', fontSize: 13, cursor: grillBusy ? 'default' : 'pointer', opacity: grillBusy ? 0.6 : 1 }}
             >
               {grillAction.label}
             </button>
@@ -1163,6 +1163,11 @@ function DetailRow({
  * inside it, and the value below. `after` sits beside the trigger as its own
  * control (the status play button), never inside the button.
  */
+/** The picker outline (`.milestone-picker` in global.css) and its padding. */
+const PICKER_RADIUS = 10;
+const PICKER_PAD_Y = 6;
+const PICKER_PAD_X = 8;
+
 function ValueButton({
   fieldLabel,
   label,
@@ -1200,7 +1205,7 @@ function ValueButton({
       data-picker-outline=""
       style={{
         boxSizing: 'border-box',
-        padding: '6px 8px',
+        padding: `${PICKER_PAD_Y}px ${PICKER_PAD_X}px`,
         ...(locked ? { borderStyle: 'dashed', borderColor: 'var(--border-2)' } : {}),
       }}
     >
@@ -1252,7 +1257,20 @@ function ValueButton({
           )}
         </span>
       </button>
-      {after}
+      {after ? (
+        // STATUS_BOX_INSET from the outline's right and bottom edges, with
+        // corners concentric to its PICKER_RADIUS, without moving the value.
+        <span
+          className="inline-flex shrink-0"
+          style={{
+            marginRight: STATUS_BOX_INSET - PICKER_PAD_X,
+            marginBottom: STATUS_BOX_INSET - PICKER_PAD_Y,
+            ...statusButtonRadiusVar(PICKER_RADIUS - STATUS_BOX_INSET),
+          }}
+        >
+          {after}
+        </span>
+      ) : null}
     </div>
   );
 }

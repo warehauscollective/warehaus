@@ -37,6 +37,25 @@ import {
 import { PortalModal } from '@/components/ui/PortalModal';
 import { OutlineButton, PrimaryButton } from '@/components/ui/primitives';
 
+/**
+ * The status box geometry. The tile's status control (and the status and
+ * approve box around it) has STATUS_BOX_RADIUS corners. Every button inside
+ * sits STATUS_BOX_INSET in from the edge and takes STATUS_BUTTON_RADIUS, so
+ * its corners are concentric with the box. Play, Approve, Approve designs,
+ * the Figma link, Request design changes, grill and ShipNote's Retry all use
+ * them.
+ */
+export const STATUS_BOX_RADIUS = 9;
+export const STATUS_BOX_INSET = 4;
+export const STATUS_BUTTON_RADIUS = STATUS_BOX_RADIUS - STATUS_BOX_INSET;
+/** The tile status control's height, border included. */
+const STATUS_CONTROL_HEIGHT = 34;
+
+/** Sets the play box radius (`.milestone-play-box` reads `--status-button-radius`). */
+export function statusButtonRadiusVar(radius: number = STATUS_BUTTON_RADIUS): CSSProperties {
+  return { ['--status-button-radius' as string]: `${radius}px` } as CSSProperties;
+}
+
 /** Shown on the control after a failed save. The status has already rolled back. */
 export const STATUS_SAVE_ERROR = 'Couldn’t save. Nothing changed.';
 /** The Undo toast stays this long. */
@@ -348,11 +367,16 @@ export function TileStatusControl({
         display: 'flex',
         alignItems: 'center',
         gap: 8,
-        height: 34,
-        padding: showPlay ? '4px 6px 4px 12px' : '4px 12px',
+        // Bare, the box around it draws the border and the inset, so the
+        // label and play land where they would on the outlined control.
+        height: bare ? STATUS_CONTROL_HEIGHT - 2 - 2 * STATUS_BOX_INSET : STATUS_CONTROL_HEIGHT,
+        padding: bare
+          ? showPlay ? `0 0 0 ${12 - STATUS_BOX_INSET}px` : `0 ${12 - STATUS_BOX_INSET}px`
+          : showPlay ? `${STATUS_BOX_INSET}px ${STATUS_BOX_INSET}px ${STATUS_BOX_INSET}px 12px` : `${STATUS_BOX_INSET}px 12px`,
         border: bare ? 0 : '1px solid var(--border-2)',
-        borderRadius: bare ? 0 : 9,
+        borderRadius: bare ? 0 : STATUS_BOX_RADIUS,
         background: bare ? 'transparent' : 'var(--surface)',
+        ...statusButtonRadiusVar(),
       }}
     >
       <button
@@ -573,7 +597,7 @@ export function ShipNote({
             width: '100%',
             padding: '12px 16px',
             border: '1px solid var(--border-2)',
-            borderRadius: 6,
+            borderRadius: STATUS_BUTTON_RADIUS,
             background: 'transparent',
             color: 'var(--fg)',
             fontFamily: 'var(--font-geist), var(--font-body)',
