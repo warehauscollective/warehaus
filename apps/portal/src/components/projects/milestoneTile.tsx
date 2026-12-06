@@ -7,7 +7,7 @@ import type { MilestoneRoadmapView } from '@convex/_lib/milestones';
 import { FIXTURE_CONTACTS, FIXTURE_PROJECTS } from '@/lib/data/fixtures';
 import { type OwnerChoice } from './milestoneDetailsEdit';
 import { type PortalTask } from '@/lib/data/view-models';
-import { milestoneStatusGlyph } from './MilestoneStatusControl';
+import { milestoneStatusGlyph, planningActive, usesTriangle, type MilestonePlanning } from './MilestoneStatusControl';
 import {
   localMonthDay,
 } from './milestoneGuards';
@@ -158,8 +158,20 @@ export function milestoneTileHeadline(input: {
  * The tile shows the same Status as the details panel. Shipped appears only
  * once it is stored. Approval is the review result, not a status.
  */
-export function milestoneTileStatus(input: { status: MilestoneStatus }): { label: MilestoneStatus; glyph: string } {
-  return { label: input.status, glyph: milestoneStatusGlyph(input.status) };
+export function milestoneTileStatus(input: { status: MilestoneStatus; planning?: MilestonePlanning | null }): {
+  label: MilestoneStatus;
+  glyph: string;
+  /** Idea, Planning and Awaiting Go show the triangle of dots instead of the glyph. */
+  triangle: boolean;
+  /** The triangle loops while a planning run is queued or running. */
+  active: boolean;
+} {
+  return {
+    label: input.status,
+    glyph: milestoneStatusGlyph(input.status),
+    triangle: usesTriangle(input.status),
+    active: planningActive(input.status, input.planning),
+  };
 }
 
 function progressBase(done: number, total: number, phone: boolean): string {
