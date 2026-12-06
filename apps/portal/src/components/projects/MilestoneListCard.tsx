@@ -348,6 +348,8 @@ export function MilestoneListCard({
   const showStaffOnly = staff && milestone.publishToWarehaus === false;
   const localUrl = staff ? milestone.localPreviewUrl ?? null : null;
   const figmaUrl = staff ? milestone.figmaUrl ?? null : null;
+  // Staff only, and only when the server built the link (docs/mogbot.md).
+  const mogbotUrl = staff ? milestone.mogbotUrl ?? null : null;
   // The Figma icon beside Approve designs opens the first link the Details panel lists.
   const firstFigma = staff ? firstFigmaLink(milestone.figmaUrl, milestone.figmaFrameUrls) : null;
   const previewHint = staff ? localPreviewHint(localUrl) : null;
@@ -603,6 +605,12 @@ export function MilestoneListCard({
                 )}
               </button>
             )
+          ) : null}
+          {mogbotUrl ? (
+            <a data-testid="milestone-open-in-mogbot" className={narrow ? undefined : 'lg:order-1'} href={mogbotUrl} style={linkButtonStyle(false)}>
+              <Icon name="Code" />
+              Open in Mogbot
+            </a>
           ) : null}
           {staff && figmaUrl ? (
             <a data-testid="milestone-figma" className="lg:order-3" href={figmaUrl} target="_blank" rel="noreferrer" style={linkButtonStyle(false)}>

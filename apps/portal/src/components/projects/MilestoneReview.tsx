@@ -46,6 +46,11 @@ export const RETRY_DISABLED_OPACITY = 0.4;
 export const WAITING_COPY = 'Staff attach a preview link when this is ready for review. The link shows here and in Grok Bot chat.';
 export const LOCAL_PREVIEW_NOTE = 'Your Mac · shared dev Convex · test data';
 export const VERCEL_PREVIEW_NOTE = 'Staff · protected Vercel preview · sign in';
+export const OPEN_IN_MOGBOT = 'Open in Mogbot';
+/** The helper beside Open in Mogbot on the review card (Figma Organism/ReviewCard State=open-in-mogbot). */
+export function mogbotHelper(branch: string | null): string {
+  return `Staff only · opens ${branch ?? 'the branch'} in Mogbot. Pushes from Mogbot update this card and the preview.`;
+}
 export const DEPLOY_FOOTER = `${APPROVE_NOTE} · Peter only`;
 /** Figma ReviewCard 719:10269, State=backend-pushing, backend-on-branch, backend-replaced, backend-failed. */
 export const BACKEND_PUSHING = 'Pushing this branch’s backend to shared dev…';
@@ -86,6 +91,8 @@ export type ReviewSurfaceModel = {
   previewUrl: string | null;
   /** The local build on Peter's Mac. */
   localPreviewUrl?: string | null;
+  /** Staff only: the mogbot://open link (docs/mogbot.md). Null or absent hides Open in Mogbot. */
+  mogbotUrl?: string | null;
   prNumber: number | null;
   prTitle: string | null;
   branch: string | null;
@@ -380,6 +387,40 @@ function PreviewBox({
 
 function previewHref(url: string): string {
   return /^https?:\/\//i.test(url) ? url : `http://${url}`;
+}
+
+/**
+ * Open in Mogbot beside the previews. A plain link: the browser or the Mac
+ * app hands mogbot:// to the system, so the page never asks which one it is in.
+ */
+function MogbotRow({ url, branch, phone }: { url: string; branch: string | null; phone: boolean }) {
+  return (
+    <div data-testid="review-mogbot" className={phone ? 'flex flex-col items-start gap-3' : 'flex items-center gap-4'}>
+      <a
+        href={url}
+        data-testid="review-open-in-mogbot"
+        className="portal-outline-button inline-flex shrink-0 items-center justify-center rounded-[9px] focus-visible:[--tw-outline-style:solid] focus-visible:outline-2 focus-visible:outline-[var(--info)] focus-visible:outline-offset-2"
+        style={{
+          boxSizing: 'border-box',
+          height: 44,
+          padding: '12px 16px',
+          border: '1px solid var(--border)',
+          borderRadius: 9,
+          color: 'var(--fg)',
+          fontFamily: 'var(--font-body)',
+          fontSize: 14,
+          fontWeight: 500,
+          whiteSpace: 'nowrap',
+          textDecoration: 'none',
+        }}
+      >
+        {OPEN_IN_MOGBOT}
+      </a>
+      <p className="ds-mono" style={{ margin: 0, fontSize: 12, lineHeight: '18px', color: 'var(--muted)', overflowWrap: 'anywhere' }}>
+        {mogbotHelper(branch)}
+      </p>
+    </div>
+  );
 }
 
 function StatusDot({ color }: { color: string }) {
@@ -1095,6 +1136,7 @@ export function MilestoneReviewSurface({
                 </div>
               </div>
             )}
+            {model.mogbotUrl ? <MogbotRow url={model.mogbotUrl} branch={model.branch} phone={phone} /> : null}
             {visual === 'fixes' && model.designCheckNote ? (
               <p style={{ margin: 0, fontSize: 13, lineHeight: '20px', color: 'var(--muted)' }}>{model.designCheckNote}</p>
             ) : null}
@@ -1339,6 +1381,7 @@ export function reviewModelFromMilestone(
   milestone: Pick<MilestoneRoadmapView, 'id' | 'name' | 'status' | 'approval' | 'rows'> & {
     review: MilestoneReviewView;
     localPreviewUrl?: string | null;
+    mogbotUrl?: string | null;
   },
 ): ReviewSurfaceModel {
   return {
@@ -1349,6 +1392,7 @@ export function reviewModelFromMilestone(
     approval: milestone.approval ?? 'unreviewed',
     previewUrl: milestone.review.previewUrl,
     localPreviewUrl: milestone.review.localPreviewUrl ?? milestone.localPreviewUrl ?? null,
+    mogbotUrl: milestone.mogbotUrl ?? null,
     prNumber: milestone.review.prNumber,
     prTitle: milestone.review.prTitle,
     branch: milestone.review.branch,

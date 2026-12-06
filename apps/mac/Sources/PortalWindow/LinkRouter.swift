@@ -16,8 +16,9 @@ public enum LinkDecision: Equatable, Sendable {
 /// Portal-origin navigations stay in the window; every other link goes to the
 /// default browser. Pure, so the rules are tested without a web view.
 public enum LinkRouter {
-    /// Schemes the browser may be handed. Anything else is cancelled.
-    static let browserSchemes: Set<String> = ["https", "http", "mailto"]
+    /// Schemes the system may be handed with NSWorkspace. Anything else is
+    /// cancelled. `mogbot` opens Mogbot on the milestone branch (docs/mogbot.md).
+    static let browserSchemes: Set<String> = ["https", "http", "mailto", "mogbot"]
 
     /// - Parameters:
     ///   - isMainFrame: false for an iframe inside the page. A request for a
