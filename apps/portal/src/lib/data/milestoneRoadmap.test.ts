@@ -5,7 +5,7 @@ import React, { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { MilestoneRoadmapView } from '@convex/_lib/milestones';
 import { FIXTURE_TASKS } from '@/lib/data/fixtures';
-import { applyFixtureMilestonePreview, fixtureMilestones } from '@/lib/data/milestoneRoadmap';
+import { applyFixtureMilestonePreview, FIXTURE_MOGBOT_URL, fixtureMilestones } from '@/lib/data/milestoneRoadmap';
 import {
   inclusiveProgressCopy,
   lastReviewLabel,
@@ -162,9 +162,13 @@ describe('fixture roadmap', () => {
     assert.equal(links[0]?.figmaFrameUrls?.length, 3);
     assert.equal(links[1]?.figmaFrameUrls, undefined);
     assert.equal(links[1]?.localPreviewUrl ?? null, null);
+    assert.equal(links[0]?.mogbotUrl, FIXTURE_MOGBOT_URL);
+    assert.match(links[0]?.mogbotUrl ?? '', /^mogbot:\/\/open\?/);
+    assert.equal(links[1]?.mogbotUrl, null);
     const ready = applyFixtureMilestonePreview(staff, '?tiles=ready');
     assert.equal(ready[0]?.review?.previewUrl, 'https://warehaus-portal-git-order-ahead-warehaus-collective.vercel.app');
     assert.equal(ready[0]?.figmaUrl, 'https://www.figma.com/design/TS3DcaCgrIdYf0jhvnMy3k/Portal');
+    assert.equal(ready[0]?.mogbotUrl, FIXTURE_MOGBOT_URL);
     const plain = applyFixtureMilestonePreview(staff, '?tiles=nofigma');
     assert.equal(plain[0]?.localPreviewUrl, 'http://localhost:3201');
     assert.equal(plain[0]?.figmaUrl ?? null, null);
@@ -465,6 +469,20 @@ describe('roadmap markup', () => {
     assert.equal(clientLinked.includes('milestone-local-preview'), false);
     assert.equal(clientLinked.includes('milestone-figma'), false);
     assert.equal(clientLinked.includes('preview not running'), false);
+    const mogbot = renderTile({
+      staff: true,
+      milestone: tileMilestone({ localPreviewUrl: 'http://localhost:3200', mogbotUrl: FIXTURE_MOGBOT_URL }),
+    });
+    const mogbotLink = /<a data-testid="milestone-open-in-mogbot"[^>]*href="([^"]+)"[^>]*>[\s\S]*?Open in Mogbot<\/a>/.exec(mogbot);
+    assert.ok(mogbotLink, 'Open in Mogbot on the tile');
+    assert.equal(mogbotLink[1]?.replaceAll('&amp;', '&'), FIXTURE_MOGBOT_URL);
+    assert.equal(/target=/.test(mogbotLink[0]), false);
+    assert.ok(mogbot.indexOf('milestone-local-preview') < mogbot.indexOf('milestone-open-in-mogbot'));
+    assert.equal(unlinked.includes('milestone-open-in-mogbot'), false);
+    assert.equal(
+      renderTile({ staff: false, milestone: tileMilestone({ mogbotUrl: FIXTURE_MOGBOT_URL }) }).includes('milestone-open-in-mogbot'),
+      false,
+    );
 
     assert.match(clientShipped, /data-testid="milestone-status-chip"[^>]*>[\s\S]*Shipped</);
     assert.match(clientShipped, />Open milestone</);
