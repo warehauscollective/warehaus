@@ -19,6 +19,7 @@ import {
   runClientCreateAttempt,
   runOutboxAttempt,
   runProjectCreateAttempt,
+  runResourceCreateAttempt,
   stateIdempotencyKey,
   takeOutboxLease,
   taskStatusIdempotencyKey,
@@ -563,5 +564,123 @@ describe('create resume', () => {
     assert.deepEqual(planCreateResume({ status: 'queued' }), { action: 'busy' });
     assert.equal(planCreateResume({ status: 'failed' }).action, 'retry');
     assert.equal(planCreateResume({ status: 'dead' }).action, 'retry');
+  });
+});
+
+describe('runResourceCreateAttempt', () => {
+  const RESOURCES = PORTAL_COLLECTIONS.sharedResources;
+  const PROJECT_PAGE = '2a8b1c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d';
+  const resourceFields = [
+    'Name',
+    'URL',
+    'Description',
+    'Type',
+    'Project',
+    'Client',
+    'Publish to Warehaus',
+    'Source',
+    'External ID',
+  ];
+  const resourceProps: WriteProperties = {
+    Name: 'Brand guidelines',
+    URL: 'https://example.com/brand',
+    Type: 'Link',
+    Project: [PROJECT_PAGE],
+    Client: [CLIENT_PAGE],
+    'Publish to Warehaus': false,
+    Source: 'portal',
+    'External ID': 'wh_res_brand',
+  };
+  const resourceItem = (overrides: Partial<OutboxItem> = {}) =>
+    item({
+      idempotencyKey: 'resource-create:wh_res_brand',
+      kind: 'resource-create',
+      database: 'sharedResources',
+      properties: resourceProps,
+      ...overrides,
+    });
+  const notionWithResources = () => fakeNotion({ [RESOURCES]: resourceFields });
+
+  it('creates the page in Shared Resources', async () => {
+    const notion = notionWithResources();
+    const outcome = await runResourceCreateAttempt({ item: resourceItem(), nowMs: 0, writebackEnabled: true, notion });
+    assert.equal(outcome.outcome, 'confirmed');
+    if (outcome.outcome !== 'confirmed') return;
+    assert.equal(outcome.reused, false);
+    const page = notion.page(outcome.write.notionPageId);
+    assert.equal(page?.dataSourceId, RESOURCES);
+    assert.equal(count(notion, 'create'), 1);
+  });
+
+  it('reuses a page with the same External ID on the same project', async () => {
+    const notion = notionWithResources();
+    notion.seedPage({
+      id: 'existing',
+      dataSourceId: RESOURCES,
+      properties: {
+        'External ID': richText('wh_res_brand'),
+        Project: { relation: [{ id: PROJECT_PAGE }] },
+      },
+    });
+    const outcome = await runResourceCreateAttempt({ item: resourceItem(), nowMs: 0, writebackEnabled: true, notion });
+    assert.equal(outcome.outcome, 'confirmed');
+    if (outcome.outcome === 'confirmed') {
+      assert.equal(outcome.reused, true);
+      assert.equal(outcome.write.notionPageId, 'existing');
+    }
+    assert.equal(count(notion, 'create'), 0);
+  });
+
+  it('rejects a matching page on another project', async () => {
+    const notion = notionWithResources();
+    notion.seedPage({
+      id: 'other',
+      dataSourceId: RESOURCES,
+      properties: {
+        'External ID': richText('wh_res_brand'),
+        Project: { relation: [{ id: CLIENT_PAGE }] },
+      },
+    });
+    const outcome = await runResourceCreateAttempt({ item: resourceItem(), nowMs: 0, writebackEnabled: true, notion });
+    assert.equal(outcome.outcome, 'rejected');
+    assert.equal(count(notion, 'create'), 0);
+  });
+
+  it('holds and calls nothing when write-back is off', async () => {
+    const notion = notionWithResources();
+    const outcome = await runResourceCreateAttempt({ item: resourceItem(), nowMs: 0, writebackEnabled: false, notion });
+    assert.equal(outcome.outcome, 'held');
+    assert.equal(notion.calls.length, 0);
+  });
+
+  it('rejects a property outside resource create without calling Notion', async () => {
+    const notion = notionWithResources();
+    const outcome = await runResourceCreateAttempt({
+      item: resourceItem({ properties: { ...resourceProps, File: 'x' } }),
+      nowMs: 0,
+      writebackEnabled: true,
+      notion,
+    });
+    assert.deepEqual(outcome, { outcome: 'rejected', reason: 'File is not part of resource create' });
+    assert.equal(notion.calls.length, 0);
+  });
+
+  it('rejects a URL that is not http or https', async () => {
+    const notion = notionWithResources();
+    const outcome = await runResourceCreateAttempt({
+      item: resourceItem({ properties: { ...resourceProps, URL: 'javascript:alert(1)' } }),
+      nowMs: 0,
+      writebackEnabled: true,
+      notion,
+    });
+    assert.equal(outcome.outcome, 'rejected');
+    assert.equal(notion.calls.length, 0);
+  });
+
+  it('retries when Notion fails the create', async () => {
+    const notion = notionWithResources();
+    notion.failNext('create', 503);
+    const outcome = await runResourceCreateAttempt({ item: resourceItem(), nowMs: 0, writebackEnabled: true, notion });
+    assert.equal(outcome.outcome, 'retry');
   });
 });

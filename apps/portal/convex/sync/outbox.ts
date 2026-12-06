@@ -11,6 +11,7 @@ import {
   isNewerEditedTime,
   outboxLeaseUnexpired,
   planIdempotentEnqueue,
+  resourceCreateEnqueueError,
   stageConfirmed,
   takeOutboxLease,
   taskLiveFieldsWriteError,
@@ -309,6 +310,16 @@ function validateEnqueueKind(input: {
   if (input.kind === 'client-create') {
     if (input.database !== 'clients') return 'Client create only writes the Clients database';
     return clientCreateEnqueueError(input.properties);
+  }
+  if (input.kind === 'resource-create') {
+    if (input.database !== 'sharedResources') {
+      return 'Resource create only writes the Shared Resources database';
+    }
+    // Name, URL, Description, Type, Project, Client, Publish to Warehaus, Source and External ID only.
+    // Name, URL, Project, Client and Source portal are required.
+    const validated = validatePropertyPatch({ database: 'sharedResources', properties: input.properties });
+    if (!validated.ok) return validated.errors.join('; ');
+    return resourceCreateEnqueueError(input.properties);
   }
   if (input.kind === 'createInvite') {
     if (input.database !== 'contacts') return 'Invites only write the Contacts database';

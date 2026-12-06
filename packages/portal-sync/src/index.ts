@@ -201,6 +201,28 @@ export {
 } from './projectCreate';
 
 export {
+  RESOURCE_CREATE_TYPE,
+  RESOURCE_CREATE_PROPERTY_NAMES,
+  RESOURCE_CREATE_TITLE_MAX,
+  RESOURCE_CREATE_URL_MAX,
+  RESOURCE_CREATE_DESCRIPTION_MAX,
+  resourceCreateExternalId,
+  resourceCreateUrl,
+  resourceCreateFieldErrors,
+  buildResourceCreateProperties,
+  resourceCreateEnqueueError,
+  asResourceCreateProperties,
+  toNotionResourceCreateProperties,
+  resourceCreatePageRequest,
+  resourceCreateSearchFilter,
+  decideResourceCreateDedupe,
+  resourceCreateConvexFields,
+  type ResourceCreateProperties,
+  type ResourceCreateBuild,
+  type ResourceCreateDedupe,
+} from './resourceCreate';
+
+export {
   companyNameKey,
   reservedClientSlug,
   slugFromCompanyName,
@@ -261,6 +283,7 @@ export {
   taskStatusIdempotencyKey,
   projectCreateIdempotencyKey,
   clientCreateIdempotencyKey,
+  resourceCreateIdempotencyKey,
   outboxKindSendsInvite,
   OUTBOX_KINDS,
   isOutboxKind,
@@ -276,6 +299,7 @@ export {
   runOutboxAttempt,
   runProjectCreateAttempt,
   runClientCreateAttempt,
+  runResourceCreateAttempt,
   missingWritebackProperty,
   missingWritebackProperties,
   missingWritebackReason,

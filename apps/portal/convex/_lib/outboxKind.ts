@@ -19,6 +19,7 @@ export const outboxKind = v.union(
   v.literal('update'),
   v.literal('project-create'),
   v.literal('client-create'),
+  v.literal('resource-create'),
   v.literal('createInvite'),
   v.literal('setInviteState'),
   v.literal('revert'),

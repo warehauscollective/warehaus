@@ -114,6 +114,7 @@ import type * as projectCreate from "../projectCreate.js";
 import type * as projectListPrefs from "../projectListPrefs.js";
 import type * as projects from "../projects.js";
 import type * as registrationGate from "../registrationGate.js";
+import type * as resourceCreate from "../resourceCreate.js";
 import type * as runnerApp from "../runnerApp.js";
 import type * as runners from "../runners.js";
 import type * as search from "../search.js";
@@ -259,6 +260,7 @@ declare const fullApi: ApiFromModules<{
   projectListPrefs: typeof projectListPrefs;
   projects: typeof projects;
   registrationGate: typeof registrationGate;
+  resourceCreate: typeof resourceCreate;
   runnerApp: typeof runnerApp;
   runners: typeof runners;
   search: typeof search;
