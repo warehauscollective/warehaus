@@ -9,6 +9,9 @@ import type { Id } from '@convex/_generated/dataModel';
 import { formatDueDate } from '@convex/_lib/milestoneDetails';
 import type { MilestoneRoadmapView } from '@convex/_lib/milestones';
 import { PortalModal } from '@/components/ui/PortalModal';
+import { Icon } from '@/components/ui/Icon';
+import { NewResourceForm } from '@/components/resources/NewResourceForm';
+import { afterResourceCreated, mergeCreatedChoices, pendingCreated, type CreatedResource } from '@/components/resources/newResource';
 import { OutlineButton, PrimaryButton } from '@/components/ui/primitives';
 import { useSafeQuery } from '@/hooks/useSafeQuery';
 import { useMaxWidth } from '@/lib/design/useMaxWidth';
@@ -158,20 +161,69 @@ function resourceSummary(ids: readonly string[], choices: readonly ResourceChoic
   return titles.length > 0 ? titles.join(', ') : `${ids.length} attached`;
 }
 
-function AttachResourcesModal({
+/** The milestone's project, fixed in the New resource form opened from Attach resources. */
+export type MilestoneResourceProject = { id: string; name: string };
+
+/**
+ * Created resources the live query has not returned yet, merged into the
+ * choices, and selected. Shared by New milestone and Edit milestone details.
+ */
+function useCreatedResources(choices: readonly ResourceChoice[]) {
+  const [created, setCreated] = useState<CreatedResource[]>([]);
+  const [freshIds, setFreshIds] = useState<string[]>([]);
+  const waitingCount = pendingCreated(choices, created).length;
+  useEffect(() => {
+    // The live query now has these rows: stop carrying the local copies.
+    if (waitingCount !== created.length) setCreated((rows) => pendingCreated(choices, rows));
+  }, [choices, created.length, waitingCount]);
+  return {
+    freshIds,
+    merged: mergeCreatedChoices(choices, created),
+    add: (resource: CreatedResource, resourceIds: readonly string[], setResourceIds: (ids: string[]) => void) => {
+      const next = afterResourceCreated({ created, resourceIds }, resource);
+      setCreated(next.created);
+      setFreshIds((ids) => (ids.includes(resource.id) ? ids : [...ids, resource.id]));
+      setResourceIds(next.resourceIds);
+    },
+  };
+}
+
+const resourceRowStyle = {
+  borderRadius: 12,
+  padding: '10px 12px',
+  color: 'var(--fg)',
+  cursor: 'pointer',
+  gap: 12,
+} as const;
+
+export function AttachResourcesModal({
   choices,
+  freshIds = [],
   resourceIds,
   phone,
+  project,
+  fixtures,
+  hostSlug,
   onChange,
+  onCreated,
   onClose,
 }: {
   choices: readonly ResourceChoice[];
+  /** Ids created from this form. They carry the New tag. */
+  freshIds?: readonly string[];
   resourceIds: readonly string[];
   phone: boolean;
+  project: MilestoneResourceProject;
+  fixtures: boolean;
+  hostSlug?: string;
   onChange: (ids: string[]) => void;
+  onCreated: (resource: CreatedResource) => void;
   onClose: () => void;
 }) {
+  const [creating, setCreating] = useState(false);
+  const fresh = new Set(freshIds);
   return (
+    <>
     <PortalModal
       testId="milestone-attach-dialog"
       label="Attach resources"
@@ -181,15 +233,29 @@ function AttachResourcesModal({
       width={760}
       header="default"
       blueFocus
+      hidden={creating}
       panelStyle={{ padding: '8px 24px 16px' }}
       footer={
-        <div className="flex flex-wrap gap-2">
+        <div className="flex w-full items-center gap-2">
+          {phone ? null : <p className="ds-mono" style={{ fontSize: 12, lineHeight: '18px', color: 'var(--muted)' }}>Esc to close</p>}
+          <span className="flex-1" />
           <OutlineButton onClick={onClose}>Done</OutlineButton>
         </div>
       }
     >
       {choices.length === 0 ? (
-        <p style={{ margin: 0, fontSize: 14, lineHeight: '21px', color: 'var(--muted)' }}>No resources to attach.</p>
+        <div
+          data-testid="milestone-attach-empty"
+          className="flex flex-col items-center"
+          style={{ gap: 16, padding: '32px 24px', border: '1px dashed var(--border-2)', borderRadius: 12 }}
+        >
+          <PrimaryButton testId="milestone-new-resource" onClick={() => setCreating(true)}>
+            New resource
+          </PrimaryButton>
+          <p style={{ margin: 0, fontSize: 13, lineHeight: '20px', color: 'var(--muted)', textAlign: 'center' }}>
+            Add a link to this project. It is attached when you save the milestone.
+          </p>
+        </div>
       ) : (
         <ul className="flex flex-col gap-2" aria-label="Project resources">
           {choices.map((choice) => {
@@ -200,31 +266,67 @@ function AttachResourcesModal({
                   type="button"
                   aria-pressed={selected}
                   onClick={() => onChange(selected ? resourceIds.filter((id) => id !== choice.id) : [...resourceIds, choice.id])}
-                  className="milestone-field flex w-full items-center gap-3 text-left"
+                  className="milestone-field flex w-full items-center text-left"
                   style={{
+                    ...resourceRowStyle,
                     border: selected ? '1px solid var(--fg)' : '1px solid var(--border)',
-                    borderRadius: 12,
-                    padding: '10px 12px',
                     background: selected ? 'var(--surface-2)' : 'transparent',
-                    color: 'var(--fg)',
-                    cursor: 'pointer',
                   }}
                 >
-                  <span className="min-w-0 flex-1" style={{ fontSize: 14, fontWeight: 500 }}>{choice.title}</span>
-                  <span style={{ fontSize: 13, color: selected ? 'var(--fg)' : 'var(--muted)' }}>{selected ? 'Selected' : 'Attach'}</span>
+                  <Icon name="Link" color="muted" style={{ flex: '0 0 auto' }} />
+                  <span className="min-w-0 flex-1" style={{ fontSize: 14, lineHeight: '21px', fontWeight: 500 }}>{choice.title}</span>
+                  {fresh.has(choice.id) ? (
+                    <span
+                      data-testid="milestone-resource-new"
+                      className="ds-mono"
+                      style={{ fontSize: 12, lineHeight: '18px', color: 'var(--muted)', border: '1px solid var(--border-2)', borderRadius: 999, padding: '3px 8px' }}
+                    >
+                      New
+                    </span>
+                  ) : null}
+                  <span style={{ fontSize: 13, lineHeight: '20px', color: selected ? 'var(--fg)' : 'var(--muted)' }}>{selected ? 'Selected' : 'Attach'}</span>
                 </button>
               </li>
             );
           })}
+          <li>
+            <button
+              type="button"
+              data-testid="milestone-new-resource"
+              onClick={() => setCreating(true)}
+              className="milestone-field flex w-full items-center text-left"
+              style={{ ...resourceRowStyle, gap: 8, border: '1px dashed var(--border-2)', background: 'transparent' }}
+            >
+              <Icon name="Add" color="muted" style={{ flex: '0 0 auto' }} />
+              <span className="min-w-0 flex-1" style={{ fontSize: 14, lineHeight: '21px', fontWeight: 500 }}>New resource</span>
+              <span style={{ fontSize: 13, lineHeight: '20px', color: 'var(--muted)' }}>Add a link</span>
+            </button>
+          </li>
         </ul>
       )}
     </PortalModal>
+    {creating ? (
+      <NewResourceForm
+        project={{ kind: 'fixed', id: project.id, name: project.name }}
+        fixtures={fixtures}
+        hostSlug={hostSlug}
+        onClose={() => setCreating(false)}
+        onCreated={(resource) => {
+          onCreated(resource);
+          setCreating(false);
+        }}
+      />
+    ) : null}
+    </>
   );
 }
 
 export function EditDialog({
   milestone,
-  choices,
+  choices: liveChoices,
+  project,
+  fixtures,
+  hostSlug,
   busy,
   saveError,
   onClose,
@@ -232,11 +334,17 @@ export function EditDialog({
 }: {
   milestone: MilestoneRoadmapView;
   choices: ResourceChoice[];
+  project: MilestoneResourceProject;
+  fixtures: boolean;
+  hostSlug?: string;
   busy: boolean;
   saveError: string | null;
   onClose: () => void;
-  onSave: (fields: { name: string; objective: string; goals: string[]; resourceIds: string[] }) => void;
+  /** `choices` includes resources created in this dialog, so a fixture save can show their titles. */
+  onSave: (fields: { name: string; objective: string; goals: string[]; resourceIds: string[]; choices: ResourceChoice[] }) => void;
 }) {
+  const createdResources = useCreatedResources(liveChoices);
+  const choices = createdResources.merged;
   const [name, setName] = useState(milestone.name);
   const [objective, setObjective] = useState(milestone.objective);
   const [goals, setGoals] = useState(milestone.goals.join('\n'));
@@ -288,7 +396,7 @@ export function EditDialog({
             return;
           }
           setError(null);
-          onSave({ name, objective, goals: nextGoals, resourceIds });
+          onSave({ name, objective, goals: nextGoals, resourceIds, choices });
         }}
       >
         <FormFields
@@ -313,9 +421,14 @@ export function EditDialog({
     {attachOpen ? (
       <AttachResourcesModal
         choices={choices}
+        freshIds={createdResources.freshIds}
         resourceIds={resourceIds}
         phone={phone}
+        project={project}
+        fixtures={fixtures}
+        hostSlug={hostSlug}
         onChange={setResourceIds}
+        onCreated={(resource) => createdResources.add(resource, resourceIds, setResourceIds)}
         onClose={() => setAttachOpen(false)}
       />
     ) : null}
@@ -449,13 +562,15 @@ export function FieldMenu({
 
 export function CreateMilestone({
   projectId,
+  projectName,
   fixtures,
   hostSlug,
-  resourceChoices,
+  resourceChoices: liveChoices,
   onClose,
   onFixture,
 }: {
   projectId: Id<'projects'>;
+  projectName: string;
   fixtures: boolean;
   hostSlug?: string;
   resourceChoices: ResourceChoice[];
@@ -463,6 +578,8 @@ export function CreateMilestone({
   onFixture: (milestone: MilestoneRoadmapView) => void;
 }) {
   const create = useMutation(api.milestones.create);
+  const createdResources = useCreatedResources(liveChoices);
+  const resourceChoices = createdResources.merged;
   const ownerQuery = useSafeQuery<OwnerChoice[]>(
     api.milestones.ownerChoices,
     fixtures ? 'skip' : { projectId, hostSlug },
@@ -670,9 +787,14 @@ export function CreateMilestone({
     {layer === 'attach' ? (
       <AttachResourcesModal
         choices={resourceChoices}
+        freshIds={createdResources.freshIds}
         resourceIds={resourceIds}
         phone={phone}
+        project={{ id: projectId, name: projectName }}
+        fixtures={fixtures}
+        hostSlug={hostSlug}
         onChange={setResourceIds}
+        onCreated={(resource) => createdResources.add(resource, resourceIds, setResourceIds)}
         onClose={() => setLayer('form')}
       />
     ) : null}

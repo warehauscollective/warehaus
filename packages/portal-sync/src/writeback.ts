@@ -88,6 +88,8 @@ const RESOURCE_TYPES = [
   'Video',
   'PDF',
   'Article',
+  /** A link made in the Portal (resource create). The Portal reads it as Link. */
+  'Link',
 ] as const;
 const DOC_TYPES = [
   'Start Here',

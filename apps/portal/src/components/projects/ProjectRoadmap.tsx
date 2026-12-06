@@ -1002,6 +1002,7 @@ export function ProjectRoadmap({
       {createOpen && staff ? (
         <CreateMilestone
           projectId={projectId}
+          projectName={project.name}
           fixtures={fixtures}
           hostSlug={hostSlug}
           resourceChoices={resourceChoices}

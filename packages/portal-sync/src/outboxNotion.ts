@@ -15,6 +15,11 @@ import { PORTAL_COLLECTIONS } from './collections';
 import { extractRelationIds } from './extract';
 import { NotionError, type NotionClient, type NotionRawPage, type NotionWriteResult } from './notionClient';
 import { projectCreatePageRequest, projectCreateSearchFilter, type ProjectCreateProperties } from './projectCreate';
+import {
+  resourceCreatePageRequest,
+  resourceCreateSearchFilter,
+  type ResourceCreateProperties,
+} from './resourceCreate';
 import { readNotionPlain, toNotionProperties, type WriteProperties, type WritebackDatabase } from './writeback';
 
 type PageDatabase = Exclude<WritebackDatabase, 'activity'>;
@@ -118,4 +123,23 @@ export async function createClientPage(
 ): Promise<NotionWriteResult> {
   const sourceId = await notion.resolveDataSourceId(PORTAL_COLLECTIONS.clients);
   return notion.createPage('writeback', clientCreatePageRequest(sourceId, properties));
+}
+
+/** Shared Resources pages that already hold this External ID. Does not update them. */
+export async function searchResourceCreateHits(
+  notion: NotionClient,
+  externalId: string,
+): Promise<Array<{ notionPageId: string; projectNotionIds: string[] }>> {
+  if (!externalId) return [];
+  const pages = await searchPages(notion, 'sharedResources', resourceCreateSearchFilter(externalId));
+  return pages.map((page) => ({ notionPageId: page.id, projectNotionIds: extractRelationIds(page.properties?.Project) }));
+}
+
+/** Uses the resource-create property builder, not the generic create shaper. */
+export async function createResourcePage(
+  notion: NotionClient,
+  properties: ResourceCreateProperties,
+): Promise<NotionWriteResult> {
+  const sourceId = await notion.resolveDataSourceId(PORTAL_COLLECTIONS.sharedResources);
+  return notion.createPage('writeback', resourceCreatePageRequest(sourceId, properties));
 }

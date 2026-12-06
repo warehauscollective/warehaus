@@ -886,6 +886,9 @@ export function MilestoneDetailView({
         <EditDialog
           milestone={milestone}
           choices={choices}
+          project={{ id: project.id, name: project.name }}
+          fixtures={fixtures}
+          hostSlug={hostSlug}
           busy={busy}
           saveError={error}
           onClose={() => setEditing(false)}
@@ -896,7 +899,7 @@ export function MilestoneDetailView({
                 objective: fields.objective,
                 goals: fields.goals,
                 resources: fields.resourceIds
-                  .map((id) => choices.find((choice) => choice.id === id))
+                  .map((id) => fields.choices.find((choice) => choice.id === id))
                   .filter((choice): choice is ResourceChoice => choice != null)
                   .map((choice) => ({ id: choice.id, title: choice.title, url: null })),
               });

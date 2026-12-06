@@ -16,11 +16,18 @@ import {
   searchClientCreateHits,
   searchExistingPages,
   searchProjectCreateHits,
+  searchResourceCreateHits,
+  createResourcePage,
   writePage,
   type PageRead,
 } from './outboxNotion';
 import { asProjectCreateProperties, decideProjectCreateDedupe } from './projectCreate';
-import { PROJECT_PROPERTY_TIERS } from './tiers';
+import {
+  asResourceCreateProperties,
+  decideResourceCreateDedupe,
+  resourceCreateEnqueueError,
+} from './resourceCreate';
+import { PROJECT_PROPERTY_TIERS, SHARED_RESOURCE_PROPERTY_TIERS } from './tiers';
 import {
   decideCreateDedupe,
   searchPlanForCreate,
@@ -61,6 +68,7 @@ export const OUTBOX_KINDS = [
   'update',
   'project-create',
   'client-create',
+  'resource-create',
   'createInvite',
   'setInviteState',
   'revert',
@@ -134,6 +142,10 @@ export function projectCreateIdempotencyKey(externalId: string): string {
 
 export function clientCreateIdempotencyKey(externalId: string): string {
   return `client-create:${externalId}`;
+}
+
+export function resourceCreateIdempotencyKey(externalId: string): string {
+  return `resource-create:${externalId}`;
 }
 
 /** Invite mail runs only for these kinds. Client create is not one of them. */
@@ -618,6 +630,66 @@ export async function runProjectCreateAttempt(input: {
   const shaped = asProjectCreateProperties(properties);
   if (!shaped) return { outcome: 'rejected', reason: 'Project create payload is incomplete' };
   const response = await createProjectPage(input.notion, shaped);
+  if (!response.ok || !response.notionPageId) return retryOutcome(input.item, input.nowMs, response);
+  return {
+    outcome: 'confirmed',
+    reused: false,
+    write: {
+      notionPageId: response.notionPageId,
+      lastEditedTime: response.lastEditedTime ?? null,
+      properties,
+    },
+  };
+}
+
+/**
+ * Staff resource create (a link) on the outbox. An External ID hit on the
+ * same project is reused and not patched. A hit on another project is
+ * rejected. Write-back off calls nothing.
+ */
+export async function runResourceCreateAttempt(input: {
+  item: OutboxItem;
+  nowMs: number;
+  writebackEnabled: boolean;
+  notion: NotionClient;
+  owned?: boolean;
+  /** Property names on the live Shared Resources data source. Omit when the schema was not read. */
+  livePropertyNames?: readonly string[];
+}): Promise<AttemptOutcome> {
+  const plan = planOutboxAttempt(input.item, input.nowMs, input.writebackEnabled, { owned: input.owned });
+  if (plan.action === 'hold') return { outcome: 'held', reason: plan.reason };
+  if (plan.action === 'wait') return { outcome: 'wait' };
+  if (plan.action === 'dead') {
+    return { outcome: 'dead', notifyStaff: plan.notifyStaff, error: 'Outbox item exceeded 24h' };
+  }
+  if (input.item.database !== 'sharedResources') {
+    return { outcome: 'rejected', reason: 'Resource create only writes the Shared Resources database' };
+  }
+
+  const properties = input.item.properties;
+  const unknown = Object.keys(properties).filter((name) => !(name in SHARED_RESOURCE_PROPERTY_TIERS));
+  if (unknown.length > 0) {
+    return { outcome: 'rejected', reason: unknown.map((name) => `Unknown property ${name}`).join('; ') };
+  }
+  const invalid = resourceCreateEnqueueError(properties);
+  if (invalid) return { outcome: 'rejected', reason: invalid };
+  const shaped = asResourceCreateProperties(properties);
+  if (!shaped) return { outcome: 'rejected', reason: 'Resource create payload is incomplete' };
+  const schemaMiss = rejectIfSchemaMissing(properties, input.livePropertyNames);
+  if (schemaMiss) return schemaMiss;
+
+  const hits = await searchResourceCreateHits(input.notion, shaped['External ID']);
+  const dedupe = decideResourceCreateDedupe({ hits, projectNotionPageId: shaped.Project[0] });
+  if (dedupe.action === 'reject') return { outcome: 'rejected', reason: dedupe.reason };
+  if (dedupe.action === 'reuse') {
+    return {
+      outcome: 'confirmed',
+      reused: true,
+      write: { notionPageId: dedupe.notionPageId, lastEditedTime: null, properties },
+    };
+  }
+
+  const response = await createResourcePage(input.notion, shaped);
   if (!response.ok || !response.notionPageId) return retryOutcome(input.item, input.nowMs, response);
   return {
     outcome: 'confirmed',

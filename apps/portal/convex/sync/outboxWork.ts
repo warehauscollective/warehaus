@@ -21,6 +21,7 @@ import {
   runClientCreateAttempt,
   runOutboxAttempt,
   runProjectCreateAttempt,
+  runResourceCreateAttempt,
   type AttemptOutcome,
   type ClientCreateAttempt,
   type ClientUpsertFields,
@@ -241,6 +242,8 @@ async function execute(
       outcome = attempt;
     } else if (row.kind === 'project-create') {
       outcome = await runProjectCreateAttempt(common);
+    } else if (row.kind === 'resource-create') {
+      outcome = await runResourceCreateAttempt(common);
     } else if (row.kind === 'task-archive') {
       if (!row.notionPageId) {
         outcome = { outcome: 'rejected', reason: 'Archive requires a Notion page' };
