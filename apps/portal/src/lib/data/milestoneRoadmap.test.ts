@@ -190,17 +190,23 @@ describe('roadmap markup', () => {
   });
 
   it('matches the milestone tile status, date, and progress chip', () => {
-    assert.deepEqual(milestoneTileStatus({ status: 'Planning' }), {
-      label: 'Planning',
-      glyph: '/icons/item-stage.svg',
-    });
+    assert.equal(milestoneTileStatus({ status: 'Planning' }).label, 'Planning');
+    assert.equal(milestoneTileStatus({ status: 'Planning' }).triangle, true);
+    assert.equal(milestoneTileStatus({ status: 'Planning' }).active, false);
+    assert.equal(milestoneTileStatus({ status: 'Planning', planning: 'running' }).active, true);
+    assert.equal(milestoneTileStatus({ status: 'Idea' }).triangle, true);
+    assert.equal(milestoneTileStatus({ status: 'Awaiting Go' }).triangle, true);
     assert.deepEqual(milestoneTileStatus({ status: 'Building' }), {
       label: 'Building',
       glyph: '/icons/task-stage.svg',
+      triangle: false,
+      active: false,
     });
     assert.deepEqual(milestoneTileStatus({ status: 'Ready to Ship' }), {
       label: 'Ready to Ship',
       glyph: '/icons/task-stage.svg',
+      triangle: false,
+      active: false,
     });
     assert.equal(milestoneTileStatus({ status: 'Shipped' }).label, 'Shipped');
     assert.equal(milestoneTileStatus({ status: 'Shipped' }).glyph, '/icons/task-stage-shipped.svg');

@@ -8,7 +8,7 @@ import { TaskGlyph } from '@/components/tasks/TaskGlyph';
 import { Icon } from '@/components/ui/Icon';
 import { PortalToast } from '@/components/ui/PortalToast';
 import type { BuildRunState } from '@convex/_lib/buildRun';
-import { BuildingIndicator, BuildingPhaseSuffix, BuildRunSuffix } from './BuildingIndicator';
+import { BuildingIndicator, BuildingPhaseSuffix, BuildRunSuffix, StatusTriangleIndicator } from './BuildingIndicator';
 import type { BuildingPhase } from '@convex/_lib/designGate';
 import type { DeployMark } from '@convex/_lib/deploy';
 import { DeploySuffix } from './DeploySuffix';
@@ -73,6 +73,25 @@ export function shipPlayLock({
   if (peterOnly) return SHIP_ONLY_PETER;
   if (statusOptionLock('Shipped', canClose)) return shippedLockedReason(openCount);
   return null;
+}
+
+/** Idea, Planning and Awaiting Go show the triangle of dots instead of a glyph. */
+export function usesTriangle(status: MilestoneStatus): boolean {
+  return status === 'Idea' || status === 'Planning' || status === 'Awaiting Go';
+}
+
+/** The triangle animates only while a planning run is queued or running on a Planning milestone. */
+export function planningActive(status: MilestoneStatus, planning?: MilestonePlanning | null): boolean {
+  return status === 'Planning' && (planning === 'queued' || planning === 'running');
+}
+
+/** The staff-only planning job state on a milestone view. */
+export type MilestonePlanning = 'queued' | 'running' | 'blocked';
+
+/** The leading icon for a status that is not showing the Building indicator. */
+export function MilestoneStatusIcon({ status, planning = null }: { status: MilestoneStatus; planning?: MilestonePlanning | null }) {
+  if (usesTriangle(status)) return <StatusTriangleIndicator active={planningActive(status, planning)} status={status} />;
+  return <TaskGlyph src={milestoneStatusGlyph(status)} size={12} />;
 }
 
 export function milestoneStatusGlyph(status: MilestoneStatus): string {
@@ -273,7 +292,10 @@ export function TileStatusControl({
   phase = null,
   deploy = null,
   locked = false,
+  planning = null,
 }: {
+  /** Staff only. The planning job: queued or running animates the Planning triangle. */
+  planning?: MilestonePlanning | null;
   /** A merge is running: the status cannot change and the menu does not open. */
   locked?: boolean;
   status: MilestoneStatus;
@@ -331,7 +353,7 @@ export function TileStatusControl({
         onClick={locked ? undefined : onToggle}
         style={{ ...tileLabel, color: status === 'Parked' ? 'var(--muted)' : 'var(--fg)', cursor: locked ? 'default' : 'pointer' }}
       >
-        {indicator ? <BuildingIndicator state={indicator} /> : <TaskGlyph src={milestoneStatusGlyph(status)} size={12} />}
+        {indicator ? <BuildingIndicator state={indicator} /> : <MilestoneStatusIcon status={status} planning={planning} />}
         <span style={{ flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}>
           {saving ? `${status}…` : status}
           {saving ? null : <BuildingPhaseSuffix status={status} phase={phase} />}

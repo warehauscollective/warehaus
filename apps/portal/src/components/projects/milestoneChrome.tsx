@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
-import { BuildingIndicator } from './BuildingIndicator';
+import { BuildingIndicator, StatusTriangleIndicator } from './BuildingIndicator';
 import { scrollActiveIntoView, sectionEdgeFades, sectionEdgeMask, type EdgeFade } from '@/components/layout/sectionEdgeFade';
 import { NavBreadcrumb } from '@/components/nav/NavBreadcrumb';
 import { TaskGlyph } from '@/components/tasks/TaskGlyph';
@@ -62,9 +62,15 @@ export function StatusChip({
   label,
   glyph = '/icons/task-stage.svg',
   live = false,
+  triangle = false,
+  active = false,
 }: {
   label: string;
   glyph?: string;
+  /** Idea, Planning and Awaiting Go: the triangle of dots instead of the glyph. */
+  triangle?: boolean;
+  /** The triangle loops while a planning run is queued or running. Solid otherwise. */
+  active?: boolean;
   /** A Building milestone with a run going. Clients see only this, never Queued or Blocked. */
   live?: boolean;
 }) {
@@ -88,7 +94,13 @@ export function StatusChip({
         background: 'transparent',
       }}
     >
-      {live ? <BuildingIndicator state="live" /> : <TaskGlyph src={glyph} size={12} />}
+      {live ? (
+        <BuildingIndicator state="live" />
+      ) : triangle ? (
+        <StatusTriangleIndicator active={active} status={label} />
+      ) : (
+        <TaskGlyph src={glyph} size={12} />
+      )}
       {label}
     </span>
   );

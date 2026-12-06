@@ -15,8 +15,8 @@ import { Icon } from '@/components/ui/Icon';
 import { PortalModal, type PortalModalHeader } from '@/components/ui/PortalModal';
 import { OutlineButton, PrimaryButton } from '@/components/ui/primitives';
 import { FieldLabel, Panel, fieldStyle } from './milestoneChrome';
-import { ShipConfirm, ShipNote, StatusPlayButton, shipPlayLock, useMilestoneStatusMoves, useShip } from './MilestoneStatusControl';
-import { BuildingIndicator, BuildingPhaseSuffix, BuildRunSuffix, useBuildRunState } from './BuildingIndicator';
+import { ShipConfirm, ShipNote, StatusPlayButton, planningActive, shipPlayLock, useMilestoneStatusMoves, useShip, usesTriangle } from './MilestoneStatusControl';
+import { BuildingIndicator, BuildingPhaseSuffix, BuildRunSuffix, StatusTriangleIndicator, useBuildRunState } from './BuildingIndicator';
 import { DeploySuffix } from './DeploySuffix';
 import type { BuildingPhase } from '@convex/_lib/designGate';
 import type { BuildRunState } from '@convex/_lib/buildRun';
@@ -491,7 +491,13 @@ export function useMilestoneDetailEdits({
               testId="milestone-status-edit"
               valueTestId="milestone-status"
               label={moves.saving ? `${statusNow}…` : statusNow}
-              leading={buildState && !moves.saving ? <BuildingIndicator state={buildState} /> : null}
+              leading={
+                moves.saving ? null : buildState ? (
+                  <BuildingIndicator state={buildState} />
+                ) : usesTriangle(statusNow) ? (
+                  <StatusTriangleIndicator active={planningActive(statusNow, milestone.planning)} status={statusNow} />
+                ) : null
+              }
               trailing={
                 moves.saving ? null : (
                   <>

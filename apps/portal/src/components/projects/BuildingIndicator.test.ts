@@ -5,7 +5,11 @@ import React, { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { runnerHealthCopy } from '@convex/_lib/runnerHealth';
 import { DOT_MATRIX_ANIMATIONS, DotMatrix, driftLayout, pickDotMatrixAnimation } from '@/components/ui/DotMatrix';
-import { BuildingIndicator } from './BuildingIndicator';
+import { BuildingIndicator, StatusTriangleIndicator } from './BuildingIndicator';
+import { StatusChip } from './milestoneChrome';
+import { TileStatusControl, planningActive, usesTriangle } from './MilestoneStatusControl';
+import { milestoneTileStatus } from './milestoneTile';
+import type { MilestoneStatus } from '@convex/_lib/milestoneStatus';
 import { RunnerStatusChip, runnerHealthFixture } from './RunnerStatus';
 
 // The test runner compiles JSX to React.createElement, so React has to be in scope.
@@ -49,6 +53,102 @@ describe('BuildingIndicator', () => {
     const html = indicator('live', true);
     assert.match(html, /data-still="true"/);
     assert.equal(dots(html), 9);
+  });
+});
+
+describe('StatusTriangleIndicator', () => {
+  const tri = (active: boolean, status?: string) => renderToStaticMarkup(createElement(StatusTriangleIndicator, { active, status }));
+
+  it('not active holds the triangle solid, named by the status', () => {
+    const html = tri(false, 'Idea');
+    assert.match(html, /data-testid="status-triangle"/);
+    assert.match(html, /role="img"/);
+    assert.match(html, /aria-label="Idea"/);
+    assert.match(html, /data-testid="dot-matrix-triangle"/);
+    assert.match(html, /data-still="true"/);
+    assert.match(html, /color:var\(--fg\)/);
+    assert.doesNotMatch(html, /data-active/);
+  });
+
+  it('active loops the triangle and reads Planning now', () => {
+    const html = tri(true, 'Planning');
+    assert.match(html, /data-active="true"/);
+    assert.match(html, /aria-label="Planning now"/);
+    assert.doesNotMatch(html, /data-still/);
+  });
+});
+
+describe('Status icon for Idea, Planning and Awaiting Go', () => {
+  const control = (status: MilestoneStatus, planning?: 'queued' | 'running' | 'blocked', buildState: 'live' | null = null) =>
+    renderToStaticMarkup(
+      createElement(TileStatusControl, { status, open: false, onToggle: () => undefined, playTo: null, onPlay: () => undefined, planning, buildState }),
+    );
+  const chip = (status: MilestoneStatus, planning?: 'queued' | 'running' | 'blocked') => {
+    const stage = milestoneTileStatus({ status, planning });
+    return renderToStaticMarkup(createElement(StatusChip, { label: stage.label, glyph: stage.glyph, triangle: stage.triangle, active: stage.active }));
+  };
+
+  it('usesTriangle is true for exactly the three pre-build statuses', () => {
+    const all: MilestoneStatus[] = ['Idea', 'Planning', 'Awaiting Go', 'Building', 'Ready to Ship', 'Shipped', 'Parked'];
+    assert.deepEqual(all.filter(usesTriangle), ['Idea', 'Planning', 'Awaiting Go']);
+  });
+
+  it('planningActive only on Planning with a queued or running run', () => {
+    assert.equal(planningActive('Planning', 'running'), true);
+    assert.equal(planningActive('Planning', 'queued'), true);
+    assert.equal(planningActive('Planning', 'blocked'), false);
+    assert.equal(planningActive('Planning', undefined), false);
+    assert.equal(planningActive('Idea', 'running'), false);
+    assert.equal(planningActive('Awaiting Go', 'queued'), false);
+  });
+
+  for (const render of [control, chip]) {
+    const where = render === control ? 'staff control' : 'client chip';
+
+    for (const status of ['Idea', 'Awaiting Go'] as const) {
+      it(`${where}: ${status} shows the still triangle`, () => {
+        const html = render(status);
+        assert.match(html, /data-testid="status-triangle"/);
+        assert.match(html, /data-still="true"/);
+        assert.doesNotMatch(html, /item-stage\.svg/);
+      });
+    }
+
+    for (const planning of ['running', 'queued'] as const) {
+      it(`${where}: Planning with a ${planning} run animates the triangle`, () => {
+        const html = render('Planning', planning);
+        assert.match(html, /data-testid="status-triangle"/);
+        assert.match(html, /data-active="true"/);
+        assert.match(html, /aria-label="Planning now"/);
+        assert.doesNotMatch(html, /data-still/);
+      });
+    }
+
+    it(`${where}: Planning with no run holds the triangle still`, () => {
+      const html = render('Planning');
+      assert.match(html, /data-testid="status-triangle"/);
+      assert.match(html, /data-still="true"/);
+      assert.doesNotMatch(html, /data-active/);
+    });
+
+    it(`${where}: Shipped keeps the shipped glyph`, () => {
+      const html = render('Shipped');
+      assert.match(html, /task-stage-shipped\.svg/);
+      assert.doesNotMatch(html, /status-triangle/);
+    });
+  }
+
+  it('staff control: Building with a live run keeps the 3x3 indicator', () => {
+    const html = control('Building', undefined, 'live');
+    assert.match(html, /data-testid="building-indicator"/);
+    assert.equal(dots(html), 9);
+    assert.doesNotMatch(html, /status-triangle/);
+  });
+
+  it('client chip: Building live keeps the 3x3 indicator', () => {
+    const html = renderToStaticMarkup(createElement(StatusChip, { label: 'Building', live: true }));
+    assert.match(html, /data-testid="building-indicator"/);
+    assert.doesNotMatch(html, /status-triangle/);
   });
 });
 

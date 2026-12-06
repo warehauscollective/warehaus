@@ -643,6 +643,18 @@ type EventLike = {
   stopPropagation: () => void;
 };
 
+/** A style object React can set custom properties on (`--dmx-dot`), as it does with setProperty. */
+function testStyle(): Record<string, string> {
+  const style: Record<string, string> = {};
+  Object.defineProperty(style, 'setProperty', {
+    enumerable: false,
+    value: (name: string, value: string) => {
+      style[name] = String(value);
+    },
+  });
+  return style;
+}
+
 function createNode(tag: string): TestNode {
   const node: TestNode = {
     nodeType: tag === '#text' ? 3 : 1,
@@ -650,7 +662,7 @@ function createNode(tag: string): TestNode {
     tagName: tag === '#text' ? undefined : tag.toUpperCase(),
     childNodes: [],
     children: [],
-    style: {},
+    style: testStyle(),
     attributes: {},
     parentNode: null,
     parentElement: null,
