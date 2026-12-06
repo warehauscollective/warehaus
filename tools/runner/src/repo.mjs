@@ -70,12 +70,38 @@ export function repoTools({ exec = spawnSync, say = () => {} } = {}) {
       : resolve(repo, '..', 'warehaus-runner', worktreeName(branch));
   }
 
+  /**
+   * Brings an existing milestone worktree up to origin before a run, so
+   * commits Peter pushed from Mogbot are kept and the runner's next push is a
+   * plain fast-forward. Only `merge --ff-only`: never force, reset or rebase.
+   * When origin is ahead but the worktree has uncommitted changes, or the two
+   * have diverged, it throws an error carrying `reason` so the run is blocked
+   * for Peter instead of overwriting his edits.
+   */
+  function syncWithOrigin(dir, branch) {
+    const blocked = (detail) =>
+      Object.assign(new Error(`${dir}: ${detail}`), { reason: 'The milestone branch moved on origin and cannot fast-forward' });
+    git(dir, ['fetch', 'origin', branch, '--quiet']);
+    const remoteRef = `refs/remotes/origin/${branch}`;
+    if (!git(dir, ['rev-parse', '--verify', '--quiet', remoteRef]).ok) return;
+    const behind = git(dir, ['rev-list', '--count', `HEAD..${remoteRef}`]);
+    if (!behind.ok || Number(behind.out) === 0) return;
+    const ahead = git(dir, ['rev-list', '--count', `${remoteRef}..HEAD`]);
+    if (!ahead.ok || Number(ahead.out) > 0) throw blocked(`${branch} and origin/${branch} have diverged.`);
+    const status = git(dir, ['status', '--porcelain', '--untracked-files=no']);
+    if (!status.ok || status.out) throw blocked('the worktree has uncommitted changes.');
+    const merged = git(dir, ['merge', '--ff-only', '--quiet', `origin/${branch}`]);
+    if (!merged.ok) throw blocked(merged.err.split('\n')[0] || 'git merge --ff-only failed.');
+    say(`Fast-forwarded ${branch} to origin/${branch}.`);
+  }
+
   function ensureWorktree(repo, branch) {
     if (!isMilestoneBranch(branch)) throw new Error(`Refusing branch ${branch}. Only milestone/<slug> is used.`);
     const dir = worktreeDir(repo, branch);
     if (existsSync(join(dir, '.git'))) {
       const current = git(dir, ['branch', '--show-current']);
       if (current.out !== branch) throw new Error(`${dir} is on ${current.out || 'no branch'}, not ${branch}.`);
+      syncWithOrigin(dir, branch);
       return dir;
     }
     mkdirSync(dirname(dir), { recursive: true });
