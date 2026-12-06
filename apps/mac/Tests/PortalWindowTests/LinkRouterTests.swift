@@ -31,6 +31,14 @@ final class LinkRouterTests: XCTestCase {
         XCTAssertEqual(LinkRouter.decide(url(link), isMainFrame: false, origins: release), .forwardToPortal(link))
     }
 
+    func testMogbotLinksGoToTheSystemFromTheMainFrameOnly() {
+        let mogbot = url("mogbot://open?repo=warehauscollective%2Fwarehaus&branch=milestone%2Fx&milestone=m1")
+        XCTAssertEqual(LinkRouter.decide(mogbot, isMainFrame: true, origins: release), .openInBrowser(mogbot))
+        let upper = url("MOGBOT://open?repo=a%2Fb&branch=milestone%2Fx&milestone=m1")
+        XCTAssertEqual(LinkRouter.decide(upper, isMainFrame: true, origins: release), .openInBrowser(upper))
+        XCTAssertEqual(LinkRouter.decide(mogbot, isMainFrame: false, origins: release), .cancel)
+    }
+
     func testEmbedsLoadInTheirFrameOnly() {
         XCTAssertEqual(LinkRouter.decide(url("https://www.figma.com/embed?x"), isMainFrame: false, origins: release), .allow)
         XCTAssertEqual(LinkRouter.decide(url("http://example.com/"), isMainFrame: false, origins: release), .cancel)

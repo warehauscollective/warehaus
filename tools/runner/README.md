@@ -43,6 +43,10 @@ The runner works one task at a time on each milestone, and with `--parallel N` u
 
 The runner never sets Shipped and never merges. Peter moving a milestone with an open pull request to Shipped in the Portal starts the merge (`.github/workflows/portal-merge.yml`, ADR-0009): the workflow squash-merges the pull request and deletes the branch on GitHub, and the Portal posts the deploy instructions on the milestone. Other staff, the staff API and bots are refused with "Only Peter can ship". A milestone with no pull request keeps the plain move: staff set Shipped when every task that is not Parked is Done, subtasks included. A pull request merged on GitHub outside the Portal still moves the milestone to Shipped.
 
+### Edits pushed from Mogbot
+
+Peter can push commits to a milestone branch from Mogbot while the milestone is Building or Ready to Ship. Before each run on a branch whose worktree already exists, the runner runs `git fetch origin <branch>` and, when origin is ahead, `git merge --ff-only origin/<branch>` in the worktree, so his commits are kept and the runner's next push is a plain fast-forward. It never forces, resets or rebases. If origin moved and the worktree has uncommitted changes, or the local branch and origin have diverged, the run is blocked with "The milestone branch moved on origin and cannot fast-forward" and waits on Peter instead of overwriting his edits.
+
 ### Branch cleanup after the merge
 
 Once a milestone is Shipped with a merge recorded, the Portal lists its branch on the next claim or ping of every runner that ran the milestone (`cleanup` in the answer: the milestone, the repository, the branch and the merge time). The runner then removes its own copies: the worktree under `~/warehaus-runner/worktrees/<owner>/<name>/` and the local `milestone/<slug>` in its clone. It reports to `POST /agent/branch-cleanup`, and the milestone's feed reads "Branch cleaned up · code is on main". A second cleanup finds nothing and writes nothing.
@@ -295,4 +299,4 @@ This section records each dry run of the runner on shared dev. To add a later ru
 npm run test:runner
 ```
 
-Four files: `src/lib.test.mjs` for the pure helpers, `src/designCheck.test.mjs` for the design check's rules, `src/cursorFlow.test.mjs` for the Cursor branch flow and the manual check script against a throwaway repository, and `src/clone.test.mjs` for the runner's own clones. Portal CI runs them.
+Four files: `src/lib.test.mjs` for the pure helpers, `src/designCheck.test.mjs` for the design check's rules, `src/cursorFlow.test.mjs` for the Cursor branch flow and the manual check script against a throwaway repository, and `src/clone.test.mjs` for the runner's own clones and the fast-forward of an existing worktree before a run. Portal CI runs them.

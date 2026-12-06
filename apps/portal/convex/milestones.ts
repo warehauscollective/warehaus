@@ -30,6 +30,7 @@ import {
   detachTaskDecision,
   writeMilestoneActivity,
   mergeRunView,
+  milestoneMogbotUrl,
   roadmapViewForAudience,
   milestoneLastChange,
   showsUpdatedStamp,
@@ -458,6 +459,8 @@ async function toRoadmap(
   shared: RoadmapShared,
   /** The project has a deploy target, so a merged milestone can point at Deploy to main. */
   deployable = false,
+  /** The project's repository, for the staff Mogbot link. */
+  agentRepo: string | null = null,
 ): Promise<MilestoneRoadmapView> {
   const mergeRun = audience === 'staff' ? mergeRunView(milestone, deployable) : null;
   const inputs = tasks
@@ -508,6 +511,19 @@ async function toRoadmap(
     ...(audience === 'staff' && milestone.branch ? { branch: milestone.branch } : {}),
     ...(audience === 'staff' && milestone.prUrl ? { prUrl: milestone.prUrl } : {}),
     ...(mergeRun ? { mergeRun } : {}),
+    ...(audience === 'staff'
+      ? {
+          mogbotUrl: milestoneMogbotUrl({
+            audience,
+            status: milestone.status,
+            milestoneId: milestone._id,
+            agentRepo,
+            branch: milestone.branch,
+            previewUrl: milestone.previewUrl,
+            localPreviewUrl: milestone.localPreviewUrl,
+          }),
+        }
+      : {}),
     ...(updatedAt != null ? { updatedAt } : {}),
     ...(buildRun ? { buildRun } : {}),
     resources: await milestoneResources(ctx, milestone, audience, orgVisible),
@@ -562,7 +578,7 @@ async function listOnProject(
   const shared = await roadmapShared(ctx, project, tasks, audience, orgVisible);
   const views: MilestoneRoadmapView[] = [];
   for (const milestone of visible) {
-    views.push(await toRoadmap(ctx, milestone, tasks, audience, orgVisible, shared, deployable));
+    views.push(await toRoadmap(ctx, milestone, tasks, audience, orgVisible, shared, deployable, project.agentRepo ?? null));
   }
   return views;
 }
@@ -596,7 +612,7 @@ export const listArchivedForProject = adminQuery({
     for (const milestone of milestones) {
       // The tasks archived with the milestone show on its card. Tasks archived earlier stay out.
       const shown = tasks.filter((task) => task.archivedAt == null || task.archivedAt === milestone.archivedAt);
-      views.push(await toRoadmap(ctx, milestone, shown, 'staff', true, shared, deployable));
+      views.push(await toRoadmap(ctx, milestone, shown, 'staff', true, shared, deployable, project.agentRepo ?? null));
     }
     return {
       milestones: views.map((view, index) => ({ ...view, archivedAt: milestones[index]?.archivedAt ?? null })),
@@ -1335,6 +1351,19 @@ async function staffReview(
   };
 }
 
+/**
+ * One review row per iteration. A review of an iteration whose approval a later
+ * commit reset replaces that row, so the newest row is always the live decision.
+ */
+async function writeReview(
+  ctx: MutationCtx,
+  replaces: Doc<'milestoneReviews'> | null,
+  row: Omit<Doc<'milestoneReviews'>, '_id' | '_creationTime'>,
+): Promise<void> {
+  if (replaces) await ctx.db.replace(replaces._id, row);
+  else await ctx.db.insert('milestoneReviews', row);
+}
+
 async function applyMilestoneReview(
   ctx: MutationCtx,
   args: {
@@ -1360,6 +1389,8 @@ async function applyMilestoneReview(
   if (existing && existing.orgId !== milestone.orgId) {
     return { ok: false as const, status: 404, error: 'Milestone not found' };
   }
+  const resetApproval =
+    existing?.decision === 'approve' && milestone.approval === 'unreviewed' && existing.commit !== milestone.previewCommit;
   const appliesTo = [];
   for (const taskId of args.taskIds) {
     const task = await ctx.db.get(taskId);
@@ -1380,7 +1411,8 @@ async function applyMilestoneReview(
     iteration: args.iteration,
     decision: args.decision,
     notes: args.notes,
-    existing: existing ? { decision: existing.decision, notes: existing.notes } : null,
+    // An approval a later commit reset (sync/inbound.ts) no longer counts: Peter reviews that iteration again.
+    existing: existing && !resetApproval ? { decision: existing.decision, notes: existing.notes } : null,
     appliesTo,
     newTasks: args.newTasks,
   });
@@ -1416,7 +1448,7 @@ async function applyMilestoneReview(
       approverContactId: contactId,
       decidedAt,
     });
-    await ctx.db.insert('milestoneReviews', {
+    await writeReview(ctx, resetApproval ? existing : null, {
       orgId: milestone.orgId,
       milestoneId: milestone._id,
       iteration: args.iteration,
@@ -1485,7 +1517,7 @@ async function applyMilestoneReview(
   });
   // The next iteration gets its own design check.
   await setDesignCheck(ctx, milestone, 'pending', { addedBy: args.actorEmail ?? 'Portal', at: decidedAt });
-  await ctx.db.insert('milestoneReviews', {
+  await writeReview(ctx, resetApproval ? existing : null, {
     orgId: milestone.orgId,
     milestoneId: milestone._id,
     iteration: args.iteration,
