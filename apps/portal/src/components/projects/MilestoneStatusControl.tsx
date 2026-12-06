@@ -9,6 +9,7 @@ import { Icon } from '@/components/ui/Icon';
 import { PortalToast } from '@/components/ui/PortalToast';
 import type { BuildRunState } from '@convex/_lib/buildRun';
 import { BuildingIndicator, BuildingPhaseSuffix, BuildRunSuffix, StatusTriangleIndicator } from './BuildingIndicator';
+import { DotMatrix } from '@/components/ui/DotMatrix';
 import type { BuildingPhase } from '@convex/_lib/designGate';
 import type { DeployMark } from '@convex/_lib/deploy';
 import { DeploySuffix } from './DeploySuffix';
@@ -36,6 +37,25 @@ import {
 import { PortalModal } from '@/components/ui/PortalModal';
 import { OutlineButton, PrimaryButton } from '@/components/ui/primitives';
 
+/**
+ * The status box geometry. The tile's status control (and the status and
+ * approve box around it) has STATUS_BOX_RADIUS corners. Every button inside
+ * sits STATUS_BOX_INSET in from the edge and takes STATUS_BUTTON_RADIUS, so
+ * its corners are concentric with the box. Play, Approve, Approve designs,
+ * the Figma link, Request design changes, grill and ShipNote's Retry all use
+ * them.
+ */
+export const STATUS_BOX_RADIUS = 9;
+export const STATUS_BOX_INSET = 4;
+export const STATUS_BUTTON_RADIUS = STATUS_BOX_RADIUS - STATUS_BOX_INSET;
+/** The tile status control's height, border included. */
+const STATUS_CONTROL_HEIGHT = 34;
+
+/** Sets the play box radius (`.milestone-play-box` reads `--status-button-radius`). */
+export function statusButtonRadiusVar(radius: number = STATUS_BUTTON_RADIUS): CSSProperties {
+  return { ['--status-button-radius' as string]: `${radius}px` } as CSSProperties;
+}
+
 /** Shown on the control after a failed save. The status has already rolled back. */
 export const STATUS_SAVE_ERROR = 'Couldn’t save. Nothing changed.';
 /** The Undo toast stays this long. */
@@ -43,6 +63,34 @@ export const STATUS_TOAST_MS = 6000;
 
 export function statusMovedMessage(status: MilestoneStatus): string {
   return `Moved to ${status}`;
+}
+
+/**
+ * What the status trigger reads, on the tile and the milestone page. While a
+ * merge runs the trigger itself reads "Merging…" (no note below it); while a
+ * move saves it reads the status with an ellipsis; otherwise the status.
+ */
+export function statusTriggerLabel({
+  status,
+  saving = false,
+  mergeRun,
+}: {
+  status: MilestoneStatus;
+  saving?: boolean;
+  mergeRun?: MergeRunView | null;
+}): string {
+  if (mergeRun?.state === 'merging') return SHIP_MERGING;
+  if (saving) return `${status}…`;
+  return status;
+}
+
+/** The live glyph in the status trigger while a merge runs: the Building dot matrix. */
+export function MergingGlyph({ size = 12 }: { size?: number }) {
+  return (
+    <span className="building-indicator" data-testid="ship-merging-glyph" data-state="live" aria-hidden style={{ width: size, height: size }}>
+      <DotMatrix size={size} />
+    </span>
+  );
 }
 
 /** Tooltip on the play button. */
@@ -291,13 +339,16 @@ export function TileStatusControl({
   buildState = null,
   phase = null,
   deploy = null,
-  locked = false,
+  locked: lockedProp = false,
   planning = null,
+  mergeRun = null,
 }: {
   /** Staff only. The planning job: queued or running animates the Planning triangle. */
   planning?: MilestonePlanning | null;
   /** A merge is running: the status cannot change and the menu does not open. */
   locked?: boolean;
+  /** Staff only. While it is merging the trigger reads "Merging…" and stays locked. */
+  mergeRun?: MergeRunView | null;
   status: MilestoneStatus;
   saving?: boolean;
   open: boolean;
@@ -319,7 +370,10 @@ export function TileStatusControl({
   /** Staff only. The deploy mark after Shipped. */
   deploy?: DeployMark | null;
 }) {
-  const indicator = buildState && !saving ? buildState : null;
+  const merging = mergeRun?.state === 'merging';
+  const locked = lockedProp || merging;
+  const indicator = buildState && !saving && !merging ? buildState : null;
+  const plain = saving || merging;
   const showShip = shipPlay && !locked && onShipPlay != null;
   const showPlay = (playTo != null && !locked) || showShip;
   return (
@@ -329,16 +383,22 @@ export function TileStatusControl({
       data-status={status}
       data-build-state={indicator ?? undefined}
       data-locked={locked ? 'true' : undefined}
+      data-merging={merging ? 'true' : undefined}
       style={{
         boxSizing: 'border-box',
         display: 'flex',
         alignItems: 'center',
         gap: 8,
-        height: 34,
-        padding: showPlay ? '4px 6px 4px 12px' : '4px 12px',
+        // Bare, the box around it draws the border and the inset, so the
+        // label and play land where they would on the outlined control.
+        height: bare ? STATUS_CONTROL_HEIGHT - 2 - 2 * STATUS_BOX_INSET : STATUS_CONTROL_HEIGHT,
+        padding: bare
+          ? showPlay ? `0 0 0 ${12 - STATUS_BOX_INSET}px` : `0 ${12 - STATUS_BOX_INSET}px`
+          : showPlay ? `${STATUS_BOX_INSET}px ${STATUS_BOX_INSET}px ${STATUS_BOX_INSET}px 12px` : `${STATUS_BOX_INSET}px 12px`,
         border: bare ? 0 : '1px solid var(--border-2)',
-        borderRadius: bare ? 0 : 9,
+        borderRadius: bare ? 0 : STATUS_BOX_RADIUS,
         background: bare ? 'transparent' : 'var(--surface)',
+        ...statusButtonRadiusVar(),
       }}
     >
       <button
@@ -353,11 +413,21 @@ export function TileStatusControl({
         onClick={locked ? undefined : onToggle}
         style={{ ...tileLabel, color: status === 'Parked' ? 'var(--muted)' : 'var(--fg)', cursor: locked ? 'default' : 'pointer' }}
       >
-        {indicator ? <BuildingIndicator state={indicator} /> : <MilestoneStatusIcon status={status} planning={planning} />}
-        <span style={{ flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}>
-          {saving ? `${status}…` : status}
-          {saving ? null : <BuildingPhaseSuffix status={status} phase={phase} />}
-          {saving ? null : <DeploySuffix status={status} mark={deploy} />}
+        {merging ? (
+          <MergingGlyph />
+        ) : indicator ? (
+          <BuildingIndicator state={indicator} />
+        ) : (
+          <MilestoneStatusIcon status={status} planning={planning} />
+        )}
+        <span
+          role={merging ? 'status' : undefined}
+          data-testid={merging ? 'ship-merging' : undefined}
+          style={{ flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}
+        >
+          {statusTriggerLabel({ status, saving, mergeRun })}
+          {plain ? null : <BuildingPhaseSuffix status={status} phase={phase} />}
+          {plain ? null : <DeploySuffix status={status} mark={deploy} />}
           <BuildRunSuffix state={indicator} />
         </span>
         {showShip ? null : (
@@ -490,9 +560,10 @@ const shipNoteBox: CSSProperties = {
 };
 
 /**
- * What sits under the status while a merge is in hand (Figma 1357:9811,
- * 1357:9826 and State=merging): "Merging…", the failed merge with its reason,
- * the log link and Retry, or the on-main line that points to Deploy to main.
+ * What sits under the status after a merge run (Figma 1357:9811 and
+ * 1357:9826): the failed merge with its reason, the log link and Retry, or the
+ * on-main line that points to Deploy to main. Nothing while it is merging: the
+ * status trigger itself reads "Merging…" (`statusTriggerLabel`).
  * Staff only. Retry shows for Peter alone.
  */
 export function ShipNote({
@@ -506,15 +577,10 @@ export function ShipNote({
   retrying?: boolean;
   error?: string | null;
 }) {
-  if (!run) return null;
+  if (!run || run.state === 'merging') return null;
   return (
     <div data-testid="ship-note" data-ship-state={run.state} style={{ display: 'flex', flexDirection: 'column', gap: 8, width: '100%' }}>
       <div style={shipNoteBox}>
-        {run.state === 'merging' ? (
-          <p role="status" data-testid="ship-merging" style={shipNoteText}>
-            {SHIP_MERGING}
-          </p>
-        ) : null}
         {run.state === 'failed' ? (
           <>
             <p data-testid="ship-failed" style={{ ...shipNoteText, color: 'var(--danger)' }}>
@@ -553,7 +619,7 @@ export function ShipNote({
             width: '100%',
             padding: '12px 16px',
             border: '1px solid var(--border-2)',
-            borderRadius: 6,
+            borderRadius: STATUS_BUTTON_RADIUS,
             background: 'transparent',
             color: 'var(--fg)',
             fontFamily: 'var(--font-geist), var(--font-body)',

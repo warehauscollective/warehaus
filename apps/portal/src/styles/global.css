@@ -882,7 +882,8 @@ body:has([data-dock-layer='task']):not(:has(.portal-modal-scrim:not([data-dock-l
   width: 24px;
   height: 24px;
   border: 1px solid var(--border-2);
-  border-radius: 6px;
+  /* Concentric with the status box: STATUS_BUTTON_RADIUS in MilestoneStatusControl.tsx. */
+  border-radius: var(--status-button-radius, 5px);
   background: var(--surface-2);
 }
 .ds-scope .milestone-play:hover .milestone-play-box,

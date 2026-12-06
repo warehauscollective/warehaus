@@ -26,7 +26,7 @@ import {
 } from '@convex/_lib/shipMerge';
 import { SHIP_FIXTURE_STATES, applyFixtureMilestonePreview, shipPreviewIsPeter } from '@/lib/data/milestoneRoadmap';
 import { MilestoneListCard } from './MilestoneListCard';
-import { ShipConfirm, ShipNote } from './MilestoneStatusControl';
+import { ShipConfirm, ShipNote, statusTriggerLabel } from './MilestoneStatusControl';
 import { MilestoneDetailView } from './ProjectRoadmap';
 import { StatusMenu } from './milestoneDetailsEdit';
 
@@ -133,16 +133,34 @@ describe('ship fixtures', () => {
   });
 });
 
+describe('statusTriggerLabel', () => {
+  it('reads Merging… while the merge runs, even while a move saves', () => {
+    assert.equal(statusTriggerLabel({ status: 'Ready to Ship', mergeRun: { state: 'merging' } }), SHIP_MERGING);
+    assert.equal(statusTriggerLabel({ status: 'Ready to Ship', saving: true, mergeRun: { state: 'merging' } }), SHIP_MERGING);
+  });
+
+  it('reads the status with an ellipsis while a move saves', () => {
+    assert.equal(statusTriggerLabel({ status: 'Building', saving: true }), 'Building…');
+  });
+
+  it('reads the status otherwise, including after a failed or finished merge', () => {
+    assert.equal(statusTriggerLabel({ status: 'Planning' }), 'Planning');
+    assert.equal(statusTriggerLabel({ status: 'Ready to Ship', mergeRun: null }), 'Ready to Ship');
+    assert.equal(
+      statusTriggerLabel({ status: 'Ready to Ship', mergeRun: { state: 'failed', reason: MERGE_DID_NOT_START } }),
+      'Ready to Ship',
+    );
+    assert.equal(statusTriggerLabel({ status: 'Shipped', mergeRun: { state: 'merged', deployable: true } }), 'Shipped');
+  });
+});
+
 describe('ShipNote', () => {
   it('draws nothing with no merge in hand', () => {
     assert.equal(renderToStaticMarkup(createElement(ShipNote, { run: null })), '');
   });
 
-  it('reads Merging… while the merge runs', () => {
-    const html = renderToStaticMarkup(createElement(ShipNote, { run: { state: 'merging' }, onRetry: noop }));
-    assert.match(html, /data-ship-state="merging"/);
-    assert.ok(html.includes(SHIP_MERGING));
-    assert.equal(html.includes('ship-retry'), false);
+  it('draws nothing while the merge runs: the status trigger reads Merging…', () => {
+    assert.equal(renderToStaticMarkup(createElement(ShipNote, { run: { state: 'merging' }, onRetry: noop })), '');
   });
 
   it('shows the failed merge with its reason, the log link and Retry for Peter', () => {
@@ -271,7 +289,10 @@ describe('milestone tile ship states', () => {
 
     it(`locks the status and reads Merging… for ${who}`, () => {
       const html = tile(fixture('merging'), { isPeter, stagePreview: 'menu' });
-      assert.ok(html.includes(SHIP_MERGING));
+      assert.match(html, new RegExp(`data-testid="milestone-status-chip"[^>]*>.*?data-testid="ship-merging"[^>]*>${SHIP_MERGING}<`));
+      assert.ok(html.includes('data-testid="ship-merging-glyph"'));
+      // The trigger reads Merging…, so no note sits below it.
+      assert.equal(html.includes('data-testid="ship-note"'), false);
       assert.match(html, /data-testid="milestone-status-control"[^>]*data-locked="true"/);
       assert.match(html, /data-testid="milestone-status-chip"[^>]*aria-disabled="true"/);
       assert.match(html, /data-status="Ready to Ship"/);
@@ -347,8 +368,9 @@ describe('milestone page ship states', () => {
 
     it(`reads Merging… for ${who}`, () => {
       const html = page(fixture('merging'), { isPeter });
-      assert.match(html, /data-ship-state="merging"/);
-      assert.ok(html.includes(SHIP_MERGING));
+      assert.match(html, new RegExp(`data-testid="milestone-status"[^>]*>${SHIP_MERGING}<`));
+      assert.ok(html.includes('data-testid="ship-merging-glyph"'));
+      assert.equal(html.includes('data-testid="ship-note"'), false);
     });
 
     it(`shows the failed merge for ${who}, with Retry for Peter alone`, () => {

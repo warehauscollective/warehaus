@@ -153,7 +153,7 @@ describe('carriedRounds', () => {
 
 describe('grillWaitReason', () => {
   const now = 10_000_000_000;
-  const live = { lastSeenAt: now - 60_000, protocolVersion: GRILLING_PROTOCOL };
+  const live = { lastSeenAt: now - 60_000, protocolVersion: GRILLING_PROTOCOL, grilling: true };
   const queued = (runners: Parameters<typeof grillWaitReason>[0]['runners'], updatedAt = now) =>
     grillWaitReason({ status: 'queued', updatedAt, now, runners });
 
@@ -174,6 +174,11 @@ describe('grillWaitReason', () => {
 
   it('asks for an update when no awake online runner speaks the grilling protocol', () => {
     assert.deepEqual(queued([{ ...live, protocolVersion: GRILLING_PROTOCOL - 1 }, { lastSeenAt: live.lastSeenAt }]), {
+      reason: 'runner_update_needed',
+      onlineRunners: 2,
+    });
+    // Same protocol, but its claim never said it can grill: an older runner app.
+    assert.deepEqual(queued([{ ...live, grilling: false }, { ...live, grilling: undefined }]), {
       reason: 'runner_update_needed',
       onlineRunners: 2,
     });

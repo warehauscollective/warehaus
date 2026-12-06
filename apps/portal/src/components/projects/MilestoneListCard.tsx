@@ -15,13 +15,14 @@ import { useMaxWidth } from '@/lib/design/useMaxWidth';
 import { StatusMenu } from './milestoneDetailsEdit';
 import { useBuildRunState } from './BuildingIndicator';
 import { DesignChangesDialog, type DesignChangesInput } from './DesignChangesDialog';
-import { ShipConfirm, ShipNote, TileStatusControl, shipPlayLock, useMilestoneStatusMoves, useShip } from './MilestoneStatusControl';
+import { STATUS_BOX_INSET, STATUS_BOX_RADIUS, STATUS_BUTTON_RADIUS, ShipConfirm, ShipNote, TileStatusControl, shipPlayLock, useMilestoneStatusMoves, useShip } from './MilestoneStatusControl';
 import { APPROVE_CONFIRM_COPY, APPROVE_CONFIRM_TITLE, RECORDING_APPROVAL, SAVING_APPROVAL_COPY } from './MilestoneReview';
 import {
   MilestoneListButton,
   StatusChip,
   fieldStyle,
 } from './milestoneChrome';
+import { statusGrillAction } from './milestoneGrillView';
 import { AWAITING_MERGE_LINE, milestoneTileHeadline, milestoneTileStatus, ProgressCopy, tileMetaLine, StaffOnlyChip, taskTotal, boardTaskCounts } from './milestoneTile';
 
 const TILE_MENU_WIDTH = 320;
@@ -157,6 +158,8 @@ export function MilestoneListCard({
   onApprove,
   onApproveDesign,
   onRequestDesignChanges,
+  onGrill,
+  grillError = null,
   onSetLink,
   onShip,
   onRetryShip,
@@ -185,6 +188,10 @@ export function MilestoneListCard({
   onApproveDesign?: () => Promise<unknown>;
   /** Peter's Request design changes, beside Approve designs. */
   onRequestDesignChanges?: (input: DesignChangesInput) => Promise<unknown>;
+  /** Staff grill button under the status on Idea and Planning. `start` begins a session, `open` reopens it. */
+  onGrill?: (mode: 'start' | 'open') => void;
+  /** Why the grill button's start was refused. */
+  grillError?: string | null;
   /** Staff set or clear a tile link. Empty url clears it. */
   onSetLink?: (field: TileLinkField, url: string | null) => void | Promise<unknown>;
   /** Peter's Ship: starts the merge run. Rejects when the server refuses. */
@@ -395,6 +402,9 @@ export function MilestoneListCard({
     void moves.pick(next).catch(() => undefined);
   };
   const showDeploy = confirm && !stageMenuOpen;
+  // The per-phase action under the status: grill on Idea and Planning.
+  const grillAction = staff && onGrill ? statusGrillAction(milestone) : null;
+  const stageAction = canDeploy || canApproveDesign || designApproved || grillAction !== null;
   const stageTrigger = staff ? (
     <TileStatusControl
       status={stage.label}
@@ -402,6 +412,7 @@ export function MilestoneListCard({
       open={stageMenuOpen && !ship.locked}
       onToggle={toggleMenu}
       locked={ship.locked}
+      mergeRun={ship.run}
       playTo={moves.playTo}
       onPlay={() => {
         setStageMenuOpen(false);
@@ -412,7 +423,7 @@ export function MilestoneListCard({
       onShipPlay={() => pickStatus('Shipped')}
       shipPlayDisabled={shipPlayLock({ canClose, openCount, peterOnly: ship.peterOnly })}
       buttonRef={chipRef}
-      bare={canDeploy || canApproveDesign || designApproved}
+      bare={stageAction}
       buildState={buildState}
       phase={milestone.designGate?.phase}
       deploy={milestone.deploy}
@@ -426,18 +437,18 @@ export function MilestoneListCard({
       type="button"
       data-testid="tile-approve-deploy"
       onClick={() => { setStageMenuOpen(false); setConfirm(true); }}
-      style={{ width: '100%', height: 42, border: 0, borderRadius: 0, background: '#f59e0b', color: '#0a0a0b', fontSize: 14, fontWeight: 500, cursor: 'pointer' }}
+      style={{ width: '100%', height: 42, border: 0, borderRadius: STATUS_BUTTON_RADIUS, background: '#f59e0b', color: '#0a0a0b', fontSize: 14, fontWeight: 500, cursor: 'pointer' }}
     >
       Approve
     </button>
   ) : null;
   const approveDesignButton = canApproveDesign ? (
-    <div style={{ display: 'flex', alignItems: 'stretch', width: '100%' }}>
+    <div style={{ display: 'flex', alignItems: 'stretch', gap: STATUS_BOX_INSET, width: '100%' }}>
       <button
         type="button"
         data-testid="tile-approve-designs"
         onClick={() => { setStageMenuOpen(false); setConfirm(false); setDesignConfirm(true); }}
-        style={{ flex: 1, minWidth: 0, height: 42, border: 0, borderRadius: 0, background: '#f59e0b', color: '#0a0a0b', fontSize: 14, fontWeight: 500, cursor: 'pointer' }}
+        style={{ flex: 1, minWidth: 0, height: 42, border: 0, borderRadius: STATUS_BUTTON_RADIUS, background: '#f59e0b', color: '#0a0a0b', fontSize: 14, fontWeight: 500, cursor: 'pointer' }}
       >
         Approve designs
       </button>
@@ -449,7 +460,7 @@ export function MilestoneListCard({
           rel="noreferrer"
           aria-label="Open in Figma"
           title="Open in Figma"
-          style={{ boxSizing: 'border-box', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flex: '0 0 42px', width: 42, height: 42, borderLeft: '1px solid var(--border-2)', background: 'var(--surface)', color: 'var(--fg)' }}
+          style={{ boxSizing: 'border-box', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flex: '0 0 42px', width: 42, height: 42, border: '1px solid var(--border-2)', borderRadius: STATUS_BUTTON_RADIUS, background: 'var(--surface)', color: 'var(--fg)' }}
         >
           <Icon name="Figma" />
         </a>
@@ -463,7 +474,7 @@ export function MilestoneListCard({
       <p
         data-testid="tile-design-waiting"
         className="ds-mono"
-        style={{ margin: 0, padding: '8px 12px', fontSize: 12, lineHeight: '18px', color: 'var(--muted)', borderTop: '1px solid var(--border-2)' }}
+        style={{ margin: 0, padding: `8px ${12 - STATUS_BOX_INSET}px`, fontSize: 12, lineHeight: '18px', color: 'var(--muted)', border: '1px solid var(--border-2)', borderRadius: STATUS_BUTTON_RADIUS }}
       >
         {DESIGN_WAITING_NOTE}
       </p>
@@ -473,9 +484,20 @@ export function MilestoneListCard({
       type="button"
       data-testid="tile-request-design-changes"
       onClick={() => { setStageMenuOpen(false); setConfirm(false); setDesignConfirm(false); setDesignChangesOpen(true); }}
-      style={{ width: '100%', height: 36, border: 0, borderTop: '1px solid var(--border-2)', borderRadius: 0, background: 'transparent', color: 'var(--fg)', fontSize: 13, cursor: 'pointer' }}
+      style={{ boxSizing: 'border-box', width: '100%', height: 36, border: '1px solid var(--border-2)', borderRadius: STATUS_BUTTON_RADIUS, background: 'transparent', color: 'var(--fg)', fontSize: 13, cursor: 'pointer' }}
     >
       Request design changes
+    </button>
+  ) : null;
+  const grillButton = grillAction && onGrill ? (
+    <button
+      type="button"
+      data-testid="tile-grill"
+      data-grill-mode={grillAction.mode}
+      onClick={() => { setStageMenuOpen(false); setConfirm(false); onGrill(grillAction.mode); }}
+      style={{ boxSizing: 'border-box', width: '100%', height: 36, border: '1px solid var(--border-2)', borderRadius: STATUS_BUTTON_RADIUS, background: 'transparent', color: 'var(--fg)', fontSize: 13, cursor: 'pointer' }}
+    >
+      {grillAction.label}
     </button>
   ) : null;
   const designTasks = milestone.rows
@@ -485,7 +507,7 @@ export function MilestoneListCard({
     <p
       data-testid="tile-designs-approved"
       className="ds-mono"
-      style={{ margin: 0, padding: 12, fontSize: 12, lineHeight: '18px', color: 'var(--fg)', background: 'var(--surface-elevated)' }}
+      style={{ margin: 0, padding: `8px ${12 - STATUS_BOX_INSET}px`, fontSize: 12, lineHeight: '18px', color: 'var(--fg)', background: 'var(--surface-elevated)', borderRadius: STATUS_BUTTON_RADIUS }}
     >
       {designsApprovedLine(milestone.designApprovedAt)}
     </p>
@@ -600,11 +622,11 @@ export function MilestoneListCard({
         <div className="flex w-full items-start gap-2">
         <div className="flex min-w-0 flex-1 flex-col" style={{ gap: 8 }}>
         <div className="relative min-w-0" ref={menuAnchorRef}>
-          {canDeploy || canApproveDesign || designApproved ? (
+          {stageAction ? (
             <div
               data-testid="milestone-stage-action"
               className={narrow ? 'w-full' : 'w-full lg:w-[174px]'}
-              style={{ display: 'flex', flexDirection: 'column', overflow: 'hidden', border: '1px solid var(--border-2)', borderRadius: 9, background: 'var(--surface)' }}
+              style={{ boxSizing: 'border-box', display: 'flex', flexDirection: 'column', gap: STATUS_BOX_INSET, padding: STATUS_BOX_INSET, overflow: 'hidden', border: '1px solid var(--border-2)', borderRadius: STATUS_BOX_RADIUS, background: 'var(--surface)' }}
             >
               {stageTrigger}
               {approveButton}
@@ -612,6 +634,7 @@ export function MilestoneListCard({
               {approveDesignButton}
               {requestDesignChangesButton}
               {designApprovedStrip}
+              {grillButton}
             </div>
           ) : stageTrigger}
           {staff && stageMenuOpen && !ship.locked && !phoneSheet ? (
@@ -620,7 +643,12 @@ export function MilestoneListCard({
             </TileStagePopover>
           ) : null}
         </div>
-        {ship.run ? (
+        {grillAction && grillError ? (
+          <p role="alert" data-testid="tile-grill-error" className={narrow ? 'w-full' : 'w-full lg:w-[174px]'} style={{ margin: 0, fontSize: 12, lineHeight: '18px', color: 'var(--danger-text)' }}>
+            {grillError}
+          </p>
+        ) : null}
+        {ship.run && ship.run.state !== 'merging' ? (
           <div className={narrow ? 'w-full' : 'w-full lg:w-[174px]'}>
             <ShipNote run={ship.run} onRetry={ship.retry} retrying={ship.retrying} error={ship.retryError} />
           </div>

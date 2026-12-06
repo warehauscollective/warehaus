@@ -600,7 +600,7 @@ type TestNode = {
   disabled?: boolean;
   childNodes: TestNode[];
   children: TestNode[];
-  style: Record<string, string>;
+  style: Record<string, string> & { setProperty: (name: string, value: string) => void };
   attributes: Record<string, string>;
   parentNode: TestNode | null;
   parentElement: TestNode | null;
@@ -644,7 +644,7 @@ type EventLike = {
 };
 
 /** A style object React can set custom properties on (`--dmx-dot`), as it does with setProperty. */
-function testStyle(): Record<string, string> {
+function testStyle(): TestNode['style'] {
   const style: Record<string, string> = {};
   Object.defineProperty(style, 'setProperty', {
     enumerable: false,
@@ -652,7 +652,7 @@ function testStyle(): Record<string, string> {
       style[name] = String(value);
     },
   });
-  return style;
+  return style as TestNode['style'];
 }
 
 function createNode(tag: string): TestNode {

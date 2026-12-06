@@ -15,9 +15,10 @@ import { Icon } from '@/components/ui/Icon';
 import { PortalModal, type PortalModalHeader } from '@/components/ui/PortalModal';
 import { OutlineButton, PrimaryButton } from '@/components/ui/primitives';
 import { FieldLabel, Panel, fieldStyle } from './milestoneChrome';
-import { ShipConfirm, ShipNote, StatusPlayButton, planningActive, shipPlayLock, useMilestoneStatusMoves, useShip, usesTriangle } from './MilestoneStatusControl';
+import { MergingGlyph, STATUS_BOX_INSET, ShipConfirm, ShipNote, StatusPlayButton, planningActive, shipPlayLock, statusButtonRadiusVar, statusTriggerLabel, useMilestoneStatusMoves, useShip, usesTriangle } from './MilestoneStatusControl';
 import { BuildingIndicator, BuildingPhaseSuffix, BuildRunSuffix, StatusTriangleIndicator, useBuildRunState } from './BuildingIndicator';
 import { DeploySuffix } from './DeploySuffix';
+import { statusGrillAction } from './milestoneGrillView';
 import type { BuildingPhase } from '@convex/_lib/designGate';
 import type { BuildRunState } from '@convex/_lib/buildRun';
 
@@ -116,6 +117,8 @@ export function useMilestoneDetailEdits({
   onOwnerListOpen,
   owners = [],
   mutations,
+  onGrill,
+  grillBusy = false,
 }: {
   milestone: MilestoneRoadmapView;
   projectName: string;
@@ -150,6 +153,10 @@ export function useMilestoneDetailEdits({
   onOwnerListOpen?: (open: boolean) => void;
   owners?: readonly OwnerChoice[];
   mutations: DetailMutations;
+  /** Staff grill button under the status on Idea and Planning. `start` begins a session, `open` reopens it. */
+  onGrill?: (mode: 'start' | 'open') => void;
+  /** True while the grill start is saving. */
+  grillBusy?: boolean;
 }) {
   const [phone, setPhone] = useState(false);
   const [ready, setReady] = useState(false);
@@ -230,6 +237,8 @@ export function useMilestoneDetailEdits({
   const buildState = useBuildRunState(statusNow, milestone.buildRun, staff);
   // Ready to Ship: play is the Shipped pick, in place of the chevron. Hidden while the merge runs.
   const shipPlay = staff && moves.shipPlay && statusNow === 'Ready to Ship' && !ship.locked;
+  // The per-phase action under the status: grill on Idea and Planning, staff only.
+  const grillAction = staff && onGrill ? statusGrillAction({ ...milestone, status: statusNow }) : null;
   const taskCount = milestone.rows.length;
 
   useEffect(() => {
@@ -490,16 +499,18 @@ export function useMilestoneDetailEdits({
               fieldLabel="STATUS"
               testId="milestone-status-edit"
               valueTestId="milestone-status"
-              label={moves.saving ? `${statusNow}…` : statusNow}
+              label={statusTriggerLabel({ status: statusNow, saving: moves.saving, mergeRun: ship.run })}
               leading={
-                moves.saving ? null : buildState ? (
+                ship.locked ? (
+                  <MergingGlyph />
+                ) : moves.saving ? null : buildState ? (
                   <BuildingIndicator state={buildState} />
                 ) : usesTriangle(statusNow) ? (
                   <StatusTriangleIndicator active={planningActive(statusNow, milestone.planning)} status={statusNow} />
                 ) : null
               }
               trailing={
-                moves.saving ? null : (
+                moves.saving || ship.locked ? null : (
                   <>
                     <BuildingPhaseSuffix status={statusNow} phase={milestone.designGate?.phase} />
                     <DeploySuffix status={statusNow} mark={milestone.deploy} />
@@ -542,6 +553,21 @@ export function useMilestoneDetailEdits({
           ) : (
             <ReadValue testId="milestone-status">{statusNow}</ReadValue>
           )}
+          {grillAction && onGrill ? (
+            <button
+              type="button"
+              data-testid="milestone-status-grill"
+              data-grill-mode={grillAction.mode}
+              disabled={grillBusy}
+              onClick={() => {
+                setOverlay(null);
+                onGrill(grillAction.mode);
+              }}
+              style={{ boxSizing: 'border-box', width: '100%', height: 36, marginTop: 8, border: '1px solid var(--border-2)', borderRadius: PICKER_RADIUS, background: 'transparent', color: 'var(--fg)', fontSize: 13, cursor: grillBusy ? 'default' : 'pointer', opacity: grillBusy ? 0.6 : 1 }}
+            >
+              {grillAction.label}
+            </button>
+          ) : null}
           {tone.status === 'error' && fieldError ? (
             <FieldError testId="milestone-status-retry" text={fieldError} onRetry={() => { const status = pending.current.status; if (status) pickStatus(status); }} />
           ) : moves.error ? (
@@ -554,7 +580,7 @@ export function useMilestoneDetailEdits({
               <StatusMenu current={statusNow} canClose={canClose} openCount={openCount} onPick={pickStatus} onClose={() => closeOverlay(true)} buildState={buildState} phase={milestone.designGate?.phase} peterOnly={ship.peterOnly} />
             </Popover>
           ) : null}
-          {ship.run ? (
+          {ship.run && ship.run.state !== 'merging' ? (
             <div style={{ marginTop: 8 }}>
               <ShipNote run={ship.run} onRetry={ship.retry} retrying={ship.retrying} error={ship.retryError} />
             </div>
@@ -1143,6 +1169,11 @@ function DetailRow({
  * inside it, and the value below. `after` sits beside the trigger as its own
  * control (the status play button), never inside the button.
  */
+/** The picker outline (`.milestone-picker` in global.css) and its padding. */
+const PICKER_RADIUS = 10;
+const PICKER_PAD_Y = 6;
+const PICKER_PAD_X = 8;
+
 function ValueButton({
   fieldLabel,
   label,
@@ -1180,7 +1211,7 @@ function ValueButton({
       data-picker-outline=""
       style={{
         boxSizing: 'border-box',
-        padding: '6px 8px',
+        padding: `${PICKER_PAD_Y}px ${PICKER_PAD_X}px`,
         ...(locked ? { borderStyle: 'dashed', borderColor: 'var(--border-2)' } : {}),
       }}
     >
@@ -1232,7 +1263,20 @@ function ValueButton({
           )}
         </span>
       </button>
-      {after}
+      {after ? (
+        // STATUS_BOX_INSET from the outline's right and bottom edges, with
+        // corners concentric to its PICKER_RADIUS, without moving the value.
+        <span
+          className="inline-flex shrink-0"
+          style={{
+            marginRight: STATUS_BOX_INSET - PICKER_PAD_X,
+            marginBottom: STATUS_BOX_INSET - PICKER_PAD_Y,
+            ...statusButtonRadiusVar(PICKER_RADIUS - STATUS_BOX_INSET),
+          }}
+        >
+          {after}
+        </span>
+      ) : null}
     </div>
   );
 }
