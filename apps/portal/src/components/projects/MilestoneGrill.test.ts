@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import type { MilestoneRoadmapView } from '@convex/_lib/milestones';
 import { PREVIEW_MILESTONE_BRIEF, withGrillFixture } from '@/lib/data/milestoneRoadmap';
 import { GRILL_NO_REPOSITORY } from '@convex/_lib/grillSession';
-import { briefAnswers, briefMetaLine, grillCard, grillSavedLine } from './milestoneGrillView';
+import { briefAnswers, briefMetaLine, grillCard, grillSavedLine, statusGrillAction } from './milestoneGrillView';
 
 Object.assign(globalThis, { React });
 const { MilestoneBriefSection, MilestoneGrillCard } = await import('./MilestoneGrill');
@@ -121,6 +121,17 @@ describe('Grill first card', () => {
     const html = card(open);
     assert.doesNotMatch(html, /Copy grilling prompt|Paste the grilling prompt|Grok/);
     assert.doesNotMatch(html, /grilling-prompt/);
+  });
+});
+
+describe('status grill action', () => {
+  it('starts on Idea or Planning, continues while open, gone later and while planning runs', () => {
+    assert.deepEqual(statusGrillAction({ status: 'Idea' }), { label: 'Grill to docs', mode: 'start' });
+    assert.deepEqual(statusGrillAction({ status: 'Planning', planning: 'queued' }), { label: 'Grill to docs', mode: 'start' });
+    assert.deepEqual(statusGrillAction({ status: 'Planning', grill: open.grill }), { label: 'Continue grilling', mode: 'open' });
+    assert.equal(statusGrillAction({ status: 'Planning', planning: 'running' }), null);
+    assert.equal(statusGrillAction({ status: 'Awaiting Go' }), null);
+    assert.equal(statusGrillAction({ status: 'Building', grill: done.grill }), null);
   });
 });
 

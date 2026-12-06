@@ -274,6 +274,28 @@ export function ProjectRoadmap({
     }
     setGrillingOpen(true);
   };
+  // Milestone grilling from a tile's status box: one milestone at a time.
+  const [milestoneGrill, setMilestoneGrill] = useState<{ id: string; name: string } | null>(null);
+  const [milestoneGrillBusy, setMilestoneGrillBusy] = useState<string | null>(null);
+  const [milestoneGrillError, setMilestoneGrillError] = useState<{ id: string; message: string } | null>(null);
+  const finishMilestoneGrilling = useMutation(api.milestones.finishGrilling);
+  /** The tile's grill button: start the milestone's session unless it is open, then open the modal. */
+  const grillMilestone = async (milestone: MilestoneRoadmapView, mode: 'start' | 'open') => {
+    setMilestoneGrillError(null);
+    if (mode === 'start' && !fixtures) {
+      if (milestoneGrillBusy) return;
+      setMilestoneGrillBusy(milestone.id);
+      try {
+        await startGrillSession({ hostSlug, milestoneId: milestone.id as Id<'milestones'> });
+      } catch (err) {
+        setMilestoneGrillError({ id: milestone.id, message: userFacingErrorMessage(err, 'Could not start grilling.') });
+        return;
+      } finally {
+        setMilestoneGrillBusy(null);
+      }
+    }
+    setMilestoneGrill({ id: milestone.id, name: milestone.name });
+  };
   const searchParams = useSearchParams();
   const searchKey = searchParams.toString();
   const [needDismissed, setNeedDismissed] = useState(searchParams.get('banner') === 'dismissed');
@@ -560,6 +582,8 @@ export function ProjectRoadmap({
       stagePreview={milestone.id === milestones[0]?.id ? tileStagePreview : null}
       linkPreview={milestone.id === milestones[0]?.id ? tileLinkPreview : null}
       onOpen={() => setOpenMilestoneId(milestone.id)}
+      onGrill={staff ? (mode) => void grillMilestone(milestone, mode) : undefined}
+      grillError={milestoneGrillError?.id === milestone.id ? milestoneGrillError.message : null}
       onSetStatus={async (status, expectedStatus) => {
         if (fixtures) {
           patchMilestone(milestone.id, { status });
@@ -722,6 +746,18 @@ export function ProjectRoadmap({
               fixtureState={grillingPreview}
               hostSlug={hostSlug}
               onClose={() => setGrillingOpen(false)}
+            />
+          ) : null}
+          {milestoneGrill && staff ? (
+            <GrillSessionModal
+              target={{ kind: 'milestone', milestoneId: milestoneGrill.id, name: milestoneGrill.name }}
+              fixtures={fixtures}
+              hostSlug={hostSlug}
+              onClose={() => setMilestoneGrill(null)}
+              onFinish={async () => {
+                if (fixtures) return;
+                await finishMilestoneGrilling({ hostSlug, milestoneId: milestoneGrill.id as Id<'milestones'> });
+              }}
             />
           ) : null}
           {page ? (

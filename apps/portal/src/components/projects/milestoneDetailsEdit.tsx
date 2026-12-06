@@ -18,6 +18,7 @@ import { FieldLabel, Panel, fieldStyle } from './milestoneChrome';
 import { MergingGlyph, ShipConfirm, ShipNote, StatusPlayButton, shipPlayLock, statusTriggerLabel, useMilestoneStatusMoves, useShip } from './MilestoneStatusControl';
 import { BuildingIndicator, BuildingPhaseSuffix, BuildRunSuffix, useBuildRunState } from './BuildingIndicator';
 import { DeploySuffix } from './DeploySuffix';
+import { statusGrillAction } from './milestoneGrillView';
 import type { BuildingPhase } from '@convex/_lib/designGate';
 import type { BuildRunState } from '@convex/_lib/buildRun';
 
@@ -116,6 +117,8 @@ export function useMilestoneDetailEdits({
   onOwnerListOpen,
   owners = [],
   mutations,
+  onGrill,
+  grillBusy = false,
 }: {
   milestone: MilestoneRoadmapView;
   projectName: string;
@@ -150,6 +153,10 @@ export function useMilestoneDetailEdits({
   onOwnerListOpen?: (open: boolean) => void;
   owners?: readonly OwnerChoice[];
   mutations: DetailMutations;
+  /** Staff grill button under the status on Idea and Planning. `start` begins a session, `open` reopens it. */
+  onGrill?: (mode: 'start' | 'open') => void;
+  /** True while the grill start is saving. */
+  grillBusy?: boolean;
 }) {
   const [phone, setPhone] = useState(false);
   const [ready, setReady] = useState(false);
@@ -230,6 +237,8 @@ export function useMilestoneDetailEdits({
   const buildState = useBuildRunState(statusNow, milestone.buildRun, staff);
   // Ready to Ship: play is the Shipped pick, in place of the chevron. Hidden while the merge runs.
   const shipPlay = staff && moves.shipPlay && statusNow === 'Ready to Ship' && !ship.locked;
+  // The per-phase action under the status: grill on Idea and Planning, staff only.
+  const grillAction = staff && onGrill ? statusGrillAction({ ...milestone, status: statusNow }) : null;
   const taskCount = milestone.rows.length;
 
   useEffect(() => {
@@ -538,6 +547,21 @@ export function useMilestoneDetailEdits({
           ) : (
             <ReadValue testId="milestone-status">{statusNow}</ReadValue>
           )}
+          {grillAction && onGrill ? (
+            <button
+              type="button"
+              data-testid="milestone-status-grill"
+              data-grill-mode={grillAction.mode}
+              disabled={grillBusy}
+              onClick={() => {
+                setOverlay(null);
+                onGrill(grillAction.mode);
+              }}
+              style={{ boxSizing: 'border-box', width: '100%', height: 36, marginTop: 8, border: '1px solid var(--border-2)', borderRadius: 10, background: 'transparent', color: 'var(--fg)', fontSize: 13, cursor: grillBusy ? 'default' : 'pointer', opacity: grillBusy ? 0.6 : 1 }}
+            >
+              {grillAction.label}
+            </button>
+          ) : null}
           {tone.status === 'error' && fieldError ? (
             <FieldError testId="milestone-status-retry" text={fieldError} onRetry={() => { const status = pending.current.status; if (status) pickStatus(status); }} />
           ) : moves.error ? (

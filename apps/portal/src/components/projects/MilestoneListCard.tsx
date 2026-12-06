@@ -22,6 +22,7 @@ import {
   StatusChip,
   fieldStyle,
 } from './milestoneChrome';
+import { statusGrillAction } from './milestoneGrillView';
 import { AWAITING_MERGE_LINE, milestoneTileHeadline, milestoneTileStatus, ProgressCopy, tileMetaLine, StaffOnlyChip, taskTotal, boardTaskCounts } from './milestoneTile';
 
 const TILE_MENU_WIDTH = 320;
@@ -157,6 +158,8 @@ export function MilestoneListCard({
   onApprove,
   onApproveDesign,
   onRequestDesignChanges,
+  onGrill,
+  grillError = null,
   onSetLink,
   onShip,
   onRetryShip,
@@ -185,6 +188,10 @@ export function MilestoneListCard({
   onApproveDesign?: () => Promise<unknown>;
   /** Peter's Request design changes, beside Approve designs. */
   onRequestDesignChanges?: (input: DesignChangesInput) => Promise<unknown>;
+  /** Staff grill button under the status on Idea and Planning. `start` begins a session, `open` reopens it. */
+  onGrill?: (mode: 'start' | 'open') => void;
+  /** Why the grill button's start was refused. */
+  grillError?: string | null;
   /** Staff set or clear a tile link. Empty url clears it. */
   onSetLink?: (field: TileLinkField, url: string | null) => void | Promise<unknown>;
   /** Peter's Ship: starts the merge run. Rejects when the server refuses. */
@@ -395,6 +402,9 @@ export function MilestoneListCard({
     void moves.pick(next).catch(() => undefined);
   };
   const showDeploy = confirm && !stageMenuOpen;
+  // The per-phase action under the status: grill on Idea and Planning.
+  const grillAction = staff && onGrill ? statusGrillAction(milestone) : null;
+  const stageAction = canDeploy || canApproveDesign || designApproved || grillAction !== null;
   const stageTrigger = staff ? (
     <TileStatusControl
       status={stage.label}
@@ -413,7 +423,7 @@ export function MilestoneListCard({
       onShipPlay={() => pickStatus('Shipped')}
       shipPlayDisabled={shipPlayLock({ canClose, openCount, peterOnly: ship.peterOnly })}
       buttonRef={chipRef}
-      bare={canDeploy || canApproveDesign || designApproved}
+      bare={stageAction}
       buildState={buildState}
       phase={milestone.designGate?.phase}
       deploy={milestone.deploy}
@@ -476,6 +486,17 @@ export function MilestoneListCard({
       style={{ width: '100%', height: 36, border: 0, borderTop: '1px solid var(--border-2)', borderRadius: 0, background: 'transparent', color: 'var(--fg)', fontSize: 13, cursor: 'pointer' }}
     >
       Request design changes
+    </button>
+  ) : null;
+  const grillButton = grillAction && onGrill ? (
+    <button
+      type="button"
+      data-testid="tile-grill"
+      data-grill-mode={grillAction.mode}
+      onClick={() => { setStageMenuOpen(false); setConfirm(false); onGrill(grillAction.mode); }}
+      style={{ width: '100%', height: 36, border: 0, borderTop: '1px solid var(--border-2)', borderRadius: 0, background: 'transparent', color: 'var(--fg)', fontSize: 13, cursor: 'pointer' }}
+    >
+      {grillAction.label}
     </button>
   ) : null;
   const designTasks = milestone.rows
@@ -600,7 +621,7 @@ export function MilestoneListCard({
         <div className="flex w-full items-start gap-2">
         <div className="flex min-w-0 flex-1 flex-col" style={{ gap: 8 }}>
         <div className="relative min-w-0" ref={menuAnchorRef}>
-          {canDeploy || canApproveDesign || designApproved ? (
+          {stageAction ? (
             <div
               data-testid="milestone-stage-action"
               className={narrow ? 'w-full' : 'w-full lg:w-[174px]'}
@@ -612,6 +633,7 @@ export function MilestoneListCard({
               {approveDesignButton}
               {requestDesignChangesButton}
               {designApprovedStrip}
+              {grillButton}
             </div>
           ) : stageTrigger}
           {staff && stageMenuOpen && !ship.locked && !phoneSheet ? (
@@ -620,6 +642,11 @@ export function MilestoneListCard({
             </TileStagePopover>
           ) : null}
         </div>
+        {grillAction && grillError ? (
+          <p role="alert" data-testid="tile-grill-error" className={narrow ? 'w-full' : 'w-full lg:w-[174px]'} style={{ margin: 0, fontSize: 12, lineHeight: '18px', color: 'var(--danger-text)' }}>
+            {grillError}
+          </p>
+        ) : null}
         {ship.run && ship.run.state !== 'merging' ? (
           <div className={narrow ? 'w-full' : 'w-full lg:w-[174px]'}>
             <ShipNote run={ship.run} onRetry={ship.retry} retrying={ship.retrying} error={ship.retryError} />

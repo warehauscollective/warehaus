@@ -425,6 +425,13 @@ export function MilestoneDetailView({
     onMoveListOpen,
     onOwnerListOpen,
     owners,
+    onGrill: staff
+      ? (mode) => {
+          if (mode === 'open') setGrillModal(true);
+          else void grillWrite(mutations.startGrilling, () => setGrillModal(true));
+        }
+      : undefined,
+    grillBusy,
     mutations: {
       setStatus: mutations.setStatus ?? (async () => undefined),
       advance: mutations.advance ?? (async () => undefined),
