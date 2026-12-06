@@ -60,6 +60,26 @@ async function startOn(t: MemoryCtx, target: { milestoneId: string } | { project
   return started.sessionId;
 }
 
+describe('a claim records whether the runner can grill', () => {
+  it('stores the grilling flag on the runner row, and clears it for a runner that stops sending it', async () => {
+    const { t } = world();
+    const runnerRow = t.seed('agentRunners', { runnerId: RUNNER, windowStart: 0, count: 0, lastSeenAt: Date.now(), protocolVersion: 7 });
+    // An older runner app on the same protocol sends no grilling flag: nothing is written.
+    await claim(t, { grilling: undefined });
+    assert.equal(rowOf(t, runnerRow).grilling, undefined);
+    await claim(t);
+    assert.equal(rowOf(t, runnerRow).grilling, true);
+    await claim(t, { grilling: undefined });
+    assert.equal(rowOf(t, runnerRow).grilling, false);
+  });
+
+  it('leaves a runner with no row alone', async () => {
+    const { t } = world();
+    await claim(t);
+    assert.equal(t.rows('agentRunners').length, 0);
+  });
+});
+
 describe('claiming a grilling turn', () => {
   it('hands a queued milestone session to a runner that asks for grilling, with everything the turn needs', async () => {
     const { t, milestoneId, projectId } = world();

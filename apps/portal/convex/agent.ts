@@ -108,7 +108,7 @@ import {
   runnerAccess,
   runnerPausePatch,
 } from './_lib/runnerRegistry';
-import { registeredRunners, sweepExpiredPairings } from './_lib/runnerRegistryStore';
+import { recordRunnerGrilling, registeredRunners, sweepExpiredPairings } from './_lib/runnerRegistryStore';
 import { RUNNER_PROTOCOL_MIN, STOP_RUN_PROTOCOL, designCheckReport } from '@warehaus/runner-protocol';
 import { aliveWriteDue } from './_lib/buildRun';
 import { PRODUCTION_DEPLOYMENT } from './_lib/reviewPreview';
@@ -503,6 +503,8 @@ export const claimNext = internalMutation({
     grilling: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
+    // The grilling modal reads this to tell staff when no online runner can grill.
+    await recordRunnerGrilling(ctx, args.runnerId, args.grilling === true);
     const repos = runnerRepos(args.repos);
     const slots = runnerSlots(args.slots);
     const held = heldRunIds(args.held);

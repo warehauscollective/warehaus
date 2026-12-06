@@ -22,3 +22,17 @@ export async function sweepExpiredPairings(ctx: MutationCtx, now: number): Promi
   return expired.length;
 }
 
+
+/**
+ * Records whether a runner's claim said it can grill. One indexed read; the
+ * row is written only when the flag changes. A runner with no row yet (it has
+ * not sent a heartbeat) is left alone.
+ */
+export async function recordRunnerGrilling(ctx: MutationCtx, runnerId: string, grilling: boolean): Promise<void> {
+  const row = await ctx.db
+    .query('agentRunners')
+    .withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId))
+    .unique();
+  if (!row || (row.grilling === true) === grilling) return;
+  await ctx.db.patch(row._id, { grilling });
+}
