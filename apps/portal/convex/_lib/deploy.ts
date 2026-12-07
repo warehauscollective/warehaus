@@ -53,6 +53,9 @@ export const DEPLOY_STALE = 'main changed since this list was made. Check it aga
 export const DEPLOY_NOTHING = 'Nothing to deploy';
 export const DEPLOY_NO_REPORT = 'The workflow did not report back';
 export const DEPLOY_DID_NOT_START = 'The deploy workflow did not start';
+export const DEPLOY_NO_TARGETS = 'Pick at least one target';
+export const DEPLOY_NO_MAC_CHANGES = 'No Mac app changes';
+export const DEPLOY_UNKNOWN_TARGET = 'Unknown deploy target';
 
 export function deployTargetFor(agentRepo: string | null | undefined): DeployTarget | null {
   const repo = agentRepo?.trim().toLowerCase() ?? '';
@@ -91,13 +94,20 @@ export function pullNumberFromTitle(title: string): number | null {
   return Number.isInteger(number) && number > 0 ? number : null;
 }
 
+/** GitHub lists at most this many files in one compare. A list this long may be cut short. */
+export const DEPLOY_COMPARE_FILE_LIMIT = 300;
+
 /**
  * Reads GitHub's compare response into the commits on `main` after the
- * deployed commit, oldest first. Returns null when the body is not a compare.
+ * deployed commit, oldest first, and the paths they change. Returns null when
+ * the body is not a compare. `filesComplete` is false when GitHub may have
+ * cut the file list short.
  */
-export function readCompare(body: unknown): { total: number; commits: DeployCommit[] } | null {
+export function readCompare(
+  body: unknown,
+): { total: number; commits: DeployCommit[]; files: string[]; filesComplete: boolean } | null {
   if (!body || typeof body !== 'object') return null;
-  const compare = body as { total_commits?: unknown; commits?: unknown };
+  const compare = body as { total_commits?: unknown; commits?: unknown; files?: unknown };
   if (!Array.isArray(compare.commits)) return null;
   const commits: DeployCommit[] = [];
   for (const entry of compare.commits) {
@@ -110,8 +120,98 @@ export function readCompare(body: unknown): { total: number; commits: DeployComm
     const pr = pullNumberFromTitle(title);
     commits.push({ sha, title, ...(pr != null ? { pr } : {}) });
   }
+  const files: string[] = [];
+  const rawFiles = Array.isArray(compare.files) ? compare.files : [];
+  for (const entry of rawFiles) {
+    if (!entry || typeof entry !== 'object') continue;
+    const node = entry as { filename?: unknown; previous_filename?: unknown };
+    if (typeof node.filename === 'string' && node.filename) files.push(node.filename);
+    // A rename also changes the part it left.
+    if (typeof node.previous_filename === 'string' && node.previous_filename) files.push(node.previous_filename);
+  }
   const total = typeof compare.total_commits === 'number' && compare.total_commits >= commits.length ? compare.total_commits : commits.length;
-  return { total, commits: commits.slice(-DEPLOY_COMMIT_LIMIT) };
+  return {
+    total,
+    commits: commits.slice(-DEPLOY_COMMIT_LIMIT),
+    files,
+    filesComplete: rawFiles.length < DEPLOY_COMPARE_FILE_LIMIT,
+  };
+}
+
+/** Which parts of the product the commits since the last deploy change. */
+export type DeployParts = {
+  /** `apps/portal/convex/**` except the schema. */
+  convexFunctions: boolean;
+  /** `apps/portal/convex/schema.ts`. */
+  convexSchema: boolean;
+  /** The rest of `apps/portal/**`. */
+  portalWeb: boolean;
+  /** `apps/mac/**` or `tools/runner/**`: the Mac app bundles the runner. */
+  macApp: boolean;
+};
+
+export const NO_DEPLOY_PARTS: DeployParts = { convexFunctions: false, convexSchema: false, portalWeb: false, macApp: false };
+export const ALL_DEPLOY_PARTS: DeployParts = { convexFunctions: true, convexSchema: true, portalWeb: true, macApp: true };
+
+const CONVEX_SCHEMA_PATH = 'apps/portal/convex/schema.ts';
+
+/**
+ * Sorts changed paths into parts. Paths under `apps/web`, and any other path
+ * outside the Portal and the Mac app, are out of scope and ignored.
+ */
+export function deployParts(files: readonly string[]): DeployParts {
+  const parts = { ...NO_DEPLOY_PARTS };
+  for (const raw of files) {
+    const path = raw.trim().replace(/^\/+/, '');
+    if (path === CONVEX_SCHEMA_PATH) parts.convexSchema = true;
+    else if (path.startsWith('apps/portal/convex/')) parts.convexFunctions = true;
+    else if (path.startsWith('apps/portal/')) parts.portalWeb = true;
+    else if (path.startsWith('apps/mac/') || path.startsWith('tools/runner/')) parts.macApp = true;
+  }
+  return parts;
+}
+
+/** Where the Mac app's version lives on `main`: build-release.sh reads it from the built Info.plist, which takes it from here. */
+export const MAC_VERSION_SOURCE_PATH = 'apps/mac/App/WarehausRunner.xcodeproj/project.pbxproj';
+
+const MARKETING_VERSION = /MARKETING_VERSION\s*=\s*"?([0-9]+(?:\.[0-9]+){0,3})"?\s*;/;
+
+/** The `MARKETING_VERSION` (CFBundleShortVersionString) in the Xcode project, or null. */
+export function readMacVersion(pbxproj: string): string | null {
+  return MARKETING_VERSION.exec(pbxproj)?.[1] ?? null;
+}
+
+export type DeployTargetKey = 'web' | 'mac';
+export const DEPLOY_TARGET_KEYS: readonly DeployTargetKey[] = ['web', 'mac'];
+
+export function isDeployTargetKey(value: unknown): value is DeployTargetKey {
+  return value === 'web' || value === 'mac';
+}
+
+/** Web and Mac app when the commits change the Mac app, otherwise Web. */
+export function defaultDeployTargets(parts: DeployParts | null | undefined): DeployTargetKey[] {
+  return parts?.macApp ? ['web', 'mac'] : ['web'];
+}
+
+/** Why the Mac app box is greyed out, or null when it can be ticked. */
+export function macDisabledReason(parts: DeployParts | null | undefined): string | null {
+  return parts?.macApp ? null : DEPLOY_NO_MAC_CHANGES;
+}
+
+/**
+ * The one place the target rule lives, so it can change later. Today: any
+ * non-empty set of known targets, and the Mac app only when the commits
+ * change it. Returns the targets in a fixed order, without repeats.
+ */
+export function deployTargetsAllowed(
+  targets: readonly unknown[],
+  parts: DeployParts | null | undefined,
+): { ok: true; targets: DeployTargetKey[] } | { ok: false; error: string } {
+  if (!targets.every(isDeployTargetKey)) return { ok: false, error: DEPLOY_UNKNOWN_TARGET };
+  const picked = DEPLOY_TARGET_KEYS.filter((key) => targets.includes(key));
+  if (picked.length === 0) return { ok: false, error: DEPLOY_NO_TARGETS };
+  if (picked.includes('mac') && !parts?.macApp) return { ok: false, error: DEPLOY_NO_MAC_CHANGES };
+  return { ok: true, targets: picked };
 }
 
 export type DeployPending = {
@@ -121,6 +221,10 @@ export type DeployPending = {
   total: number;
   commits: DeployCommit[];
   checkedAt: number;
+  /** What the commits change. Absent on a list made before parts were read. */
+  parts?: DeployParts;
+  /** The Mac app version on `main`, read only when the commits change the Mac app. */
+  macVersion?: string;
 };
 
 /** True when `main` holds commits production does not run yet. */
@@ -145,53 +249,185 @@ export function deployMark(milestone: {
 }
 
 export type DeployRunStatus = 'starting' | 'running' | 'failed' | 'done';
-export type DeployStep = 'dispatch' | 'convex' | 'vercel';
-export type DeployReportEvent = 'started' | 'convex_ok' | 'vercel_ok' | 'failed';
+export type MacDeployStep = 'mac_build' | 'mac_sign' | 'mac_notarize' | 'mac_publish';
+export type DeployStep = 'dispatch' | 'convex' | 'vercel' | MacDeployStep;
+/** The steps a run works through, in order. `dispatch` is the Portal starting the workflow. */
+export type DeployWorkStep = Exclude<DeployStep, 'dispatch'>;
+export type DeployReportEvent =
+  | 'started'
+  | 'convex_ok'
+  | 'vercel_ok'
+  | 'mac_build_ok'
+  | 'mac_sign_ok'
+  | 'mac_notarize_ok'
+  | 'mac_publish_ok'
+  | 'failed';
+
+export const DEPLOY_WORK_STEPS: readonly DeployWorkStep[] = ['convex', 'vercel', 'mac_build', 'mac_sign', 'mac_notarize', 'mac_publish'];
+export const DEPLOY_STEPS: readonly DeployStep[] = ['dispatch', ...DEPLOY_WORK_STEPS];
+export const DEPLOY_REPORT_EVENTS: readonly DeployReportEvent[] = [
+  'started',
+  ...DEPLOY_WORK_STEPS.map((step) => `${step}_ok` as DeployReportEvent),
+  'failed',
+];
+
+/** The steps each target runs. */
+const TARGET_STEPS: Record<DeployTargetKey, readonly DeployWorkStep[]> = {
+  web: ['convex', 'vercel'],
+  mac: ['mac_build', 'mac_sign', 'mac_notarize', 'mac_publish'],
+};
 
 export function isDeployReportEvent(value: unknown): value is DeployReportEvent {
-  return value === 'started' || value === 'convex_ok' || value === 'vercel_ok' || value === 'failed';
+  return (DEPLOY_REPORT_EVENTS as readonly unknown[]).includes(value);
 }
 
 export function isDeployStep(value: unknown): value is DeployStep {
-  return value === 'dispatch' || value === 'convex' || value === 'vercel';
+  return (DEPLOY_STEPS as readonly unknown[]).includes(value);
+}
+
+function stepOfEvent(event: DeployReportEvent): DeployWorkStep | null {
+  if (event === 'started' || event === 'failed') return null;
+  return event.slice(0, -'_ok'.length) as DeployWorkStep;
 }
 
 export function deployRunActive(status: DeployRunStatus): boolean {
   return status === 'starting' || status === 'running';
 }
 
-type RunState = { status: DeployRunStatus; step?: DeployStep; convexDone?: boolean };
+/** A run with no targets stored is a web run from before targets existed. */
+export function runTargets(targets: readonly DeployTargetKey[] | null | undefined): DeployTargetKey[] {
+  const picked = DEPLOY_TARGET_KEYS.filter((key) => targets?.includes(key));
+  return picked.length > 0 ? picked : ['web'];
+}
+
+/** The steps a run with these targets works through, in order. */
+export function deployStepPlan(targets: readonly DeployTargetKey[] | null | undefined): DeployWorkStep[] {
+  const picked = runTargets(targets);
+  return DEPLOY_WORK_STEPS.filter((step) => picked.some((target) => TARGET_STEPS[target].includes(step)));
+}
+
+/** Steps that succeeded. A row from before `stepsDone` existed records Convex as `convexDone`. */
+export function stepsDoneOf(run: { stepsDone?: readonly DeployStep[] | null; convexDone?: boolean | null }): DeployWorkStep[] {
+  const done = new Set<DeployStep>(run.stepsDone ?? []);
+  if (run.convexDone) done.add('convex');
+  return DEPLOY_WORK_STEPS.filter((step) => done.has(step));
+}
+
+/** The steps a retry skips because they already succeeded on this commit. */
+export function deploySkipSteps(run: { stepsDone?: readonly DeployStep[] | null; convexDone?: boolean | null; targets?: readonly DeployTargetKey[] | null }): DeployWorkStep[] {
+  const plan = deployStepPlan(run.targets);
+  return stepsDoneOf(run).filter((step) => plan.includes(step));
+}
+
+export type DeployRunState = {
+  status: DeployRunStatus;
+  step?: DeployStep;
+  convexDone?: boolean;
+  stepsDone?: DeployStep[];
+  targets?: DeployTargetKey[];
+};
+
+type RunNext = { status: DeployRunStatus; step?: DeployStep; convexDone?: boolean; stepsDone?: DeployWorkStep[] };
+
+function withDone(next: { status: DeployRunStatus; step?: DeployStep }, done: DeployWorkStep[]): RunNext {
+  return {
+    ...next,
+    ...(done.includes('convex') ? { convexDone: true } : {}),
+    ...(done.length > 0 ? { stepsDone: done } : {}),
+  };
+}
 
 /**
  * What one workflow report does to a run. A report for a finished run, or one
  * that repeats what is stored, changes nothing. Reports only move forward:
- * a late `started` never undoes `convex_ok`.
+ * a late `started` never undoes `convex_ok`. Steps that already succeeded
+ * (on an earlier attempt) count as done, so a retry picks up after them.
  */
 export function applyDeployReport(
-  run: RunState,
+  run: DeployRunState,
   report: { event: DeployReportEvent; step?: DeployStep },
-): { changed: false } | { changed: true; next: RunState } {
+): { changed: false } | { changed: true; next: RunNext } {
   if (!deployRunActive(run.status)) return { changed: false };
+  const plan = deployStepPlan(run.targets);
+  const done = stepsDoneOf(run);
+  const nextStep = (finished: DeployWorkStep[]) => plan.find((step) => !finished.includes(step));
   if (report.event === 'started') {
     if (run.status === 'running') return { changed: false };
-    return { changed: true, next: { status: 'running', step: 'convex' } };
+    const step = nextStep(done);
+    return { changed: true, next: withDone({ status: 'running', ...(step ? { step } : {}) }, done) };
   }
-  if (report.event === 'convex_ok') {
-    if (run.convexDone) return { changed: false };
-    return { changed: true, next: { status: 'running', step: 'vercel', convexDone: true } };
-  }
-  if (report.event === 'vercel_ok') {
-    return { changed: true, next: { status: 'done', convexDone: true } };
+  const okStep = stepOfEvent(report.event);
+  if (okStep) {
+    if (done.includes(okStep)) return { changed: false };
+    const finished = DEPLOY_WORK_STEPS.filter((step) => step === okStep || done.includes(step));
+    const step = nextStep(finished);
+    if (!step) return { changed: true, next: withDone({ status: 'done' }, finished) };
+    return { changed: true, next: withDone({ status: 'running', step }, finished) };
   }
   const step = report.step ?? run.step ?? 'dispatch';
-  return { changed: true, next: { status: 'failed', step, ...(run.convexDone ? { convexDone: true } : {}) } };
+  return { changed: true, next: withDone({ status: 'failed', step }, done) };
 }
 
-/** "Convex deployed, then Vercel failed." and its siblings, for the Ask and the dialog. */
-export function deployFailureLine(step: DeployStep | undefined, convexDone: boolean): string {
+const STEP_NAMES: Record<DeployStep, string> = {
+  dispatch: 'Dispatch',
+  convex: 'Convex',
+  vercel: 'Vercel',
+  mac_build: 'Mac app build',
+  mac_sign: 'Sign',
+  mac_notarize: 'Notarize',
+  mac_publish: 'Publish',
+};
+
+/** The name a step goes by in the modal and the Deploys tab. */
+export function deployStepName(step: DeployStep): string {
+  return STEP_NAMES[step];
+}
+
+/**
+ * "Convex deployed, then Vercel failed." and its siblings, for the Ask and the
+ * dialog. `targets` says whether the site was part of the run, for the Mac
+ * app steps.
+ */
+export function deployFailureLine(
+  step: DeployStep | undefined,
+  convexDone: boolean,
+  targets?: readonly DeployTargetKey[] | null,
+): string {
   if (step === 'vercel') return 'Convex deployed, then Vercel failed. The site is still on the last Vercel build.';
   if (step === 'convex') return convexDone ? 'The deploy failed after Convex.' : 'Convex did not deploy. Nothing changed in production.';
+  if (step && step !== 'dispatch') {
+    const web = runTargets(targets).includes('web');
+    return web
+      ? `${deployStepName(step)} failed. Convex and Vercel deployed, so the site is live. The Mac app was not published.`
+      : `${deployStepName(step)} failed. The Mac app was not published.`;
+  }
   return 'The deploy did not start. Nothing changed in production.';
+}
+
+export type DeployStepState = 'done' | 'running' | 'waiting' | 'failed' | 'not-started' | 'skipped';
+
+/**
+ * Every step's state for one run, in order. A step for a target that is not
+ * ticked is skipped. On a failed run the steps after the failure did not start.
+ */
+export function deployStepStates(run: DeployRunState): Array<{ step: DeployWorkStep; state: DeployStepState }> {
+  const plan = deployStepPlan(run.targets);
+  const done = stepsDoneOf(run);
+  const failedAt = run.status === 'failed' ? run.step : undefined;
+  let afterFailure = failedAt === 'dispatch' || failedAt == null;
+  return DEPLOY_WORK_STEPS.map((step) => {
+    if (!plan.includes(step)) return { step, state: 'skipped' as const };
+    if (done.includes(step)) return { step, state: 'done' as const };
+    if (run.status === 'failed') {
+      if (step === failedAt) {
+        afterFailure = true;
+        return { step, state: 'failed' as const };
+      }
+      return { step, state: afterFailure ? ('not-started' as const) : ('waiting' as const) };
+    }
+    if (run.status === 'running' && step === run.step) return { step, state: 'running' as const };
+    return { step, state: 'waiting' as const };
+  });
 }
 
 export function deployReportUrl(siteUrl: string): string {
@@ -211,10 +447,21 @@ export type DeploySummary = {
   ahead: boolean;
   /** `main` as last compared. Sent back when a run starts. */
   sha: string | null;
-  milestones: Array<{ id: string; name: string; mergedAt: number | null }>;
+  /** The milestones that go out, with the pull request each merged in. */
+  milestones: Array<{ id: string; name: string; mergedAt: number | null; pr: number | null }>;
   loose: Array<{ sha: string; title: string }>;
   /** Commits on `main` after the deployed commit, including ones not listed. */
   commitTotal: number;
+  /** Short shas from the deployed commit to `main`'s latest, and the commits between. Null until `main` is compared. */
+  range: { from: string; to: string; count: number } | null;
+  /** What the commits change. Null until `main` is compared with parts. */
+  parts: DeployParts | null;
+  /** The Mac app version published now, and the one this deploy publishes. */
+  macVersion: { current: string | null; next: string | null };
+  /** The targets ticked when the modal opens. */
+  defaultTargets: DeployTargetKey[];
+  /** Why the Mac app cannot be ticked, or null. */
+  macDisabledReason: string | null;
   run: {
     id: string;
     status: 'starting' | 'running' | 'failed';
@@ -224,6 +471,9 @@ export type DeploySummary = {
     milestoneCount: number;
     failure: string | null;
     workflowUrl: string | null;
+    targets: DeployTargetKey[];
+    /** Every step in order, with its state. */
+    steps: Array<{ step: DeployWorkStep; state: DeployStepState }>;
   } | null;
 };
 
@@ -374,16 +624,47 @@ export function deployDialogCopy(view: DeploySummary, narrow: boolean): DeployDi
   };
 }
 
-export const DEPLOY_FIXTURE_STATES = ['idle', 'ready', 'ready-staff', 'loose', 'deploying', 'failed', 'none'] as const;
+export const DEPLOY_FIXTURE_STATES = [
+  'idle',
+  'ready',
+  'ready-staff',
+  'loose',
+  'mac-only',
+  'deploying',
+  'running-mac',
+  'failed',
+  'failed-mac',
+  'none',
+] as const;
 export type DeployFixtureState = (typeof DEPLOY_FIXTURE_STATES)[number];
 
 export function deployFixtureState(value: string | null | undefined): DeployFixtureState {
   return (DEPLOY_FIXTURE_STATES as readonly string[]).includes(value ?? '') ? (value as DeployFixtureState) : 'ready';
 }
 
+const FIXTURE_RUN_URL = 'https://github.com/warehauscollective/warehaus/actions/runs/1';
+
+function fixtureRun(state: DeployRunState & { status: 'starting' | 'running' | 'failed' }, workflowUrl: string | null): NonNullable<DeploySummary['run']> {
+  const done = stepsDoneOf(state);
+  const targets = runTargets(state.targets);
+  return {
+    id: 'fixture-run',
+    status: state.status,
+    step: state.step ?? null,
+    convexDone: done.includes('convex'),
+    sha: '37c0fcf',
+    milestoneCount: 2,
+    failure: state.status === 'failed' ? deployFailureLine(state.step, done.includes('convex'), targets) : null,
+    workflowUrl,
+    targets,
+    steps: deployStepStates({ ...state, targets }),
+  };
+}
+
 /** Fixture previews: `?deploy=` picks the state. The copy matches the Figma frames. */
 export function deployFixture(state: DeployFixtureState): DeploySummary | null {
   if (state === 'none') return null;
+  const parts: DeployParts = { convexFunctions: true, convexSchema: false, portalWeb: true, macApp: true };
   const base: DeploySummary = {
     setUp: true,
     isPeter: state !== 'ready-staff',
@@ -392,37 +673,80 @@ export function deployFixture(state: DeployFixtureState): DeploySummary | null {
     ahead: true,
     sha: 'f'.repeat(40),
     milestones: [
-      { id: 'fixture-filters', name: 'Add filters in the project list', mergedAt: Date.UTC(2026, 10, 27, 20) },
-      { id: 'fixture-iconsax', name: 'Iconsax icons across the Portal', mergedAt: Date.UTC(2026, 10, 27, 21) },
+      { id: 'fixture-filters', name: 'Add filters in the project list', mergedAt: Date.UTC(2026, 10, 27, 20), pr: 212 },
+      { id: 'fixture-iconsax', name: 'Iconsax icons across the Portal', mergedAt: Date.UTC(2026, 10, 27, 21), pr: 214 },
     ],
     loose: [
       { sha: 'f44c86e', title: 'Docs: ADR-0009 Shipped merges, Deploy to main' },
       { sha: 'a41e0c2', title: 'Runner: wait out the usage limit' },
     ],
     commitTotal: 4,
+    range: { from: '37c0fcf', to: 'fffffff', count: 4 },
+    parts,
+    macVersion: { current: '0.1.0', next: '0.2.0' },
+    defaultTargets: defaultDeployTargets(parts),
+    macDisabledReason: macDisabledReason(parts),
     run: null,
   };
-  if (state === 'idle') return { ...base, waiting: 0, ahead: false, sha: null, milestones: [], loose: [], commitTotal: 0 };
-  if (state === 'loose') return { ...base, waiting: 0, milestones: [], commitTotal: 2 };
-  if (state === 'deploying') {
+  const webOnly: DeployParts = { ...parts, macApp: false };
+  if (state === 'idle') {
     return {
       ...base,
-      run: { id: 'fixture-run', status: 'running', step: 'vercel', convexDone: true, sha: '37c0fcf', milestoneCount: 2, failure: null, workflowUrl: null },
+      waiting: 0,
+      ahead: false,
+      sha: null,
+      milestones: [],
+      loose: [],
+      commitTotal: 0,
+      range: null,
+      parts: null,
+      macVersion: { current: '0.1.0', next: '0.1.0' },
+      defaultTargets: defaultDeployTargets(null),
+      macDisabledReason: macDisabledReason(null),
+    };
+  }
+  if (state === 'loose') {
+    return {
+      ...base,
+      waiting: 0,
+      milestones: [],
+      commitTotal: 2,
+      range: { from: '37c0fcf', to: 'fffffff', count: 2 },
+      parts: webOnly,
+      macVersion: { current: '0.1.0', next: '0.1.0' },
+      defaultTargets: defaultDeployTargets(webOnly),
+      macDisabledReason: macDisabledReason(webOnly),
+    };
+  }
+  if (state === 'mac-only') {
+    const macOnly: DeployParts = { ...NO_DEPLOY_PARTS, macApp: true };
+    return {
+      ...base,
+      waiting: 0,
+      milestones: [],
+      commitTotal: 1,
+      range: { from: '37c0fcf', to: 'fffffff', count: 1 },
+      parts: macOnly,
+      defaultTargets: defaultDeployTargets(macOnly),
+      macDisabledReason: macDisabledReason(macOnly),
+    };
+  }
+  if (state === 'deploying') {
+    return { ...base, run: fixtureRun({ status: 'running', step: 'vercel', stepsDone: ['convex'], targets: ['web', 'mac'] }, null) };
+  }
+  if (state === 'running-mac') {
+    return {
+      ...base,
+      run: fixtureRun({ status: 'running', step: 'mac_notarize', stepsDone: ['convex', 'vercel', 'mac_build', 'mac_sign'], targets: ['web', 'mac'] }, FIXTURE_RUN_URL),
     };
   }
   if (state === 'failed') {
+    return { ...base, run: fixtureRun({ status: 'failed', step: 'vercel', stepsDone: ['convex'], targets: ['web'] }, FIXTURE_RUN_URL) };
+  }
+  if (state === 'failed-mac') {
     return {
       ...base,
-      run: {
-        id: 'fixture-run',
-        status: 'failed',
-        step: 'vercel',
-        convexDone: true,
-        sha: '37c0fcf',
-        milestoneCount: 2,
-        failure: deployFailureLine('vercel', true),
-        workflowUrl: 'https://github.com/warehauscollective/warehaus/actions/runs/1',
-      },
+      run: fixtureRun({ status: 'failed', step: 'mac_notarize', stepsDone: ['convex', 'vercel', 'mac_build', 'mac_sign'], targets: ['web', 'mac'] }, FIXTURE_RUN_URL),
     };
   }
   return base;
@@ -482,9 +806,8 @@ export function deployDurationLabel(ms: number): string {
 }
 
 function failedStatusLabel(step: DeployStep | null): string {
-  if (step === 'vercel') return 'Failed · Vercel';
-  if (step === 'convex') return 'Failed · Convex';
-  return 'Failed · Did not start';
+  if (step == null || step === 'dispatch') return 'Failed · Did not start';
+  return `Failed · ${deployStepName(step)}`;
 }
 
 /**

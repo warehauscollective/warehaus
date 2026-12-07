@@ -85,7 +85,11 @@ export function deploySteps(row: DeployLogRow): DeployStepLine[] {
   let current: number;
   if (row.status === 'done') current = order.length;
   else if (row.status === 'starting') current = 0;
-  else if (row.step) current = order.indexOf(row.step);
+  else if (row.step) {
+    // A Mac app step comes after the web steps, so those all count as done.
+    const at = (order as readonly string[]).indexOf(row.step);
+    current = at >= 0 ? at : order.length;
+  }
   else current = row.convexDone ? 2 : row.status === 'failed' ? 0 : 1;
   return order.map((key, index) => {
     let state: DeployStepState;

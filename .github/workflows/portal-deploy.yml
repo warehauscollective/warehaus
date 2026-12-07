@@ -21,6 +21,16 @@ on:
         description: Portal deploy run id
         required: true
         type: string
+      targets:
+        description: What to deploy, comma separated (web, mac). Empty means web.
+        required: false
+        default: web
+        type: string
+      skip:
+        description: Steps that already succeeded on this commit, comma separated. A retry skips them.
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
@@ -42,6 +52,8 @@ jobs:
       # Inputs are read from the environment, never pasted into a script.
       DEPLOY_SHA: ${{ inputs.sha }}
       DEPLOY_RUN_ID: ${{ inputs.run_id }}
+      DEPLOY_TARGETS: ${{ inputs.targets }}
+      DEPLOY_SKIP: ${{ inputs.skip }}
       DEPLOY_REPORT_SECRET: ${{ secrets.DEPLOY_REPORT_SECRET }}
       # The Portal's report route on production Convex: /deploy-run
       DEPLOY_REPORT_URL: https://unique-turtle-383.convex.site/deploy-run
@@ -56,8 +68,30 @@ jobs:
           [ "${#DEPLOY_SHA}" -eq 40 ] || { echo "sha must be 40 characters"; exit 1; }
           [ -n "$DEPLOY_RUN_ID" ] || { echo "run_id is required"; exit 1; }
           [ -n "$DEPLOY_REPORT_SECRET" ] || { echo "DEPLOY_REPORT_SECRET is not set in the production environment"; exit 1; }
-          # Nothing has deployed yet. A failure from here names the Convex step.
-          echo "DEPLOY_STEP=convex" >> "$GITHUB_ENV"
+          has() { case ",$1," in *",$2,"*) return 0 ;; *) return 1 ;; esac; }
+          targets="${DEPLOY_TARGETS:-web}"
+          for target in ${targets//,/ }; do
+            case "$target" in web|mac) ;; *) echo "Unknown target: $target"; exit 1 ;; esac
+          done
+          for step in ${DEPLOY_SKIP//,/ }; do
+            case "$step" in convex|vercel|mac_build|mac_sign|mac_notarize|mac_publish) ;; *) echo "Unknown step to skip: $step"; exit 1 ;; esac
+          done
+          run_convex=0; run_vercel=0; run_mac=0
+          if has "$targets" web; then
+            has "$DEPLOY_SKIP" convex || run_convex=1
+            has "$DEPLOY_SKIP" vercel || run_vercel=1
+          fi
+          has "$targets" mac && run_mac=1
+          {
+            echo "RUN_CONVEX=$run_convex"
+            echo "RUN_VERCEL=$run_vercel"
+            echo "RUN_MAC=$run_mac"
+          } >> "$GITHUB_ENV"
+          # Nothing has deployed yet. A failure from here names the first step that runs.
+          if [ "$run_convex" = 1 ]; then first=convex
+          elif [ "$run_vercel" = 1 ]; then first=vercel
+          else first=mac_build; fi
+          echo "DEPLOY_STEP=$first" >> "$GITHUB_ENV"
 
       - uses: actions/checkout@v4
         with:
@@ -82,6 +116,7 @@ jobs:
         run: node scripts/deploy-report.mjs started
 
       - name: Deploy Convex production
+        if: env.RUN_CONVEX == '1'
         working-directory: apps/portal
         env:
           CONVEX_DEPLOY_KEY: ${{ secrets.CONVEX_DEPLOY_KEY }}
@@ -96,11 +131,13 @@ jobs:
           git checkout -- convex/_generated
 
       - name: Report Convex deployed
+        if: env.RUN_CONVEX == '1'
         run: |
           echo "DEPLOY_STEP=vercel" >> "$GITHUB_ENV"
           node scripts/deploy-report.mjs convex_ok
 
       - name: Deploy Vercel production
+        if: env.RUN_VERCEL == '1'
         env:
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
           # Team warehaus-collective, project warehaus-portal. Ids, not secrets.
@@ -112,7 +149,20 @@ jobs:
           npx --yes vercel@50.14.0 deploy --prod --yes --token "$VERCEL_TOKEN"
 
       - name: Report Vercel deployed
-        run: node scripts/deploy-report.mjs vercel_ok
+        if: env.RUN_VERCEL == '1'
+        run: |
+          echo "DEPLOY_STEP=mac_build" >> "$GITHUB_ENV"
+          node scripts/deploy-report.mjs vercel_ok
+
+      # The Mac app build, sign, notarize and publish steps are not in this
+      # workflow yet. Until they are, a run with the Mac app fails here, after
+      # the web steps, and reports the Mac app build step.
+      - name: Mac app
+        if: env.RUN_MAC == '1'
+        run: |
+          echo "DEPLOY_STEP=mac_build" >> "$GITHUB_ENV"
+          echo "The Mac app steps are not in this workflow yet. Nothing was built or published."
+          exit 1
 
       - name: Report the failure
         if: failure()

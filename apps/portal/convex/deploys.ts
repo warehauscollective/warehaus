@@ -28,26 +28,65 @@ import {
   DEPLOY_SETTLE_MS,
   DEPLOY_RUNNING,
   DEPLOY_STALE,
+  ALL_DEPLOY_PARTS,
+  MAC_VERSION_SOURCE_PATH,
   applyDeployReport,
   cleanCommitSha,
+  defaultDeployTargets,
   deployFailureLine,
   deployMark,
+  deployParts,
   deployRunActive,
+  deploySkipSteps,
+  deployStepStates,
   deployTargetFor,
+  deployTargetsAllowed,
   isDeployReportEvent,
   isDeployStep,
+  macDisabledReason,
   mainIsAhead,
   readCompare,
+  readMacVersion,
+  runTargets,
   shortSha,
+  stepsDoneOf,
   type DeployCommit,
   type DeployLogRow,
   type DeployStep,
   type DeploySummary,
   type DeployTarget,
+  type DeployWorkStep,
 } from './_lib/deploy';
 import { isPeterEmail } from './_lib/milestoneReview';
 import { authorizeReviewPreview } from './_lib/reviewPreview';
 import { adminMutation, adminQuery } from './_lib/wrappers';
+
+const stepValidator = v.union(
+  v.literal('dispatch'),
+  v.literal('convex'),
+  v.literal('vercel'),
+  v.literal('mac_build'),
+  v.literal('mac_sign'),
+  v.literal('mac_notarize'),
+  v.literal('mac_publish'),
+);
+const eventValidator = v.union(
+  v.literal('started'),
+  v.literal('convex_ok'),
+  v.literal('vercel_ok'),
+  v.literal('mac_build_ok'),
+  v.literal('mac_sign_ok'),
+  v.literal('mac_notarize_ok'),
+  v.literal('mac_publish_ok'),
+  v.literal('failed'),
+);
+const targetValidator = v.union(v.literal('web'), v.literal('mac'));
+const partsValidator = v.object({
+  convexFunctions: v.boolean(),
+  convexSchema: v.boolean(),
+  portalWeb: v.boolean(),
+  macApp: v.boolean(),
+});
 
 type Outcome<T = object> = ({ ok: true } & T) | { ok: false; error: string };
 
@@ -74,6 +113,17 @@ async function latestRun(ctx: QueryCtx, projectId: Id<'projects'>): Promise<Doc<
     .withIndex('by_projectId', (q) => q.eq('projectId', projectId))
     .order('desc')
     .first();
+}
+
+/** The Mac app version runners get now: the newest published build. One indexed read. */
+async function currentMacVersion(ctx: QueryCtx): Promise<string | null> {
+  const release = await ctx.db.query('runnerAppReleases').withIndex('by_build').order('desc').first();
+  return release?.version ?? null;
+}
+
+/** The failure line for a stored run. */
+function runFailureLine(run: Doc<'deployRuns'>): string {
+  return deployFailureLine(run.step, stepsDoneOf(run).includes('convex'), run.targets);
 }
 
 /** The project's milestone that owns a pull request number, if any. */
@@ -132,6 +182,8 @@ export const summary = adminQuery({
     }
     const run = await latestRun(ctx, project._id);
     const shown = run && run.status !== 'done' ? run : null;
+    const parts = ahead && pending ? (pending.parts ?? null) : null;
+    const current = await currentMacVersion(ctx);
     return {
       setUp: deploySetUp(),
       isPeter: isPeter(ctx.identity),
@@ -139,19 +191,31 @@ export const summary = adminQuery({
       waiting: waitingIds.size,
       ahead,
       sha: ahead && pending ? pending.sha : null,
-      milestones: split.milestones.map((row) => ({ id: row._id, name: row.name, mergedAt: row.mergedAt ?? null })),
+      milestones: split.milestones.map((row) => ({
+        id: row._id,
+        name: row.name,
+        mergedAt: row.mergedAt ?? null,
+        pr: row.previewPrNumber ?? null,
+      })),
       loose: split.loose.map((commit) => ({ sha: shortSha(commit.sha), title: commit.title })),
       commitTotal: ahead && pending ? pending.total : 0,
+      range: ahead && pending ? { from: shortSha(deployed), to: shortSha(pending.sha), count: pending.total } : null,
+      parts,
+      macVersion: { current, next: parts?.macApp ? (pending?.macVersion ?? null) : current },
+      defaultTargets: defaultDeployTargets(parts),
+      macDisabledReason: macDisabledReason(parts),
       run: shown
         ? {
             id: shown._id,
             status: shown.status === 'done' ? 'running' : shown.status,
             step: shown.step ?? null,
-            convexDone: shown.convexDone === true,
+            convexDone: stepsDoneOf(shown).includes('convex'),
             sha: shortSha(shown.sha),
             milestoneCount: shown.milestoneIds.length,
-            failure: shown.status === 'failed' ? deployFailureLine(shown.step, shown.convexDone === true) : null,
+            failure: shown.status === 'failed' ? runFailureLine(shown) : null,
             workflowUrl: shown.workflowUrl ?? null,
+            targets: runTargets(shown.targets),
+            steps: deployStepStates(shown),
           }
         : null,
     };
@@ -186,7 +250,7 @@ export const history = adminQuery({
         id: run._id,
         status: run.status,
         step: run.step ?? null,
-        convexDone: run.convexDone === true,
+        convexDone: stepsDoneOf(run).includes('convex'),
         sha: shortSha(run.sha),
         attempt: run.attempt,
         startedAt: run.startedAt,
@@ -194,7 +258,7 @@ export const history = adminQuery({
         startedBy: starter?.name ?? null,
         workflowUrl: run.workflowUrl ?? null,
         looseCount: run.looseCount,
-        failure: run.status === 'failed' ? deployFailureLine(run.step, run.convexDone === true) : null,
+        failure: run.status === 'failed' ? runFailureLine(run) : null,
         milestones,
       });
     }
@@ -238,7 +302,28 @@ function githubHeaders(token: string): Record<string, string> {
   };
 }
 
-/** One GitHub compare of the deployed commit with `main`. A failed read writes nothing. */
+/**
+ * The Mac app version on `main` at one commit, from the file build-release.sh
+ * takes CFBundleShortVersionString from. Null when it cannot be read.
+ */
+async function readMacVersionAt(token: string, repo: string, sha: string): Promise<string | null> {
+  try {
+    const response = await fetch(`https://api.github.com/repos/${repo}/contents/${MAC_VERSION_SOURCE_PATH}?ref=${sha}`, {
+      headers: { ...githubHeaders(token), Accept: 'application/vnd.github.raw+json' },
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!response.ok) return null;
+    return readMacVersion(await response.text());
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * One GitHub compare of the deployed commit with `main`: the commits, the
+ * parts they change, and the Mac app version when the Mac app changed. A
+ * failed compare writes nothing.
+ */
 export const refreshMain = internalAction({
   args: { projectId: v.id('projects') },
   handler: async (ctx, args): Promise<{ ok: boolean }> => {
@@ -261,12 +346,17 @@ export const refreshMain = internalAction({
     const compare = readCompare(body);
     if (!compare) return { ok: false };
     const head = compare.commits[compare.commits.length - 1]?.sha ?? context.deployed;
+    // A file list GitHub may have cut short could hide a part, so every part counts as changed.
+    const parts = compare.filesComplete ? deployParts(compare.files) : { ...ALL_DEPLOY_PARTS };
+    const macVersion = parts.macApp && compare.total > 0 ? await readMacVersionAt(token, context.repo, head) : null;
     await ctx.runMutation(internal.deploys.storePending, {
       projectId: args.projectId,
       deployed: context.deployed,
       sha: head,
       total: compare.total,
       commits: compare.commits,
+      parts,
+      ...(macVersion ? { macVersion } : {}),
       askedAt,
     });
     return { ok: true };
@@ -281,6 +371,8 @@ export const storePending = internalMutation({
     sha: v.string(),
     total: v.number(),
     commits: v.array(v.object({ sha: v.string(), title: v.string(), pr: v.optional(v.number()) })),
+    parts: v.optional(partsValidator),
+    macVersion: v.optional(v.string()),
     /** When GitHub was asked. Merges recorded after this are not judged by this compare. */
     askedAt: v.number(),
   },
@@ -296,6 +388,8 @@ export const storePending = internalMutation({
         total: args.total,
         commits: same && project.deployPending ? project.deployPending.commits : args.commits,
         checkedAt: Date.now(),
+        ...(args.parts ? { parts: args.parts } : {}),
+        ...(args.macVersion ? { macVersion: args.macVersion } : {}),
       },
     });
     // A merged milestone the compare does not list is already in production: it was
@@ -320,10 +414,11 @@ export const storePending = internalMutation({
 /**
  * Starts a deploy run. Peter only. `sha` is the `main` commit his confirm
  * step listed; if `main` has moved since, the run is refused so he never
- * deploys something the list did not show.
+ * deploys something the list did not show. `targets` is what he ticked,
+ * checked by `deployTargetsAllowed`; absent means the web, as before targets.
  */
 export const start = adminMutation({
-  args: { projectId: v.id('projects'), sha: v.string() },
+  args: { projectId: v.id('projects'), sha: v.string(), targets: v.optional(v.array(targetValidator)) },
   handler: async (ctx, args): Promise<Outcome<{ runId: Id<'deployRuns'> }>> => {
     if (!isPeter(ctx.identity)) return { ok: false, error: DEPLOY_ONLY_PETER };
     const project = await ctx.db.get(args.projectId);
@@ -335,6 +430,8 @@ export const start = adminMutation({
     const pending = project.deployPending ?? null;
     if (!mainIsAhead(pending, deployedCommitOf(project, target)) || !pending) return { ok: false, error: DEPLOY_NOTHING };
     if (pending.sha !== cleanCommitSha(args.sha)) return { ok: false, error: DEPLOY_STALE };
+    const allowed = deployTargetsAllowed(args.targets ?? ['web'], pending.parts);
+    if (!allowed.ok) return { ok: false, error: allowed.error };
     const split = await splitPending(ctx, project._id, pending.commits);
     const now = Date.now();
     const runId = await ctx.db.insert('deployRuns', {
@@ -343,6 +440,7 @@ export const start = adminMutation({
       sha: pending.sha,
       status: 'starting',
       step: 'dispatch',
+      targets: allowed.targets,
       startedBy: ctx.identity.contactId as Id<'contacts'>,
       startedAt: now,
       attempt: 1,
@@ -355,7 +453,10 @@ export const start = adminMutation({
   },
 });
 
-/** Runs a failed deploy again from the same commit. Peter only. */
+/**
+ * Runs a failed deploy again from the same commit. Peter only. Steps that
+ * already succeeded stay done, and the workflow is told to skip them.
+ */
 export const retry = adminMutation({
   args: { runId: v.id('deployRuns') },
   handler: async (ctx, args): Promise<Outcome> => {
@@ -369,7 +470,6 @@ export const retry = adminMutation({
     await ctx.db.patch(run._id, {
       status: 'starting',
       step: 'dispatch',
-      convexDone: undefined,
       finishedAt: undefined,
       workflowUrl: undefined,
       attempt,
@@ -388,11 +488,22 @@ export const runForDispatch = internalQuery({
     const project = await ctx.db.get(run.projectId);
     const target = project ? deployTargetFor(project.agentRepo) : null;
     if (!target) return null;
-    return { repo: target.repo, workflow: target.workflow, sha: run.sha, attempt: run.attempt };
+    return {
+      repo: target.repo,
+      workflow: target.workflow,
+      sha: run.sha,
+      attempt: run.attempt,
+      targets: runTargets(run.targets),
+      skip: deploySkipSteps(run),
+    };
   },
 });
 
-/** Starts the GitHub deploy workflow on `main`. Anything but 204 fails the run at the dispatch step. */
+/**
+ * Starts the GitHub deploy workflow on `main` with the targets and the steps
+ * to skip, both comma separated. Anything but 204 fails the run at the
+ * dispatch step.
+ */
 export const dispatch = internalAction({
   args: { runId: v.id('deployRuns') },
   handler: async (ctx, args): Promise<{ ok: boolean }> => {
@@ -407,7 +518,10 @@ export const dispatch = internalAction({
           {
             method: 'POST',
             headers: { ...githubHeaders(token), 'Content-Type': 'application/json' },
-            body: JSON.stringify({ ref: 'main', inputs: { sha: run.sha, run_id: args.runId } }),
+            body: JSON.stringify({
+              ref: 'main',
+              inputs: { sha: run.sha, run_id: args.runId, targets: run.targets.join(','), skip: run.skip.join(',') },
+            }),
             signal: AbortSignal.timeout(10000),
           },
         );
@@ -422,7 +536,7 @@ export const dispatch = internalAction({
   },
 });
 
-async function finishRun(ctx: MutationCtx, run: Doc<'deployRuns'>, now: number) {
+async function finishRun(ctx: MutationCtx, run: Doc<'deployRuns'>, now: number, stepsDone: DeployWorkStep[]) {
   const project = await ctx.db.get(run.projectId);
   if (project) {
     await ctx.db.patch(project._id, {
@@ -451,12 +565,19 @@ async function finishRun(ctx: MutationCtx, run: Doc<'deployRuns'>, now: number) 
     const ask = await ctx.db.get(run.askId);
     if (ask) await closeAsk(ctx, ask);
   }
-  await ctx.db.patch(run._id, { status: 'done', step: undefined, convexDone: true, finishedAt: now, askId: undefined });
+  await ctx.db.patch(run._id, {
+    status: 'done',
+    step: undefined,
+    ...(stepsDone.includes('convex') ? { convexDone: true } : {}),
+    stepsDone,
+    finishedAt: now,
+    askId: undefined,
+  });
   if (project) await ctx.scheduler.runAfter(0, internal.deploys.refreshMain, { projectId: project._id });
 }
 
 async function failRunNow(ctx: MutationCtx, run: Doc<'deployRuns'>, step: DeployStep, now: number, note?: string) {
-  const line = note ?? deployFailureLine(step, run.convexDone === true);
+  const line = note ?? deployFailureLine(step, stepsDoneOf(run).includes('convex'), run.targets);
   let askId = run.askId;
   if (!askId) {
     const first = run.milestoneIds[0] ? await ctx.db.get(run.milestoneIds[0]) : null;
@@ -476,7 +597,7 @@ export const failRun = internalMutation({
   args: {
     runId: v.id('deployRuns'),
     attempt: v.number(),
-    step: v.union(v.literal('dispatch'), v.literal('convex'), v.literal('vercel')),
+    step: stepValidator,
     note: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
@@ -503,8 +624,8 @@ export const report = internalMutation({
   args: {
     runId: v.string(),
     sha: v.string(),
-    event: v.union(v.literal('started'), v.literal('convex_ok'), v.literal('vercel_ok'), v.literal('failed')),
-    step: v.optional(v.union(v.literal('dispatch'), v.literal('convex'), v.literal('vercel'))),
+    event: eventValidator,
+    step: v.optional(stepValidator),
     url: v.optional(v.string()),
   },
   handler: async (ctx, args): Promise<{ ok: boolean; wrote: boolean }> => {
@@ -512,7 +633,7 @@ export const report = internalMutation({
     const run = runId ? await ctx.db.get(runId) : null;
     if (!run || run.sha !== cleanCommitSha(args.sha)) return { ok: false, wrote: false };
     const result = applyDeployReport(
-      { status: run.status, step: run.step, convexDone: run.convexDone },
+      { status: run.status, step: run.step, convexDone: run.convexDone, stepsDone: run.stepsDone, targets: run.targets },
       { event: args.event, step: args.step },
     );
     const url = args.url && /^https:\/\/github\.com\//.test(args.url) ? args.url.slice(0, 300) : undefined;
@@ -521,7 +642,7 @@ export const report = internalMutation({
     const now = Date.now();
     const current = (await ctx.db.get(run._id)) ?? run;
     if (result.next.status === 'done') {
-      await finishRun(ctx, current, now);
+      await finishRun(ctx, current, now, result.next.stepsDone ?? []);
     } else if (result.next.status === 'failed') {
       await failRunNow(ctx, current, result.next.step ?? 'dispatch', now);
     } else {
@@ -529,6 +650,7 @@ export const report = internalMutation({
         status: result.next.status,
         step: result.next.step,
         ...(result.next.convexDone ? { convexDone: true } : {}),
+        ...(result.next.stepsDone ? { stepsDone: result.next.stepsDone } : {}),
       });
     }
     return { ok: true, wrote: true };

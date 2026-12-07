@@ -3,6 +3,23 @@ import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
 import {
   DEPLOY_COMMIT_LIMIT,
+  DEPLOY_COMPARE_FILE_LIMIT,
+  DEPLOY_FIXTURE_STATES,
+  DEPLOY_NO_MAC_CHANGES,
+  DEPLOY_NO_TARGETS,
+  MAC_VERSION_SOURCE_PATH,
+  NO_DEPLOY_PARTS,
+  defaultDeployTargets,
+  deployParts,
+  deploySkipSteps,
+  deployStepPlan,
+  deployStepStates,
+  deployTargetsAllowed,
+  isDeployReportEvent,
+  isDeployStep,
+  macDisabledReason,
+  readMacVersion,
+  type DeployRunState,
   DEPLOY_LOG_FIXTURE_STATES,
   DEPLOY_RUN_PATH,
   DEPLOY_TARGETS,
@@ -78,6 +95,11 @@ describe('commit reading', () => {
         { sha: B, commit: { message: 'Docs: a loose commit' } },
         { sha: 'nope', commit: { message: 'ignored' } },
       ],
+      files: [
+        { filename: 'apps/portal/convex/deploys.ts' },
+        { filename: 'apps/mac/App/Info.plist', previous_filename: 'apps/mac/Info.plist' },
+        { nope: true },
+      ],
     });
     assert.deepEqual(compare, {
       total: 2,
@@ -85,7 +107,15 @@ describe('commit reading', () => {
         { sha: A, title: 'Milestone tasks as a board (#181)', pr: 181 },
         { sha: B, title: 'Docs: a loose commit' },
       ],
+      files: ['apps/portal/convex/deploys.ts', 'apps/mac/App/Info.plist', 'apps/mac/Info.plist'],
+      filesComplete: true,
     });
+  });
+
+  it('marks a file list GitHub may have cut short as incomplete', () => {
+    const files = Array.from({ length: DEPLOY_COMPARE_FILE_LIMIT }, (_, index) => ({ filename: `docs/${index}.md` }));
+    assert.equal(readCompare({ total_commits: 1, commits: [], files })?.filesComplete, false);
+    assert.equal(readCompare({ total_commits: 0, commits: [] })?.filesComplete, true);
   });
 
   it('keeps the newest commits and the real total when the list is long', () => {
@@ -111,6 +141,57 @@ describe('commit reading', () => {
   });
 });
 
+describe('deploy parts and targets', () => {
+  it('sorts changed paths into parts and ignores apps/web', () => {
+    assert.deepEqual(deployParts(['apps/portal/convex/deploys.ts']), { ...NO_DEPLOY_PARTS, convexFunctions: true });
+    assert.deepEqual(deployParts(['apps/portal/convex/schema.ts']), { ...NO_DEPLOY_PARTS, convexSchema: true });
+    assert.deepEqual(deployParts(['apps/portal/src/app/page.tsx', 'apps/portal/package.json']), { ...NO_DEPLOY_PARTS, portalWeb: true });
+    assert.deepEqual(deployParts(['apps/mac/App/Info.plist']), { ...NO_DEPLOY_PARTS, macApp: true });
+    assert.deepEqual(deployParts(['tools/runner/src/repo.mjs']), { ...NO_DEPLOY_PARTS, macApp: true });
+    assert.deepEqual(deployParts(['apps/web/src/page.tsx', 'docs/adr/0009.md', 'apps/portal-other/x.ts']), NO_DEPLOY_PARTS);
+    assert.deepEqual(
+      deployParts(['apps/portal/convex/schema.ts', 'apps/portal/convex/_lib/deploy.ts', 'apps/portal/src/x.tsx', 'tools/runner/a.mjs']),
+      { convexFunctions: true, convexSchema: true, portalWeb: true, macApp: true },
+    );
+  });
+
+  it('reads the Mac app version from the Xcode project', () => {
+    assert.equal(readMacVersion('\t\t\t\tMARKETING_VERSION = 0.1.0;\n\t\t\t\tMARKETING_VERSION = 0.1.0;'), '0.1.0');
+    assert.equal(readMacVersion('MARKETING_VERSION = "1.2";'), '1.2');
+    assert.equal(readMacVersion('MARKETING_VERSION = $(OTHER);'), null);
+    assert.equal(readMacVersion(''), null);
+    const pbxproj = read(`../../../../${MAC_VERSION_SOURCE_PATH}`);
+    assert.match(readMacVersion(pbxproj) ?? '', /^\d+(\.\d+)*$/);
+  });
+
+  it('ticks the Mac app by default only when the commits change it', () => {
+    const mac = { ...NO_DEPLOY_PARTS, macApp: true };
+    assert.deepEqual(defaultDeployTargets(mac), ['web', 'mac']);
+    assert.equal(macDisabledReason(mac), null);
+    assert.deepEqual(defaultDeployTargets({ ...NO_DEPLOY_PARTS, portalWeb: true }), ['web']);
+    assert.equal(macDisabledReason(NO_DEPLOY_PARTS), DEPLOY_NO_MAC_CHANGES);
+    assert.equal(macDisabledReason(null), 'No Mac app changes');
+  });
+
+  it('allows any non-empty set of targets, and the Mac app only when it changed', () => {
+    const mac = { ...NO_DEPLOY_PARTS, macApp: true };
+    assert.deepEqual(deployTargetsAllowed(['mac'], mac), { ok: true, targets: ['mac'] });
+    assert.deepEqual(deployTargetsAllowed(['mac', 'web', 'web'], mac), { ok: true, targets: ['web', 'mac'] });
+    assert.deepEqual(deployTargetsAllowed(['web'], NO_DEPLOY_PARTS), { ok: true, targets: ['web'] });
+    assert.deepEqual(deployTargetsAllowed(['web', 'mac'], NO_DEPLOY_PARTS), { ok: false, error: DEPLOY_NO_MAC_CHANGES });
+    assert.deepEqual(deployTargetsAllowed(['mac'], undefined), { ok: false, error: DEPLOY_NO_MAC_CHANGES });
+    assert.deepEqual(deployTargetsAllowed([], mac), { ok: false, error: DEPLOY_NO_TARGETS });
+    assert.equal(deployTargetsAllowed(['ios'], mac).ok, false);
+  });
+
+  it('plans the steps for each set of targets', () => {
+    assert.deepEqual(deployStepPlan(['web']), ['convex', 'vercel']);
+    assert.deepEqual(deployStepPlan(['mac']), ['mac_build', 'mac_sign', 'mac_notarize', 'mac_publish']);
+    assert.deepEqual(deployStepPlan(['mac', 'web']), ['convex', 'vercel', 'mac_build', 'mac_sign', 'mac_notarize', 'mac_publish']);
+    assert.deepEqual(deployStepPlan(undefined), ['convex', 'vercel']);
+  });
+});
+
 describe('deploy mark', () => {
   it('marks only a Shipped milestone with a recorded merge', () => {
     assert.equal(deployMark({ status: 'Shipped', mergedAt: 1 }), 'not-deployed');
@@ -125,9 +206,68 @@ describe('deploy reports', () => {
     const started = applyDeployReport({ status: 'starting', step: 'dispatch' }, { event: 'started' });
     assert.deepEqual(started, { changed: true, next: { status: 'running', step: 'convex' } });
     const convex = applyDeployReport({ status: 'running', step: 'convex' }, { event: 'convex_ok' });
-    assert.deepEqual(convex, { changed: true, next: { status: 'running', step: 'vercel', convexDone: true } });
+    assert.deepEqual(convex, { changed: true, next: { status: 'running', step: 'vercel', convexDone: true, stepsDone: ['convex'] } });
     const done = applyDeployReport({ status: 'running', step: 'vercel', convexDone: true }, { event: 'vercel_ok' });
-    assert.deepEqual(done, { changed: true, next: { status: 'done', convexDone: true } });
+    assert.deepEqual(done, { changed: true, next: { status: 'done', convexDone: true, stepsDone: ['convex', 'vercel'] } });
+  });
+
+  it('runs the Mac app steps after the web, and on their own', () => {
+    const both = { status: 'running' as const, step: 'vercel' as const, stepsDone: ['convex' as const], targets: ['web' as const, 'mac' as const] };
+    const vercel = applyDeployReport(both, { event: 'vercel_ok' });
+    assert.deepEqual(vercel, {
+      changed: true,
+      next: { status: 'running', step: 'mac_build', convexDone: true, stepsDone: ['convex', 'vercel'] },
+    });
+    const macOnly = applyDeployReport({ status: 'starting', step: 'dispatch', targets: ['mac'] }, { event: 'started' });
+    assert.deepEqual(macOnly, { changed: true, next: { status: 'running', step: 'mac_build' } });
+    let run: DeployRunState = { status: 'running', step: 'mac_build', targets: ['mac'] };
+    for (const event of ['mac_build_ok', 'mac_sign_ok', 'mac_notarize_ok'] as const) {
+      const result = applyDeployReport(run, { event });
+      assert.equal(result.changed, true);
+      run = { ...run, ...(result as { next: DeployRunState }).next };
+    }
+    assert.equal(run.step, 'mac_publish');
+    assert.deepEqual(applyDeployReport(run, { event: 'mac_sign_ok' }), { changed: false });
+    assert.deepEqual(applyDeployReport(run, { event: 'mac_publish_ok' }), {
+      changed: true,
+      next: { status: 'done', stepsDone: ['mac_build', 'mac_sign', 'mac_notarize', 'mac_publish'] },
+    });
+  });
+
+  it('a retry picks up after the steps that already succeeded', () => {
+    const retried = { status: 'starting' as const, step: 'dispatch' as const, convexDone: true, stepsDone: ['convex' as const] };
+    assert.deepEqual(applyDeployReport(retried, { event: 'started' }), {
+      changed: true,
+      next: { status: 'running', step: 'vercel', convexDone: true, stepsDone: ['convex'] },
+    });
+    assert.deepEqual(deploySkipSteps(retried), ['convex']);
+    assert.deepEqual(deploySkipSteps({ convexDone: true }), ['convex']);
+    assert.deepEqual(deploySkipSteps({ stepsDone: ['convex', 'vercel', 'mac_build'], targets: ['web', 'mac'] }), ['convex', 'vercel', 'mac_build']);
+  });
+
+  it('gives every step its state', () => {
+    const states = (run: DeployRunState) => deployStepStates(run).map((row) => `${row.step}:${row.state}`);
+    assert.deepEqual(states({ status: 'running', step: 'vercel', stepsDone: ['convex'], targets: ['web'] }), [
+      'convex:done',
+      'vercel:running',
+      'mac_build:skipped',
+      'mac_sign:skipped',
+      'mac_notarize:skipped',
+      'mac_publish:skipped',
+    ]);
+    assert.deepEqual(
+      states({ status: 'failed', step: 'mac_notarize', stepsDone: ['convex', 'vercel', 'mac_build', 'mac_sign'], targets: ['web', 'mac'] }),
+      ['convex:done', 'vercel:done', 'mac_build:done', 'mac_sign:done', 'mac_notarize:failed', 'mac_publish:not-started'],
+    );
+    assert.deepEqual(states({ status: 'starting', step: 'dispatch', targets: ['mac'] }), [
+      'convex:skipped',
+      'vercel:skipped',
+      'mac_build:waiting',
+      'mac_sign:waiting',
+      'mac_notarize:waiting',
+      'mac_publish:waiting',
+    ]);
+    assert.deepEqual(states({ status: 'failed', step: 'dispatch' }).slice(0, 2), ['convex:not-started', 'vercel:not-started']);
   });
 
   it('a repeated or late report changes nothing', () => {
@@ -140,7 +280,7 @@ describe('deploy reports', () => {
   it('a failure keeps the step it named and whether Convex already deployed', () => {
     assert.deepEqual(applyDeployReport({ status: 'running', step: 'vercel', convexDone: true }, { event: 'failed', step: 'vercel' }), {
       changed: true,
-      next: { status: 'failed', step: 'vercel', convexDone: true },
+      next: { status: 'failed', step: 'vercel', convexDone: true, stepsDone: ['convex'] },
     });
     assert.deepEqual(applyDeployReport({ status: 'running', step: 'convex' }, { event: 'failed' }), {
       changed: true,
@@ -153,6 +293,22 @@ describe('deploy reports', () => {
     assert.match(deployFailureLine('convex', false), /Nothing changed in production/);
     assert.match(deployFailureLine('dispatch', false), /did not start/);
     assert.match(deployFailureLine(undefined, false), /did not start/);
+    assert.equal(
+      deployFailureLine('mac_notarize', true, ['web', 'mac']),
+      'Notarize failed. Convex and Vercel deployed, so the site is live. The Mac app was not published.',
+    );
+    assert.equal(deployFailureLine('mac_build', false, ['mac']), 'Mac app build failed. The Mac app was not published.');
+    assert.equal(deployFailureLine('mac_sign', false, ['mac']), 'Sign failed. The Mac app was not published.');
+    assert.equal(deployFailureLine('mac_publish', true, ['web', 'mac']).startsWith('Publish failed.'), true);
+  });
+
+  it('knows every Mac app step and event', () => {
+    for (const step of ['mac_build', 'mac_sign', 'mac_notarize', 'mac_publish']) {
+      assert.equal(isDeployStep(step), true);
+      assert.equal(isDeployReportEvent(`${step}_ok`), true);
+    }
+    assert.equal(isDeployStep('ios'), false);
+    assert.equal(isDeployReportEvent('dispatch_ok'), false);
   });
 
   it('only starting and running runs block another deploy', () => {
@@ -250,6 +406,18 @@ describe('counter and button', () => {
       label: 'Deploy failed',
       button: { label: 'Retry', disabled: false },
     });
+  });
+
+  it('has the Mac app fixtures', () => {
+    for (const state of ['mac-only', 'running-mac', 'failed-mac'] as const) assert.ok(DEPLOY_FIXTURE_STATES.includes(state));
+    const macOnly = deployFixture('mac-only')!;
+    assert.deepEqual(macOnly.defaultTargets, ['web', 'mac']);
+    assert.equal(macOnly.parts?.portalWeb, false);
+    assert.equal(deployFixture('loose')?.macDisabledReason, 'No Mac app changes');
+    assert.equal(deployFixture('running-mac')?.run?.steps.find((row) => row.state === 'running')?.step, 'mac_notarize');
+    const failed = deployFixture('failed-mac')!.run!;
+    assert.equal(failed.failure, 'Notarize failed. Convex and Vercel deployed, so the site is live. The Mac app was not published.');
+    assert.deepEqual(failed.steps.map((row) => row.state), ['done', 'done', 'done', 'done', 'failed', 'not-started']);
   });
 
   it('falls back to the ready fixture for an unknown state', () => {
