@@ -378,7 +378,9 @@ export function TileStatusControl({
   const showPlay = (playTo != null && !locked) || showShip;
   return (
     <div
-      className="milestone-status-control ds-mono w-full lg:ml-auto lg:w-max lg:min-w-[174px]"
+      // Bare, it fills the fixed-width status box and the label truncates, so
+      // the chevron and play never get pushed past the box's edge.
+      className={bare ? 'milestone-status-control ds-mono w-full min-w-0' : 'milestone-status-control ds-mono w-full lg:ml-auto lg:w-max lg:min-w-[174px]'}
       data-testid="milestone-status-control"
       data-status={status}
       data-build-state={indicator ?? undefined}
@@ -431,7 +433,7 @@ export function TileStatusControl({
           <BuildRunSuffix state={indicator} />
         </span>
         {showShip ? null : (
-          <span className="text-[var(--muted)]" aria-hidden data-testid="milestone-status-chevron" style={{ display: 'inline-flex' }}>
+          <span className="text-[var(--muted)]" aria-hidden data-testid="milestone-status-chevron" style={{ display: 'inline-flex', flex: '0 0 auto' }}>
             <Icon name="ArrowDown2" size="xs" />
           </span>
         )}

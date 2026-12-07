@@ -925,7 +925,8 @@ body:has([data-dock-layer='task']):not(:has(.portal-modal-scrim:not([data-dock-l
 .ds-scope .milestone-play:focus-visible + .milestone-play-tip {
   display: block;
 }
-/* Phones: a 44px hit area around the same 24px box. The row does not grow. */
+/* Phones: a 44px hit area around the same 24px box. The row does not grow.
+   The status-and-approve box does not clip, so the hit area's right edge is never cut off. */
 @media (max-width: 767px), (pointer: coarse) {
   .ds-scope .milestone-play {
     width: 44px;

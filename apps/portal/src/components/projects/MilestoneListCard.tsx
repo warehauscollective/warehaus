@@ -634,7 +634,7 @@ export function MilestoneListCard({
             <div
               data-testid="milestone-stage-action"
               className={narrow ? 'w-full' : 'w-full lg:w-[174px]'}
-              style={{ boxSizing: 'border-box', display: 'flex', flexDirection: 'column', gap: STATUS_BOX_INSET, padding: STATUS_BOX_INSET, overflow: 'hidden', border: '1px solid var(--border-2)', borderRadius: STATUS_BOX_RADIUS, background: 'var(--surface)' }}
+              style={{ boxSizing: 'border-box', display: 'flex', flexDirection: 'column', gap: STATUS_BOX_INSET, padding: STATUS_BOX_INSET, border: '1px solid var(--border-2)', borderRadius: STATUS_BOX_RADIUS, background: 'var(--surface)' }}
             >
               {stageTrigger}
               {approveButton}
