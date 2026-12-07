@@ -187,6 +187,7 @@ export const summary = adminQuery({
     return {
       setUp: deploySetUp(),
       isPeter: isPeter(ctx.identity),
+      repo: target.repo,
       deployed: shortSha(deployed),
       waiting: waitingIds.size,
       ahead,
@@ -260,6 +261,8 @@ export const history = adminQuery({
         looseCount: run.looseCount,
         failure: run.status === 'failed' ? runFailureLine(run) : null,
         milestones,
+        targets: runTargets(run.targets),
+        stepsDone: stepsDoneOf(run),
       });
     }
     return { page, isDone: result.isDone, continueCursor: result.continueCursor };

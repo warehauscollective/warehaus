@@ -161,3 +161,17 @@ C4. **The preview lives until Shipped** (decision 6). Approve no longer removes 
 C5. **Without the key nothing changes.** Until Peter sets `CONVEX_DEV_DEPLOY_KEY` (`LOCAL_DEV.md`, "Set `CONVEX_DEV_DEPLOY_KEY`"), both jobs skip cleanly and the preview builds as it did after pull request 228.
 
 C6. **The approval rule does not change in this milestone.** Decision 5's Notion warning on the tile and Retry of a failed preview on production are still unbuilt. Until both are built Peter approves from the local preview, as `AGENTS.md` says.
+
+## Amendment, 2026-12-07: deploy targets, the Mac app steps and the detailed Deploy modal
+
+Built in the Portal milestone "More deploy options". Peter approved its design on 2026-12-07. It extends the Deploy to main decisions. It does not change who deploys: Deploy to main is still the only production deploy path, and only Peter presses it.
+
+D1. **Targets.** A deploy run has targets: Web (Convex then Vercel) and the Mac app (build, sign, notarize, publish). Peter can deploy any mix, including the Mac app on its own. When the commits since the last deploy change the runner or the Mac app (`apps/mac/**` or `tools/runner/**`), both are ticked when the modal opens. When they do not, the Mac app box is greyed out with "No Mac app changes" and the server refuses it. A run with no target is refused. A run stored before targets existed counts as Web.
+
+D2. **The exact target rules are still open.** The rule lives in one place, `deployTargetsAllowed()` in `apps/portal/convex/_lib/deploy.ts`, so it can change without touching the modal or the workflow. Open with Peter: whether a Convex schema change should force Web on, and how the next Mac app version is worked out before a run starts.
+
+D3. **The Mac app steps.** `portal-deploy.yml` runs the Mac app on a macOS job after the web job, or alone for a Mac-app-only run, from the same `main` commit. Each step reports to the Portal, as Convex and Vercel do. The secrets it reads are in `docs/deploy-to-main-setup.md`.
+
+D4. **Retry skips steps that succeeded.** A failed run keeps the steps that passed. Retry runs again from the same commit and tells the workflow to skip them. The Mac app build is redone unless publish succeeded, because build output does not outlive a workflow run.
+
+D5. **The detailed Deploy modal replaces the simple confirm.** Deploy to main and the counter open it. Before a run it shows the targets, the Shipped milestones with their pull request links, the commit range from the deployed commit to `main` with a count, which parts change (Convex functions, Convex schema, Portal web, Runner / Mac app), and the Mac app version current → new. During a run it shows each step live and links the GitHub run. On failure it names the step and offers Retry (Peter only). It covers only the deploy about to run or running; history stays in the Deploys tab. Staff other than Peter open it read-only with "Only Peter can deploy to main". Clients never see it (`deploys.summary` is staff only). Spec: `docs/design/deploy-modal.md`.

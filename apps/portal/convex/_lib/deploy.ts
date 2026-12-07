@@ -439,6 +439,8 @@ export type DeploySummary = {
   /** The secrets are set, so a deploy can start. Until then only the counter shows. */
   setUp: boolean;
   isPeter: boolean;
+  /** `owner/name` on GitHub, for the pull request links. */
+  repo: string;
   /** Short sha production runs. */
   deployed: string;
   /** Shipped milestones not deployed yet. */
@@ -517,16 +519,6 @@ export function deployChipCopy(view: DeploySummary | null | undefined): DeployCh
   };
 }
 
-export type DeployDialogCopy = {
-  state: 'confirm' | 'running' | 'failed';
-  title: string;
-  lead: string;
-  rows: Array<{ label: string; value: string; href?: string }>;
-  note: string;
-  cancel: string;
-  primary: { label: string; disabled: boolean };
-};
-
 function milestonesPhrase(count: number): string {
   return count === 1 ? '1 milestone' : `${count} milestones`;
 }
@@ -543,94 +535,243 @@ export function mergedDayLabel(at: number): string {
   return `${MONTHS[date.getUTCMonth()]} ${date.getUTCDate()}`;
 }
 
+export type DeployDialogState = 'confirm' | 'confirm-no-mac' | 'running' | 'failed';
+
+export type DeployPartRow = { key: keyof DeployParts; label: string; changes: boolean; status: string };
+export type DeployTargetRow = { key: DeployTargetKey; label: string; caption: string; ticked: boolean; disabled: boolean };
+export type DeployStepRow = { step: DeployWorkStep; label: string; state: DeployStepState; status: string };
+
 /**
- * The dialog for the state the project is in (Figma Organism/ConfirmFrame,
- * Kind=deploy-main). `narrow` is the 390 bottom sheet, with shorter lines.
+ * Everything the detailed Deploy modal shows (Figma Organism/ConfirmFrame,
+ * Kind=deploy-main, docs/design/deploy-modal.md). Before a run: targets,
+ * milestones, the commit range, the parts and the Mac app version. During
+ * or after a failed run: the run line, every step and the GitHub run link.
  */
-export function deployDialogCopy(view: DeploySummary, narrow: boolean): DeployDialogCopy {
+export type DeployDialogCopy = {
+  state: DeployDialogState;
+  /** Staff other than Peter: the notice, no targets to tick, only Close. */
+  readOnly: boolean;
+  title: string;
+  lead: string;
+  /** "Only Peter can deploy to main", read-only only. */
+  notice: string | null;
+  /** Before a run. Null during or after one. */
+  confirm: {
+    targets: DeployTargetRow[];
+    milestones: Array<{ name: string; pr: number | null; href: string | null }>;
+    /** "No milestone is waiting." when the list is empty. */
+    noMilestones: string;
+    range: string;
+    count: string;
+    parts: DeployPartRow[];
+    mac: string;
+  } | null;
+  /** During or after a failed run. Null before one. */
+  run: {
+    /** "a41e0c2 · Web only". */
+    line: string;
+    steps: DeployStepRow[];
+    link: { label: string; href: string } | null;
+  } | null;
+  note: { icon: 'InfoCircle' | 'Refresh'; text: string } | null;
+  cancel: string;
+  /** Null in read-only. */
+  primary: { label: string; disabled: boolean; loading: boolean } | null;
+};
+
+export const DEPLOY_TARGET_LABELS: Record<DeployTargetKey, { label: string; caption: string }> = {
+  web: { label: 'Web', caption: 'Convex and Vercel' },
+  mac: { label: 'Mac app', caption: 'Build, sign, notarize, publish' },
+};
+
+const PART_LABELS: Array<[keyof DeployParts, string]> = [
+  ['convexFunctions', 'Convex functions'],
+  ['convexSchema', 'Convex schema'],
+  ['portalWeb', 'Portal web'],
+  ['macApp', 'Runner / Mac app'],
+];
+
+const STEP_RUNNING: Record<DeployWorkStep, string> = {
+  convex: 'Deploying…',
+  vercel: 'Building…',
+  mac_build: 'Building…',
+  mac_sign: 'Signing…',
+  mac_notarize: 'Notarizing…',
+  mac_publish: 'Publishing…',
+};
+
+const STEP_STATUS: Record<Exclude<DeployStepState, 'running'>, string> = {
+  done: 'Done',
+  waiting: 'Waiting',
+  failed: 'Failed',
+  'not-started': 'Not started',
+  skipped: 'Skipped',
+};
+
+export const DEPLOY_VIEW_RUN = 'View GitHub run';
+
+/** "CONVEX", "MAC APP BUILD": the step labels in the modal. */
+export function deployStepLabel(step: DeployWorkStep): string {
+  return deployStepName(step).toUpperCase();
+}
+
+/** "Web only", "Web and Mac app", "Mac app only". */
+export function deployTargetsLabel(targets: readonly DeployTargetKey[] | null | undefined): string {
+  const picked = runTargets(targets);
+  if (picked.length === 2) return 'Web and Mac app';
+  return picked[0] === 'mac' ? 'Mac app only' : 'Web only';
+}
+
+export function deployStepStatus(step: DeployWorkStep, state: DeployStepState): string {
+  return state === 'running' ? STEP_RUNNING[step] : STEP_STATUS[state];
+}
+
+function pullUrl(repo: string, pr: number): string {
+  return `https://github.com/${repo}/pull/${pr}`;
+}
+
+function runCopy(run: NonNullable<DeploySummary['run']>): NonNullable<DeployDialogCopy['run']> {
+  return {
+    line: `${run.sha} · ${deployTargetsLabel(run.targets)}`,
+    steps: run.steps.map(({ step, state }) => ({ step, label: deployStepLabel(step), state, status: deployStepStatus(step, state) })),
+    link: run.workflowUrl ? { label: DEPLOY_VIEW_RUN, href: run.workflowUrl } : null,
+  };
+}
+
+function failedLead(run: NonNullable<DeploySummary['run']>, narrow: boolean): string {
+  const step = run.step ?? 'dispatch';
+  const mac = step.startsWith('mac_');
+  if (narrow && mac && runTargets(run.targets).includes('web')) {
+    return `${deployStepName(step)} failed. The site is live. The Mac app was not published.`;
+  }
+  return run.failure ?? deployFailureLine(step, run.convexDone, run.targets);
+}
+
+/**
+ * The detailed Deploy modal for the state the project is in. `narrow` is the
+ * 390 bottom sheet, with shorter lines. `ticked` is what Peter has ticked;
+ * it defaults to the summary's default targets.
+ */
+export function deployDialogCopy(
+  view: DeploySummary,
+  narrow: boolean,
+  ticked: readonly DeployTargetKey[] = view.defaultTargets,
+): DeployDialogCopy {
+  const readOnly = !view.isPeter;
+  const notice = readOnly ? DEPLOY_ONLY_PETER : null;
   const run = view.run;
   if (run && run.status !== 'failed') {
     const count = milestonesPhrase(run.milestoneCount);
     return {
       state: 'running',
+      readOnly,
       title: 'Deploying to main',
       lead: narrow ? `Deploying ${count}. You can close this.` : `Deploying ${count} to production. You can close this and the deploy keeps running.`,
-      rows: [
-        { label: 'CONVEX', value: run.convexDone ? 'Deployed' : run.status === 'starting' ? 'Starting…' : 'Deploying…' },
-        { label: 'VERCEL', value: run.convexDone ? 'Building…' : 'Waiting on Convex' },
-      ],
-      note: 'Another deploy cannot start until this one finishes.',
+      notice,
+      confirm: null,
+      run: runCopy(run),
+      note: { icon: 'InfoCircle', text: 'Another deploy cannot start until this one finishes.' },
       cancel: 'Close',
-      primary: { label: DEPLOY_BUTTON_BUSY, disabled: true },
+      primary: readOnly ? null : { label: DEPLOY_BUTTON_BUSY, disabled: true, loading: true },
     };
   }
   if (run) {
-    const failedStep = run.step ?? 'dispatch';
-    const log = run.workflowUrl ? { href: run.workflowUrl } : {};
     return {
       state: 'failed',
+      readOnly,
       title: 'Deploy failed',
-      lead: run.failure ?? deployFailureLine(failedStep, run.convexDone),
-      rows: [
-        {
-          label: 'CONVEX',
-          value: run.convexDone ? 'Deployed' : failedStep === 'convex' ? 'Failed · open the workflow log' : 'Did not start',
-          ...(!run.convexDone && failedStep === 'convex' ? log : {}),
-        },
-        {
-          label: 'VERCEL',
-          value: failedStep === 'vercel' ? 'Failed · open the workflow log' : 'Did not start',
-          ...(failedStep === 'vercel' ? log : {}),
-        },
-      ],
-      note: narrow ? `Retry runs again from the same commit, ${run.sha}.` : `Retry runs the deploy again from the same commit, ${run.sha}.`,
+      lead: failedLead(run, narrow),
+      notice,
+      confirm: null,
+      run: runCopy(run),
+      note: readOnly
+        ? null
+        : {
+            icon: 'Refresh',
+            text: narrow
+              ? `Retry runs again from ${run.sha}. Steps that passed stay done.`
+              : `Retry runs again from the same commit, ${run.sha}. Steps that passed stay done and are skipped.`,
+          },
       cancel: 'Close',
-      primary: { label: DEPLOY_RETRY, disabled: false },
+      primary: readOnly ? null : { label: DEPLOY_RETRY, disabled: false, loading: false },
     };
   }
-  const count = view.milestones.length;
-  const looseTotal = Math.max(0, view.commitTotal - count);
-  const rows: DeployDialogCopy['rows'] = view.milestones.map((milestone) => ({
-    label: 'MILESTONE',
-    value: narrow || milestone.mergedAt == null ? milestone.name : `${milestone.name} · merged ${mergedDayLabel(milestone.mergedAt)}`,
-  }));
-  if (looseTotal > 0) {
-    rows.push({
-      label: 'ALSO GOES OUT',
-      value: narrow
-        ? `${commitsPhrase(looseTotal)} since ${view.deployed}`
-        : `${commitsPhrase(looseTotal)} on main with no milestone, since ${view.deployed}`,
-    });
+  const parts = view.parts ?? NO_DEPLOY_PARTS;
+  const macReason = view.macDisabledReason;
+  const picked = DEPLOY_TARGET_KEYS.filter((key) => ticked.includes(key) && !(key === 'mac' && macReason));
+  const targets: DeployTargetRow[] = DEPLOY_TARGET_KEYS.map((key) => {
+    const disabled = readOnly || (key === 'mac' && macReason != null);
+    return {
+      key,
+      label: DEPLOY_TARGET_LABELS[key].label,
+      caption: key === 'mac' && macReason ? macReason : DEPLOY_TARGET_LABELS[key].caption,
+      ticked: picked.includes(key),
+      disabled,
+    };
+  });
+  const milestoneCount = view.milestones.length;
+  const commits = view.range?.count ?? view.commitTotal;
+  const commitWord = commitsPhrase(commits);
+  let lead: string;
+  if (milestoneCount === 0) {
+    const verb = commits === 1 ? 'goes' : 'go';
+    lead = narrow ? `${commitWord} ${verb} to production.` : `${commitWord} ${verb} to production from one main commit.`;
+  } else {
+    const shipped = narrow ? milestonesPhrase(milestoneCount) : milestoneCount === 1 ? '1 Shipped milestone' : `${milestoneCount} Shipped milestones`;
+    lead = narrow
+      ? `${shipped} and ${commitWord} go to production.`
+      : `${shipped} and ${commitWord} go to production from one main commit.`;
   }
-  rows.push({ label: 'DEPLOYS', value: narrow ? 'Convex, then Vercel, one commit' : 'Convex, then Vercel, from one main commit' });
-  const lead =
-    count === 0
-      ? narrow
-        ? 'No milestone is waiting.'
-        : 'No milestone is waiting. This deploys the commits on main since the last deploy.'
-      : narrow
-        ? `${milestonesPhrase(count)} ${count === 1 ? 'goes' : 'go'} to production.`
-        : `${milestonesPhrase(count)} ${count === 1 ? 'goes' : 'go'} to production. This deploys everything merged to main since the last deploy.`;
+  const current = view.macVersion.current ?? '—';
+  const mac = parts.macApp && view.macVersion.next ? `Mac app ${current} → ${view.macVersion.next}` : `Mac app ${current} · stays as it is`;
+  const allowed = deployTargetsAllowed(picked, view.parts);
   return {
-    state: 'confirm',
-    title: 'Deploy to main?',
+    state: macReason ? 'confirm-no-mac' : 'confirm',
+    readOnly,
+    title: readOnly ? 'Deploy to main' : 'Deploy to main?',
     lead,
-    rows,
-    note: narrow
-      ? 'Deploys main as it is now. Later merges wait for the next deploy.'
-      : 'Deploys main as it is now. Anything merged during the run waits for the next deploy.',
-    cancel: 'Cancel',
-    primary: { label: DEPLOY_BUTTON, disabled: false },
+    notice,
+    confirm: {
+      targets,
+      milestones: view.milestones.map((milestone) => ({
+        name: milestone.name,
+        pr: milestone.pr,
+        href: milestone.pr != null && view.repo ? pullUrl(view.repo, milestone.pr) : null,
+      })),
+      noMilestones: 'No milestone is waiting.',
+      range: `${view.range?.from ?? view.deployed} → ${view.range?.to ?? view.deployed}`,
+      count: commitWord,
+      parts: PART_LABELS.map(([key, label]) => ({ key, label, changes: parts[key], status: parts[key] ? 'Changes' : 'No change' })),
+      mac,
+    },
+    run: null,
+    note: {
+      icon: 'InfoCircle',
+      text: narrow
+        ? 'Deploys main as it is now. Later merges wait for the next deploy.'
+        : 'Deploys main as it is now. Anything merged during the run waits for the next deploy.',
+    },
+    cancel: readOnly ? 'Close' : 'Cancel',
+    primary: readOnly ? null : { label: DEPLOY_BUTTON, disabled: !view.sha || !allowed.ok, loading: false },
   };
 }
 
+/**
+ * `?deploy=` fixture states. The modal's states are ready, mac-off, mac-only,
+ * running, running-mac, failed, failed-mac and read-only; idle, loose and
+ * none cover the counter, and ready-staff and deploying are older names kept
+ * for links already in use.
+ */
 export const DEPLOY_FIXTURE_STATES = [
   'idle',
   'ready',
   'ready-staff',
+  'read-only',
   'loose',
+  'mac-off',
   'mac-only',
   'deploying',
+  'running',
   'running-mac',
   'failed',
   'failed-mac',
@@ -667,7 +808,8 @@ export function deployFixture(state: DeployFixtureState): DeploySummary | null {
   const parts: DeployParts = { convexFunctions: true, convexSchema: false, portalWeb: true, macApp: true };
   const base: DeploySummary = {
     setUp: true,
-    isPeter: state !== 'ready-staff',
+    isPeter: state !== 'ready-staff' && state !== 'read-only',
+    repo: 'warehauscollective/warehaus',
     deployed: '37c0fcf',
     waiting: 2,
     ahead: true,
@@ -717,6 +859,18 @@ export function deployFixture(state: DeployFixtureState): DeploySummary | null {
       defaultTargets: defaultDeployTargets(webOnly),
       macDisabledReason: macDisabledReason(webOnly),
     };
+  }
+  if (state === 'mac-off') {
+    return {
+      ...base,
+      parts: webOnly,
+      macVersion: { current: '0.1.0', next: '0.1.0' },
+      defaultTargets: defaultDeployTargets(webOnly),
+      macDisabledReason: macDisabledReason(webOnly),
+    };
+  }
+  if (state === 'running') {
+    return { ...base, run: fixtureRun({ status: 'running', step: 'vercel', stepsDone: ['convex'], targets: ['web'] }, FIXTURE_RUN_URL) };
   }
   if (state === 'mac-only') {
     const macOnly: DeployParts = { ...NO_DEPLOY_PARTS, macApp: true };
@@ -774,6 +928,10 @@ export type DeployLogRow = {
   failure: string | null;
   /** The milestones the run released. Ones deleted since are left out. */
   milestones: Array<{ id: string; name: string }>;
+  /** What the run deploys. Absent on a row from before targets: web. */
+  targets?: DeployTargetKey[];
+  /** Steps that succeeded, so a retry's skipped steps read done. */
+  stepsDone?: DeployWorkStep[];
 };
 
 /** The most rows one page of the Deploys tab reads. */

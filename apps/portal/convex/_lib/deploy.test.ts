@@ -27,6 +27,8 @@ import {
   cleanCommitSha,
   deployChipCopy,
   deployDialogCopy,
+  deployStepStatus,
+  deployTargetsLabel,
   deployFailureLine,
   deployFixture,
   deployFixtureState,
@@ -427,65 +429,145 @@ describe('counter and button', () => {
 });
 
 describe('dialog copy', () => {
-  it('lists each milestone, the loose commits and what deploys', () => {
+  it('shows the targets, milestones with pull requests, commits, parts and Mac version before a deploy', () => {
     const copy = deployDialogCopy(deployFixture('ready')!, false);
     assert.equal(copy.state, 'confirm');
+    assert.equal(copy.readOnly, false);
     assert.equal(copy.title, 'Deploy to main?');
-    assert.equal(copy.lead, '2 milestones go to production. This deploys everything merged to main since the last deploy.');
-    assert.deepEqual(copy.rows, [
-      { label: 'MILESTONE', value: 'Add filters in the project list · merged Nov 27' },
-      { label: 'MILESTONE', value: 'Iconsax icons across the Portal · merged Nov 27' },
-      { label: 'ALSO GOES OUT', value: '2 commits on main with no milestone, since 37c0fcf' },
-      { label: 'DEPLOYS', value: 'Convex, then Vercel, from one main commit' },
+    assert.equal(copy.lead, '2 Shipped milestones and 4 commits go to production from one main commit.');
+    assert.equal(copy.notice, null);
+    assert.equal(copy.run, null);
+    const confirm = copy.confirm!;
+    assert.deepEqual(confirm.targets, [
+      { key: 'web', label: 'Web', caption: 'Convex and Vercel', ticked: true, disabled: false },
+      { key: 'mac', label: 'Mac app', caption: 'Build, sign, notarize, publish', ticked: true, disabled: false },
     ]);
-    assert.equal(copy.note, 'Deploys main as it is now. Anything merged during the run waits for the next deploy.');
-    assert.deepEqual([copy.cancel, copy.primary], ['Cancel', { label: 'Deploy to main', disabled: false }]);
+    assert.deepEqual(confirm.milestones, [
+      { name: 'Add filters in the project list', pr: 212, href: 'https://github.com/warehauscollective/warehaus/pull/212' },
+      { name: 'Iconsax icons across the Portal', pr: 214, href: 'https://github.com/warehauscollective/warehaus/pull/214' },
+    ]);
+    assert.equal(confirm.range, '37c0fcf → fffffff');
+    assert.equal(confirm.count, '4 commits');
+    assert.deepEqual(confirm.parts.map((part) => [part.label, part.status]), [
+      ['Convex functions', 'Changes'],
+      ['Convex schema', 'No change'],
+      ['Portal web', 'Changes'],
+      ['Runner / Mac app', 'Changes'],
+    ]);
+    assert.equal(confirm.mac, 'Mac app 0.1.0 → 0.2.0');
+    assert.deepEqual(copy.note, { icon: 'InfoCircle', text: 'Deploys main as it is now. Anything merged during the run waits for the next deploy.' });
+    assert.deepEqual([copy.cancel, copy.primary], ['Cancel', { label: 'Deploy to main', disabled: false, loading: false }]);
   });
 
   it('uses the shorter lines on the 390 sheet', () => {
     const copy = deployDialogCopy(deployFixture('ready')!, true);
-    assert.equal(copy.lead, '2 milestones go to production.');
-    assert.deepEqual(copy.rows.map((row) => row.value), [
-      'Add filters in the project list',
-      'Iconsax icons across the Portal',
-      '2 commits since 37c0fcf',
-      'Convex, then Vercel, one commit',
-    ]);
+    assert.equal(copy.lead, '2 milestones and 4 commits go to production.');
+    assert.equal(copy.note?.text, 'Deploys main as it is now. Later merges wait for the next deploy.');
   });
 
-  it('says so when no milestone waits', () => {
-    const copy = deployDialogCopy(deployFixture('loose')!, false);
-    assert.equal(copy.lead, 'No milestone is waiting. This deploys the commits on main since the last deploy.');
-    assert.deepEqual(copy.rows.map((row) => row.label), ['ALSO GOES OUT', 'DEPLOYS']);
+  it('greys out the Mac app with No Mac app changes when the commits do not touch it', () => {
+    const copy = deployDialogCopy(deployFixture('mac-off')!, false);
+    assert.equal(copy.state, 'confirm-no-mac');
+    const mac = copy.confirm!.targets[1]!;
+    assert.deepEqual(mac, { key: 'mac', label: 'Mac app', caption: 'No Mac app changes', ticked: false, disabled: true });
+    assert.equal(copy.confirm!.parts[3]?.status, 'No change');
+    assert.equal(copy.confirm!.mac, 'Mac app 0.1.0 · stays as it is');
+    // A stale tick on the greyed box does not count.
+    assert.equal(deployDialogCopy(deployFixture('mac-off')!, false, ['mac']).primary?.disabled, true);
   });
 
-  it('uses the singular for one milestone and one commit', () => {
-    const one = { ...deployFixture('ready')!, milestones: deployFixture('ready')!.milestones.slice(0, 1), commitTotal: 2 };
-    const copy = deployDialogCopy(one, false);
-    assert.match(copy.lead, /^1 milestone goes to production/);
-    assert.equal(copy.rows[1]?.value, '1 commit on main with no milestone, since 37c0fcf');
+  it('lets the Mac app go on its own and disables Deploy to main with nothing ticked', () => {
+    const view = deployFixture('mac-only')!;
+    assert.equal(deployDialogCopy(view, false, ['mac']).primary?.disabled, false);
+    assert.deepEqual(deployDialogCopy(view, false, ['mac']).confirm!.targets.map((target) => target.ticked), [false, true]);
+    assert.equal(deployDialogCopy(view, false, []).primary?.disabled, true);
+    assert.equal(deployDialogCopy({ ...view, sha: null }, false).primary?.disabled, true);
   });
 
-  it('shows the steps while a run is going', () => {
-    const copy = deployDialogCopy(deployFixture('deploying')!, false);
+  it('says so when no milestone waits, with the singular for one commit', () => {
+    const copy = deployDialogCopy(deployFixture('mac-only')!, false);
+    assert.equal(copy.lead, '1 commit goes to production from one main commit.');
+    assert.deepEqual(copy.confirm!.milestones, []);
+    assert.equal(copy.confirm!.noMilestones, 'No milestone is waiting.');
+    assert.equal(copy.confirm!.count, '1 commit');
+  });
+
+  it('uses the singular for one Shipped milestone', () => {
+    const one = { ...deployFixture('ready')!, milestones: deployFixture('ready')!.milestones.slice(0, 1) };
+    assert.equal(deployDialogCopy(one, false).lead, '1 Shipped milestone and 4 commits go to production from one main commit.');
+  });
+
+  it('shows each step live with the GitHub run link while a run is going', () => {
+    const copy = deployDialogCopy(deployFixture('running')!, false);
+    assert.equal(copy.state, 'running');
     assert.equal(copy.title, 'Deploying to main');
-    assert.deepEqual(copy.rows, [
-      { label: 'CONVEX', value: 'Deployed' },
-      { label: 'VERCEL', value: 'Building…' },
+    assert.equal(copy.lead, 'Deploying 2 milestones to production. You can close this and the deploy keeps running.');
+    assert.equal(copy.confirm, null);
+    assert.equal(copy.run!.line, '37c0fcf · Web only');
+    assert.deepEqual(copy.run!.steps.map((step) => [step.label, step.status]), [
+      ['CONVEX', 'Done'],
+      ['VERCEL', 'Building…'],
+      ['MAC APP BUILD', 'Skipped'],
+      ['SIGN', 'Skipped'],
+      ['NOTARIZE', 'Skipped'],
+      ['PUBLISH', 'Skipped'],
     ]);
-    assert.deepEqual([copy.cancel, copy.primary], ['Close', { label: 'Deploying…', disabled: true }]);
+    assert.deepEqual(copy.run!.link, { label: 'View GitHub run', href: 'https://github.com/warehauscollective/warehaus/actions/runs/1' });
+    assert.equal(copy.note?.text, 'Another deploy cannot start until this one finishes.');
+    assert.deepEqual([copy.cancel, copy.primary], ['Close', { label: 'Deploying…', disabled: true, loading: true }]);
+    assert.equal(deployDialogCopy(deployFixture('running')!, true).lead, 'Deploying 2 milestones. You can close this.');
   });
 
-  it('links the workflow log on the step that failed and offers Retry', () => {
+  it('names each Mac app step while it runs', () => {
+    const copy = deployDialogCopy(deployFixture('running-mac')!, false);
+    assert.equal(copy.run!.line, '37c0fcf · Web and Mac app');
+    assert.deepEqual(copy.run!.steps.map((step) => step.status), ['Done', 'Done', 'Done', 'Done', 'Notarizing…', 'Waiting']);
+    assert.equal(deployStepStatus('mac_build', 'running'), 'Building…');
+    assert.equal(deployStepStatus('mac_sign', 'running'), 'Signing…');
+    assert.equal(deployStepStatus('mac_publish', 'running'), 'Publishing…');
+    assert.equal(deployStepStatus('convex', 'running'), 'Deploying…');
+    assert.equal(deployTargetsLabel(['mac']), 'Mac app only');
+  });
+
+  it('names the failed step and offers Retry from the same commit', () => {
     const copy = deployDialogCopy(deployFixture('failed')!, false);
     assert.equal(copy.title, 'Deploy failed');
-    assert.match(copy.lead, /Convex deployed, then Vercel failed/);
-    assert.deepEqual(copy.rows, [
-      { label: 'CONVEX', value: 'Deployed' },
-      { label: 'VERCEL', value: 'Failed · open the workflow log', href: 'https://github.com/warehauscollective/warehaus/actions/runs/1' },
-    ]);
-    assert.equal(copy.note, 'Retry runs the deploy again from the same commit, 37c0fcf.');
-    assert.equal(copy.primary.label, 'Retry');
+    assert.equal(copy.lead, 'Convex deployed, then Vercel failed. The site is still on the last Vercel build.');
+    assert.deepEqual(copy.run!.steps.slice(0, 2).map((step) => step.status), ['Done', 'Failed']);
+    assert.deepEqual(copy.note, {
+      icon: 'Refresh',
+      text: 'Retry runs again from the same commit, 37c0fcf. Steps that passed stay done and are skipped.',
+    });
+    assert.deepEqual([copy.cancel, copy.primary], ['Close', { label: 'Retry', disabled: false, loading: false }]);
+    assert.equal(deployDialogCopy(deployFixture('failed')!, true).note?.text, 'Retry runs again from 37c0fcf. Steps that passed stay done.');
+  });
+
+  it('on a failed Mac app step says the site is live and the later steps did not start', () => {
+    const wide = deployDialogCopy(deployFixture('failed-mac')!, false);
+    assert.equal(wide.lead, 'Notarize failed. Convex and Vercel deployed, so the site is live. The Mac app was not published.');
+    assert.deepEqual(wide.run!.steps.map((step) => step.status), ['Done', 'Done', 'Done', 'Done', 'Failed', 'Not started']);
+    assert.equal(deployDialogCopy(deployFixture('failed-mac')!, true).lead, 'Notarize failed. The site is live. The Mac app was not published.');
+  });
+
+  it('is read-only for staff other than Peter: the notice, no ticking, only Close', () => {
+    const copy = deployDialogCopy(deployFixture('read-only')!, false);
+    assert.equal(copy.readOnly, true);
+    assert.equal(copy.title, 'Deploy to main');
+    assert.equal(copy.notice, 'Only Peter can deploy to main');
+    assert.ok(copy.confirm!.targets.every((target) => target.disabled));
+    assert.deepEqual([copy.cancel, copy.primary], ['Close', null]);
+    const failed = deployDialogCopy({ ...deployFixture('failed-mac')!, isPeter: false }, false);
+    assert.equal(failed.notice, 'Only Peter can deploy to main');
+    assert.equal(failed.primary, null);
+    assert.equal(failed.note, null);
+    assert.ok(failed.run!.link);
+  });
+
+  it('has a fixture for every modal state', () => {
+    for (const state of ['ready', 'mac-off', 'mac-only', 'running', 'running-mac', 'failed', 'failed-mac', 'read-only'] as const) {
+      assert.ok(DEPLOY_FIXTURE_STATES.includes(state));
+      assert.ok(deployFixture(state));
+    }
   });
 
   it('formats the merge day in UTC', () => {
@@ -502,9 +584,13 @@ describe('project page wiring', () => {
     assert.ok(runner > 0 && runner < deploy && deploy < create);
   });
 
-  it('opens the dialog for Peter only and never queries for a client', () => {
+  it('opens the detailed modal for staff, starts only for Peter and never queries for a client', () => {
     const component = read('../../src/components/projects/DeployToMain.tsx');
-    assert.match(component, /open && view\.isPeter \?/);
+    assert.match(component, /open && openable \? \(\s*<DeployModal/);
+    assert.match(component, /if \(!view\.isPeter \|\| view\.run \|\| !view\.sha\) return;/);
+    assert.match(component, /start\(\{ projectId: projectId as Id<'projects'>, sha, targets, hostSlug \}\)/);
+    assert.match(component, /if \(!view\.isPeter \|\| view\.run\?\.status !== 'failed'\) return;/);
+    assert.doesNotMatch(component, /function DeployDialog/);
     assert.match(component, /const querying = staff && live && !fixtures;/);
     assert.match(component, /if \(!staff\) return null;/);
   });
