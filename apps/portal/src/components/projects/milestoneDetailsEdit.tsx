@@ -16,10 +16,9 @@ import { PortalModal, type PortalModalHeader } from '@/components/ui/PortalModal
 import { OutlineButton, PrimaryButton } from '@/components/ui/primitives';
 import { FieldLabel, Panel, fieldStyle } from './milestoneChrome';
 import { MergingGlyph, STATUS_BOX_INSET, ShipConfirm, ShipNote, StatusPlayButton, planningActive, shipPlayLock, statusButtonRadiusVar, statusTriggerLabel, useMilestoneStatusMoves, useShip, usesTriangle } from './MilestoneStatusControl';
-import { BuildingIndicator, BuildingPhaseSuffix, BuildRunSuffix, StatusTriangleIndicator, useBuildRunState } from './BuildingIndicator';
+import { BuildingIndicator, BuildRunSuffix, StatusTriangleIndicator, useBuildRunState } from './BuildingIndicator';
 import { DeploySuffix } from './DeploySuffix';
 import { statusGrillAction } from './milestoneGrillView';
-import type { BuildingPhase } from '@convex/_lib/designGate';
 import type { BuildRunState } from '@convex/_lib/buildRun';
 
 const APPROVAL_LABEL = {
@@ -512,7 +511,6 @@ export function useMilestoneDetailEdits({
               trailing={
                 moves.saving || ship.locked ? null : (
                   <>
-                    <BuildingPhaseSuffix status={statusNow} phase={milestone.designGate?.phase} />
                     <DeploySuffix status={statusNow} mark={milestone.deploy} />
                     <BuildRunSuffix state={buildState} />
                   </>
@@ -577,7 +575,7 @@ export function useMilestoneDetailEdits({
           ) : null}
           {staff && shown?.kind === 'status' && !ship.locked && !phone ? (
             <Popover onClose={() => closeOverlay(true)}>
-              <StatusMenu current={statusNow} canClose={canClose} openCount={openCount} onPick={pickStatus} onClose={() => closeOverlay(true)} buildState={buildState} phase={milestone.designGate?.phase} peterOnly={ship.peterOnly} />
+              <StatusMenu current={statusNow} canClose={canClose} openCount={openCount} onPick={pickStatus} onClose={() => closeOverlay(true)} buildState={buildState} peterOnly={ship.peterOnly} />
             </Popover>
           ) : null}
           {ship.run && ship.run.state !== 'merging' ? (
@@ -800,7 +798,7 @@ export function useMilestoneDetailEdits({
       onClose={() => closeOverlay(true)}
     >
       {staff && shown.kind === 'status' && !ship.locked ? (
-        <StatusMenu current={statusNow} canClose={canClose} openCount={openCount} onPick={pickStatus} onClose={() => closeOverlay(true)} buildState={buildState} phase={milestone.designGate?.phase} peterOnly={ship.peterOnly} sheet />
+        <StatusMenu current={statusNow} canClose={canClose} openCount={openCount} onPick={pickStatus} onClose={() => closeOverlay(true)} buildState={buildState} peterOnly={ship.peterOnly} sheet />
       ) : null}
       {shown.kind === 'owner' ? (
         <OwnerMenu people={owners} currentId={milestone.ownerContactId ?? null} currentName={milestone.ownerName} onPick={pickOwner} onClose={() => closeOverlay(true)} sheet />
@@ -1349,7 +1347,6 @@ export function StatusMenu({
   canClose = false,
   openCount = 0,
   buildState = null,
-  phase = null,
   peterOnly = false,
 }: {
   current: string;
@@ -1358,8 +1355,6 @@ export function StatusMenu({
   onPick: (status: MilestoneStatus) => void;
   /** The milestone's Building indicator. The current Building option pulses only while a run is live. */
   buildState?: BuildRunState | null;
-  /** The design gate's Building phase, shown after the current Building option. */
-  phase?: BuildingPhase | null;
   onClose: () => void;
   sheet?: boolean;
   canClose?: boolean;
@@ -1415,7 +1410,6 @@ export function StatusMenu({
             {selected && status === 'Building' && buildState === 'live' ? <BuildingIndicator state="live" /> : null}
             <span className="whitespace-nowrap">
               {status}
-              {selected ? <BuildingPhaseSuffix status={status} phase={phase} /> : null}
             </span>
             {lock === 'shipped' && openCount > 0 ? <Tag>{shippedOpenTag(openCount)}</Tag> : null}
             {lock === 'peter' ? <Tag>{SHIP_PETER_ONLY_TAG}</Tag> : null}

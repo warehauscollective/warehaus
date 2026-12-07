@@ -7,9 +7,8 @@ import { shippedLockedReason } from '@convex/_lib/closeout';
 import { Icon } from '@/components/ui/Icon';
 import { PortalToast } from '@/components/ui/PortalToast';
 import type { BuildRunState } from '@convex/_lib/buildRun';
-import { BuildingIndicator, BuildingPhaseSuffix, BuildRunSuffix, StatusDotMatrix, StatusTriangleIndicator } from './BuildingIndicator';
+import { BuildingIndicator, BuildRunSuffix, StatusDotMatrix, StatusTriangleIndicator } from './BuildingIndicator';
 import { DotMatrix } from '@/components/ui/DotMatrix';
-import type { BuildingPhase } from '@convex/_lib/designGate';
 import type { DeployMark } from '@convex/_lib/deploy';
 import { DeploySuffix } from './DeploySuffix';
 import type { MergeRunView } from '@convex/_lib/milestones';
@@ -330,7 +329,6 @@ export function TileStatusControl({
   buttonRef,
   bare = false,
   buildState = null,
-  phase = null,
   deploy = null,
   locked: lockedProp = false,
   planning = null,
@@ -358,8 +356,6 @@ export function TileStatusControl({
   bare?: boolean;
   /** The Building indicator. Null unless the milestone is Building. */
   buildState?: BuildRunState | null;
-  /** The design gate's Building phase. Staff only. */
-  phase?: BuildingPhase | null;
   /** Staff only. The deploy mark after Shipped. */
   deploy?: DeployMark | null;
 }) {
@@ -421,7 +417,6 @@ export function TileStatusControl({
           style={{ flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}
         >
           {statusTriggerLabel({ status, saving, mergeRun })}
-          {plain ? null : <BuildingPhaseSuffix status={status} phase={phase} />}
           {plain ? null : <DeploySuffix status={status} mark={deploy} />}
           <BuildRunSuffix state={indicator} />
         </span>

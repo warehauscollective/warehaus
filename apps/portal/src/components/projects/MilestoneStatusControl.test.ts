@@ -3,15 +3,14 @@ import { describe, it } from 'node:test';
 import React, { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { MilestoneStatus } from '@convex/_lib/milestoneStatus';
-import type { BuildingPhase } from '@convex/_lib/designGate';
 import { TileStatusControl } from './MilestoneStatusControl';
 
 // The test runner compiles JSX to React.createElement, so React has to be in scope.
 Object.assign(globalThis, { React });
 
-type Opts = { bare?: boolean; status?: MilestoneStatus; ship?: boolean; phase?: BuildingPhase | null };
+type Opts = { bare?: boolean; status?: MilestoneStatus; ship?: boolean };
 
-const render = ({ bare = false, status = 'Ready to Ship', ship = true, phase = null }: Opts = {}) =>
+const render = ({ bare = false, status = 'Ready to Ship', ship = true }: Opts = {}) =>
   renderToStaticMarkup(
     createElement(TileStatusControl, {
       status,
@@ -22,7 +21,6 @@ const render = ({ bare = false, status = 'Ready to Ship', ship = true, phase = n
       shipPlay: ship,
       onShipPlay: ship ? () => undefined : undefined,
       bare,
-      phase,
     }),
   );
 
@@ -68,8 +66,9 @@ describe('TileStatusControl fits play inside the control', () => {
     }
   });
 
-  it('the longest Building label truncates in the label span and the chevron never shrinks', () => {
-    const html = render({ bare: true, status: 'Building', ship: false, phase: 'design-approval' });
+  it('Building shows no design or development tag, and the chevron never shrinks', () => {
+    const html = render({ bare: true, status: 'Building', ship: false });
+    assert.doesNotMatch(html, /building-phase|Designs|Waiting on design approval/);
     const style = labelStyle(html);
     assert.match(style, /overflow:hidden/);
     assert.match(style, /text-overflow:ellipsis/);
