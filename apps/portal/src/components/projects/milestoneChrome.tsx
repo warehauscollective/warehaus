@@ -1,10 +1,9 @@
 'use client';
 
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
-import { BuildingIndicator, StatusTriangleIndicator } from './BuildingIndicator';
+import { BuildingIndicator, StatusDotMatrix, StatusTriangleIndicator } from './BuildingIndicator';
 import { scrollActiveIntoView, sectionEdgeFades, sectionEdgeMask, type EdgeFade } from '@/components/layout/sectionEdgeFade';
 import { NavBreadcrumb } from '@/components/nav/NavBreadcrumb';
-import { TaskGlyph } from '@/components/tasks/TaskGlyph';
 import { OutlineButton, PrimaryButton } from '@/components/ui/primitives';
 import {
   dialogTabBoundary,
@@ -60,14 +59,12 @@ export function FieldValue({ children }: { children: ReactNode }) {
  */
 export function StatusChip({
   label,
-  glyph = '/icons/task-stage.svg',
   live = false,
   triangle = false,
   active = false,
 }: {
   label: string;
-  glyph?: string;
-  /** Idea, Planning and Awaiting Go: the triangle of dots instead of the glyph. */
+  /** Idea, Planning and Awaiting Go: the triangle of dots instead of the still dot matrix. */
   triangle?: boolean;
   /** The triangle loops while a planning run is queued or running. Solid otherwise. */
   active?: boolean;
@@ -99,7 +96,7 @@ export function StatusChip({
       ) : triangle ? (
         <StatusTriangleIndicator active={active} status={label} />
       ) : (
-        <TaskGlyph src={glyph} size={12} />
+        <StatusDotMatrix status={label} />
       )}
       {label}
     </span>

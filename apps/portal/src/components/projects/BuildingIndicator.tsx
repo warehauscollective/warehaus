@@ -52,10 +52,11 @@ const STATE_LABEL: Record<BuildRunState, string> = {
 };
 
 /**
- * Figma Atom/Indicator/Building (1302:28943). Live runs a random 3x3 dot matrix
- * in the neutral foreground, and holds a still grid under reduced motion (`still` forces
- * it). Queued is a dashed muted ring, Blocked a danger dot, Stalled a warning
- * dot.
+ * Figma Atom/Indicator/Building (1302:28943). Every state is the 3x3 dot
+ * matrix in the neutral foreground, never a circle. Live and Queued run a
+ * random loader; Blocked and Stalled hold the still grid. Reduced motion holds
+ * it still too (`still` forces it). The state reads from the label and the
+ * " · Queued" style suffix.
  */
 export function BuildingIndicator({ state, size = 12, still = false }: { state: BuildRunState; size?: number; still?: boolean }) {
   return (
@@ -67,7 +68,25 @@ export function BuildingIndicator({ state, size = 12, still = false }: { state: 
       aria-label={STATE_LABEL[state]}
       style={{ width: size, height: size }}
     >
-      {state === 'live' ? <DotMatrix size={size} still={still} /> : <span className="building-indicator-dot" />}
+      <DotMatrix size={size} still={still || state === 'blocked' || state === 'stalled'} />
+    </span>
+  );
+}
+
+/**
+ * The status icon for Building with no run, Ready to Ship, Shipped and Parked:
+ * the still 3x3 dot matrix, named by the status. No status shows a circle.
+ */
+export function StatusDotMatrix({ status, size = 12 }: { status: string; size?: number }) {
+  return (
+    <span
+      className="building-indicator"
+      data-testid="status-dot-matrix"
+      role="img"
+      aria-label={status}
+      style={{ width: size, height: size }}
+    >
+      <DotMatrix size={size} still />
     </span>
   );
 }

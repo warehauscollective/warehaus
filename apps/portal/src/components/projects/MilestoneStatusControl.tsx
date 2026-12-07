@@ -4,11 +4,10 @@ import { useEffect, useId, useRef, useState, type CSSProperties, type ReactNode,
 import { nextStatus, statusOptionLock, type MilestoneStatus } from '@convex/_lib/milestoneStatus';
 import { userFacingErrorMessage } from '@convex/_lib/userFacingError';
 import { shippedLockedReason } from '@convex/_lib/closeout';
-import { TaskGlyph } from '@/components/tasks/TaskGlyph';
 import { Icon } from '@/components/ui/Icon';
 import { PortalToast } from '@/components/ui/PortalToast';
 import type { BuildRunState } from '@convex/_lib/buildRun';
-import { BuildingIndicator, BuildingPhaseSuffix, BuildRunSuffix, StatusTriangleIndicator } from './BuildingIndicator';
+import { BuildingIndicator, BuildingPhaseSuffix, BuildRunSuffix, StatusDotMatrix, StatusTriangleIndicator } from './BuildingIndicator';
 import { DotMatrix } from '@/components/ui/DotMatrix';
 import type { BuildingPhase } from '@convex/_lib/designGate';
 import type { DeployMark } from '@convex/_lib/deploy';
@@ -139,13 +138,7 @@ export type MilestonePlanning = 'queued' | 'running' | 'blocked';
 /** The leading icon for a status that is not showing the Building indicator. */
 export function MilestoneStatusIcon({ status, planning = null }: { status: MilestoneStatus; planning?: MilestonePlanning | null }) {
   if (usesTriangle(status)) return <StatusTriangleIndicator active={planningActive(status, planning)} status={status} />;
-  return <TaskGlyph src={milestoneStatusGlyph(status)} size={12} />;
-}
-
-export function milestoneStatusGlyph(status: MilestoneStatus): string {
-  if (status === 'Shipped') return '/icons/task-stage-shipped.svg';
-  if (status === 'Planning' || status === 'Idea') return '/icons/item-stage.svg';
-  return '/icons/task-stage.svg';
+  return <StatusDotMatrix status={status} />;
 }
 
 /**

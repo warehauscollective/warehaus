@@ -432,7 +432,7 @@ export function MilestoneListCard({
       planning={milestone.planning}
     />
   ) : (
-    <StatusChip label={stage.label} glyph={stage.glyph} live={buildState === 'live'} triangle={stage.triangle} active={stage.active} />
+    <StatusChip label={stage.label} live={buildState === 'live'} triangle={stage.triangle} active={stage.active} />
   );
   const approveButton = canDeploy ? (
     <button

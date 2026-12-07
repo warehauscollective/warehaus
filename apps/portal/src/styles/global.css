@@ -1004,25 +1004,6 @@ body:has([data-dock-layer='task']):not(:has(.portal-modal-scrim:not([data-dock-l
   align-items: center;
   justify-content: center;
 }
-.building-indicator-dot {
-  width: 58%;
-  height: 58%;
-  border-radius: 999px;
-  background: var(--info);
-}
-.building-indicator[data-state='queued'] .building-indicator-dot {
-  width: 100%;
-  height: 100%;
-  box-sizing: border-box;
-  background: transparent;
-  border: 1.5px dashed var(--muted);
-}
-.building-indicator[data-state='blocked'] .building-indicator-dot {
-  background: var(--danger);
-}
-.building-indicator[data-state='stalled'] .building-indicator-dot {
-  background: var(--warning);
-}
 
 /*
  * Dot Matrix 3x3 loaders (registry items dotm-3x3-*, see
