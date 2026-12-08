@@ -12,6 +12,11 @@ Until every step is done, staff see the "to deploy" counter and nobody sees the 
 | `VERCEL_TOKEN` | GitHub, `production` environment | Lets the deploy workflow deploy the Vercel project `warehaus-portal`. |
 | `DEPLOY_REPORT_SECRET` | GitHub, `production` environment, and production Convex | Signs the workflow's step reports to the Portal. The same value in both places. |
 | `DEPLOY_GITHUB_TOKEN` | Production Convex | Lets the Portal start the deploy workflow and read which commits are on `main`. It cannot write to the repository and cannot deploy. |
+| `MAC_DEVELOPER_ID_P12_BASE64`, `MAC_DEVELOPER_ID_P12_PASSWORD` | GitHub, repository secrets or the `production` environment | The Warehaus LLC Developer ID certificate that signs the Mac app. |
+| `ASC_API_KEY_P8_BASE64`, `ASC_API_KEY_ID`, `ASC_API_ISSUER_ID` | GitHub, repository secrets or the `production` environment | The App Store Connect API key that notarizes the Mac app. |
+| `RUNNER_APP_PUBLISH_TOKEN` | GitHub, repository secrets or the `production` environment | Publishes the notarized Mac app to the Portal's runner app release check. |
+
+The six Mac secrets are the ones the Runner app release workflow already uses (`apps/mac/README.md`). A job in the `production` environment reads repository secrets too, so if they are set on the repository, the Mac app deploy needs nothing more. A secret set on the environment wins over the repository one of the same name.
 
 ## 1. Make the report secret
 
@@ -33,6 +38,7 @@ In the `warehauscollective/warehaus` repository on GitHub:
    - `CONVEX_DEPLOY_KEY`: in the Convex dashboard open the production deployment `unique-turtle-383`, then Settings, then Deploy keys, and generate a production deploy key. It starts with `prod:`. The workflow refuses any other kind.
    - `VERCEL_TOKEN`: in Vercel, Account Settings, then Tokens. Create a token scoped to the Warehaus team.
    - `DEPLOY_REPORT_SECRET`: the value from step 1.
+4. Only if the six Mac secrets are not repository secrets yet: add them to the `production` environment, as `apps/mac/README.md` describes. Without them a deploy with the Mac app fails at its build step and nothing is published.
 
 ## 3. GitHub: the token for the Portal
 
@@ -61,9 +67,22 @@ Do not set either on shared dev `graceful-mastiff-960`.
 2. Press Deploy to main. The confirm step lists the milestones and commits that go out.
 3. Confirm. The dialog shows Convex, then Vercel. When both finish, the counter clears and each milestone reads Shipped · Deployed.
 
+## What the workflow takes
+
+The Portal starts `portal-deploy` with four inputs. Each is checked against a fixed list before anything runs; anything else fails the run at Dispatch, before anything deploys.
+
+| Input | Values | Meaning |
+|---|---|---|
+| `sha` | a full commit sha on `main` | The commit every target deploys from. |
+| `run_id` | the Portal's deploy run id | Where the step reports go. |
+| `targets` | `web`, `mac`, or `web,mac`. Empty means `web`. | `web` deploys Convex, then Vercel. `mac` builds, signs, notarizes and publishes the Mac app. With both, the Mac app runs after the web job and only if it succeeded. |
+| `skip` | any of `convex`, `vercel`, `mac_build`, `mac_sign`, `mac_notarize`, `mac_publish`, comma separated | Steps that already succeeded on this commit. A retry passes them and they do not run again. |
+
+The Mac app's build output does not outlive a run, so a retry builds, signs and notarizes the Mac app again unless its publish already succeeded. The Portal keeps those steps as done.
+
 ## If a deploy fails
 
-The counter reads Deploy failed and an Ask opens on you when a milestone was in the run. Open the dialog for the workflow log. Retry runs the deploy again from the same commit; both deploys are safe to repeat.
+The counter reads Deploy failed and an Ask opens on you when a milestone was in the run. Open the dialog for the workflow log; it names the step that failed. Retry runs the deploy again from the same commit and skips the steps that already succeeded. Every step is safe to repeat.
 
 ## Turning it off
 

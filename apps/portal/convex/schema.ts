@@ -94,6 +94,17 @@ export default defineSchema({
         total: v.number(),
         commits: v.array(v.object({ sha: v.string(), title: v.string(), pr: v.optional(v.number()) })),
         checkedAt: v.number(),
+        /** What the commits change. Absent on a list made before parts were read. */
+        parts: v.optional(
+          v.object({
+            convexFunctions: v.boolean(),
+            convexSchema: v.boolean(),
+            portalWeb: v.boolean(),
+            macApp: v.boolean(),
+          }),
+        ),
+        /** The Mac app version on `main`, read only when the commits change the Mac app. */
+        macVersion: v.optional(v.string()),
       }),
     ),
     description: v.optional(v.string()),
@@ -516,8 +527,33 @@ export default defineSchema({
     sha: v.string(),
     status: v.union(v.literal('starting'), v.literal('running'), v.literal('failed'), v.literal('done')),
     /** The step in hand, or the step that failed. */
-    step: v.optional(v.union(v.literal('dispatch'), v.literal('convex'), v.literal('vercel'))),
+    step: v.optional(
+      v.union(
+        v.literal('dispatch'),
+        v.literal('convex'),
+        v.literal('vercel'),
+        v.literal('mac_build'),
+        v.literal('mac_sign'),
+        v.literal('mac_notarize'),
+        v.literal('mac_publish'),
+      ),
+    ),
     convexDone: v.optional(v.boolean()),
+    /** What the run deploys. Absent on a run from before targets: the web only. */
+    targets: v.optional(v.array(v.union(v.literal('web'), v.literal('mac')))),
+    /** Steps that succeeded on this commit. Kept across a retry, which skips them. */
+    stepsDone: v.optional(
+      v.array(
+        v.union(
+          v.literal('convex'),
+          v.literal('vercel'),
+          v.literal('mac_build'),
+          v.literal('mac_sign'),
+          v.literal('mac_notarize'),
+          v.literal('mac_publish'),
+        ),
+      ),
+    ),
     startedBy: v.id('contacts'),
     startedAt: v.number(),
     finishedAt: v.optional(v.number()),

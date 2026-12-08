@@ -1,14 +1,21 @@
 name: portal-deploy
 
 # Deploy to main (ADR-0009). Started only by the Portal when Peter presses
-# Deploy to main. Deploys Convex production, then Vercel production, from one
-# commit on main, and reports each step back to the Portal.
+# Deploy to main. From one commit on main it deploys the targets he ticked:
+#   web  Convex production, then Vercel production (job `deploy`, Linux)
+#   mac  the Mac app: build, sign, notarize and publish (job `mac`, macOS),
+#        after the web job when both are ticked, alone for the Mac app only
+# Each step reports back to the Portal (scripts/deploy-report.mjs). A retry
+# passes the steps that already succeeded on this commit in `skip`.
 #
 # Secrets come from the protected `production` environment, which is limited
-# to this workflow on main:
+# to this workflow on main (repository secrets are read there too):
 #   CONVEX_DEPLOY_KEY      production deploy key for unique-turtle-383
 #   VERCEL_TOKEN           token that can deploy the warehaus-portal project
 #   DEPLOY_REPORT_SECRET   the same value set on production Convex
+#   MAC_DEVELOPER_ID_P12_BASE64, MAC_DEVELOPER_ID_P12_PASSWORD,
+#   ASC_API_KEY_P8_BASE64, ASC_API_KEY_ID, ASC_API_ISSUER_ID,
+#   RUNNER_APP_PUBLISH_TOKEN   the Mac app release (apps/mac/README.md)
 # Setup steps: docs/deploy-to-main-setup.md. No agent runs this by hand.
 on:
   workflow_dispatch:
@@ -21,6 +28,16 @@ on:
         description: Portal deploy run id
         required: true
         type: string
+      targets:
+        description: What to deploy, comma separated (web, mac). Empty means web.
+        required: false
+        default: web
+        type: string
+      skip:
+        description: Steps that already succeeded on this commit, comma separated. A retry skips them.
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
@@ -30,24 +47,34 @@ concurrency:
   group: portal-deploy
   cancel-in-progress: false
 
+env:
+  # Inputs are read from the environment, never pasted into a script.
+  DEPLOY_SHA: ${{ inputs.sha }}
+  DEPLOY_RUN_ID: ${{ inputs.run_id }}
+  DEPLOY_TARGETS: ${{ inputs.targets }}
+  DEPLOY_SKIP: ${{ inputs.skip }}
+  # The Portal's report route on production Convex: /deploy-run
+  DEPLOY_REPORT_URL: https://unique-turtle-383.convex.site/deploy-run
+  WORKFLOW_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+
 jobs:
-  deploy:
-    name: Deploy main to production
+  plan:
+    name: Check the inputs
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment: production
-    timeout-minutes: 30
+    timeout-minutes: 5
     env:
-      NEXT_TELEMETRY_DISABLED: "1"
-      # Inputs are read from the environment, never pasted into a script.
-      DEPLOY_SHA: ${{ inputs.sha }}
-      DEPLOY_RUN_ID: ${{ inputs.run_id }}
       DEPLOY_REPORT_SECRET: ${{ secrets.DEPLOY_REPORT_SECRET }}
-      # The Portal's report route on production Convex: /deploy-run
-      DEPLOY_REPORT_URL: https://unique-turtle-383.convex.site/deploy-run
-      WORKFLOW_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      DEPLOY_STEP: dispatch
+    outputs:
+      convex: ${{ steps.plan.outputs.convex }}
+      vercel: ${{ steps.plan.outputs.vercel }}
+      web: ${{ steps.plan.outputs.web }}
+      mac: ${{ steps.plan.outputs.mac }}
     steps:
-      - name: Check the inputs
+      - name: Check the inputs against the allow-list
+        id: plan
         run: |
           set -euo pipefail
           case "$DEPLOY_SHA" in
@@ -56,9 +83,64 @@ jobs:
           [ "${#DEPLOY_SHA}" -eq 40 ] || { echo "sha must be 40 characters"; exit 1; }
           [ -n "$DEPLOY_RUN_ID" ] || { echo "run_id is required"; exit 1; }
           [ -n "$DEPLOY_REPORT_SECRET" ] || { echo "DEPLOY_REPORT_SECRET is not set in the production environment"; exit 1; }
-          # Nothing has deployed yet. A failure from here names the Convex step.
-          echo "DEPLOY_STEP=convex" >> "$GITHUB_ENV"
+          # Plain comma lists only, so the jobs' `if` checks read them the same way.
+          case "$DEPLOY_TARGETS" in *[!a-z,]*) echo "targets must be a comma separated list"; exit 1 ;; esac
+          case "$DEPLOY_SKIP" in *[!a-z_,]*) echo "skip must be a comma separated list"; exit 1 ;; esac
+          has() { case ",$1," in *",$2,"*) return 0 ;; *) return 1 ;; esac; }
+          targets="${DEPLOY_TARGETS:-web}"
+          for target in ${targets//,/ }; do
+            case "$target" in web|mac) ;; *) echo "Unknown target: $target"; exit 1 ;; esac
+          done
+          for step in ${DEPLOY_SKIP//,/ }; do
+            case "$step" in convex|vercel|mac_build|mac_sign|mac_notarize|mac_publish) ;; *) echo "Unknown step to skip: $step"; exit 1 ;; esac
+          done
+          convex=false; vercel=false; mac=false
+          if has "$targets" web; then
+            has "$DEPLOY_SKIP" convex || convex=true
+            has "$DEPLOY_SKIP" vercel || vercel=true
+          fi
+          # The Mac app's build output does not survive between runs, so a
+          # retry builds, signs and notarizes again unless publish succeeded.
+          if has "$targets" mac && ! has "$DEPLOY_SKIP" mac_publish; then mac=true; fi
+          web=false
+          if [ "$convex" = true ] || [ "$vercel" = true ]; then web=true; fi
+          if [ "$web" = false ] && [ "$mac" = false ]; then
+            echo "Nothing to deploy: every step of the ticked targets is in skip"; exit 1
+          fi
+          {
+            echo "convex=$convex"
+            echo "vercel=$vercel"
+            echo "web=$web"
+            echo "mac=$mac"
+          } >> "$GITHUB_OUTPUT"
+          echo "Targets: $targets. Skip: ${DEPLOY_SKIP:-none}. Convex $convex, Vercel $vercel, Mac app $mac."
 
+      - name: Report the failure
+        if: failure()
+        run: |
+          [ -n "$DEPLOY_REPORT_SECRET" ] || exit 1
+          jq -n --arg runId "$DEPLOY_RUN_ID" --arg sha "$DEPLOY_SHA" --arg url "$WORKFLOW_URL" \
+            '{runId: $runId, sha: $sha, event: "failed", step: "dispatch", url: $url}' \
+          | curl -fsS --retry 3 -X POST "$DEPLOY_REPORT_URL" \
+              -H "Authorization: Bearer $DEPLOY_REPORT_SECRET" \
+              -H "Content-Type: application/json" \
+              --data-binary @-
+
+  deploy:
+    name: Deploy main to production (Convex, then Vercel)
+    needs: plan
+    if: github.ref == 'refs/heads/main' && needs.plan.outputs.web == 'true'
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 30
+    env:
+      NEXT_TELEMETRY_DISABLED: "1"
+      DEPLOY_REPORT_SECRET: ${{ secrets.DEPLOY_REPORT_SECRET }}
+      RUN_CONVEX: ${{ needs.plan.outputs.convex }}
+      RUN_VERCEL: ${{ needs.plan.outputs.vercel }}
+      # Nothing has deployed yet. A failure from here names the first step that runs.
+      DEPLOY_STEP: ${{ needs.plan.outputs.convex == 'true' && 'convex' || 'vercel' }}
+    steps:
       - uses: actions/checkout@v4
         with:
           ref: main
@@ -82,6 +164,7 @@ jobs:
         run: node scripts/deploy-report.mjs started
 
       - name: Deploy Convex production
+        if: env.RUN_CONVEX == 'true'
         working-directory: apps/portal
         env:
           CONVEX_DEPLOY_KEY: ${{ secrets.CONVEX_DEPLOY_KEY }}
@@ -96,11 +179,13 @@ jobs:
           git checkout -- convex/_generated
 
       - name: Report Convex deployed
+        if: env.RUN_CONVEX == 'true'
         run: |
           echo "DEPLOY_STEP=vercel" >> "$GITHUB_ENV"
           node scripts/deploy-report.mjs convex_ok
 
       - name: Deploy Vercel production
+        if: env.RUN_VERCEL == 'true'
         env:
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
           # Team warehaus-collective, project warehaus-portal. Ids, not secrets.
@@ -112,6 +197,7 @@ jobs:
           npx --yes vercel@50.14.0 deploy --prod --yes --token "$VERCEL_TOKEN"
 
       - name: Report Vercel deployed
+        if: env.RUN_VERCEL == 'true'
         run: node scripts/deploy-report.mjs vercel_ok
 
       - name: Report the failure
@@ -120,8 +206,151 @@ jobs:
           if [ -f scripts/deploy-report.mjs ] && command -v node >/dev/null; then
             node scripts/deploy-report.mjs failed
           else
-            curl -fsS --retry 3 -X POST "$DEPLOY_REPORT_URL" \
-              -H "Authorization: Bearer $DEPLOY_REPORT_SECRET" \
-              -H "Content-Type: application/json" \
-              -d "{\"runId\":\"$DEPLOY_RUN_ID\",\"sha\":\"$DEPLOY_SHA\",\"event\":\"failed\",\"step\":\"${DEPLOY_STEP:-convex}\",\"url\":\"$WORKFLOW_URL\"}"
+            jq -n --arg runId "$DEPLOY_RUN_ID" --arg sha "$DEPLOY_SHA" --arg step "$DEPLOY_STEP" --arg url "$WORKFLOW_URL" \
+              '{runId: $runId, sha: $sha, event: "failed", step: $step, url: $url}' \
+            | curl -fsS --retry 3 -X POST "$DEPLOY_REPORT_URL" \
+                -H "Authorization: Bearer $DEPLOY_REPORT_SECRET" \
+                -H "Content-Type: application/json" \
+                --data-binary @-
           fi
+
+  mac:
+    name: Mac app (build, sign, notarize and publish)
+    needs: [plan, deploy]
+    # After the web job when both targets are ticked (and only if it
+    # succeeded), alone when the web job had nothing to do.
+    if: >-
+      always()
+      && github.ref == 'refs/heads/main'
+      && needs.plan.result == 'success'
+      && needs.plan.outputs.mac == 'true'
+      && (needs.deploy.result == 'success' || needs.deploy.result == 'skipped')
+    runs-on: macos-15
+    environment: production
+    timeout-minutes: 60
+    env:
+      DEPLOY_REPORT_SECRET: ${{ secrets.DEPLOY_REPORT_SECRET }}
+      DEPLOY_STEP: mac_build
+      WEB_RAN: ${{ needs.deploy.result == 'success' }}
+    # Each stage sets DEPLOY_STEP before it runs, so a failure names it, and
+    # reports when it succeeds. build-release.sh runs once per stage
+    # (--stage build|sign|notarize) in the same checkout. The notarize stage
+    # covers notarizing, stapling, the Gatekeeper check and release.json.
+    # A retry runs all four again unless publish succeeded (see the plan job):
+    # the build output does not survive between runs, and a report for a step
+    # the Portal already has as done changes nothing.
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          # The build number is the commit count, so it needs full history.
+          fetch-depth: 0
+
+      - name: Check out the commit, from main only
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor "$DEPLOY_SHA" origin/main || { echo "$DEPLOY_SHA is not on main"; exit 1; }
+          git checkout --detach "$DEPLOY_SHA"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Report started
+        # The web job already reported it when it ran.
+        if: env.WEB_RAN != 'true'
+        run: node scripts/deploy-report.mjs started
+
+      - name: Cache the pinned Node and gh downloads
+        uses: actions/cache@v4
+        with:
+          path: apps/mac/build/runtime-cache
+          key: runner-runtime-${{ hashFiles('apps/mac/runtime.lock') }}
+
+      - name: Test the runtime bundler (offline)
+        run: apps/mac/scripts/tests/bundle-runtime.test.sh
+
+      - name: Import the Developer ID certificate into a temporary keychain
+        env:
+          MAC_DEVELOPER_ID_P12_BASE64: ${{ secrets.MAC_DEVELOPER_ID_P12_BASE64 }}
+          MAC_DEVELOPER_ID_P12_PASSWORD: ${{ secrets.MAC_DEVELOPER_ID_P12_PASSWORD }}
+        run: apps/mac/scripts/ci-keychain.sh create
+
+      - name: Write the App Store Connect API key
+        env:
+          ASC_API_KEY_P8_BASE64: ${{ secrets.ASC_API_KEY_P8_BASE64 }}
+          ASC_API_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
+        run: |
+          [[ -n "$ASC_API_KEY_P8_BASE64" && -n "$ASC_API_KEY_ID" ]] \
+            || { echo "::error::ASC_API_KEY_P8_BASE64 and ASC_API_KEY_ID must be set."; exit 1; }
+          umask 077
+          key="$RUNNER_TEMP/AuthKey_${ASC_API_KEY_ID}.p8"
+          printf '%s' "$ASC_API_KEY_P8_BASE64" | base64 --decode >"$key"
+          echo "NOTARY_KEY_PATH=$key" >>"$GITHUB_ENV"
+
+      - name: Build (tests and Release build)
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          BUILD_NUMBER="$(git rev-list --count HEAD)"
+          export BUILD_NUMBER
+          apps/mac/scripts/build-release.sh --stage build
+
+      - name: Report built
+        run: |
+          echo "DEPLOY_STEP=mac_sign" >> "$GITHUB_ENV"
+          node scripts/deploy-report.mjs mac_build_ok
+
+      - name: Sign with the Developer ID and the hardened runtime
+        run: apps/mac/scripts/build-release.sh --stage sign
+
+      - name: Report signed
+        run: |
+          echo "DEPLOY_STEP=mac_notarize" >> "$GITHUB_ENV"
+          node scripts/deploy-report.mjs mac_sign_ok
+
+      - name: Notarize, staple and check Gatekeeper
+        env:
+          NOTARY_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.ASC_API_ISSUER_ID }}
+        run: apps/mac/scripts/build-release.sh --stage notarize
+
+      - name: Report notarized
+        run: |
+          echo "DEPLOY_STEP=mac_publish" >> "$GITHUB_ENV"
+          node scripts/deploy-report.mjs mac_notarize_ok
+
+      - name: Publish to the Portal (production)
+        env:
+          RUNNER_APP_PUBLISH_TOKEN: ${{ secrets.RUNNER_APP_PUBLISH_TOKEN }}
+        run: apps/mac/scripts/publish-release.sh
+
+      - name: Report published
+        run: node scripts/deploy-report.mjs mac_publish_ok
+
+      - name: Summary
+        run: |
+          {
+            echo "### Mac app published"
+            jq -r '"Version \(.version), build \(.build), sha256 `\(.sha256)`, \(.size) bytes, macOS \(.minMacOS)+"' apps/mac/build/release.json
+            echo
+            echo "Commit $DEPLOY_SHA"
+          } >>"$GITHUB_STEP_SUMMARY"
+
+      - name: Report the failure
+        if: failure()
+        run: |
+          if [ -f scripts/deploy-report.mjs ] && command -v node >/dev/null; then
+            node scripts/deploy-report.mjs failed
+          else
+            jq -n --arg runId "$DEPLOY_RUN_ID" --arg sha "$DEPLOY_SHA" --arg step "$DEPLOY_STEP" --arg url "$WORKFLOW_URL" \
+              '{runId: $runId, sha: $sha, event: "failed", step: $step, url: $url}' \
+            | curl -fsS --retry 3 -X POST "$DEPLOY_REPORT_URL" \
+                -H "Authorization: Bearer $DEPLOY_REPORT_SECRET" \
+                -H "Content-Type: application/json" \
+                --data-binary @-
+          fi
+
+      - name: Delete the temporary keychain and the API key
+        if: always()
+        run: apps/mac/scripts/ci-keychain.sh delete
