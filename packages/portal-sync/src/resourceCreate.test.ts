@@ -7,8 +7,10 @@ import {
   buildResourceCreateProperties,
   decideResourceCreateDedupe,
   resourceCreateConvexFields,
+  resourceCreateDefaultTitle,
   resourceCreateEnqueueError,
   resourceCreateExternalId,
+  resourceCreateFieldErrors,
   resourceCreatePageRequest,
   toNotionResourceCreateProperties,
 } from './resourceCreate';
@@ -57,12 +59,17 @@ describe('buildResourceCreateProperties', () => {
     assert.equal(built.ok && built.properties['Publish to Warehaus'], true);
   });
 
-  it('rejects an empty title', () => {
-    const built = buildResourceCreateProperties({ ...base, title: '   ' });
-    assert.deepEqual(built, { ok: false, errors: ['Title is required'] });
+  it('names a blank title after the link host', () => {
+    const built = buildResourceCreateProperties({ ...base, title: '   ', url: 'https://www.example.com/brand' });
+    assert.equal(built.ok && built.properties.Name, 'example.com');
   });
 
-  for (const url of ['ftp://example.com/x', 'javascript:alert(1)', 'example.com', '', 'mailto:a@b.co']) {
+  it('needs a link when there is no file', () => {
+    const built = buildResourceCreateProperties({ ...base, url: '  ' });
+    assert.deepEqual(built, { ok: false, errors: ['Add a link or a file'] });
+  });
+
+  for (const url of ['ftp://example.com/x', 'javascript:alert(1)', 'example.com', 'mailto:a@b.co']) {
     it(`rejects the URL ${JSON.stringify(url)}`, () => {
       const built = buildResourceCreateProperties({ ...base, url });
       assert.equal(built.ok, false);
@@ -91,6 +98,44 @@ describe('buildResourceCreateProperties', () => {
   it('rejects an External ID without the wh_res_ prefix', () => {
     const built = buildResourceCreateProperties({ ...base, externalId: 'wh_prj_abc' });
     assert.deepEqual(built, { ok: false, errors: ['External ID must start with wh_res_'] });
+  });
+});
+
+describe('resourceCreateDefaultTitle', () => {
+  it('uses the first file name, then the link host', () => {
+    assert.equal(resourceCreateDefaultTitle('https://docs.example.com/x', ' Brand guide.pdf '), 'Brand guide.pdf');
+    assert.equal(resourceCreateDefaultTitle('https://www.example.com/x'), 'example.com');
+    assert.equal(resourceCreateDefaultTitle('', 'logo.png'), 'logo.png');
+  });
+
+  it('is empty with no file and no valid link', () => {
+    assert.equal(resourceCreateDefaultTitle(''), '');
+    assert.equal(resourceCreateDefaultTitle('not a link'), '');
+    assert.equal(resourceCreateDefaultTitle(undefined), '');
+  });
+});
+
+describe('resourceCreateFieldErrors', () => {
+  const fields = { title: '', description: '', externalId: 'wh_res_abc123' };
+
+  it('accepts a blank title with a URL', () => {
+    assert.deepEqual(resourceCreateFieldErrors({ ...fields, url: 'https://example.com/a' }), []);
+  });
+
+  it('accepts a blank title and no URL with a file', () => {
+    assert.deepEqual(resourceCreateFieldErrors({ ...fields, url: '', fileCount: 1, firstFileName: 'logo.png' }), []);
+  });
+
+  it('errors with neither a link nor a file', () => {
+    assert.deepEqual(resourceCreateFieldErrors({ ...fields, url: '' }), ['Add a link or a file']);
+    assert.deepEqual(resourceCreateFieldErrors({ ...fields }), ['Add a link or a file']);
+  });
+
+  it('errors on an invalid URL, even with a file', () => {
+    assert.deepEqual(resourceCreateFieldErrors({ ...fields, url: 'example.com' }), ['URL must start with http:// or https://']);
+    assert.deepEqual(resourceCreateFieldErrors({ ...fields, url: 'example.com', fileCount: 2 }), [
+      'URL must start with http:// or https://',
+    ]);
   });
 });
 

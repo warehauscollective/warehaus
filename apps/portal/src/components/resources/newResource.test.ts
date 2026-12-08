@@ -78,9 +78,28 @@ describe('Attach resources: New resource', () => {
 
 describe('New resource form checks', () => {
   it('uses the Figma validation copy', () => {
-    assert.deepEqual(newResourceFieldErrors('', 'launch checklist'), { title: 'Add a title', url: 'Add a valid URL' });
-    assert.deepEqual(newResourceFieldErrors('Launch checklist', 'https://example.com/launch'), {});
-    assert.deepEqual(newResourceFieldErrors('Launch checklist', 'ftp://example.com'), { url: 'Add a valid URL' });
+    assert.deepEqual(newResourceFieldErrors('', 'launch checklist').errors, { url: 'Add a valid URL' });
+    assert.deepEqual(newResourceFieldErrors('Launch checklist', 'https://example.com/launch'), {
+      errors: {},
+      title: 'Launch checklist',
+    });
+    assert.deepEqual(newResourceFieldErrors('Launch checklist', 'ftp://example.com').errors, { url: 'Add a valid URL' });
+  });
+
+  it('names a blank title after the link host', () => {
+    assert.deepEqual(newResourceFieldErrors('  ', 'https://www.example.com/launch'), { errors: {}, title: 'example.com' });
+  });
+
+  it('names a blank title after the first file', () => {
+    assert.deepEqual(newResourceFieldErrors('', '', 1, 'Launch plan.pdf'), { errors: {}, title: 'Launch plan.pdf' });
+  });
+
+  it('needs a link or a file', () => {
+    assert.deepEqual(newResourceFieldErrors('Launch checklist', '').errors, { source: 'Add a link or a file' });
+  });
+
+  it('checks a link that is filled in, even with files', () => {
+    assert.deepEqual(newResourceFieldErrors('', 'launch checklist', 2, 'a.png').errors, { url: 'Add a valid URL' });
   });
 
   it('builds a wh_res_ External ID', () => {

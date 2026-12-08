@@ -1,7 +1,8 @@
 /**
  * Staff resource create → the Shared Resources data source the portal already pulls.
  *
- * Links only: a title, an http(s) URL and an optional description. The
+ * Links only: an http(s) URL, an optional title (the link's host when
+ * blank) and an optional description. The
  * outbox is the only Notion write, and `NOTION_WRITEBACK_ENABLED` must be
  * exactly "true" or nothing is queued and nothing is sent.
  *
@@ -81,22 +82,53 @@ export function resourceCreateUrl(raw: string): string | null {
   return value;
 }
 
-/** Title, URL, description and External ID checks, shared by the Notion and the Portal-only paths. */
+/**
+ * The title a resource gets when staff leave Title blank: the first file's
+ * name when there is one, otherwise the link's host (without `www.`). Empty
+ * when there is neither a file nor a valid link. The client form and the
+ * server both use this, so the saved title matches what the form showed.
+ */
+export function resourceCreateDefaultTitle(url: string | undefined, firstFileName?: string): string {
+  const fileName = firstFileName?.trim().replace(/\s+/g, ' ') ?? '';
+  if (fileName) return fileName.slice(0, RESOURCE_CREATE_TITLE_MAX);
+  const link = resourceCreateUrl(url ?? '');
+  if (!link) return '';
+  return new URL(link).hostname.replace(/^www\./i, '').slice(0, RESOURCE_CREATE_TITLE_MAX);
+}
+
+/** The title to save: the trimmed title, or the default when it is blank. */
+export function resourceCreateTitle(input: { title: string; url?: string; firstFileName?: string }): string {
+  return input.title.trim() || resourceCreateDefaultTitle(input.url, input.firstFileName);
+}
+
+/**
+ * Title, URL, description and External ID checks, shared by the Notion and the
+ * Portal-only paths. A resource needs a link or a file, not both. A blank
+ * title falls back to `resourceCreateDefaultTitle`. A URL that is filled in
+ * must be valid even when there are files.
+ */
 export function resourceCreateFieldErrors(input: {
   title: string;
-  url: string;
+  url?: string;
   description?: string;
   externalId: string;
+  fileCount?: number;
+  firstFileName?: string;
 }): string[] {
   const errors: string[] = [];
-  const title = input.title.trim();
-  if (!title) errors.push('Title is required');
-  else if (title.length > RESOURCE_CREATE_TITLE_MAX) {
+  const rawUrl = input.url?.trim() ?? '';
+  const hasFile = (input.fileCount ?? 0) > 0 || Boolean(input.firstFileName?.trim());
+  if (!rawUrl && !hasFile) {
+    errors.push('Add a link or a file');
+  } else if (rawUrl) {
+    const url = resourceCreateUrl(rawUrl);
+    if (!url) errors.push('URL must start with http:// or https://');
+    else if (UNSAFE_URL_HOST.test(url)) errors.push('URL must not point at a Notion or raw S3 host');
+  }
+  const title = resourceCreateTitle(input);
+  if (title && title.length > RESOURCE_CREATE_TITLE_MAX) {
     errors.push(`Title must be ${RESOURCE_CREATE_TITLE_MAX} characters or fewer`);
-  } else if (UNSAFE_TEXT.test(title)) errors.push('Title must be client-safe');
-  const url = resourceCreateUrl(input.url);
-  if (!url) errors.push('URL must start with http:// or https://');
-  else if (UNSAFE_URL_HOST.test(url)) errors.push('URL must not point at a Notion or raw S3 host');
+  } else if (title && UNSAFE_TEXT.test(title)) errors.push('Title must be client-safe');
   const description = input.description?.trim() ?? '';
   if (description.length > RESOURCE_CREATE_DESCRIPTION_MAX) {
     errors.push(`Description must be ${RESOURCE_CREATE_DESCRIPTION_MAX} characters or fewer`);
@@ -124,7 +156,7 @@ export function buildResourceCreateProperties(input: {
   return {
     ok: true,
     properties: {
-      Name: input.title.trim(),
+      Name: resourceCreateTitle(input),
       URL: input.url.trim(),
       ...(description ? { Description: description } : {}),
       Type: RESOURCE_CREATE_TYPE,

@@ -67,6 +67,52 @@ describe('portalResources staff writes', () => {
     assert.equal(t.rows('notionOutbox').length, 0);
   });
 
+  it('saves a link as the first attachment and names a blank title after its host', async () => {
+    const { t, orgId } = world();
+    t.reads.reset();
+    const { id } = await t.call<{ id: string }>(
+      create,
+      { orgId, title: '  ', url: 'https://www.figma.test/file' },
+      { as: 'staff' },
+    );
+    assert.equal(t.row(id)?.title, 'figma.test');
+    assert.equal(t.row(id)?.origin, 'portal');
+    const links = t.rows('resourceAttachments').filter((row) => row.resourceId === id);
+    assert.equal(links.length, 1);
+    assert.equal(links[0]?.kind, 'link');
+    assert.equal(links[0]?.url, 'https://www.figma.test/file');
+    assert.equal(links[0]?.sortOrder, 0);
+    assert.deepEqual(t.reads.unbounded(), []);
+    assert.deepEqual(t.reads.unindexed(), []);
+
+    // Files follow on the same resource, after the link.
+    const { intentId, storageId } = await uploadFile(t, id);
+    const file = await t.call<{ id: string }>(
+      addFile,
+      { resourceId: id, intentId, storageId, filename: 'guide.pdf', mimeType: 'application/pdf', byteSize: 1200 },
+      { as: 'staff' },
+    );
+    assert.equal(t.row(file.id)?.sortOrder, 1);
+    assert.equal(t.rows('notionOutbox').length, 0);
+  });
+
+  it('a files-only resource takes the file name the form sends as its title', async () => {
+    const { t, orgId } = world();
+    const { id } = await t.call<{ id: string }>(create, { orgId, title: 'guide.pdf' }, { as: 'staff' });
+    assert.equal(t.row(id)?.title, 'guide.pdf');
+    assert.equal(t.rows('resourceAttachments').filter((row) => row.resourceId === id).length, 0);
+  });
+
+  it('create refuses an invalid link, and a blank title with no link', async () => {
+    const { t, orgId } = world();
+    await assert.rejects(
+      t.call(create, { orgId, title: 'X', url: 'javascript:alert(1)' }, { as: 'staff' }),
+      /http:\/\/ or https:\/\//,
+    );
+    await assert.rejects(t.call(create, { orgId, title: '  ' }, { as: 'staff' }), /Title is required/);
+    assert.equal(t.rows('sharedResources').filter((row) => row.origin === 'portal').length, 0);
+  });
+
   it('refuses clients and signed-out callers', async () => {
     const { t, orgId } = world();
     await assert.rejects(t.call(create, { orgId, title: 'X' }, { as: 'client' }), /Staff role required/);

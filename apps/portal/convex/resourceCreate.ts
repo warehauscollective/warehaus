@@ -8,6 +8,7 @@ import {
   resourceCreateConvexFields,
   resourceCreateFieldErrors,
   resourceCreateIdempotencyKey,
+  resourceCreateTitle,
   type ResourceCreateProperties,
 } from '@warehaus/portal-sync';
 import { v } from 'convex/values';
@@ -20,7 +21,8 @@ import { userFacingErrorMessage } from './_lib/userFacingError';
 import { writebackAllowed } from './sync/notion';
 
 /**
- * Staff creates one link resource for a project. Notion is the source of
+ * Staff creates one link resource for a project. Title is optional: a blank
+ * one becomes the link's host (`resourceCreateDefaultTitle`). Notion is the source of
  * truth: a project and client with real Notion pages go through the Notion
  * outbox, then the page is copied into Convex at once. A project or client
  * with no Notion page, or write-back off, gets a resource the Portal owns,
@@ -58,7 +60,7 @@ export const prepare = internalQuery({
     hostSlug: v.optional(v.string()),
     projectId: v.id('projects'),
     title: v.string(),
-    url: v.string(),
+    url: v.optional(v.string()),
     description: v.optional(v.string()),
     visibleToClient: v.boolean(),
     externalId: v.string(),
@@ -100,12 +102,14 @@ export const prepare = internalQuery({
     const client = await ctx.db.get(project.orgId);
     if (!client) return { ok: false, error: 'Client not found' };
 
+    // Link only on this path: files make a Portal resource (portalResources.create).
     const errors = resourceCreateFieldErrors(args);
     if (errors.length > 0) return { ok: false, error: errors.join(' ') };
+    const url = args.url?.trim() ?? '';
     const description = args.description?.trim() || undefined;
     const draft: Draft = {
-      title: args.title.trim(),
-      url: args.url.trim(),
+      title: resourceCreateTitle({ title: args.title, url }),
+      url,
       ...(description ? { description } : {}),
       publish: args.visibleToClient === true,
       externalId: args.externalId,
@@ -178,7 +182,7 @@ export const createInNotion = action({
     hostSlug: v.optional(v.string()),
     projectId: v.id('projects'),
     title: v.string(),
-    url: v.string(),
+    url: v.optional(v.string()),
     description: v.optional(v.string()),
     visibleToClient: v.boolean(),
     externalId: v.string(),

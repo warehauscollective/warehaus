@@ -82,20 +82,21 @@ export function NewResourceForm({
   const onSubmit = async (event: FormEvent) => {
     event.preventDefault();
     if (pending) return;
-    const errors = newResourceFieldErrors(title, url);
+    const checked = newResourceFieldErrors(title, url);
+    // Links only here, so "Add a link or a file" shows on the URL field.
+    const errors: NewResourceFieldErrors = checked.errors.source
+      ? { url: checked.errors.source }
+      : checked.errors;
     setFieldErrors(errors);
-    if (errors.title) {
-      titleRef.current?.focus();
-      return;
-    }
     if (errors.url) {
       urlRef.current?.focus();
       return;
     }
+    const resourceTitle = checked.title;
     if (!projectId) return;
     setServerError(null);
     if (fixtures) {
-      onCreated({ id: `r-local-${externalId}`, title: title.trim() });
+      onCreated({ id: `r-local-${externalId}`, title: resourceTitle });
       return;
     }
     setPending(true);
@@ -103,7 +104,7 @@ export function NewResourceForm({
       const result = await createInNotion({
         hostSlug,
         projectId: projectId as Id<'projects'>,
-        title: title.trim(),
+        title: resourceTitle,
         url: url.trim(),
         ...(description.trim() ? { description: description.trim() } : {}),
         visibleToClient: visible,

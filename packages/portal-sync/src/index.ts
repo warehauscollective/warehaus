@@ -209,6 +209,8 @@ export {
   resourceCreateExternalId,
   resourceCreateUrl,
   resourceCreateFieldErrors,
+  resourceCreateDefaultTitle,
+  resourceCreateTitle,
   buildResourceCreateProperties,
   resourceCreateEnqueueError,
   asResourceCreateProperties,
