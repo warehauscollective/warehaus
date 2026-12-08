@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 /**
  * Reports one step of the portal-deploy workflow to the Portal (ADR-0009).
- * Usage: node scripts/deploy-report.mjs <started|convex_ok|vercel_ok|failed>
+ * Usage: node scripts/deploy-report.mjs <event>
+ * Events: started, convex_ok, vercel_ok, mac_build_ok, mac_sign_ok,
+ * mac_notarize_ok, mac_publish_ok, failed.
  *
  * Reads DEPLOY_REPORT_URL, DEPLOY_REPORT_SECRET, DEPLOY_RUN_ID, DEPLOY_SHA,
  * DEPLOY_STEP and WORKFLOW_URL from the environment. It deploys nothing.
@@ -9,8 +11,12 @@
  * without the Portal knowing where it is.
  */
 
-const EVENTS = new Set(['started', 'convex_ok', 'vercel_ok', 'failed']);
-const STEPS = new Set(['dispatch', 'convex', 'vercel']);
+export const STEPS = new Set(['dispatch', 'convex', 'vercel', 'mac_build', 'mac_sign', 'mac_notarize', 'mac_publish']);
+export const EVENTS = new Set([
+  'started',
+  ...[...STEPS].filter((step) => step !== 'dispatch').map((step) => `${step}_ok`),
+  'failed',
+]);
 
 export function reportBody(event, env) {
   if (!EVENTS.has(event)) throw new Error(`Unknown event: ${event}`);

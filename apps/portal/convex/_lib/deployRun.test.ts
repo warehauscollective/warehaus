@@ -6,9 +6,11 @@
 
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { check, deployRunHttp, expire, history, report, retry, start, storePending, summary } from '../deploys';
+import { check, deployRunHttp, expire, history, report, retry, runForDispatch, start, storePending, summary } from '../deploys';
 import {
   DEPLOY_GITHUB_TOKEN_ENV,
+  DEPLOY_NO_MAC_CHANGES,
+  DEPLOY_NO_TARGETS,
   DEPLOY_NOT_SET_UP,
   DEPLOY_ONLY_PETER,
   DEPLOY_REPORT_SECRET_ENV,
@@ -29,7 +31,11 @@ const NEXT = 'c'.repeat(40);
 
 type Row = Record<string, unknown>;
 
-function world(options: { pending?: boolean } = {}) {
+type Parts = { convexFunctions: boolean; convexSchema: boolean; portalWeb: boolean; macApp: boolean };
+const WEB_PARTS: Parts = { convexFunctions: true, convexSchema: false, portalWeb: true, macApp: false };
+const MAC_PARTS: Parts = { ...WEB_PARTS, macApp: true };
+
+function world(options: { pending?: boolean; parts?: Parts; macVersion?: string } = {}) {
   const t = memoryCtx();
   const seeded = seedMilestoneWorld(
     t,
@@ -47,6 +53,8 @@ function world(options: { pending?: boolean } = {}) {
                 { sha: HEAD, title: 'Docs: a loose commit' },
               ],
               checkedAt: Date.now(),
+              ...(options.parts ? { parts: options.parts } : {}),
+              ...(options.macVersion ? { macVersion: options.macVersion } : {}),
             },
           }),
     },
@@ -81,10 +89,115 @@ describe('deploy to main', () => {
     assert.equal(view?.setUp, true);
     assert.equal(view?.sha, HEAD);
     assert.equal(view?.deployed, BASE.slice(0, 7));
-    assert.deepEqual(view?.milestones, [{ id: milestoneId, name: 'Add filters', mergedAt: 1000 }]);
+    assert.deepEqual(view?.milestones, [{ id: milestoneId, name: 'Add filters', mergedAt: 1000, pr: 212 }]);
     assert.deepEqual(view?.loose, [{ sha: HEAD.slice(0, 7), title: 'Docs: a loose commit' }]);
+    assert.deepEqual(view?.range, { from: BASE.slice(0, 7), to: HEAD.slice(0, 7), count: 2 });
+    assert.equal(view?.parts, null);
+    assert.deepEqual(view?.defaultTargets, ['web']);
+    assert.equal(view?.macDisabledReason, DEPLOY_NO_MAC_CHANGES);
     assert.equal(view?.run, null);
     assert.deepEqual(t.reads.unindexed(), []);
+  });
+
+  it('shows the parts, the Mac app version and ticks the Mac app when it changed', async () => {
+    const { t, projectId } = world({ parts: MAC_PARTS, macVersion: '0.2.0' });
+    const storageId = t.storeFile();
+    t.seed('runnerAppReleases', { version: '0.1.0', build: 3, storageId, sha256: 'x', size: 1, minMacOS: '14.0', publishedAt: 1 });
+    t.seed('runnerAppReleases', { version: '0.0.9', build: 2, storageId, sha256: 'x', size: 1, minMacOS: '14.0', publishedAt: 1 });
+    const view = await t.call<DeploySummary | null>(summary, { projectId }, { as: 'staff' });
+    assert.deepEqual(view?.parts, MAC_PARTS);
+    assert.deepEqual(view?.macVersion, { current: '0.1.0', next: '0.2.0' });
+    assert.deepEqual(view?.defaultTargets, ['web', 'mac']);
+    assert.equal(view?.macDisabledReason, null);
+    assert.deepEqual(t.reads.unbounded().filter((read) => read.table === 'runnerAppReleases'), []);
+
+    const web = world({ parts: WEB_PARTS });
+    const webView = await web.t.call<DeploySummary | null>(summary, { projectId: web.projectId }, { as: 'staff' });
+    assert.deepEqual(webView?.macVersion, { current: null, next: null });
+    assert.equal(webView?.macDisabledReason, 'No Mac app changes');
+  });
+
+  it('stores the parts and the Mac app version from a compare', async () => {
+    const { t, projectId } = world();
+    await t.call(storePending, {
+      projectId,
+      deployed: BASE,
+      sha: HEAD,
+      total: 2,
+      commits: [],
+      parts: MAC_PARTS,
+      macVersion: '0.2.0',
+      askedAt: Date.now(),
+    });
+    const pending = (t.row(projectId) as Row).deployPending as Row;
+    assert.deepEqual(pending.parts, MAC_PARTS);
+    assert.equal(pending.macVersion, '0.2.0');
+  });
+
+  it('checks the targets Peter picked', async () => {
+    const web = world({ parts: WEB_PARTS });
+    assert.deepEqual(await web.t.call(start, { projectId: web.projectId, sha: HEAD, targets: ['web', 'mac'] }, { as: 'peter' }), {
+      ok: false,
+      error: DEPLOY_NO_MAC_CHANGES,
+    });
+    assert.deepEqual(await web.t.call(start, { projectId: web.projectId, sha: HEAD, targets: [] }, { as: 'peter' }), {
+      ok: false,
+      error: DEPLOY_NO_TARGETS,
+    });
+    assert.deepEqual(await web.t.call(start, { projectId: web.projectId, sha: HEAD, targets: ['web'] }, { as: 'staff' }), {
+      ok: false,
+      error: DEPLOY_ONLY_PETER,
+    });
+    assert.equal(web.t.rows('deployRuns').length, 0);
+
+    const mac = world({ parts: MAC_PARTS });
+    const result = await mac.t.call<{ ok: true; runId: string }>(start, { projectId: mac.projectId, sha: HEAD, targets: ['mac'] }, { as: 'peter' });
+    assert.equal(result.ok, true);
+    assert.deepEqual((mac.t.row(result.runId) as Row).targets, ['mac']);
+    const dispatched = await mac.t.call<{ targets: string[]; skip: string[] } | null>(runForDispatch, { runId: result.runId });
+    assert.deepEqual([dispatched?.targets, dispatched?.skip], [['mac'], []]);
+  });
+
+  it('a Mac app run reports each Mac app step and finishes after Publish', async () => {
+    const { t, projectId } = world({ parts: MAC_PARTS });
+    const result = await t.call<{ ok: true; runId: string }>(start, { projectId, sha: HEAD, targets: ['mac'] }, { as: 'peter' });
+    const runId = result.runId;
+    await t.call(report, { runId, sha: HEAD, event: 'started' });
+    assert.equal((t.row(runId) as Row).step, 'mac_build');
+    for (const event of ['mac_build_ok', 'mac_sign_ok', 'mac_notarize_ok'] as const) {
+      assert.deepEqual(await t.call(report, { runId, sha: HEAD, event }), { ok: true, wrote: true });
+    }
+    const running = t.row(runId) as Row;
+    assert.equal(running.step, 'mac_publish');
+    assert.deepEqual(running.stepsDone, ['mac_build', 'mac_sign', 'mac_notarize']);
+    const view = await t.call<DeploySummary | null>(summary, { projectId }, { as: 'peter' });
+    assert.deepEqual(view?.run?.targets, ['mac']);
+    assert.deepEqual(view?.run?.steps.map((row) => row.state), ['skipped', 'skipped', 'done', 'done', 'done', 'running']);
+    await t.call(report, { runId, sha: HEAD, event: 'mac_publish_ok' });
+    const done = t.row(runId) as Row;
+    assert.equal(done.status, 'done');
+    assert.equal(done.convexDone, undefined);
+    assert.deepEqual(done.stepsDone, ['mac_build', 'mac_sign', 'mac_notarize', 'mac_publish']);
+  });
+
+  it('a failed Mac app step names the step, and a retry skips what already succeeded', async () => {
+    const { t, projectId } = world({ parts: MAC_PARTS });
+    const result = await t.call<{ ok: true; runId: string }>(start, { projectId, sha: HEAD, targets: ['web', 'mac'] }, { as: 'peter' });
+    const runId = result.runId;
+    for (const event of ['started', 'convex_ok', 'vercel_ok', 'mac_build_ok'] as const) await t.call(report, { runId, sha: HEAD, event });
+    await t.call(report, { runId, sha: HEAD, event: 'failed', step: 'mac_sign' });
+    const failed = t.row(runId) as Row;
+    assert.equal(failed.step, 'mac_sign');
+    const view = await t.call<DeploySummary | null>(summary, { projectId }, { as: 'peter' });
+    assert.equal(view?.run?.failure, 'Sign failed. Convex and Vercel deployed, so the site is live. The Mac app was not published.');
+    assert.match(String((t.rows('milestoneNotes') as Row[])[0]?.body), /Sign failed/);
+
+    assert.deepEqual(await t.call(retry, { runId }, { as: 'peter' }), { ok: true });
+    const dispatched = await t.call<{ targets: string[]; skip: string[] } | null>(runForDispatch, { runId });
+    assert.deepEqual(dispatched?.targets, ['web', 'mac']);
+    assert.deepEqual(dispatched?.skip, ['convex', 'vercel', 'mac_build']);
+    await t.call(report, { runId, sha: HEAD, event: 'started' });
+    assert.equal((t.row(runId) as Row).step, 'mac_sign');
   });
 
   it('tells other staff they are not Peter, and gives a project with no deploy nothing', async () => {
@@ -192,7 +305,14 @@ describe('deploy to main', () => {
     const again = t.row(runId) as Row;
     assert.equal(again.status, 'starting');
     assert.equal(again.attempt, 2);
-    for (const event of ['started', 'convex_ok', 'vercel_ok'] as const) await t.call(report, { runId, sha: HEAD, event });
+    // Convex deployed on the first attempt: the retry skips it and starts at Vercel.
+    assert.deepEqual(again.stepsDone, ['convex']);
+    const dispatched = await t.call<{ skip: string[] } | null>(runForDispatch, { runId });
+    assert.deepEqual(dispatched?.skip, ['convex']);
+    await t.call(report, { runId, sha: HEAD, event: 'started' });
+    assert.equal((t.row(runId) as Row).step, 'vercel');
+    assert.deepEqual(await t.call(report, { runId, sha: HEAD, event: 'convex_ok' }), { ok: true, wrote: false });
+    await t.call(report, { runId, sha: HEAD, event: 'vercel_ok' });
     assert.equal((t.row(runId) as Row).status, 'done');
     assert.equal((t.rows('milestoneNotes') as Row[])[0]?.open, undefined);
     assert.equal(t.rows('milestoneNotes').length, 1);

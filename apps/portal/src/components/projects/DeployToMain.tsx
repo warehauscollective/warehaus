@@ -7,29 +7,37 @@ import { api } from '@convex/_generated/api';
 import type { Id } from '@convex/_generated/dataModel';
 import {
   deployChipCopy,
-  deployDialogCopy,
   deployFixture,
   deployFixtureState,
   type DeployChipCopy,
-  type DeployDialogCopy,
   type DeploySummary,
+  type DeployTargetKey,
 } from '@convex/_lib/deploy';
-import { PortalModal } from '@/components/ui/PortalModal';
-import { OutlineButton, PrimaryButton } from '@/components/ui/primitives';
 import { useSafeQuery } from '@/hooks/useSafeQuery';
 import { useMaxWidth } from '@/lib/design/useMaxWidth';
+import { DeployModal } from './DeployModal';
 import { MilestoneListButton } from './milestoneChrome';
 
 type Outcome = { ok: true } | { ok: false; error: string };
 
-/** The counter pill (Figma Organism/DeployToMain, Counter). Failed carries a danger dot. */
-export function DeployCounter({ copy }: { copy: DeployChipCopy }) {
+/**
+ * The counter pill (Figma Organism/DeployToMain, Counter). Failed carries a
+ * danger dot. With `onOpen` it is a button that opens the Deploy modal, which
+ * is how staff other than Peter see it, read-only.
+ */
+export function DeployCounter({ copy, onOpen }: { copy: DeployChipCopy; onOpen?: () => void }) {
+  const Tag = onOpen ? 'button' : 'span';
   return (
-    <span
+    <Tag
       data-testid="deploy-counter"
       data-deploy-state={copy.state}
-      role="status"
+      role={onOpen ? undefined : 'status'}
+      type={onOpen ? 'button' : undefined}
+      onClick={onOpen}
+      aria-label={onOpen ? `${copy.label}. Open the Deploy modal` : undefined}
       style={{
+        background: 'none',
+        cursor: onOpen ? 'pointer' : 'default',
         display: 'inline-flex',
         alignItems: 'center',
         gap: 6,
@@ -49,103 +57,19 @@ export function DeployCounter({ copy }: { copy: DeployChipCopy }) {
         <span aria-hidden="true" style={{ width: 8, height: 8, borderRadius: 999, background: 'var(--danger)' }} />
       ) : null}
       {copy.label}
-    </span>
-  );
-}
-
-function DeployRows({ rows }: { rows: DeployDialogCopy['rows'] }) {
-  return (
-    <div data-testid="deploy-rows" style={{ border: '1px solid var(--border)', borderRadius: 14, padding: '4px 16px' }}>
-      {rows.map((row, index) => (
-        <div key={`${row.label}-${index}`} className="flex gap-3 py-3" style={{ borderTop: index === 0 ? 'none' : '1px solid var(--border)' }}>
-          <span style={{ width: 120, flex: '0 0 auto', fontFamily: 'var(--font-mono)', fontSize: 12, lineHeight: '18px', color: 'var(--muted)' }}>
-            {row.label}
-          </span>
-          <span style={{ fontSize: 14, lineHeight: '21px', minWidth: 0, overflowWrap: 'anywhere' }}>
-            {row.href ? (
-              <a href={row.href} target="_blank" rel="noreferrer" style={{ color: 'inherit', textDecoration: 'underline' }}>
-                {row.value}
-              </a>
-            ) : (
-              row.value
-            )}
-          </span>
-        </div>
-      ))}
-    </div>
-  );
-}
-
-/** The confirm, running and failed dialog (Figma Organism/ConfirmFrame, Kind=deploy-main). */
-export function DeployDialog({
-  copy,
-  narrow,
-  busy,
-  error,
-  onClose,
-  onPrimary,
-}: {
-  copy: DeployDialogCopy;
-  narrow: boolean;
-  busy: boolean;
-  error: string | null;
-  onClose: () => void;
-  onPrimary: () => void;
-}) {
-  return (
-    <PortalModal
-      testId="deploy-dialog"
-      scrimTestId="deploy-scrim"
-      label={copy.title}
-      header="default"
-      width={640}
-      narrow={narrow}
-      sheet={narrow ? 'bottom' : 'center'}
-      sheetClearance={narrow ? '67px' : undefined}
-      focusCancel
-      blueFocus
-      showFooter={false}
-      locked={busy}
-      onClose={onClose}
-    >
-      <div data-deploy-dialog={copy.state}>
-        <div className="flex flex-col gap-3 px-6 py-2">
-          <p data-testid="deploy-lead" style={{ margin: 0, fontSize: 14, lineHeight: '21px' }}>
-            {copy.lead}
-          </p>
-          <DeployRows rows={copy.rows} />
-          <p style={{ margin: 0, fontFamily: 'var(--font-mono)', fontSize: 12, lineHeight: '18px', color: 'var(--muted)' }}>{copy.note}</p>
-        </div>
-        {error ? (
-          <p role="alert" data-testid="deploy-error" className="mx-6 mb-2" style={{ color: 'var(--danger-text)', fontSize: 14, lineHeight: '21px' }}>
-            {error}
-          </p>
-        ) : null}
-        <div className="flex flex-nowrap items-center justify-end gap-2 border-t px-6 py-4" style={{ borderColor: 'var(--border)' }}>
-          <OutlineButton nowrap height={42} paddingInline={16} disabled={busy} onClick={onClose} testId="deploy-cancel">
-            {copy.cancel}
-          </OutlineButton>
-          <PrimaryButton
-            testId="deploy-confirm"
-            className="shrink-0"
-            height={42}
-            paddingInline={16}
-            disabled={busy || copy.primary.disabled}
-            onClick={onPrimary}
-          >
-            {copy.primary.label}
-          </PrimaryButton>
-        </div>
-      </div>
-    </PortalModal>
+    </Tag>
   );
 }
 
 /**
  * Staff-only Deploy to main on the project header (ADR-0009): how many Shipped
- * milestones are not deployed, and for Peter the button that starts a deploy
- * run. One reactive query; on mount it asks the server to compare `main` once.
- * Fixture previews read `?deploy=` and `?deployModal=open` and make no query.
+ * milestones are not deployed, and for Peter the button. The button and the
+ * counter open the detailed Deploy modal (DeployModal), which starts a run with
+ * the ticked targets or retries a failed one. Other staff open it read-only.
+ * One reactive query; on mount it asks the server to compare `main` once.
+ * Fixture previews read `?deploy=` (ready, mac-off, mac-only, running,
+ * running-mac, failed, failed-mac, read-only, and idle, loose, none for the
+ * counter) and `?deployModal=open`, and make no query.
  * Renders nothing for a client or on a project with no deploy set up. With
  * nothing waiting it stays: "0 to deploy" and, for Peter, a disabled button.
  */
@@ -197,7 +121,6 @@ export function DeployToMain({
   const view = fixtures ? deployFixture(deployFixtureState(params.get('deploy'))) : query.data;
   const chip = deployChipCopy(view);
   if (!view || !chip) return null;
-  const dialog = deployDialogCopy(view, narrow);
   const close = () => {
     if (busy) return;
     setOpen(false);
@@ -216,18 +139,21 @@ export function DeployToMain({
       setBusy(false);
     }
   };
-  const primary = () => {
-    if (dialog.state === 'confirm' && view.sha) {
-      const sha = view.sha;
-      void run(() => start({ projectId: projectId as Id<'projects'>, sha, hostSlug }) as Promise<Outcome>);
-    } else if (dialog.state === 'failed' && view.run) {
-      const runId = view.run.id as Id<'deployRuns'>;
-      void run(() => retry({ runId, hostSlug }) as Promise<Outcome>);
-    }
+  const startRun = (targets: DeployTargetKey[]) => {
+    if (!view.isPeter || view.run || !view.sha) return;
+    const sha = view.sha;
+    void run(() => start({ projectId: projectId as Id<'projects'>, sha, targets, hostSlug }) as Promise<Outcome>);
   };
+  const retryRun = () => {
+    if (!view.isPeter || view.run?.status !== 'failed') return;
+    const runId = view.run.id as Id<'deployRuns'>;
+    void run(() => retry({ runId, hostSlug }) as Promise<Outcome>);
+  };
+  // Idle has nothing to show beyond the counter, so only the button (disabled) stays.
+  const openable = chip.state !== 'idle';
   return (
     <div data-testid="deploy-to-main" data-deploy-state={chip.state} className="flex items-center gap-2">
-      <DeployCounter copy={chip} />
+      <DeployCounter copy={chip} onOpen={openable ? () => setOpen(true) : undefined} />
       {chip.button ? (
         <span style={{ opacity: chip.button.disabled ? 0.5 : 1 }}>
           <MilestoneListButton
@@ -242,8 +168,17 @@ export function DeployToMain({
           </MilestoneListButton>
         </span>
       ) : null}
-      {open && view.isPeter ? (
-        <DeployDialog copy={dialog} narrow={narrow} busy={busy} error={error} onClose={close} onPrimary={primary} />
+      {open && openable ? (
+        <DeployModal
+          key={`${view.run?.id ?? 'confirm'}-${view.sha ?? ''}`}
+          view={view}
+          narrow={narrow}
+          busy={busy}
+          error={error}
+          onClose={close}
+          onStart={startRun}
+          onRetry={retryRun}
+        />
       ) : null}
     </div>
   );

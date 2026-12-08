@@ -5,9 +5,13 @@ name: Runner app release
 # Portal's runner app release check (production Convex). Staff download it from
 # Set up runner; runners update to it between runs.
 #
-# - release: manual only (workflow_dispatch), from main only. Run it after a
-#   production deploy that changes apps/mac or tools/runner. Deploys are manual,
-#   so this never runs on push, tag or schedule.
+# A Mac app release normally goes through Deploy to main in the Portal
+# (.github/workflows/portal-deploy.yml, job `mac`, ADR-0009), which runs the
+# same build, sign, notarize and publish steps and reports each one.
+#
+# - release: the fallback, manual only (workflow_dispatch), from main only.
+#   Use it only when Deploy to main cannot publish the Mac app. Deploys are
+#   manual, so this never runs on push, tag or schedule.
 # - dry-run: on pull requests that change the app or the runner. Tests,
 #   builds and signs ad hoc. Reads no secrets, so it also runs on forks. No
 #   Developer ID, no notarization, no publish.

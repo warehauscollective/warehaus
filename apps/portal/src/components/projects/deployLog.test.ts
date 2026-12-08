@@ -3,8 +3,9 @@ import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
 import React, { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { deployLogFixture, type DeployLogRow } from '@convex/_lib/deploy';
+import { deployDialogCopy, deployFixture, deployLogFixture, type DeployFixtureState, type DeployLogRow } from '@convex/_lib/deploy';
 import { DeployLogView, deploySteps, workflowLabel, type DeployLogListState } from './DeployLog';
+import { DeployModalContent } from './DeployModal';
 
 // The test runner compiles JSX to React.createElement, so React has to be in scope.
 Object.assign(globalThis, { React });
@@ -40,6 +41,105 @@ describe('deploySteps', () => {
     assert.deepEqual(states(deployLogFixture('running')[0]!), ['done', 'done', 'active']);
     assert.deepEqual(states({ ...base, status: 'starting', step: null, finishedAt: null }), ['active', 'waiting', 'waiting']);
     assert.deepEqual(states({ ...base, status: 'running', step: null, convexDone: false, finishedAt: null }), ['done', 'active', 'waiting']);
+  });
+});
+
+describe('deploySteps with the Mac app', () => {
+  it('lists the Mac app build, sign, notarize and publish after the web steps', () => {
+    const row: DeployLogRow = { ...base, targets: ['web', 'mac'] };
+    const steps = deploySteps(row);
+    assert.deepEqual(steps.map((step) => step.label), ['Dispatch', 'Convex', 'Vercel', 'Mac app build', 'Sign', 'Notarize', 'Publish']);
+    assert.deepEqual(steps.map((step) => step.state), ['done', 'done', 'done', 'done', 'done', 'done', 'done']);
+    assert.equal(steps[6]?.note, 'Published 15:06 UTC');
+    assert.equal(steps[2]?.note, 'Built');
+  });
+
+  it('a Mac-app-only run has no web steps', () => {
+    const steps = deploySteps({ ...base, targets: ['mac'], convexDone: false });
+    assert.deepEqual(steps.map((step) => step.key), ['dispatch', 'mac_build', 'mac_sign', 'mac_notarize', 'mac_publish']);
+  });
+
+  it('a run failed at notarize shows the steps before it done and publish not run', () => {
+    const row: DeployLogRow = { ...base, status: 'failed', step: 'mac_notarize', targets: ['web', 'mac'] };
+    const steps = deploySteps(row);
+    assert.deepEqual(steps.map((step) => step.state), ['done', 'done', 'done', 'done', 'done', 'failed', 'waiting']);
+    assert.equal(steps[6]?.note, 'Did not run');
+  });
+
+  it('a running Mac step reads its verb', () => {
+    const steps = deploySteps({ ...base, status: 'running', step: 'mac_sign', finishedAt: null, targets: ['web', 'mac'] });
+    assert.equal(steps.find((step) => step.state === 'active')?.note, 'Signing…');
+  });
+
+  it('a web-only row keeps the three steps', () => {
+    assert.equal(deploySteps({ ...base, targets: ['web'] }).length, 3);
+  });
+});
+
+describe('DeployModalContent', () => {
+  const render = (state: DeployFixtureState, narrow = false, ticked?: Array<'web' | 'mac'>) =>
+    renderToStaticMarkup(
+      createElement(DeployModalContent, {
+        copy: deployDialogCopy(deployFixture(state)!, narrow, ticked),
+        narrow,
+        busy: false,
+        error: null,
+        onClose: () => undefined,
+        onPrimary: () => undefined,
+        onToggle: () => undefined,
+      }),
+    );
+
+  it('renders every fixture state at 1440 and 390', () => {
+    for (const state of ['ready', 'mac-off', 'mac-only', 'running', 'running-mac', 'failed', 'failed-mac', 'read-only'] as const) {
+      for (const narrow of [false, true]) assert.match(render(state, narrow), /data-deploy-dialog="/);
+    }
+  });
+
+  it('ready shows the targets, milestones with PR links, commits, parts and the Mac version', () => {
+    const html = render('ready');
+    assert.match(html, /data-deploy-dialog="confirm"/);
+    assert.match(html, /data-testid="deploy-target-web" data-ticked="true"/);
+    assert.match(html, /data-testid="deploy-target-mac" data-ticked="true" data-disabled="false"/);
+    assert.match(html, /href="https:\/\/github.com\/warehauscollective\/warehaus\/pull\/212" target="_blank" rel="noreferrer"/);
+    assert.match(html, /PR #(<!-- -->)?212/);
+    assert.match(html, /37c0fcf → fffffff · 4 commits/);
+    assert.match(html, /Runner \/ Mac app/);
+    assert.match(html, /Mac app 0.1.0 → 0.2.0/);
+    assert.match(html, /data-testid="deploy-confirm"/);
+    assert.doesNotMatch(html, /data-testid="deploy-steps"/);
+  });
+
+  it('mac-off greys out the Mac app with No Mac app changes', () => {
+    const html = render('mac-off');
+    assert.match(html, /data-deploy-dialog="confirm-no-mac"/);
+    assert.match(html, /data-testid="deploy-target-mac" data-ticked="false" data-disabled="true"/);
+    assert.match(html, /No Mac app changes/);
+  });
+
+  it('running shows each step and the GitHub run link, and no targets', () => {
+    const html = render('running-mac');
+    assert.match(html, /data-testid="deploy-step-mac_notarize" data-step-state="running"/);
+    assert.match(html, /Notarizing…/);
+    assert.match(html, /MAC APP BUILD/);
+    assert.match(html, /data-testid="deploy-run-link" href="https:\/\/github.com\/warehauscollective\/warehaus\/actions\/runs\/1"/);
+    assert.match(html, /View GitHub run/);
+    assert.doesNotMatch(html, /data-testid="deploy-target-/);
+  });
+
+  it('failed names the step and offers Retry', () => {
+    const html = render('failed-mac');
+    assert.match(html, /data-testid="deploy-step-mac_notarize" data-step-state="failed"/);
+    assert.match(html, /Notarize failed/);
+    assert.match(html, />Retry</);
+  });
+
+  it('read-only shows the notice and only Close', () => {
+    const html = render('read-only');
+    assert.match(html, /data-read-only="true"/);
+    assert.match(html, /Only Peter can deploy to main/);
+    assert.doesNotMatch(html, /data-testid="deploy-confirm"/);
+    assert.match(html, /disabled=""/);
   });
 });
 

@@ -12,7 +12,11 @@ import {
   deployLogFixture,
   deployLogFixtureState,
   deployLogRowCopy,
+  deployStepName,
+  deployStepPlan,
+  deployStepStatus,
   type DeployLogRow,
+  type DeployStep,
   type DeployLogTone,
   type DeploySummary,
 } from '@convex/_lib/deploy';
@@ -65,7 +69,7 @@ export function useDeploysTab({
 }
 
 export type DeployStepState = 'done' | 'active' | 'failed' | 'waiting';
-export type DeployStepLine = { key: 'dispatch' | 'convex' | 'vercel'; label: string; state: DeployStepState; note: string };
+export type DeployStepLine = { key: DeployStep; label: string; state: DeployStepState; note: string };
 
 /** "20:14 UTC". */
 export function deployClock(at: number): string {
@@ -73,20 +77,34 @@ export function deployClock(at: number): string {
   return `${String(date.getUTCHours()).padStart(2, '0')}:${String(date.getUTCMinutes()).padStart(2, '0')} UTC`;
 }
 
+const DONE_NOTE: Record<DeployStep, string> = {
+  dispatch: 'Started',
+  convex: 'Deployed',
+  vercel: 'Built',
+  mac_build: 'Built',
+  mac_sign: 'Signed',
+  mac_notarize: 'Notarized',
+  mac_publish: 'Published',
+};
+
 /**
- * The three steps of one run (dispatch, Convex, Vercel) and where each stands.
- * Only the start and the finish are stored, so the finish time goes on the
- * last step that completed.
+ * The steps of one run (dispatch, then Convex and Vercel for Web, then the
+ * Mac app build, sign, notarize and publish for the Mac app) and where each
+ * stands. Only the start and the finish are stored, so the finish time goes
+ * on the last step that completed.
  */
 export function deploySteps(row: DeployLogRow): DeployStepLine[] {
-  const order = ['dispatch', 'convex', 'vercel'] as const;
-  const labels = { dispatch: 'Dispatch', convex: 'Convex', vercel: 'Vercel' } as const;
+  const order: DeployStep[] = ['dispatch', ...deployStepPlan(row.targets)];
   const finished = row.finishedAt != null ? deployClock(row.finishedAt) : null;
   let current: number;
   if (row.status === 'done') current = order.length;
   else if (row.status === 'starting') current = 0;
-  else if (row.step) current = order.indexOf(row.step);
+  else if (row.step) {
+    const at = order.indexOf(row.step);
+    current = at >= 0 ? at : order.length;
+  }
   else current = row.convexDone ? 2 : row.status === 'failed' ? 0 : 1;
+  const last = order.length - 1;
   return order.map((key, index) => {
     let state: DeployStepState;
     if (index < current) state = 'done';
@@ -94,12 +112,12 @@ export function deploySteps(row: DeployLogRow): DeployStepLine[] {
     else state = 'waiting';
     let note: string;
     if (state === 'failed') note = finished ? `Failed ${finished}` : 'Failed';
-    else if (state === 'active') note = key === 'dispatch' ? 'Starting…' : key === 'convex' ? 'Deploying…' : 'Building…';
+    else if (state === 'active') note = key === 'dispatch' ? 'Starting…' : deployStepStatus(key, 'running');
     else if (state === 'waiting') note = row.status === 'failed' ? 'Did not run' : 'Waiting';
     else if (key === 'dispatch') note = `Started ${deployClock(row.startedAt)}`;
-    else if (key === 'vercel' && finished) note = `Built ${finished}`;
-    else note = key === 'convex' ? 'Deployed' : 'Built';
-    return { key, label: labels[key], state, note };
+    else if (index === last && finished) note = `${DONE_NOTE[key]} ${finished}`;
+    else note = DONE_NOTE[key];
+    return { key, label: deployStepName(key), state, note };
   });
 }
 
@@ -206,7 +224,7 @@ function DeployDetail({ row, narrow, onOpenMilestone }: { row: DeployLogRow; nar
         {steps.map((step) => (
           <div key={step.key} data-testid={`deploy-log-step-${step.key}`} data-step-state={step.state} className="flex items-center gap-2">
             <Dot tone={step.state} />
-            <span style={{ ...body, width: 72 }}>{step.label}</span>
+            <span style={{ ...body, width: 104, flex: '0 0 auto' }}>{step.label}</span>
             <span style={mono}>{step.note}</span>
           </div>
         ))}

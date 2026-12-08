@@ -1,0 +1,59 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+
+import { EVENTS, STEPS, reportBody } from './deploy-report.mjs';
+
+const sha = 'a'.repeat(40);
+const env = {
+  DEPLOY_RUN_ID: 'k17run',
+  DEPLOY_SHA: sha,
+  WORKFLOW_URL: 'https://github.com/o/r/actions/runs/9',
+};
+
+test('every step the workflow reports is an event', () => {
+  for (const event of ['started', 'convex_ok', 'vercel_ok', 'mac_build_ok', 'mac_sign_ok', 'mac_notarize_ok', 'mac_publish_ok', 'failed']) {
+    assert.ok(EVENTS.has(event), event);
+  }
+  assert.ok(!EVENTS.has('dispatch_ok'));
+});
+
+test('the Mac app events carry the run, the commit and the log link, and no step', () => {
+  for (const event of ['mac_build_ok', 'mac_sign_ok', 'mac_notarize_ok', 'mac_publish_ok']) {
+    assert.deepEqual(reportBody(event, { ...env, DEPLOY_STEP: 'mac_build' }), {
+      runId: 'k17run',
+      sha,
+      event,
+      url: env.WORKFLOW_URL,
+    });
+  }
+});
+
+test('a failure names the Mac app step that failed', () => {
+  for (const step of ['mac_build', 'mac_sign', 'mac_notarize', 'mac_publish', 'dispatch', 'convex', 'vercel']) {
+    assert.equal(reportBody('failed', { ...env, DEPLOY_STEP: step }).step, step);
+  }
+});
+
+test('a failure with an unknown step leaves the step out', () => {
+  assert.equal('step' in reportBody('failed', { ...env, DEPLOY_STEP: 'mac_staple' }), false);
+});
+
+test('an unknown event or a missing run is refused', () => {
+  assert.throws(() => reportBody('mac_staple_ok', env), /Unknown event/);
+  assert.throws(() => reportBody('mac_build_ok', { DEPLOY_SHA: sha }), /required/);
+});
+
+test('the workflow reports every Mac app stage and allows only known targets and steps', () => {
+  const workflow = readFileSync(new URL('../.github/workflows/portal-deploy.yml', import.meta.url), 'utf8');
+  for (const event of ['mac_build_ok', 'mac_sign_ok', 'mac_notarize_ok', 'mac_publish_ok', 'convex_ok', 'vercel_ok']) {
+    assert.match(workflow, new RegExp(`deploy-report\\.mjs ${event}\\b`), event);
+  }
+  for (const step of ['mac_sign', 'mac_notarize', 'mac_publish', 'vercel']) {
+    assert.match(workflow, new RegExp(`DEPLOY_STEP=${step}\\b`), step);
+  }
+  assert.match(workflow, /web\|mac\) ;;/);
+  const skipList = [...STEPS].filter((step) => step !== 'dispatch').join('|');
+  assert.ok(workflow.includes(`case "$step" in ${skipList}) ;;`), 'skip allow-list matches the report steps');
+  assert.match(workflow, /group: portal-deploy\n/);
+});
