@@ -131,13 +131,33 @@ describe('resource create', () => {
     });
   }
 
-  it('refuses an empty title', async () => {
+  it('names a blank title after the link host', async () => {
     const { t, projectId } = world();
-    const denied = await t.call<Result>(createInNotion, input(projectId, { title: '   ' }), {
-      as: 'staff',
-      respond: respondFor(t),
-    });
-    assert.deepEqual(denied, { ok: false, error: 'Title is required' });
+    const created = await t.call<Result>(
+      createInNotion,
+      input(projectId, { title: '   ', url: 'https://www.example.com/brand' }),
+      { as: 'staff', respond: respondFor(t) },
+    );
+    assert.equal(created.ok, true, created.error ?? '');
+    assert.equal(created.title, 'example.com');
+    const { properties } = JSON.parse(t.rows('notionOutbox')[0]?.payload as string) as {
+      properties: Record<string, unknown>;
+    };
+    assert.equal(properties.Name, 'example.com');
+    assert.equal(t.rows('sharedResources')[0]?.title, 'example.com');
+  });
+
+  it('refuses a resource with no link (files go through portalResources.create)', async () => {
+    const { t, projectId } = world();
+    for (const url of [undefined, '   ']) {
+      const denied = await t.call<Result>(createInNotion, input(projectId, { title: '', url }), {
+        as: 'staff',
+        respond: respondFor(t),
+      });
+      assert.deepEqual(denied, { ok: false, error: 'Add a link or a file' });
+    }
+    assert.deepEqual(t.rows('notionOutbox'), []);
+    assert.deepEqual(t.rows('sharedResources'), []);
   });
 
   it('a retry with the same External ID returns the same resource', async () => {

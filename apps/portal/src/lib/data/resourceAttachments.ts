@@ -154,3 +154,8 @@ export function uploadToConvexStorage(
     xhr.send(file);
   });
 }
+
+/** An image file, by MIME type: the row shows a thumbnail instead of the file icon. */
+export function isImageMime(mimeType: string | null | undefined): boolean {
+  return typeof mimeType === 'string' && /^image\//i.test(mimeType.trim());
+}

@@ -7,7 +7,12 @@
  * Reads are indexed and bounded: attachments by `by_resourceId_sortOrder`,
  * capped at PORTAL_RESOURCE_ATTACHMENT_MAX.
  */
-import { clientMayOpenGranolaRecap, clientSeesProjectItem, isOrgVisibleToClients } from '@warehaus/portal-sync';
+import {
+  clientMayOpenGranolaRecap,
+  clientSeesProjectItem,
+  isOrgVisibleToClients,
+  resourceCreateTitle,
+} from '@warehaus/portal-sync';
 import { ConvexError, v } from 'convex/values';
 import type { Doc, Id } from './_generated/dataModel';
 import type { MutationCtx, QueryCtx } from './_generated/server';
@@ -90,26 +95,42 @@ async function deleteStored(ctx: { storage: MutationCtx['storage'] }, storageId:
 // Staff writes
 // ---------------------------------------------------------------------------
 
-/** Create a Portal resource. It starts as a draft only staff can see. */
+/**
+ * Create a Portal resource. It starts as a draft only staff can see.
+ *
+ * `url` (optional) is saved as the first link attachment, through the same
+ * insert `addLink` uses, so a link plus files is one resource: files follow
+ * with `addFile`. A blank title falls back to the link host; the form sends
+ * the first file's name when there are files (`resourceCreateDefaultTitle`).
+ * No reads beyond the org and project gets; a new resource has no
+ * attachments, so the link takes sort order 0 without a lookup.
+ */
 export const create = adminMutation({
   args: {
-    orgId: v.id('clients'),
+    /** Optional when a project is given: the project's client is used. */
+    orgId: v.optional(v.id('clients')),
     projectId: v.optional(v.id('projects')),
     title: v.string(),
     body: v.optional(v.string()),
+    url: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
-    const org = await ctx.db.get(args.orgId);
-    if (!org) throw new ConvexError('Client not found');
+    let orgId = args.orgId;
     if (args.projectId) {
       const project = await ctx.db.get(args.projectId);
-      if (!project || project.orgId !== args.orgId) throw new ConvexError('Project is not in this client');
+      if (!project || (orgId && project.orgId !== orgId)) throw new ConvexError('Project is not in this client');
+      orgId = project.orgId;
     }
-    const title = cleanResourceTitle(args.title);
+    if (!orgId) throw new ConvexError('Client not found');
+    const org = await ctx.db.get(orgId);
+    if (!org) throw new ConvexError('Client not found');
+    const rawUrl = args.url?.trim() ?? '';
+    const url = rawUrl ? linkAttachmentUrl(rawUrl) : null;
+    const title = cleanResourceTitle(resourceCreateTitle({ title: args.title, url: url ?? undefined }));
     const body = args.body != null ? sanitizeResourceBody(args.body) : undefined;
     const now = Date.now();
     const id = await ctx.db.insert('sharedResources', {
-      orgId: args.orgId,
+      orgId,
       projectId: args.projectId,
       notionPageId: portalResourcePageId(crypto.randomUUID()),
       lastSyncedAt: now,
@@ -119,6 +140,7 @@ export const create = adminMutation({
       publishToWarehaus: false,
       archive: false,
     });
+    if (url) await insertLinkAttachment(ctx, { _id: id, orgId }, url, undefined, 0, now);
     return { id };
   },
 });
@@ -285,25 +307,43 @@ export const addFile = adminMutation({
   },
 });
 
+/** The safe link, or a ConvexError when it is not http(s). */
+function linkAttachmentUrl(raw: string): string {
+  const url = safeAttachmentUrl(raw);
+  if (!url) throw new ConvexError('Links must start with http:// or https://');
+  return url;
+}
+
+/** One link attachment row. Shared by `addLink` and `create`. */
+async function insertLinkAttachment(
+  ctx: { db: MutationCtx['db'] },
+  resource: { _id: Id<'sharedResources'>; orgId: Id<'clients'> },
+  url: string,
+  title: string | undefined,
+  sortOrder: number,
+  now: number,
+) {
+  return ctx.db.insert('resourceAttachments', {
+    orgId: resource.orgId,
+    resourceId: resource._id,
+    kind: 'link',
+    url,
+    title: cleanAttachmentLabel(title),
+    sortOrder,
+    createdAt: now,
+    updatedAt: now,
+  });
+}
+
 /** Attach an http(s) link. */
 export const addLink = adminMutation({
   args: { resourceId: v.id('sharedResources'), url: v.string(), title: v.optional(v.string()) },
   handler: async (ctx, args) => {
     const row = await editableResource(ctx, args.resourceId);
-    const url = safeAttachmentUrl(args.url);
-    if (!url) throw new ConvexError('Links must start with http:// or https://');
+    const url = linkAttachmentUrl(args.url);
     const sortOrder = await nextSortOrder(ctx, row._id);
     const now = Date.now();
-    const id = await ctx.db.insert('resourceAttachments', {
-      orgId: row.orgId,
-      resourceId: row._id,
-      kind: 'link',
-      url,
-      title: cleanAttachmentLabel(args.title),
-      sortOrder,
-      createdAt: now,
-      updatedAt: now,
-    });
+    const id = await insertLinkAttachment(ctx, row, url, args.title, sortOrder, now);
     await touch(ctx, row._id, now);
     return { id };
   },
