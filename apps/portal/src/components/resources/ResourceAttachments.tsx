@@ -25,6 +25,7 @@ import {
   cleanLinkTitle,
   fileTypeLabel,
   formatByteSize,
+  isImageMime,
   linkHost,
   moveAttachment,
   normalizeAttachmentUrl,
@@ -51,16 +52,61 @@ export function attachmentMeta(item: ResourceAttachmentView): string {
   return [fileTypeLabel(item.filename, item.mimeType), formatByteSize(item.byteSize)].filter(Boolean).join(' · ');
 }
 
-function RowIcon({ kind }: { kind: 'file' | 'link' }) {
+/**
+ * The row's leading tile: the file or link icon, or the image itself for an
+ * image file (Figma DropZone State=image: cover, radius 10 at 36).
+ */
+export function RowIcon({ kind, thumb, size = 40 }: { kind: 'file' | 'link'; thumb?: string | null; size?: number }) {
+  const radius = size <= 36 ? 10 : 12;
+  if (thumb) {
+    return (
+      <span
+        aria-hidden
+        data-testid="resource-attachment-thumb"
+        className="inline-flex shrink-0 overflow-hidden"
+        style={{ width: size, height: size, borderRadius: radius, border: '1px solid var(--border)', background: 'var(--surface-2)' }}
+      >
+        {/* eslint-disable-next-line @next/next/no-img-element -- object URLs and Convex storage URLs, not optimizable */}
+        <img src={thumb} alt="" width={size} height={size} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+      </span>
+    );
+  }
   return (
     <span
       aria-hidden
       className="inline-flex shrink-0 items-center justify-center"
-      style={{ width: 40, height: 40, borderRadius: 12, border: '1px solid var(--border)', background: 'var(--surface-2)' }}
+      style={{ width: size, height: size, borderRadius: radius, border: '1px solid var(--border)', background: 'var(--surface-2)' }}
     >
       <Icon name={kind === 'file' ? 'DocumentText' : 'Link'} color="muted" />
     </span>
   );
+}
+
+/** An object URL for a picked image file while it waits or uploads. Revoked on unmount. */
+export function usePendingImageUrl(file: File | null | undefined, override?: string | null): string | null {
+  const [url, setUrl] = useState<string | null>(null);
+  const image = Boolean(file && isImageMime(file.type)) && !override;
+  useEffect(() => {
+    if (!file || !image || typeof URL.createObjectURL !== 'function') {
+      setUrl(null);
+      return;
+    }
+    const next = URL.createObjectURL(file);
+    setUrl(next);
+    return () => URL.revokeObjectURL(next);
+  }, [file, image]);
+  return override ?? url;
+}
+
+/** Leading tile for a file that is not saved yet: the image preview, or the file icon. */
+export function PendingFileIcon({ file, thumb, size }: { file: File; thumb?: string | null; size?: number }) {
+  const url = usePendingImageUrl(file, thumb);
+  return <RowIcon kind="file" thumb={url} size={size} />;
+}
+
+/** A saved file's thumbnail: its storage URL when it is an image. */
+function savedThumb(item: ResourceAttachmentView): string | null {
+  return item.kind === 'file' && item.url && isImageMime(item.mimeType) ? item.url : null;
 }
 
 export function ResourceAttachmentList({
@@ -96,7 +142,7 @@ export function ResourceAttachmentList({
             className="flex items-center gap-3"
             style={ROW_STYLE}
           >
-            <RowIcon kind={item.kind} />
+            <RowIcon kind={item.kind} thumb={savedThumb(item)} />
             <span className="min-w-0 flex-1">
               <span className="attachment-title block" style={{ fontWeight: 600, fontSize: 14 }}>{label}</span>
               <span className="ds-mono block" style={{ fontSize: 12, color: 'var(--muted)', marginTop: 2 }}>
@@ -498,7 +544,7 @@ export const ResourceAttachmentsEditor = forwardRef<
             const confirming = confirmRemove === item.id;
             return (
               <li key={item.id} data-testid="resource-attachment-row" data-kind={item.kind} className="flex items-center gap-3" style={{ ...ROW_STYLE, opacity: busy ? 0.6 : 1 }}>
-                <RowIcon kind={item.kind} />
+                <RowIcon kind={item.kind} thumb={savedThumb(item)} />
                 <span className="min-w-0 flex-1">
                   <span className="attachment-title block" style={{ fontWeight: 600, fontSize: 14 }}>{label}</span>
                   <span className="ds-mono block" style={{ fontSize: 12, color: 'var(--muted)', marginTop: 2 }}>{attachmentMeta(item)}</span>
@@ -575,7 +621,7 @@ export const ResourceAttachmentsEditor = forwardRef<
                 style={{ ...ROW_STYLE, borderColor: item.status === 'error' ? 'var(--danger)' : 'var(--border)' }}
               >
                 <span className="flex items-center gap-3">
-                  <RowIcon kind={item.kind} />
+                  {item.kind === 'file' ? <PendingFileIcon file={item.file} /> : <RowIcon kind="link" />}
                   <span className="min-w-0 flex-1">
                     <span className="attachment-title block" style={{ fontWeight: 600, fontSize: 14 }}>{label}</span>
                     <span

@@ -9,7 +9,7 @@ import { PortalTilePane, PortalWorkspace } from '@/components/layout/PortalWorks
 import { NavBreadcrumb } from '@/components/nav/NavBreadcrumb';
 import { ResourceDetail } from '@/components/resources/ResourceDetail';
 import { ResourceEditorSheet } from '@/components/resources/ResourceEditorSheet';
-import { NewResourceForm } from '@/components/resources/NewResourceForm';
+import { NEW_RESOURCE_FIXTURE_STATES, NewResourceForm, type NewResourceFixtureState } from '@/components/resources/NewResourceForm';
 import { usePortalView } from '@/components/providers/PortalViewProvider';
 import { tenantEyebrow, usePortalData } from '@/hooks/usePortalData';
 import { usePortalAuth } from '@/hooks/usePortalAuth';
@@ -285,6 +285,16 @@ export function ResourcesContent() {
 
   const [editor, setEditor] = useState<null | { kind: 'edit'; resourceId: string }>(null);
   const [creating, setCreating] = useState(false);
+  // Fixture preview only: `?newResource=<state>` opens the form in that state.
+  const [fixtureFormState, setFixtureFormState] = useState<NewResourceFixtureState | undefined>(undefined);
+  useEffect(() => {
+    if (!page.newResource.fixtures || !isStaff) return;
+    const value = new URLSearchParams(window.location.search).get('newResource');
+    const state = NEW_RESOURCE_FIXTURE_STATES.find((item) => item === value);
+    if (!state) return;
+    setFixtureFormState(state);
+    setCreating(true);
+  }, [page.newResource.fixtures, isStaff]);
   const openResource = (id: string) => {
     setOpenResourceId(id);
     const url = new URL(window.location.href);
@@ -292,16 +302,23 @@ export function ResourcesContent() {
     url.searchParams.set('resource', id);
     window.history.replaceState(window.history.state, '', `${url.pathname}?${url.searchParams.toString()}`);
   };
-  // Add resource: a link written to the Notion Resources database first, then copied in.
+  // Add resource: a link or files. A link alone is written to the Notion Resources
+  // database first, then copied in. With files it is a Portal resource and the files
+  // go to Convex storage, never to Notion. Each project option carries its client (orgId).
   const newResourceForm =
     isStaff && creating ? (
       <NewResourceForm
         project={{ kind: 'picker', options: page.newResource.projectOptions }}
         fixtures={page.newResource.fixtures}
+        fixtureState={fixtureFormState}
         hostSlug={hostSlug}
-        onClose={() => setCreating(false)}
+        onClose={() => {
+          setCreating(false);
+          setFixtureFormState(undefined);
+        }}
         onCreated={(resource) => {
           setCreating(false);
+          setFixtureFormState(undefined);
           // A fixture row is local to the form and never reaches the list.
           if (!page.newResource.fixtures) openResource(resource.id);
         }}

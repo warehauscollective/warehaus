@@ -67,7 +67,8 @@ export type ResourcesPage = {
   newResource: ResourceNewForm;
 };
 
-export type ResourceProjectOption = { id: string; name: string };
+/** `orgId`: the project's client, sent with a files create. */
+export type ResourceProjectOption = { id: string; name: string; orgId?: string };
 
 export type ResourceNewForm = {
   /** True in fixture preview: the form returns a local row and writes nothing. */
@@ -152,20 +153,21 @@ export function resourceClientOptions(
  * with the client name so two clients' projects of the same name stay apart.
  */
 export function resourceProjectOptions(
-  rows: readonly { id?: string | null; name?: string | null; clientName?: string | null; syncHidden?: boolean | null }[],
+  rows: readonly { id?: string | null; name?: string | null; clientName?: string | null; orgId?: string | null; syncHidden?: boolean | null }[],
 ): ResourceProjectOption[] {
   const usable = rows.filter((row) => row.id && row.name?.trim() && row.syncHidden !== true);
   const clients = new Set(usable.map((row) => row.clientName?.trim() || ''));
   const prefix = clients.size > 1;
-  const seen = new Map<string, string>();
+  const seen = new Map<string, ResourceProjectOption>();
   for (const row of usable) {
     const id = row.id as string;
     if (seen.has(id)) continue;
     const name = (row.name as string).trim();
     const client = row.clientName?.trim();
-    seen.set(id, prefix && client ? `${client} · ${name}` : name);
+    const orgId = row.orgId ? String(row.orgId) : undefined;
+    seen.set(id, { id, name: prefix && client ? `${client} · ${name}` : name, ...(orgId ? { orgId } : {}) });
   }
-  return [...seen].map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name));
+  return [...seen.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
 
 type Input = {
@@ -265,6 +267,7 @@ export function fixtureResourcesPage(isStaff: boolean): ResourcesPage {
               id: project.id,
               name: project.name,
               clientName: FIXTURE_CLIENTS.find((client) => client.id === project.orgId)?.name ?? null,
+              orgId: project.orgId,
             })),
           )
         : [],
@@ -400,7 +403,7 @@ function useLiveResourcesPage(input: Input & { enabled: boolean }): ResourcesPag
       fixtures: false,
       projectOptions: isStaff
         ? resourceProjectOptions(
-            (staff.projects ?? []) as { id?: string | null; name?: string | null; clientName?: string | null; syncHidden?: boolean | null }[],
+            (staff.projects ?? []) as { id?: string | null; name?: string | null; clientName?: string | null; orgId?: string | null; syncHidden?: boolean | null }[],
           )
         : [],
     },

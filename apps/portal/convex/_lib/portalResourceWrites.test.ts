@@ -103,6 +103,33 @@ describe('portalResources staff writes', () => {
     assert.equal(t.rows('resourceAttachments').filter((row) => row.resourceId === id).length, 0);
   });
 
+  it('create reads the client from the project when no orgId is sent, and refuses a mismatch or neither', async () => {
+    const { t, orgId } = world();
+    const projectId = t.seed('projects', {
+      orgId,
+      notionPageId: 'notion-proj-1',
+      lastSyncedAt: 1,
+      name: 'Site',
+      status: 'Active',
+      type: [],
+      archive: false,
+      publishToWarehaus: true,
+    });
+    const { id } = await t.call<{ id: string }>(create, { projectId, title: 'Moodboard.png' }, { as: 'staff' });
+    assert.equal(t.row(id)?.orgId, orgId);
+    assert.equal(t.row(id)?.projectId, projectId);
+    const otherOrg = t.seed('clients', {
+      notionPageId: 'org-other',
+      lastSyncedAt: 0,
+      companyName: 'Other',
+      slug: 'other',
+      status: 'Active',
+      portalAccess: 'Enabled',
+    });
+    await assert.rejects(t.call(create, { orgId: otherOrg, projectId, title: 'X' }, { as: 'staff' }), /Project is not in this client/);
+    await assert.rejects(t.call(create, { title: 'X' }, { as: 'staff' }), /Client not found/);
+  });
+
   it('create refuses an invalid link, and a blank title with no link', async () => {
     const { t, orgId } = world();
     await assert.rejects(

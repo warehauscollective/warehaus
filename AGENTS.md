@@ -88,6 +88,10 @@ Do not target production `unique-turtle-383`. Do not pass `--prod`. Do not run `
 
 Shared dev still uses the production Notion token. A local preview that writes can touch the real Warehaus Notion. The test Notion spec is coming. Until that exists, treat a preview write as a write to live Notion.
 
+### Resources
+
+New resources need only a link or a file (Title is optional). Files go to Convex storage through the upload intent, never to Vercel Blob or Notion.
+
 ## Clients and platforms
 
 Decided by Peter, 2026-11-25. Full record: `docs/adr/0006-multi-platform-portal.md`.

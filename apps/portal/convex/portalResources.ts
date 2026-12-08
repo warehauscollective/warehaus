@@ -107,26 +107,30 @@ async function deleteStored(ctx: { storage: MutationCtx['storage'] }, storageId:
  */
 export const create = adminMutation({
   args: {
-    orgId: v.id('clients'),
+    /** Optional when a project is given: the project's client is used. */
+    orgId: v.optional(v.id('clients')),
     projectId: v.optional(v.id('projects')),
     title: v.string(),
     body: v.optional(v.string()),
     url: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
-    const org = await ctx.db.get(args.orgId);
-    if (!org) throw new ConvexError('Client not found');
+    let orgId = args.orgId;
     if (args.projectId) {
       const project = await ctx.db.get(args.projectId);
-      if (!project || project.orgId !== args.orgId) throw new ConvexError('Project is not in this client');
+      if (!project || (orgId && project.orgId !== orgId)) throw new ConvexError('Project is not in this client');
+      orgId = project.orgId;
     }
+    if (!orgId) throw new ConvexError('Client not found');
+    const org = await ctx.db.get(orgId);
+    if (!org) throw new ConvexError('Client not found');
     const rawUrl = args.url?.trim() ?? '';
     const url = rawUrl ? linkAttachmentUrl(rawUrl) : null;
     const title = cleanResourceTitle(resourceCreateTitle({ title: args.title, url: url ?? undefined }));
     const body = args.body != null ? sanitizeResourceBody(args.body) : undefined;
     const now = Date.now();
     const id = await ctx.db.insert('sharedResources', {
-      orgId: args.orgId,
+      orgId,
       projectId: args.projectId,
       notionPageId: portalResourcePageId(crypto.randomUUID()),
       lastSyncedAt: now,
@@ -136,7 +140,7 @@ export const create = adminMutation({
       publishToWarehaus: false,
       archive: false,
     });
-    if (url) await insertLinkAttachment(ctx, { _id: id, orgId: args.orgId }, url, undefined, 0, now);
+    if (url) await insertLinkAttachment(ctx, { _id: id, orgId }, url, undefined, 0, now);
     return { id };
   },
 });

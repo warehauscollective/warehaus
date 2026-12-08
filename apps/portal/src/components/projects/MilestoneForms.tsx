@@ -305,6 +305,7 @@ export function AttachResourcesModal({
         </ul>
       )}
     </PortalModal>
+    {/* New resource: a link, files, or both. Files go to Convex storage; the server reads the client from the project. */}
     {creating ? (
       <NewResourceForm
         project={{ kind: 'fixed', id: project.id, name: project.name }}
