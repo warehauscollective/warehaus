@@ -4,13 +4,11 @@ import { useEffect, useId, useRef, useState, type CSSProperties, type ReactNode,
 import { nextStatus, statusOptionLock, type MilestoneStatus } from '@convex/_lib/milestoneStatus';
 import { userFacingErrorMessage } from '@convex/_lib/userFacingError';
 import { shippedLockedReason } from '@convex/_lib/closeout';
-import { TaskGlyph } from '@/components/tasks/TaskGlyph';
 import { Icon } from '@/components/ui/Icon';
 import { PortalToast } from '@/components/ui/PortalToast';
 import type { BuildRunState } from '@convex/_lib/buildRun';
-import { BuildingIndicator, BuildingPhaseSuffix, BuildRunSuffix, StatusTriangleIndicator } from './BuildingIndicator';
+import { BuildingIndicator, BuildRunSuffix, StatusDotMatrix, StatusTriangleIndicator } from './BuildingIndicator';
 import { DotMatrix } from '@/components/ui/DotMatrix';
-import type { BuildingPhase } from '@convex/_lib/designGate';
 import type { DeployMark } from '@convex/_lib/deploy';
 import { DeploySuffix } from './DeploySuffix';
 import type { MergeRunView } from '@convex/_lib/milestones';
@@ -139,13 +137,7 @@ export type MilestonePlanning = 'queued' | 'running' | 'blocked';
 /** The leading icon for a status that is not showing the Building indicator. */
 export function MilestoneStatusIcon({ status, planning = null }: { status: MilestoneStatus; planning?: MilestonePlanning | null }) {
   if (usesTriangle(status)) return <StatusTriangleIndicator active={planningActive(status, planning)} status={status} />;
-  return <TaskGlyph src={milestoneStatusGlyph(status)} size={12} />;
-}
-
-export function milestoneStatusGlyph(status: MilestoneStatus): string {
-  if (status === 'Shipped') return '/icons/task-stage-shipped.svg';
-  if (status === 'Planning' || status === 'Idea') return '/icons/item-stage.svg';
-  return '/icons/task-stage.svg';
+  return <StatusDotMatrix status={status} />;
 }
 
 /**
@@ -337,7 +329,6 @@ export function TileStatusControl({
   buttonRef,
   bare = false,
   buildState = null,
-  phase = null,
   deploy = null,
   locked: lockedProp = false,
   planning = null,
@@ -365,8 +356,6 @@ export function TileStatusControl({
   bare?: boolean;
   /** The Building indicator. Null unless the milestone is Building. */
   buildState?: BuildRunState | null;
-  /** The design gate's Building phase. Staff only. */
-  phase?: BuildingPhase | null;
   /** Staff only. The deploy mark after Shipped. */
   deploy?: DeployMark | null;
 }) {
@@ -378,7 +367,9 @@ export function TileStatusControl({
   const showPlay = (playTo != null && !locked) || showShip;
   return (
     <div
-      className="milestone-status-control ds-mono w-full lg:ml-auto lg:w-max lg:min-w-[174px]"
+      // Bare, it fills the fixed-width status box and the label truncates, so
+      // the chevron and play never get pushed past the box's edge.
+      className={bare ? 'milestone-status-control ds-mono w-full min-w-0' : 'milestone-status-control ds-mono w-full lg:ml-auto lg:w-max lg:min-w-[174px]'}
       data-testid="milestone-status-control"
       data-status={status}
       data-build-state={indicator ?? undefined}
@@ -426,12 +417,11 @@ export function TileStatusControl({
           style={{ flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}
         >
           {statusTriggerLabel({ status, saving, mergeRun })}
-          {plain ? null : <BuildingPhaseSuffix status={status} phase={phase} />}
           {plain ? null : <DeploySuffix status={status} mark={deploy} />}
           <BuildRunSuffix state={indicator} />
         </span>
         {showShip ? null : (
-          <span className="text-[var(--muted)]" aria-hidden data-testid="milestone-status-chevron" style={{ display: 'inline-flex' }}>
+          <span className="text-[var(--muted)]" aria-hidden data-testid="milestone-status-chevron" style={{ display: 'inline-flex', flex: '0 0 auto' }}>
             <Icon name="ArrowDown2" size="xs" />
           </span>
         )}

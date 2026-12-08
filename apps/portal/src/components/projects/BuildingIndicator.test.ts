@@ -35,19 +35,34 @@ describe('BuildingIndicator', () => {
     assert.doesNotMatch(html, /building-indicator-dot/);
   });
 
+  it('queued runs the same animated dot matrix as live, never a ring', () => {
+    const html = indicator('queued');
+    assert.match(html, /role="img"/);
+    assert.match(html, /aria-label="Queued"/);
+    assert.match(html, /data-testid="dot-matrix"/);
+    assert.equal(dots(html), 9);
+    assert.doesNotMatch(html, /data-still/);
+    assert.doesNotMatch(html, /building-indicator-dot/);
+  });
+
   for (const [state, label] of [
-    ['queued', 'Queued'],
     ['blocked', 'Blocked'],
     ['stalled', 'Stalled'],
   ] as const) {
-    it(`${state} keeps the plain dot`, () => {
+    it(`${state} holds the still dot matrix, never a circle`, () => {
       const html = indicator(state);
       assert.match(html, /role="img"/);
       assert.match(html, new RegExp(`aria-label="${label}"`));
-      assert.match(html, /class="building-indicator-dot"/);
-      assert.doesNotMatch(html, /dot-matrix/);
+      assert.match(html, /data-testid="dot-matrix"/);
+      assert.match(html, /data-still="true"/);
+      assert.equal(dots(html), 9);
+      assert.doesNotMatch(html, /building-indicator-dot/);
     });
   }
+
+  it('the stylesheet has no circle indicator left', () => {
+    assert.doesNotMatch(css(), /building-indicator-dot/);
+  });
 
   it('live under reduced motion is a still grid', () => {
     const html = indicator('live', true);
@@ -85,7 +100,7 @@ describe('Status icon for Idea, Planning and Awaiting Go', () => {
     );
   const chip = (status: MilestoneStatus, planning?: 'queued' | 'running' | 'blocked') => {
     const stage = milestoneTileStatus({ status, planning });
-    return renderToStaticMarkup(createElement(StatusChip, { label: stage.label, glyph: stage.glyph, triangle: stage.triangle, active: stage.active }));
+    return renderToStaticMarkup(createElement(StatusChip, { label: stage.label, triangle: stage.triangle, active: stage.active }));
   };
 
   it('usesTriangle is true for exactly the three pre-build statuses', () => {
@@ -131,11 +146,17 @@ describe('Status icon for Idea, Planning and Awaiting Go', () => {
       assert.doesNotMatch(html, /data-active/);
     });
 
-    it(`${where}: Shipped keeps the shipped glyph`, () => {
-      const html = render('Shipped');
-      assert.match(html, /task-stage-shipped\.svg/);
-      assert.doesNotMatch(html, /status-triangle/);
-    });
+    for (const status of ['Building', 'Ready to Ship', 'Shipped', 'Parked'] as const) {
+      it(`${where}: ${status} shows the still dot matrix, no circle glyph`, () => {
+        const html = render(status);
+        assert.match(html, /data-testid="status-dot-matrix"/);
+        assert.match(html, new RegExp(`aria-label="${status}"`));
+        assert.match(html, /data-still="true"/);
+        assert.equal(dots(html), 9);
+        assert.doesNotMatch(html, /task-stage|item-stage|\.svg/);
+        assert.doesNotMatch(html, /status-triangle/);
+      });
+    }
   }
 
   it('staff control: Building with a live run keeps the 3x3 indicator', () => {
@@ -144,6 +165,17 @@ describe('Status icon for Idea, Planning and Awaiting Go', () => {
     assert.equal(dots(html), 9);
     assert.doesNotMatch(html, /status-triangle/);
   });
+
+  for (const state of ['queued', 'blocked', 'stalled'] as const) {
+    it(`staff control: Building ${state} shows the dot matrix, no circle`, () => {
+      const html = renderToStaticMarkup(
+        createElement(TileStatusControl, { status: 'Building', open: false, onToggle: () => undefined, playTo: null, onPlay: () => undefined, buildState: state }),
+      );
+      assert.match(html, /data-testid="building-indicator"/);
+      assert.equal(dots(html), 9);
+      assert.doesNotMatch(html, /building-indicator-dot|task-stage/);
+    });
+  }
 
   it('client chip: Building live keeps the 3x3 indicator', () => {
     const html = renderToStaticMarkup(createElement(StatusChip, { label: 'Building', live: true }));

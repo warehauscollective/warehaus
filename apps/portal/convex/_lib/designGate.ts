@@ -36,13 +36,6 @@ export const TASK_KIND_NEEDS_MILESTONE = 'Only a milestone task has a kind.';
 
 export type BuildingPhase = 'designs' | 'design-approval' | 'build';
 
-/** Shown after "Building ·". Plain Build has none. */
-export const BUILDING_PHASE_SUFFIX: Record<BuildingPhase, string | null> = {
-  designs: 'Designs',
-  'design-approval': 'Waiting on design approval',
-  build: null,
-};
-
 export type GateRow = Pick<TaskSetRow, 'stage' | 'status' | 'isDone' | 'archived' | 'parentTaskId'> & {
   kind?: string | null;
 };

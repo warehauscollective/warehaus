@@ -427,12 +427,11 @@ export function MilestoneListCard({
       buttonRef={chipRef}
       bare={stageAction}
       buildState={buildState}
-      phase={milestone.designGate?.phase}
       deploy={milestone.deploy}
       planning={milestone.planning}
     />
   ) : (
-    <StatusChip label={stage.label} glyph={stage.glyph} live={buildState === 'live'} triangle={stage.triangle} active={stage.active} />
+    <StatusChip label={stage.label} live={buildState === 'live'} triangle={stage.triangle} active={stage.active} />
   );
   const approveButton = canDeploy ? (
     <button
@@ -634,7 +633,7 @@ export function MilestoneListCard({
             <div
               data-testid="milestone-stage-action"
               className={narrow ? 'w-full' : 'w-full lg:w-[174px]'}
-              style={{ boxSizing: 'border-box', display: 'flex', flexDirection: 'column', gap: STATUS_BOX_INSET, padding: STATUS_BOX_INSET, overflow: 'hidden', border: '1px solid var(--border-2)', borderRadius: STATUS_BOX_RADIUS, background: 'var(--surface)' }}
+              style={{ boxSizing: 'border-box', display: 'flex', flexDirection: 'column', gap: STATUS_BOX_INSET, padding: STATUS_BOX_INSET, border: '1px solid var(--border-2)', borderRadius: STATUS_BOX_RADIUS, background: 'var(--surface)' }}
             >
               {stageTrigger}
               {approveButton}
@@ -647,7 +646,7 @@ export function MilestoneListCard({
           ) : stageTrigger}
           {staff && stageMenuOpen && !ship.locked && !phoneSheet ? (
             <TileStagePopover anchorRef={menuAnchorRef}>
-              <StatusMenu current={stage.label} canClose={canClose} openCount={openCount} onPick={pickStatus} onClose={closeStageMenu} buildState={buildState} phase={milestone.designGate?.phase} peterOnly={ship.peterOnly} />
+              <StatusMenu current={stage.label} canClose={canClose} openCount={openCount} onPick={pickStatus} onClose={closeStageMenu} buildState={buildState} peterOnly={ship.peterOnly} />
             </TileStagePopover>
           ) : null}
         </div>
@@ -876,7 +875,7 @@ export function MilestoneListCard({
           showFooter={false}
           cover={cover}
         >
-          <StatusMenu current={stage.label} canClose={canClose} openCount={openCount} onPick={pickStatus} onClose={closeStageMenu} buildState={buildState} phase={milestone.designGate?.phase} peterOnly={ship.peterOnly} sheet />
+          <StatusMenu current={stage.label} canClose={canClose} openCount={openCount} onPick={pickStatus} onClose={closeStageMenu} buildState={buildState} peterOnly={ship.peterOnly} sheet />
         </PortalModal>
       ) : null}
     </article>

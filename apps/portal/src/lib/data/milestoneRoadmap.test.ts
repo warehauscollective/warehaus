@@ -202,18 +202,16 @@ describe('roadmap markup', () => {
     assert.equal(milestoneTileStatus({ status: 'Awaiting Go' }).triangle, true);
     assert.deepEqual(milestoneTileStatus({ status: 'Building' }), {
       label: 'Building',
-      glyph: '/icons/task-stage.svg',
       triangle: false,
       active: false,
     });
     assert.deepEqual(milestoneTileStatus({ status: 'Ready to Ship' }), {
       label: 'Ready to Ship',
-      glyph: '/icons/task-stage.svg',
       triangle: false,
       active: false,
     });
     assert.equal(milestoneTileStatus({ status: 'Shipped' }).label, 'Shipped');
-    assert.equal(milestoneTileStatus({ status: 'Shipped' }).glyph, '/icons/task-stage-shipped.svg');
+    assert.equal(milestoneTileStatus({ status: 'Shipped' }).triangle, false);
     assert.equal('status' in milestoneTileStatus({ status: 'Building' }), false);
     assert.equal(milestoneTileDate({ approval: 'unreviewed', decidedAt: null }), null);
     assert.equal(milestoneTileDate({ approval: 'approved', decidedAt: null }), 'Approved');
@@ -852,9 +850,9 @@ describe('design gate on the tile', () => {
     assert.equal(gateTile('build').designGate?.buildLocked, false);
   });
 
-  it('shows the phase after Building, and Peter gets Request design changes beside Approve designs', () => {
+  it('shows no phase tag after Building, and Peter gets Request design changes beside Approve designs', () => {
     const waiting = renderTile({ staff: true, isPeter: true, milestone: gateTile('waiting') });
-    assert.match(waiting, /data-testid="building-phase"[^>]*> · Waiting on design approval/);
+    assert.doesNotMatch(waiting, /building-phase/);
     assert.match(waiting, /data-testid="tile-design-waiting"/);
     assert.match(waiting, /data-testid="tile-approve-designs"/);
     // Without a handler (a client or fixture card) the action stays hidden.
