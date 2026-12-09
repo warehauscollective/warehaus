@@ -79,6 +79,20 @@ notifications on top of both (ADR-0006, decision 8):
   claims `badge` and `openExternal` always and `notify` only while the Mac
   allows it, and is sent again when that changes. Clicking a notification
   opens the window and hands the alert's raw link to the page.
+
+  Dock and window: the app always has a Dock icon (no `LSUIElement`). Every
+  launch, by hand or at login, opens the window; a Dock click always brings
+  it to the front, building it again if needed. Closing it (red button or
+  Cmd-W) only hides it: the app, the runner and the Dock icon stay, and only
+  Quit stops the app.
+
+  Matching the web: every load and reload clears the WKWebView disk and
+  memory caches (never cookies or local storage) and loads past the cache.
+  When production runs a newer web build than the page, the page sends
+  `webUpdateReady` with whether someone is typing or has a modal open. The
+  window reloads the page it is on at the next focus, or after 2 minutes
+  with no input (`WebReload`), never while typing or with a modal open, and
+  at most once per deployed commit.
 - **NotificationRouting** is the one `UNUserNotificationCenter` delegate.
   The window tags its notifications `source: portal`, the runner menu tags
   its act-only ones `source: runner`, and the app delegate registers a click
@@ -174,8 +188,9 @@ To check the Portal window against a local fixtures preview (no Convex):
 PORTAL_PORT=3190 NEXT_PUBLIC_SITE_URL=http://localhost:3190 NEXT_PUBLIC_PORTAL_FIXTURES=1 npm run dev -w @warehaus/portal
 ```
 
-Then run the debug app with `-RunnerFixture ready -OpenPortalWindow YES
--PortalURL http://localhost:3190/projects`. Debug-only arguments
+Then run the debug app with `-RunnerFixture ready
+-PortalURL http://localhost:3190/projects` (the window opens at launch;
+`-OpenPortalWindow NO` keeps it closed). Debug-only arguments
 `-PortalWindowSize 1024x768`, `-PortalAppearance dark|light` and
 `-PortalWindowSnapshot <folder>` size the window, force the appearance and
 write a PNG plus what the page made of the shell (`data-shell`, the hello,

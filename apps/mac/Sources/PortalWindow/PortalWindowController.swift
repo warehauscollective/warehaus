@@ -34,6 +34,13 @@ public final class PortalWindowController: NSObject {
     private(set) var pageReady = false
     /// warehaus:// links that arrived before the page was ready.
     private var pendingLinks: [String] = []
+    /// A newer web Portal waiting for its reload.
+    private(set) var webUpdate = WebUpdateState()
+    /// When the window last came to the front, and when someone last used the app.
+    private var focusedAt: Date?
+    private var lastInputAt = Date()
+    private var inputMonitor: Any?
+    private var idleTimer: Timer?
 
     public init(
         origins: PortalOrigins?,
@@ -60,10 +67,12 @@ public final class PortalWindowController: NSObject {
         open(portalLink: link)
     }
 
-    /// Shows the window, building it and loading the Portal the first time.
+    /// Shows the window and brings it to the front, building it and loading
+    /// the Portal the first time. A closed window is only hidden, so it comes
+    /// back with its page.
     public func show() {
         if window == nil { build() }
-        NSApp.setActivationPolicy(.regular)
+        if window?.isMiniaturized == true { window?.deminiaturize(nil) }
         window?.makeKeyAndOrderFront(nil)
         NSApp.activate()
     }
@@ -132,6 +141,7 @@ public final class PortalWindowController: NSObject {
         self.window = window
         self.webView = webView
         refreshPermission()
+        watchActivity()
         loadHome()
     }
 
@@ -163,7 +173,7 @@ public final class PortalWindowController: NSObject {
             return
         }
         guard origins.flavor == .debug else {
-            webView.load(URLRequest(url: origins.home))
+            loadFresh(origins.home)
             return
         }
         // Debug: block production Convex before the first request, or load nothing.
@@ -179,7 +189,7 @@ public final class PortalWindowController: NSObject {
                     return
                 }
                 webView.configuration.userContentController.add(list)
-                webView.load(URLRequest(url: origins.home))
+                self.loadFresh(origins.home)
             }
         }
     }
@@ -211,6 +221,7 @@ public final class PortalWindowController: NSObject {
         switch PageAction.from(message.body) {
         case let .openExternal(url): openInBrowser(url)
         case let .attention(count, alerts): handleAttention(count: count, alerts: alerts)
+        case let .webUpdateReady(commit, activity): handleWebUpdate(commit: commit, activity: activity)
         case let .refuse(reason): log.notice("Refused a page message: \(reason, privacy: .public)")
         }
     }
@@ -235,6 +246,7 @@ extension PortalWindowController {
 
     @objc private func appBecameActive() {
         refreshPermission()
+        windowFocused()
     }
 
     /// Re-reads permission (it can change in System Settings) and re-sends the hello when it did.
@@ -274,6 +286,7 @@ extension PortalWindowController: WKNavigationDelegate {
 
     public func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         pageReady = false
+        webUpdate.pageChanged()
     }
 
     public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -294,7 +307,7 @@ extension PortalWindowController: WKNavigationDelegate {
     public func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         log.error("Web content process ended; reloading the Portal")
         pageReady = false
-        webView.reload()
+        reloadFresh()
     }
 }
 
@@ -340,10 +353,70 @@ extension PortalWindowController: WKUIDelegate {
 // MARK: - Window life
 
 extension PortalWindowController: NSWindowDelegate {
-    /// The window hides on close and keeps its page. The app goes back to a
-    /// menu bar app with no Dock icon.
-    public func windowWillClose(_ notification: Notification) {
-        NSApp.setActivationPolicy(.accessory)
+    // Closing (red button or Cmd-W) only hides the window and keeps its page
+    // (isReleasedWhenClosed is false). The app, the runner and the Dock icon
+    // stay; only Quit in the menu stops the app.
+
+    public func windowDidBecomeKey(_ notification: Notification) {
+        windowFocused()
+    }
+}
+
+// MARK: - Matching the web
+
+extension PortalWindowController {
+    /// Clears the HTTP caches (never cookies or local storage, so the sign-in
+    /// stays), then loads `url` past the cache. Every load of the Portal goes
+    /// through here, so the window never shows a stale build after a deploy.
+    func loadFresh(_ url: URL) {
+        let caches: Set<String> = [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache]
+        WKWebsiteDataStore.default().removeData(ofTypes: caches, modifiedSince: .distantPast) { [weak self] in
+            MainActor.assumeIsolated {
+                self?.webView?.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData))
+            }
+        }
+    }
+
+    /// Reloads the page it is on, cache cleared first.
+    func reloadFresh() {
+        guard let webView, let origins else { return }
+        webUpdate.reloaded()
+        let current = webView.url.flatMap { origins.isPortal($0) ? $0 : nil }
+        loadFresh(current ?? origins.home)
+    }
+
+    /// The page says a newer web Portal is live. Reload now if the window
+    /// just came to the front or nobody has used the app for a while.
+    func handleWebUpdate(commit: String, activity: PageActivity) {
+        webUpdate.received(commit: commit, activity: activity)
+        let now = Date()
+        if let focusedAt, now.timeIntervalSince(focusedAt) <= WebReload.focusGrace, webUpdate.shouldReload(.focus) {
+            reloadFresh()
+        } else if webUpdate.shouldReload(.idle(seconds: now.timeIntervalSince(lastInputAt))) {
+            reloadFresh()
+        }
+    }
+
+    fileprivate func windowFocused() {
+        let now = Date()
+        focusedAt = now
+        lastInputAt = now
+        if webUpdate.shouldReload(.focus) { reloadFresh() }
+    }
+
+    /// Input in the app resets the idle clock; a timer reloads a waiting update once the app is idle.
+    fileprivate func watchActivity() {
+        guard inputMonitor == nil else { return }
+        inputMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .rightMouseDown, .scrollWheel]) { [weak self] event in
+            MainActor.assumeIsolated { self?.lastInputAt = Date() }
+            return event
+        }
+        idleTimer = Timer.scheduledTimer(withTimeInterval: WebReload.idleCheckInterval, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.webUpdate.isPending else { return }
+                if self.webUpdate.shouldReload(.idle(seconds: Date().timeIntervalSince(self.lastInputAt))) { self.reloadFresh() }
+            }
+        }
     }
 }
 

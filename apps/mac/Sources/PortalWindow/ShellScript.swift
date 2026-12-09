@@ -40,6 +40,8 @@ public enum PageAction: Equatable, Sendable {
     case openExternal(URL)
     /// The open count for the Dock badge and the alerts to consider notifying.
     case attention(count: Int, alerts: [AttentionAlert])
+    /// A newer web Portal is live at `commit`; reload when `WebReload` says so.
+    case webUpdateReady(commit: String, activity: PageActivity)
     /// Dropped. The reason is logged.
     case refuse(String)
 
@@ -47,6 +49,8 @@ public enum PageAction: Equatable, Sendable {
         switch BridgeDecoder.decodePageMessage(body) {
         case let .success(.openExternal(url)): return .openExternal(url)
         case let .success(.attention(count, alerts)): return .attention(count: count, alerts: alerts)
+        case let .success(.webUpdateReady(commit, typing, modalOpen)):
+            return .webUpdateReady(commit: commit, activity: PageActivity(typing: typing, modalOpen: modalOpen))
         case let .failure(refusal): return .refuse(refusal.reason)
         }
     }

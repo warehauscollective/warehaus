@@ -208,7 +208,9 @@ jobs:
         run: |
           set -euo pipefail
           [ -z "$(git status --porcelain)" ] || { echo "The checkout is not clean"; git status --short; exit 1; }
-          npx --yes vercel@50.14.0 deploy --prod --yes --token "$VERCEL_TOKEN"
+          # The build's commit, so the Mac app window can tell a newer web Portal is live.
+          npx --yes vercel@50.14.0 deploy --prod --yes --token "$VERCEL_TOKEN" \
+            --build-env NEXT_PUBLIC_PORTAL_BUILD_SHA="$(git rev-parse HEAD)"
 
       - name: Report Vercel deployed
         if: env.RUN_VERCEL == 'true'

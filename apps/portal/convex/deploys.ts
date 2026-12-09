@@ -251,6 +251,24 @@ export const summary = adminQuery({
 });
 
 /**
+ * The commit production web runs, so the Mac app window can tell its page is
+ * an older build and reload (Mac App Updates, Matching the web). Only the
+ * commit, nothing else about the deploy. Staff only, like the Mac app. One
+ * indexed read of the newest run (every run is the Portal project's, the one
+ * deploy target) and one get; null before the first recorded web deploy.
+ */
+export const webCommit = adminQuery({
+  args: {},
+  handler: async (ctx): Promise<{ sha: string } | null> => {
+    const run = await ctx.db.query('deployRuns').order('desc').first();
+    if (!run) return null;
+    const project = await ctx.db.get(run.projectId);
+    if (!project?.deployedCommit || !deployTargetFor(project.agentRepo)) return null;
+    return { sha: project.deployedCommit };
+  },
+});
+
+/**
  * The Deploys tab: Deploy to main runs for one project, newest first, at most
  * `DEPLOY_LOG_PAGE_SIZE` a page. Null when the project has no deploy target.
  * Staff only.

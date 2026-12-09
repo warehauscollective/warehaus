@@ -1,7 +1,17 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { shellBootScript } from './shellBoot';
-import { MAC_SHELL_WAITING, WEB_SHELL, hasMacHandler, shellAfterMessage, shellKindFromAttribute, shellNavigateHref } from './shellState';
+import {
+  MAC_SHELL_WAITING,
+  MODAL_SELECTOR,
+  WEB_SHELL,
+  hasMacHandler,
+  pageActivity,
+  shellAfterMessage,
+  shellKindFromAttribute,
+  shellNavigateHref,
+  webUpdateMessage,
+} from './shellState';
 
 const hello = {
   type: 'shell.hello',
@@ -101,5 +111,69 @@ describe('navigate from the shell', () => {
     assert.equal(shellNavigateHref(MAC_SHELL_WAITING, { type: 'navigate', url: 'https://example.com' }), null);
     assert.equal(shellNavigateHref(MAC_SHELL_WAITING, { type: 'navigate', url: 'warehaus://settings/x' }), null);
     assert.equal(shellNavigateHref(MAC_SHELL_WAITING, 'navigate'), null);
+  });
+});
+
+describe('web update for the Mac app', () => {
+  const build = '1debf1f0c2a9e6b3d4f5a6b7c8d9e0f1a2b3c4d5';
+  const deployed = 'e4c042a0c2a9e6b3d4f5a6b7c8d9e0f1a2b3c4d5';
+  const idle = { typing: false, modalOpen: false };
+  const mac = shellAfterMessage(MAC_SHELL_WAITING, hello);
+
+  it('asks the Mac app to reload when production runs another commit', () => {
+    assert.deepEqual(webUpdateMessage(mac, build, deployed, idle), {
+      type: 'webUpdateReady',
+      commit: deployed,
+      typing: false,
+      modalOpen: false,
+    });
+    assert.deepEqual(webUpdateMessage(MAC_SHELL_WAITING, build, deployed, { typing: true, modalOpen: true }), {
+      type: 'webUpdateReady',
+      commit: deployed,
+      typing: true,
+      modalOpen: true,
+    });
+  });
+
+  it('says nothing on the web, on the same commit, or with a commit missing', () => {
+    assert.equal(webUpdateMessage(WEB_SHELL, build, deployed, idle), null);
+    assert.equal(webUpdateMessage(mac, build, build, idle), null);
+    assert.equal(webUpdateMessage(mac, build.toUpperCase(), build, idle), null);
+    assert.equal(webUpdateMessage(mac, '', deployed, idle), null);
+    assert.equal(webUpdateMessage(mac, undefined, deployed, idle), null);
+    assert.equal(webUpdateMessage(mac, build, null, idle), null);
+  });
+
+  it('sends nothing the bridge would refuse', () => {
+    assert.equal(webUpdateMessage(mac, build, 'not-a-sha', idle), null);
+  });
+});
+
+describe('page activity', () => {
+  const doc = (activeElement: unknown, modal = false) => ({
+    activeElement,
+    querySelector: (selector: string) => (modal && selector === MODAL_SELECTOR ? {} : null),
+  });
+
+  it('is typing in a text input, a textarea or contenteditable', () => {
+    assert.equal(pageActivity(doc({ tagName: 'INPUT', type: 'text' })).typing, true);
+    assert.equal(pageActivity(doc({ tagName: 'INPUT' })).typing, true);
+    assert.equal(pageActivity(doc({ tagName: 'INPUT', type: 'search' })).typing, true);
+    assert.equal(pageActivity(doc({ tagName: 'TEXTAREA' })).typing, true);
+    assert.equal(pageActivity(doc({ tagName: 'DIV', isContentEditable: true })).typing, true);
+  });
+
+  it('is not typing on a button, a checkbox or the body', () => {
+    assert.equal(pageActivity(doc({ tagName: 'BUTTON' })).typing, false);
+    assert.equal(pageActivity(doc({ tagName: 'INPUT', type: 'checkbox' })).typing, false);
+    assert.equal(pageActivity(doc({ tagName: 'BODY', isContentEditable: false })).typing, false);
+    assert.equal(pageActivity(doc(null)).typing, false);
+  });
+
+  it('sees an open modal', () => {
+    assert.deepEqual(pageActivity(doc(null, true)), { typing: false, modalOpen: true });
+    assert.deepEqual(pageActivity(doc(null, false)), { typing: false, modalOpen: false });
+    assert.match(MODAL_SELECTOR, /aria-modal="true"/);
+    assert.match(MODAL_SELECTOR, /dialog\[open\]/);
   });
 });

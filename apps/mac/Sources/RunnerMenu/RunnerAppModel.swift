@@ -104,8 +104,8 @@ public final class RunnerAppModel: ObservableObject {
     /// build launched with `-RunnerFixture ready|working|working-several|paused|attention`
     /// shows that state from fixture data and starts no runner, and one
     /// launched with `-SetupFixture <name>` shows the checklist from fixture
-    /// data and runs no setup command (FixtureSetupSystem), and one
-    /// launched with `-OpenPortalWindow YES` opens the Portal window at once.
+    /// data and runs no setup command (FixtureSetupSystem). The Portal window
+    /// opens at launch from the app delegate (`opensPortalAtLaunch`).
     public static func live(arguments: UserDefaults = .standard) -> RunnerAppModel {
         let policy = DeploymentPolicy.current
         let opener = WorkspaceOpener()
@@ -131,9 +131,6 @@ public final class RunnerAppModel: ObservableObject {
             control = fixture
         } else {
             control = RunnerSupervisor(policy: policy)
-        }
-        if arguments.bool(forKey: "OpenPortalWindow") {
-            DispatchQueue.main.async { PortalWindowController.shared.show() }
         }
         #else
         control = RunnerSupervisor(policy: policy)
@@ -192,6 +189,16 @@ public final class RunnerAppModel: ObservableObject {
             DispatchQueue.main.async { windows.showChecklist() }
         }
         return model
+    }
+
+    /// Every launch, by hand or at login, opens the Portal window (brief, Dock
+    /// and window). Debug snapshots skip it, and so does `-OpenPortalWindow NO`.
+    public static func opensPortalAtLaunch(arguments: UserDefaults = .standard) -> Bool {
+        #if DEBUG
+        if arguments.string(forKey: "SetupSnapshot") != nil || MenuSnapshot.asked(arguments: arguments) { return false }
+        if arguments.object(forKey: "OpenPortalWindow") != nil { return arguments.bool(forKey: "OpenPortalWindow") }
+        #endif
+        return true
     }
 
     // MARK: - State
