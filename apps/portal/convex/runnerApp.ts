@@ -25,6 +25,22 @@ import {
 } from './_lib/runnerApp';
 import { adminQuery } from './_lib/wrappers';
 
+/**
+ * The newest Mac app release: its version and the `main` commit it was built
+ * from, when recorded. One row through `by_build` with `.first()`. Deploy to
+ * main numbers the next release from it (`nextMacVersion`) and measures Mac
+ * app changes from its commit.
+ */
+export async function latestMacRelease(ctx: QueryCtx): Promise<{ version: string; sha: string | null } | null> {
+  const row = await ctx.db.query('runnerAppReleases').withIndex('by_build').order('desc').first();
+  return row ? { version: row.version, sha: row.sha ?? null } : null;
+}
+
+/** The newest Mac app release's version, or null before the first one. */
+export async function latestVersion(ctx: QueryCtx): Promise<string | null> {
+  return (await latestMacRelease(ctx))?.version ?? null;
+}
+
 async function latestView(ctx: QueryCtx): Promise<RunnerAppReleaseView | null> {
   const rows = await ctx.db.query('runnerAppReleases').withIndex('by_build').order('desc').take(RUNNER_APP_PRUNE_SCAN);
   const found = await firstDownloadableRelease(rows, (id) => ctx.storage.getUrl(id));
@@ -65,6 +81,8 @@ export const recordRelease = internalMutation({
     sha256: v.string(),
     size: v.number(),
     minMacOS: v.string(),
+    /** The `main` commit the release was built from (GITHUB_SHA in the deploy workflow). */
+    sha: v.optional(v.string()),
   },
   handler: async (ctx, args): Promise<RunnerAppRecordResult> => {
     const storageId = ctx.db.system.normalizeId('_storage', args.storageId);

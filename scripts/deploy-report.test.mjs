@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
-import { EVENTS, STEPS, reportBody } from './deploy-report.mjs';
+import { EVENTS, STEPS, failureReason, reportBody } from './deploy-report.mjs';
 
 const sha = 'a'.repeat(40);
 const env = {
@@ -37,6 +37,26 @@ test('a failure names the Mac app step that failed', () => {
 
 test('a failure with an unknown step leaves the step out', () => {
   assert.equal('step' in reportBody('failed', { ...env, DEPLOY_STEP: 'mac_staple' }), false);
+});
+
+test('a failure carries the Mac app failure reason, one line, and other events never do', () => {
+  const body = reportBody('failed', { ...env, DEPLOY_STEP: 'mac_notarize' }, '  Apple notarization rejected\nthe build ');
+  assert.equal(body.reason, 'Apple notarization rejected the build');
+  assert.equal('reason' in reportBody('failed', { ...env, DEPLOY_STEP: 'mac_build' }, '   '), false);
+  assert.equal('reason' in reportBody('mac_build_ok', env, 'x'), false);
+  assert.equal(reportBody('failed', env, 'y'.repeat(400)).reason.length, 300);
+});
+
+test('the reason comes from the environment, or from the first line of the file it names', () => {
+  assert.equal(failureReason({ DEPLOY_FAILURE_REASON: 'Signing failed.' }), 'Signing failed.');
+  const files = { '/tmp/reason.txt': '\nThe Release build failed (xcodebuild).\nmore\n' };
+  const read = (path) => {
+    if (!(path in files)) throw new Error('missing');
+    return files[path];
+  };
+  assert.equal(failureReason({ DEPLOY_FAILURE_REASON_FILE: '/tmp/reason.txt' }, read), 'The Release build failed (xcodebuild).');
+  assert.equal(failureReason({ DEPLOY_FAILURE_REASON_FILE: '/tmp/none.txt' }, read), null);
+  assert.equal(failureReason({}, read), null);
 });
 
 test('an unknown event or a missing run is refused', () => {

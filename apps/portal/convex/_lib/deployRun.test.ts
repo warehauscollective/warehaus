@@ -6,17 +6,19 @@
 
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { check, deployRunHttp, expire, history, report, retry, runForDispatch, start, storePending, summary } from '../deploys';
+import { DEPLOY_NO_MAC_FAILURE, check, deployRunHttp, expire, history, report, retry, retryMac, runForDispatch, start, storePending, summary } from '../deploys';
+import { recordRelease } from '../runnerApp';
 import {
   DEPLOY_GITHUB_TOKEN_ENV,
-  DEPLOY_NO_MAC_CHANGES,
   DEPLOY_NO_TARGETS,
+  DEPLOY_NOTHING,
   DEPLOY_NOT_SET_UP,
   DEPLOY_ONLY_PETER,
   DEPLOY_REPORT_SECRET_ENV,
   DEPLOY_RUNNING,
   DEPLOY_STALE,
   DEPLOY_TARGETS,
+  DEPLOY_WEB_FIRST,
   type DeployLogRow,
   type DeploySummary,
 } from './deploy';
@@ -35,7 +37,7 @@ type Parts = { convexFunctions: boolean; convexSchema: boolean; portalWeb: boole
 const WEB_PARTS: Parts = { convexFunctions: true, convexSchema: false, portalWeb: true, macApp: false };
 const MAC_PARTS: Parts = { ...WEB_PARTS, macApp: true };
 
-function world(options: { pending?: boolean; parts?: Parts; macVersion?: string } = {}) {
+function world(options: { pending?: boolean; parts?: Parts; macVersion?: string; macChanged?: boolean } = {}) {
   const t = memoryCtx();
   const seeded = seedMilestoneWorld(
     t,
@@ -55,12 +57,54 @@ function world(options: { pending?: boolean; parts?: Parts; macVersion?: string 
               checkedAt: Date.now(),
               ...(options.parts ? { parts: options.parts } : {}),
               ...(options.macVersion ? { macVersion: options.macVersion } : {}),
+              macChanged: options.macChanged ?? false,
             },
           }),
     },
   );
   return { t, ...seeded };
 }
+
+/**
+ * Nothing new on `main`: production runs HEAD and the compare found no commits.
+ * The Mac app release on Macs is `release`, built from `releaseSha` when given.
+ */
+function idleWorld(options: { macChanged?: boolean; release?: string; releaseSha?: string } = {}) {
+  const t = memoryCtx();
+  const seeded = seedMilestoneWorld(
+    t,
+    { name: 'More deploy options', status: 'Shipped', previewPrNumber: 260, mergedAt: 1000, deployFinishedAt: 2000 },
+    {
+      agentRepo: REPO,
+      deployedCommit: HEAD,
+      deployedAt: 2000,
+      deployPending: {
+        sha: HEAD,
+        total: 0,
+        commits: [],
+        checkedAt: Date.now(),
+        parts: { convexFunctions: false, convexSchema: false, portalWeb: false, macApp: false },
+        ...(options.macChanged != null ? { macChanged: options.macChanged } : {}),
+      },
+    },
+  );
+  if (options.release) {
+    const storageId = t.storeFile();
+    t.seed('runnerAppReleases', {
+      version: options.release,
+      build: 408,
+      storageId,
+      sha256: 'x',
+      size: 1,
+      minMacOS: '14.0',
+      publishedAt: 1,
+      ...(options.releaseSha ? { sha: options.releaseSha } : {}),
+    });
+  }
+  return { t, ...seeded };
+}
+
+type Outcome = { ok: true; runId: string } | { ok: false; error: string };
 
 const runOf = (t: MemoryCtx) => t.rows('deployRuns')[0] as Row | undefined;
 
@@ -94,27 +138,31 @@ describe('deploy to main', () => {
     assert.deepEqual(view?.range, { from: BASE.slice(0, 7), to: HEAD.slice(0, 7), count: 2 });
     assert.equal(view?.parts, null);
     assert.deepEqual(view?.defaultTargets, ['web']);
-    assert.equal(view?.macDisabledReason, DEPLOY_NO_MAC_CHANGES);
+    assert.equal(view?.macDisabledReason, null);
+    assert.equal(view?.macFailure, null);
     assert.equal(view?.run, null);
     assert.deepEqual(t.reads.unindexed(), []);
   });
 
-  it('shows the parts, the Mac app version and ticks the Mac app when it changed', async () => {
-    const { t, projectId } = world({ parts: MAC_PARTS, macVersion: '0.2.0' });
+  it('shows the parts, the next Mac app version and ticks the Mac app when it changed since the last release', async () => {
+    const { t, projectId } = world({ parts: WEB_PARTS, macChanged: true });
     const storageId = t.storeFile();
     t.seed('runnerAppReleases', { version: '0.1.0', build: 3, storageId, sha256: 'x', size: 1, minMacOS: '14.0', publishedAt: 1 });
     t.seed('runnerAppReleases', { version: '0.0.9', build: 2, storageId, sha256: 'x', size: 1, minMacOS: '14.0', publishedAt: 1 });
     const view = await t.call<DeploySummary | null>(summary, { projectId }, { as: 'staff' });
+    // The web compare saw no Mac change; the compare from the last Mac app release did.
     assert.deepEqual(view?.parts, MAC_PARTS);
-    assert.deepEqual(view?.macVersion, { current: '0.1.0', next: '0.2.0' });
+    assert.deepEqual(view?.macVersion, { current: '0.1.0', next: '1.0' });
     assert.deepEqual(view?.defaultTargets, ['web', 'mac']);
-    assert.equal(view?.macDisabledReason, null);
+    assert.equal(view?.macDisabledReason, DEPLOY_ONLY_PETER);
     assert.deepEqual(t.reads.unbounded().filter((read) => read.table === 'runnerAppReleases'), []);
 
-    const web = world({ parts: WEB_PARTS });
-    const webView = await web.t.call<DeploySummary | null>(summary, { projectId: web.projectId }, { as: 'staff' });
-    assert.deepEqual(webView?.macVersion, { current: null, next: null });
-    assert.equal(webView?.macDisabledReason, 'No Mac app changes');
+    const web = world({ parts: MAC_PARTS, macChanged: false });
+    const webView = await web.t.call<DeploySummary | null>(summary, { projectId: web.projectId }, { as: 'peter' });
+    assert.deepEqual(webView?.macVersion, { current: null, next: '1.0' });
+    assert.equal(webView?.parts?.macApp, false);
+    assert.deepEqual(webView?.defaultTargets, ['web']);
+    assert.equal(webView?.macDisabledReason, null);
   });
 
   it('stores the parts and the Mac app version from a compare', async () => {
@@ -136,9 +184,10 @@ describe('deploy to main', () => {
 
   it('checks the targets Peter picked', async () => {
     const web = world({ parts: WEB_PARTS });
-    assert.deepEqual(await web.t.call(start, { projectId: web.projectId, sha: HEAD, targets: ['web', 'mac'] }, { as: 'peter' }), {
+    // A Mac app release alone waits while main is ahead: the web goes first.
+    assert.deepEqual(await web.t.call(start, { projectId: web.projectId, sha: HEAD, targets: ['mac'] }, { as: 'peter' }), {
       ok: false,
-      error: DEPLOY_NO_MAC_CHANGES,
+      error: DEPLOY_WEB_FIRST,
     });
     assert.deepEqual(await web.t.call(start, { projectId: web.projectId, sha: HEAD, targets: [] }, { as: 'peter' }), {
       ok: false,
@@ -150,16 +199,17 @@ describe('deploy to main', () => {
     });
     assert.equal(web.t.rows('deployRuns').length, 0);
 
-    const mac = world({ parts: MAC_PARTS });
-    const result = await mac.t.call<{ ok: true; runId: string }>(start, { projectId: mac.projectId, sha: HEAD, targets: ['mac'] }, { as: 'peter' });
-    assert.equal(result.ok, true);
-    assert.deepEqual((mac.t.row(result.runId) as Row).targets, ['mac']);
-    const dispatched = await mac.t.call<{ targets: string[]; skip: string[] } | null>(runForDispatch, { runId: result.runId });
-    assert.deepEqual([dispatched?.targets, dispatched?.skip], [['mac'], []]);
+    // The Mac app goes whether or not it changed: the tick forces a release.
+    const forced = await web.t.call<{ ok: true; runId: string }>(start, { projectId: web.projectId, sha: HEAD, targets: ['web', 'mac'] }, { as: 'peter' });
+    assert.equal(forced.ok, true);
+    assert.deepEqual((web.t.row(forced.runId) as Row).targets, ['web', 'mac']);
+    assert.equal((web.t.row(forced.runId) as Row).macVersion, '1.0');
+    const dispatched = await web.t.call<{ targets: string[]; skip: string[]; macVersion: string | null } | null>(runForDispatch, { runId: forced.runId });
+    assert.deepEqual([dispatched?.targets, dispatched?.skip, dispatched?.macVersion], [['web', 'mac'], [], '1.0']);
   });
 
   it('a Mac app run reports each Mac app step and finishes after Publish', async () => {
-    const { t, projectId } = world({ parts: MAC_PARTS });
+    const { t, projectId } = idleWorld({ release: '1.4', releaseSha: 'd'.repeat(40) });
     const result = await t.call<{ ok: true; runId: string }>(start, { projectId, sha: HEAD, targets: ['mac'] }, { as: 'peter' });
     const runId = result.runId;
     await t.call(report, { runId, sha: HEAD, event: 'started' });
@@ -204,11 +254,11 @@ describe('deploy to main', () => {
   // #260 (which changed apps/mac/scripts/build-release.sh) went out web only, because the
   // production Convex that served that confirm step was still the code from before #260
   // and had no Mac app target. The next deploy (0110d59, #262) changed no Mac path, so
-  // the box read "No Mac app changes". Mac changes are measured against the last web
-  // deploy, not the last Mac app release, so once main equals the web deploy the Mac
-  // change is lost: summary greys the box out and start refuses a Mac-only release with
-  // "Nothing to deploy". Task 3 of the milestone fixes this; this test then passes.
-  it.todo('lets Peter release the Mac app when the web is deployed but the Mac app code was never released (todo: Mac App Updates task 3, measure Mac changes against the last Mac release)', async () => {
+  // the box read "No Mac app changes". Mac changes were measured against the last web
+  // deploy, not the last Mac app release, so once main equalled the web deploy the Mac
+  // change was lost. Task 3 measures them from the last Mac app release and lets the
+  // Mac app go alone from the deployed commit.
+  it('lets Peter release the Mac app when the web is deployed but the Mac app code was never released', async () => {
     const t = memoryCtx();
     const { projectId } = seedMilestoneWorld(
       t,
@@ -232,6 +282,166 @@ describe('deploy to main', () => {
     // Today: { ok: false, error: 'Nothing to deploy' }.
     const result = await t.call<{ ok: boolean }>(start, { projectId, sha: HEAD, targets: ['mac'] }, { as: 'peter' });
     assert.equal(result.ok, true);
+  });
+
+  it('releases only the Mac app at 0 waiting, from the deployed main commit, with the next version', async () => {
+    const { t, projectId } = idleWorld({ macChanged: false, release: '1.4', releaseSha: HEAD });
+    const view = await t.call<DeploySummary | null>(summary, { projectId }, { as: 'peter' });
+    assert.equal(view?.waiting, 0);
+    assert.equal(view?.ahead, false);
+    // The Mac app release builds from the commit production runs.
+    assert.equal(view?.sha, HEAD);
+    assert.deepEqual(view?.parts, { convexFunctions: false, convexSchema: false, portalWeb: false, macApp: false });
+    assert.deepEqual(view?.defaultTargets, ['mac']);
+    assert.equal(view?.macDisabledReason, null);
+    assert.deepEqual(view?.macVersion, { current: '1.4', next: '1.5' });
+
+    // The web has nothing to deploy.
+    assert.deepEqual(await t.call(start, { projectId, sha: HEAD, targets: ['web', 'mac'] }, { as: 'peter' }), { ok: false, error: DEPLOY_NOTHING });
+    assert.deepEqual(await t.call(start, { projectId, sha: NEXT, targets: ['mac'] }, { as: 'peter' }), { ok: false, error: DEPLOY_STALE });
+
+    t.reads.reset();
+    const result = await t.call<Outcome>(start, { projectId, sha: HEAD, targets: ['mac'] }, { as: 'peter' });
+    assert.equal(result.ok, true);
+    assert.deepEqual(t.reads.unbounded(), []);
+    assert.deepEqual(t.reads.unindexed(), []);
+    const run = t.row((result as { runId: string }).runId) as Row;
+    assert.equal(run.sha, HEAD);
+    assert.deepEqual(run.targets, ['mac']);
+    assert.deepEqual(run.milestoneIds, []);
+    assert.equal(run.looseCount, 0);
+    assert.equal(run.macVersion, '1.5');
+    const dispatched = await t.call<{ sha: string; targets: string[]; skip: string[]; macVersion: string | null } | null>(runForDispatch, {
+      runId: (result as { runId: string }).runId,
+    });
+    assert.deepEqual(dispatched && [dispatched.sha, dispatched.targets, dispatched.skip, dispatched.macVersion], [HEAD, ['mac'], [], '1.5']);
+  });
+
+  it('refuses a Mac app release and Retry Mac release to anyone but Peter', async () => {
+    const { t, projectId } = idleWorld({ release: '1.4' });
+    assert.deepEqual(await t.call(start, { projectId, sha: HEAD, targets: ['mac'] }, { as: 'staff' }), { ok: false, error: DEPLOY_ONLY_PETER });
+    assert.equal(t.rows('deployRuns').length, 0);
+    const result = await t.call<Outcome>(start, { projectId, sha: HEAD, targets: ['mac'] }, { as: 'peter' });
+    const runId = (result as { runId: string }).runId;
+    await t.call(report, { runId, sha: HEAD, event: 'failed', step: 'mac_build' });
+    assert.deepEqual(await t.call(retryMac, { runId }, { as: 'staff' }), { ok: false, error: DEPLOY_ONLY_PETER });
+    await assert.rejects(t.call(retryMac, { runId }, { as: 'client' }));
+    assert.equal((t.row(runId) as Row).status, 'failed');
+  });
+
+  it('a web failure fails the run without starting the Mac app', async () => {
+    const { t, projectId, milestoneId } = world({ parts: MAC_PARTS, macChanged: true });
+    const result = await t.call<Outcome>(start, { projectId, sha: HEAD, targets: ['web', 'mac'] }, { as: 'peter' });
+    const runId = (result as { runId: string }).runId;
+    for (const event of ['started', 'convex_ok'] as const) await t.call(report, { runId, sha: HEAD, event });
+    await t.call(report, { runId, sha: HEAD, event: 'failed', step: 'vercel', reason: 'Vercel build failed' });
+    const failed = t.row(runId) as Row;
+    assert.equal(failed.status, 'failed');
+    assert.equal(failed.step, 'vercel');
+    assert.equal(failed.macFailure, undefined);
+    assert.equal((t.row(projectId) as Row).deployedCommit, undefined);
+    assert.equal((t.row(milestoneId) as Row).deployFinishedAt, undefined);
+    const view = await t.call<DeploySummary | null>(summary, { projectId }, { as: 'peter' });
+    assert.deepEqual(view?.run?.steps.map((row) => row.state), ['done', 'failed', 'not-started', 'not-started', 'not-started', 'not-started']);
+    assert.equal(view?.macFailure, null);
+    // A late Mac app report changes nothing, and Retry Mac release is not for a web failure.
+    assert.deepEqual(await t.call(report, { runId, sha: HEAD, event: 'mac_build_ok' }), { ok: true, wrote: false });
+    assert.deepEqual(await t.call(retryMac, { runId }, { as: 'peter' }), { ok: false, error: DEPLOY_NO_MAC_FAILURE });
+  });
+
+  it('a Mac app failure keeps the web deploy done, and Retry Mac release rebuilds from the same commit', async () => {
+    const { t, projectId, milestoneId } = world({ parts: MAC_PARTS, macChanged: true });
+    const storageId = t.storeFile();
+    t.seed('runnerAppReleases', { version: '1.4', build: 400, storageId, sha256: 'x', size: 1, minMacOS: '14.0', publishedAt: 1 });
+    const result = await t.call<Outcome>(start, { projectId, sha: HEAD, targets: ['web', 'mac'] }, { as: 'peter' });
+    const runId = (result as { runId: string }).runId;
+    assert.equal((t.row(runId) as Row).macVersion, '1.5');
+    for (const event of ['started', 'convex_ok', 'vercel_ok'] as const) await t.call(report, { runId, sha: HEAD, event });
+    // The web is recorded as deployed as soon as Vercel reports, before the Mac app finishes.
+    assert.equal((t.row(projectId) as Row).deployedCommit, HEAD);
+    assert.equal(typeof (t.row(milestoneId) as Row).deployFinishedAt, 'number');
+    for (const event of ['mac_build_ok', 'mac_sign_ok'] as const) await t.call(report, { runId, sha: HEAD, event });
+    await t.call(report, {
+      runId,
+      sha: HEAD,
+      event: 'failed',
+      step: 'mac_notarize',
+      reason: 'Apple notarization rejected the build.\nThe app is not signed with a valid Developer ID.',
+    });
+    const failed = t.row(runId) as Row;
+    assert.equal(failed.status, 'failed');
+    assert.equal(failed.macFailure, 'Apple notarization rejected the build. The app is not signed with a valid Developer ID.');
+    // No rollback: production still runs HEAD.
+    assert.equal((t.row(projectId) as Row).deployedCommit, HEAD);
+    const view = await t.call<DeploySummary | null>(summary, { projectId }, { as: 'peter' });
+    assert.equal(view?.macFailure, 'Apple notarization rejected the build. The app is not signed with a valid Developer ID.');
+    assert.deepEqual(view?.run?.steps.map((row) => row.state), ['done', 'done', 'done', 'done', 'failed', 'not-started']);
+
+    t.reads.reset();
+    assert.deepEqual(await t.call(retryMac, { runId }, { as: 'peter' }), { ok: true });
+    assert.deepEqual(t.reads.unbounded(), []);
+    assert.deepEqual(t.reads.unindexed(), []);
+    const again = t.row(runId) as Row;
+    assert.equal(again.status, 'starting');
+    assert.equal(again.sha, HEAD);
+    assert.equal(again.attempt, 2);
+    assert.equal(again.macFailure, undefined);
+    assert.equal(again.macVersion, '1.5');
+    // The web steps stay done and are skipped. The Mac app is built, signed and notarized again.
+    assert.deepEqual(again.stepsDone, ['convex', 'vercel']);
+    const dispatched = await t.call<{ sha: string; targets: string[]; skip: string[]; macVersion: string | null } | null>(runForDispatch, { runId });
+    assert.deepEqual(dispatched && [dispatched.sha, dispatched.targets, dispatched.skip, dispatched.macVersion], [HEAD, ['web', 'mac'], ['convex', 'vercel'], '1.5']);
+    await t.call(report, { runId, sha: HEAD, event: 'started' });
+    assert.equal((t.row(runId) as Row).step, 'mac_build');
+    for (const event of ['mac_build_ok', 'mac_sign_ok', 'mac_notarize_ok', 'mac_publish_ok'] as const) await t.call(report, { runId, sha: HEAD, event });
+    assert.equal((t.row(runId) as Row).status, 'done');
+    // The milestone was told once that it is in production.
+    assert.equal(t.rows('agentEvents').length, 1);
+    assert.deepEqual(t.scheduled.map((call) => call.name).filter((name) => name === 'deploys:refreshMain').length, 2);
+  });
+
+  it('numbers each release after the last one, and measures Mac app changes from its commit', async () => {
+    const { t, projectId } = idleWorld({ release: '1.4' });
+    const storageId = t.storeFile();
+    t.reads.reset();
+    const recorded = await t.call<{ ok: boolean }>(recordRelease, {
+      storageId,
+      version: '1.5',
+      build: 409,
+      sha256: 'y'.repeat(64),
+      size: 1,
+      minMacOS: '14.0',
+      sha: HEAD,
+    });
+    assert.equal(recorded.ok, true);
+    assert.deepEqual(t.reads.unbounded(), []);
+    assert.deepEqual(t.reads.unindexed(), []);
+    const latest = (t.rows('runnerAppReleases') as Row[]).find((row) => row.build === 409);
+    assert.equal(latest?.sha, HEAD);
+
+    await t.call(storePending, {
+      projectId,
+      deployed: HEAD,
+      sha: HEAD,
+      total: 0,
+      commits: [],
+      parts: { convexFunctions: false, convexSchema: false, portalWeb: false, macApp: false },
+      macChanged: false,
+      macBase: HEAD,
+      askedAt: Date.now(),
+    });
+    const view = await t.call<DeploySummary | null>(summary, { projectId }, { as: 'peter' });
+    assert.deepEqual(view?.macVersion, { current: '1.5', next: '1.6' });
+    assert.equal(view?.parts?.macApp, false);
+    const result = await t.call<Outcome>(start, { projectId, sha: HEAD, targets: ['mac'] }, { as: 'peter' });
+    assert.equal((t.row((result as { runId: string }).runId) as Row).macVersion, '1.6');
+  });
+
+  it('compares main again at once when the list was made before Mac changes were measured from the release', async () => {
+    const { t, projectId } = idleWorld();
+    assert.deepEqual(await t.call(check, { projectId }, { as: 'staff' }), { ok: true, started: true });
+    const measured = idleWorld({ macChanged: false });
+    assert.deepEqual(await measured.t.call(check, { projectId: measured.projectId }, { as: 'staff' }), { ok: true, started: false });
   });
 
   it('tells other staff they are not Peter, and gives a project with no deploy nothing', async () => {
@@ -409,14 +619,31 @@ describe('deploy to main', () => {
       deployRunHttp,
       new Request('https://example.test/deploy-run', {
         method: 'POST',
-        body: JSON.stringify({ runId: 'deployRuns:1', sha: HEAD, event: 'failed', step: 'vercel', url: 'https://github.com/x/y/actions/runs/1' }),
+        body: JSON.stringify({
+          runId: 'deployRuns:1',
+          sha: HEAD,
+          event: 'failed',
+          step: 'mac_notarize',
+          url: 'https://github.com/x/y/actions/runs/1',
+          reason: '  Apple notarization rejected the build. ',
+        }),
         headers: { Authorization: 'Bearer test-secret' },
       }),
       { respond: () => ({ ok: true, wrote: true }) },
     );
     assert.equal(response.status, 200);
     assert.deepEqual(t.runs.map((call) => [call.name, call.args]), [
-      ['deploys:report', { runId: 'deployRuns:1', sha: HEAD, event: 'failed', step: 'vercel', url: 'https://github.com/x/y/actions/runs/1' }],
+      [
+        'deploys:report',
+        {
+          runId: 'deployRuns:1',
+          sha: HEAD,
+          event: 'failed',
+          step: 'mac_notarize',
+          url: 'https://github.com/x/y/actions/runs/1',
+          reason: 'Apple notarization rejected the build.',
+        },
+      ],
     ]);
   });
 });

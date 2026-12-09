@@ -75,6 +75,15 @@ describe('publishing a runner app release', () => {
     }
   });
 
+  it('takes a Deploy to main version (1.5) and the commit the release was built from', () => {
+    const commit = 'B'.repeat(40);
+    const parsed = parseRunnerAppRelease({ ...good, version: '1.5', sha: commit });
+    assert.deepEqual(parsed, { ok: true, release: { ...good, version: '1.5', sha: commit.toLowerCase() } });
+    assert.equal(parseRunnerAppRelease({ ...good, sha: 'abc' }).ok, false);
+    assert.equal(parseRunnerAppRelease({ ...good, sha: '' }).ok, true);
+    assert.equal(parseRunnerAppRelease({ ...good, version: '1' }).ok, false);
+  });
+
   it('defaults the minimum macOS to 14.0', () => {
     const parsed = parseRunnerAppRelease({ ...good, minMacOS: undefined });
     assert.equal(parsed.ok && parsed.release.minMacOS, '14.0');

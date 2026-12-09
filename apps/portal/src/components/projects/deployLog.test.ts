@@ -105,15 +105,15 @@ describe('DeployModalContent', () => {
     assert.match(html, /PR #(<!-- -->)?212/);
     assert.match(html, /37c0fcf → fffffff · 4 commits/);
     assert.match(html, /Runner \/ Mac app/);
-    assert.match(html, /Mac app 0.1.0 → 0.2.0/);
+    assert.match(html, /Mac app 1.4 → 1.5/);
     assert.match(html, /data-testid="deploy-confirm"/);
     assert.doesNotMatch(html, /data-testid="deploy-steps"/);
   });
 
-  it('mac-off greys out the Mac app with No Mac app changes', () => {
+  it('mac-off leaves the Mac app unticked but tickable, with No Mac app changes', () => {
     const html = render('mac-off');
     assert.match(html, /data-deploy-dialog="confirm-no-mac"/);
-    assert.match(html, /data-testid="deploy-target-mac" data-ticked="false" data-disabled="true"/);
+    assert.match(html, /data-testid="deploy-target-mac" data-ticked="false" data-disabled="false"/);
     assert.match(html, /No Mac app changes/);
   });
 

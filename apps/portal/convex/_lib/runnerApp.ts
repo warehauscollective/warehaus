@@ -24,6 +24,8 @@ export type RunnerAppReleaseInput = {
   sha256: string;
   size: number;
   minMacOS: string;
+  /** The `main` commit the release was built from. Absent on a release from before it was sent. */
+  sha?: string;
 };
 
 export type RunnerAppReleaseView = {
@@ -39,7 +41,8 @@ export type RunnerAppReleaseView = {
 /** Reads a publish request body. Anything off is refused with one plain reason. */
 export function parseRunnerAppRelease(body: Record<string, unknown>): { ok: true; release: RunnerAppReleaseInput } | { ok: false; reason: string } {
   const version = typeof body.version === 'string' ? body.version.trim() : '';
-  if (!/^\d{1,3}\.\d{1,3}\.\d{1,4}$/.test(version)) return { ok: false, reason: 'version must look like 1.4.0' };
+  // Deploy to main numbers releases 1.4, 1.5; older builds were 0.1.0.
+  if (!/^\d{1,3}\.\d{1,3}(\.\d{1,4})?$/.test(version)) return { ok: false, reason: 'version must look like 1.4 or 1.4.0' };
   const build = body.build;
   if (typeof build !== 'number' || !Number.isInteger(build) || build < 1) return { ok: false, reason: 'build must be a whole number from 1' };
   const sha256 = typeof body.sha256 === 'string' ? body.sha256.trim().toLowerCase() : '';
@@ -49,7 +52,12 @@ export function parseRunnerAppRelease(body: Record<string, unknown>): { ok: true
     return { ok: false, reason: 'size is missing or too large' };
   }
   const minMacOS = typeof body.minMacOS === 'string' && /^\d{2}\.\d$/.test(body.minMacOS) ? body.minMacOS : RUNNER_APP_MIN_MACOS;
-  return { ok: true, release: { version, build, sha256, size, minMacOS } };
+  let sha: string | undefined;
+  if (body.sha != null && body.sha !== '') {
+    sha = typeof body.sha === 'string' ? body.sha.trim().toLowerCase() : '';
+    if (!/^[0-9a-f]{40}$/.test(sha)) return { ok: false, reason: 'sha must be a full commit sha' };
+  }
+  return { ok: true, release: { version, build, sha256, size, minMacOS, ...(sha ? { sha } : {}) } };
 }
 
 /**

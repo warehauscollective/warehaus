@@ -18,6 +18,11 @@
 # Optional environment:
 #   BUILD_NUMBER      CFBundleVersion. The app updates to a higher one. CI sets
 #                     it to the commit count on main. Default: the project's.
+#   MARKETING_VERSION CFBundleShortVersionString, overriding the Xcode
+#                     project's. Deploy to main sets it to the number the
+#                     Portal gives the release (1.4, 1.5); no one types it. A
+#                     release build (notarized) refuses an empty or malformed
+#                     value. Unset: the project's.
 #   SIGNING_KEYCHAIN  the keychain that holds the identity. Default: the search list.
 #
 # --skip-notarize builds and checks the Developer ID signature, without
@@ -36,7 +41,8 @@
 #
 # Output: apps/mac/build/Warehaus Portal.app, and after notarization
 # Warehaus-Portal.zip plus release.json (version, build, sha256, size,
-# minMacOS) for scripts/publish-release.sh.
+# minMacOS) for scripts/publish-release.sh. A failure writes its reason, one
+# line, to build/failure-reason.txt, which the deploy workflow reports.
 set -euo pipefail
 
 IDENTITY="Developer ID Application: Warehaus LLC (7XQWUC33C7)"
@@ -48,6 +54,7 @@ DERIVED="$OUT/DerivedData"
 APP="$OUT/Warehaus Portal.app"
 ZIP="$OUT/Warehaus-Portal.zip"
 META="$OUT/release.json"
+REASON_FILE="$OUT/failure-reason.txt"
 NOTARIZE=1
 ADHOC=0
 STAGE=""
@@ -66,7 +73,25 @@ done
 stage() { [[ -z "$STAGE" || "$STAGE" == "$1" ]]; }
 
 step() { printf '\n== %s\n' "$1"; }
-fail() { echo "$1" >&2; exit 1; }
+# The reason goes to the log and, one line, to REASON_FILE for the Portal.
+fail() {
+  echo "$1" >&2
+  mkdir -p "$OUT"
+  printf '%s\n' "$1" >"$REASON_FILE"
+  exit 1
+}
+rm -f "$REASON_FILE"
+
+# A release build takes its version from the Portal, so a missing or bad one
+# stops it before anything is built.
+VERSION_PATTERN='^[0-9]{1,3}\.[0-9]{1,3}(\.[0-9]{1,4})?$'
+if [[ -n "${MARKETING_VERSION+set}" ]] && ! [[ "$MARKETING_VERSION" =~ $VERSION_PATTERN ]]; then
+  if [[ "$NOTARIZE" == 1 ]]; then
+    fail "MARKETING_VERSION must look like 1.4 or 1.4.0 on a release build, not \"$MARKETING_VERSION\"."
+  fi
+  echo "Ignoring MARKETING_VERSION \"$MARKETING_VERSION\": not a version, and this build is not released." >&2
+  unset MARKETING_VERSION
+fi
 
 # What codesign signs with: the Developer ID, or "-" (ad hoc, no timestamp).
 SIGN_ID="$IDENTITY"
@@ -94,12 +119,13 @@ fi
 
 if stage build; then
   step "Testing the supervisor"
-  (cd "$HERE" && swift test --quiet)
+  (cd "$HERE" && swift test --quiet) || fail "The supervisor tests failed."
 
   step "Building Release (Apple silicon, macOS 14+)"
   rm -rf "$APP" "$ZIP" "$META"
   BUILD_SETTINGS=()
   [[ -n "${BUILD_NUMBER:-}" ]] && BUILD_SETTINGS+=("CURRENT_PROJECT_VERSION=$BUILD_NUMBER")
+  [[ -n "${MARKETING_VERSION:-}" ]] && BUILD_SETTINGS+=("MARKETING_VERSION=$MARKETING_VERSION")
   if [[ "$ADHOC" == 1 ]]; then
     BUILD_SETTINGS+=("CODE_SIGN_IDENTITY=-" "DEVELOPMENT_TEAM=" "OTHER_CODE_SIGN_FLAGS=--timestamp=none")
   elif [[ -n "${SIGNING_KEYCHAIN:-}" ]]; then
@@ -107,7 +133,7 @@ if stage build; then
   fi
   xcodebuild -project "$HERE/App/WarehausRunner.xcodeproj" -scheme "Warehaus Portal" \
     -configuration Release -derivedDataPath "$DERIVED" -destination "generic/platform=macOS" \
-    ${BUILD_SETTINGS[@]+"${BUILD_SETTINGS[@]}"} build -quiet
+    ${BUILD_SETTINGS[@]+"${BUILD_SETTINGS[@]}"} build -quiet || fail "The Release build failed (xcodebuild)."
   cp -R "$DERIVED/Build/Products/Release/Warehaus Portal.app" "$APP"
 fi
 
@@ -121,10 +147,12 @@ if stage sign; then
   # identity through the keychain search list, where CI puts its temporary keychain.
   BUNDLE_ARGS=()
   [[ "$ADHOC" == 0 ]] && BUNDLE_ARGS=(--identity "$IDENTITY")
-  "$HERE/scripts/bundle-runtime.sh" "$APP" ${BUNDLE_ARGS[@]+"${BUNDLE_ARGS[@]}"}
+  "$HERE/scripts/bundle-runtime.sh" "$APP" ${BUNDLE_ARGS[@]+"${BUNDLE_ARGS[@]}"} \
+    || fail "Bundling Node, gh and the runner into the app failed."
   codesign --force --options runtime "$TIMESTAMP" ${KEYCHAIN_ARGS[@]+"${KEYCHAIN_ARGS[@]}"} \
-    --entitlements "$HERE/App/WarehausRunner.entitlements" --sign "$SIGN_ID" "$APP"
-  codesign --verify --deep --strict --verbose=2 "$APP"
+    --entitlements "$HERE/App/WarehausRunner.entitlements" --sign "$SIGN_ID" "$APP" \
+    || fail "Signing the app with the Developer ID failed."
+  codesign --verify --deep --strict --verbose=2 "$APP" || fail "The app's signature did not verify."
 
   step "Checking the signature"
   SIG="$(codesign -dvv "$APP" 2>&1)"
@@ -144,6 +172,9 @@ VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/
 BUILD="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Contents/Info.plist")"
 MIN_MACOS="$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$APP/Contents/Info.plist")"
 echo "Version $VERSION, build $BUILD, macOS $MIN_MACOS or later."
+if [[ -n "${MARKETING_VERSION:-}" && "$VERSION" != "$MARKETING_VERSION" ]]; then
+  fail "The app reads version $VERSION, not $MARKETING_VERSION from the Portal."
+fi
 
 if ! stage notarize; then
   echo
@@ -154,10 +185,13 @@ fi
 if [[ "$NOTARIZE" == 1 ]]; then
   step "Notarizing (this waits for Apple)"
   ditto -c -k --keepParent "$APP" "$ZIP"
-  xcrun notarytool submit "$ZIP" "${NOTARY_ARGS[@]}" --wait --timeout 30m
+  xcrun notarytool submit "$ZIP" "${NOTARY_ARGS[@]}" --wait --timeout 30m \
+    || fail "Apple notarization failed or did not finish. See the notarytool log in the workflow run."
   step "Stapling"
-  xcrun stapler staple "$APP"
-  xcrun stapler validate "$APP"
+  # A rejected submission leaves no ticket, so stapling is where it shows.
+  xcrun stapler staple "$APP" \
+    || fail "Stapling failed: Apple did not accept the notarization. See the notarytool log in the workflow run."
+  xcrun stapler validate "$APP" || fail "The stapled ticket did not validate."
   rm -f "$ZIP"
   ditto -c -k --keepParent "$APP" "$ZIP"
 fi

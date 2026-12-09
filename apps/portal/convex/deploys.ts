@@ -29,9 +29,10 @@ import {
   DEPLOY_RUNNING,
   DEPLOY_STALE,
   ALL_DEPLOY_PARTS,
-  MAC_VERSION_SOURCE_PATH,
+  NO_DEPLOY_PARTS,
   applyDeployReport,
   cleanCommitSha,
+  cleanFailureReason,
   defaultDeployTargets,
   deployFailureLine,
   deployMark,
@@ -45,13 +46,14 @@ import {
   isDeployStep,
   macDisabledReason,
   mainIsAhead,
+  nextMacVersion,
   readCompare,
-  readMacVersion,
   runTargets,
   shortSha,
   stepsDoneOf,
   type DeployCommit,
   type DeployLogRow,
+  type DeployParts,
   type DeployStep,
   type DeploySummary,
   type DeployTarget,
@@ -60,6 +62,7 @@ import {
 import { isPeterEmail } from './_lib/milestoneReview';
 import { authorizeReviewPreview } from './_lib/reviewPreview';
 import { adminMutation, adminQuery } from './_lib/wrappers';
+import { latestMacRelease, latestVersion } from './runnerApp';
 
 const stepValidator = v.union(
   v.literal('dispatch'),
@@ -115,10 +118,24 @@ async function latestRun(ctx: QueryCtx, projectId: Id<'projects'>): Promise<Doc<
     .first();
 }
 
-/** The Mac app version runners get now: the newest published build. One indexed read. */
-async function currentMacVersion(ctx: QueryCtx): Promise<string | null> {
-  const release = await ctx.db.query('runnerAppReleases').withIndex('by_build').order('desc').first();
-  return release?.version ?? null;
+export const DEPLOY_NO_MAC_FAILURE = 'Only a failed Mac app release can be retried';
+
+const WEB_STEPS: readonly DeployWorkStep[] = ['convex', 'vercel'];
+
+function isMacStep(step: DeployStep | undefined): boolean {
+  return step != null && step.startsWith('mac_');
+}
+
+/**
+ * Mac app or runner code changed between the last Mac app release and `main`.
+ * A list from before Mac changes were measured from the release falls back:
+ * with no release commit recorded the Mac app counts as changed (it was never
+ * released from a known commit), otherwise the web compare's answer.
+ */
+function macChangedOf(pending: Doc<'projects'>['deployPending'] | null, ahead: boolean, releaseSha: string | null): boolean {
+  if (pending?.macChanged != null) return pending.macChanged;
+  if (!releaseSha) return true;
+  return Boolean(ahead && pending?.parts?.macApp);
 }
 
 /** The failure line for a stored run. */
@@ -182,16 +199,24 @@ export const summary = adminQuery({
     }
     const run = await latestRun(ctx, project._id);
     const shown = run && run.status !== 'done' ? run : null;
-    const parts = ahead && pending ? (pending.parts ?? null) : null;
-    const current = await currentMacVersion(ctx);
+    const release = await latestMacRelease(ctx);
+    const current = release?.version ?? null;
+    const macChanged = macChangedOf(pending, ahead, release?.sha ?? null);
+    // Web parts come from the compare with the deployed commit; with nothing new
+    // on `main` they are all unchanged. The Mac app part is measured from the
+    // last Mac app release, so a Mac change that went out web only still shows.
+    const webParts: DeployParts | null = !pending ? null : ahead ? (pending.parts ?? null) : NO_DEPLOY_PARTS;
+    const parts: DeployParts | null = webParts ? { ...webParts, macApp: macChanged } : null;
+    const viewerIsPeter = isPeter(ctx.identity);
     return {
       setUp: deploySetUp(),
-      isPeter: isPeter(ctx.identity),
+      isPeter: viewerIsPeter,
       repo: target.repo,
       deployed: shortSha(deployed),
       waiting: waitingIds.size,
       ahead,
-      sha: ahead && pending ? pending.sha : null,
+      // Nothing new on `main`: a Mac app release alone builds from the deployed commit.
+      sha: ahead && pending ? pending.sha : pending ? deployed : null,
       milestones: split.milestones.map((row) => ({
         id: row._id,
         name: row.name,
@@ -202,9 +227,10 @@ export const summary = adminQuery({
       commitTotal: ahead && pending ? pending.total : 0,
       range: ahead && pending ? { from: shortSha(deployed), to: shortSha(pending.sha), count: pending.total } : null,
       parts,
-      macVersion: { current, next: parts?.macApp ? (pending?.macVersion ?? null) : current },
-      defaultTargets: defaultDeployTargets(parts),
-      macDisabledReason: macDisabledReason(parts),
+      macVersion: { current, next: nextMacVersion(current) },
+      defaultTargets: defaultDeployTargets(parts, ahead),
+      macDisabledReason: macDisabledReason(viewerIsPeter),
+      macFailure: shown && shown.status === 'failed' && isMacStep(shown.step) ? (shown.macFailure ?? null) : null,
       run: shown
         ? {
             id: shown._id,
@@ -263,6 +289,7 @@ export const history = adminQuery({
         milestones,
         targets: runTargets(run.targets),
         stepsDone: stepsDoneOf(run),
+        macFailure: run.status === 'failed' && isMacStep(run.step) ? (run.macFailure ?? null) : null,
       });
     }
     return { page, isDone: result.isDone, continueCursor: result.continueCursor };
@@ -280,7 +307,9 @@ export const check = adminMutation({
     if (!project || !deployTargetFor(project.agentRepo)) return { ok: false, error: DEPLOY_NO_TARGET };
     if (!envSet(DEPLOY_GITHUB_TOKEN_ENV)) return { ok: true, started: false };
     const last = project.deployPending?.checkedAt ?? 0;
-    if (Date.now() - last < DEPLOY_CHECK_MIN_MS) return { ok: true, started: false };
+    // A list from before Mac changes were measured from the last release is compared again at once.
+    const measured = project.deployPending == null || project.deployPending.macChanged != null;
+    if (measured && Date.now() - last < DEPLOY_CHECK_MIN_MS) return { ok: true, started: false };
     await ctx.scheduler.runAfter(0, internal.deploys.refreshMain, { projectId: project._id });
     return { ok: true, started: true };
   },
@@ -293,7 +322,14 @@ export const deployContext = internalQuery({
     if (!project) return null;
     const target = deployTargetFor(project.agentRepo);
     if (!target) return null;
-    return { repo: target.repo, workflow: target.workflow, deployed: deployedCommitOf(project, target) };
+    const release = await latestMacRelease(ctx);
+    return {
+      repo: target.repo,
+      workflow: target.workflow,
+      deployed: deployedCommitOf(project, target),
+      /** The commit the newest Mac app release was built from, when recorded. */
+      macBase: release?.sha ?? null,
+    };
   },
 });
 
@@ -305,27 +341,26 @@ function githubHeaders(token: string): Record<string, string> {
   };
 }
 
-/**
- * The Mac app version on `main` at one commit, from the file build-release.sh
- * takes CFBundleShortVersionString from. Null when it cannot be read.
- */
-async function readMacVersionAt(token: string, repo: string, sha: string): Promise<string | null> {
+/** One GitHub compare of `base` with `main`. Null when it fails. */
+async function compareWithMain(token: string, repo: string, base: string): Promise<ReturnType<typeof readCompare>> {
   try {
-    const response = await fetch(`https://api.github.com/repos/${repo}/contents/${MAC_VERSION_SOURCE_PATH}?ref=${sha}`, {
-      headers: { ...githubHeaders(token), Accept: 'application/vnd.github.raw+json' },
+    const response = await fetch(`https://api.github.com/repos/${repo}/compare/${base}...main?per_page=100`, {
+      headers: githubHeaders(token),
       signal: AbortSignal.timeout(10000),
     });
     if (!response.ok) return null;
-    return readMacVersion(await response.text());
+    return readCompare(await response.json());
   } catch {
     return null;
   }
 }
 
 /**
- * One GitHub compare of the deployed commit with `main`: the commits, the
- * parts they change, and the Mac app version when the Mac app changed. A
- * failed compare writes nothing.
+ * Compares the deployed commit with `main`: the commits and the parts they
+ * change. Then, when the last Mac app release was built from another commit,
+ * one more bounded compare from that commit says whether the Mac app changed
+ * since it was released. A failed first compare writes nothing; a failed Mac
+ * compare counts the Mac app as changed, which only ticks its box.
  */
 export const refreshMain = internalAction({
   args: { projectId: v.id('projects') },
@@ -335,23 +370,23 @@ export const refreshMain = internalAction({
     const context = await ctx.runQuery(internal.deploys.deployContext, { projectId: args.projectId });
     if (!context) return { ok: false };
     const askedAt = Date.now();
-    let body: unknown;
-    try {
-      const response = await fetch(
-        `https://api.github.com/repos/${context.repo}/compare/${context.deployed}...main?per_page=100`,
-        { headers: githubHeaders(token), signal: AbortSignal.timeout(10000) },
-      );
-      if (!response.ok) return { ok: false };
-      body = await response.json();
-    } catch {
-      return { ok: false };
-    }
-    const compare = readCompare(body);
+    const compare = await compareWithMain(token, context.repo, context.deployed);
     if (!compare) return { ok: false };
     const head = compare.commits[compare.commits.length - 1]?.sha ?? context.deployed;
     // A file list GitHub may have cut short could hide a part, so every part counts as changed.
     const parts = compare.filesComplete ? deployParts(compare.files) : { ...ALL_DEPLOY_PARTS };
-    const macVersion = parts.macApp && compare.total > 0 ? await readMacVersionAt(token, context.repo, head) : null;
+    let macChanged: boolean;
+    if (!context.macBase) {
+      // No release records its commit, so the Mac app on Macs was never built from a known `main`.
+      macChanged = true;
+    } else if (context.macBase === context.deployed) {
+      macChanged = compare.total > 0 && parts.macApp;
+    } else if (context.macBase === head) {
+      macChanged = false;
+    } else {
+      const mac = await compareWithMain(token, context.repo, context.macBase);
+      macChanged = !mac || !mac.filesComplete || deployParts(mac.files).macApp;
+    }
     await ctx.runMutation(internal.deploys.storePending, {
       projectId: args.projectId,
       deployed: context.deployed,
@@ -359,7 +394,8 @@ export const refreshMain = internalAction({
       total: compare.total,
       commits: compare.commits,
       parts,
-      ...(macVersion ? { macVersion } : {}),
+      macChanged,
+      ...(context.macBase ? { macBase: context.macBase } : {}),
       askedAt,
     });
     return { ok: true };
@@ -376,6 +412,10 @@ export const storePending = internalMutation({
     commits: v.array(v.object({ sha: v.string(), title: v.string(), pr: v.optional(v.number()) })),
     parts: v.optional(partsValidator),
     macVersion: v.optional(v.string()),
+    /** Mac app or runner code changed since the last Mac app release. */
+    macChanged: v.optional(v.boolean()),
+    /** The last Mac app release's commit the Mac compare started from. */
+    macBase: v.optional(v.string()),
     /** When GitHub was asked. Merges recorded after this are not judged by this compare. */
     askedAt: v.number(),
   },
@@ -393,6 +433,8 @@ export const storePending = internalMutation({
         checkedAt: Date.now(),
         ...(args.parts ? { parts: args.parts } : {}),
         ...(args.macVersion ? { macVersion: args.macVersion } : {}),
+        ...(args.macChanged != null ? { macChanged: args.macChanged } : {}),
+        ...(args.macBase ? { macBase: args.macBase } : {}),
       },
     });
     // A merged milestone the compare does not list is already in production: it was
@@ -415,10 +457,13 @@ export const storePending = internalMutation({
 });
 
 /**
- * Starts a deploy run. Peter only. `sha` is the `main` commit his confirm
- * step listed; if `main` has moved since, the run is refused so he never
- * deploys something the list did not show. `targets` is what he ticked,
- * checked by `deployTargetsAllowed`; absent means the web, as before targets.
+ * Starts a deploy run. Peter only, from `main` only. `sha` is the commit his
+ * confirm step showed: `main` as compared when it is ahead of production, or
+ * the deployed commit for a Mac app release alone when nothing new is on
+ * `main`. If it moved since, the run is refused so he never deploys something
+ * the list did not show. `targets` is what he ticked, checked by
+ * `deployTargetsAllowed`; absent means the web, as before targets. A run with
+ * the Mac app takes the next Mac app version (`nextMacVersion`).
  */
 export const start = adminMutation({
   args: { projectId: v.id('projects'), sha: v.string(), targets: v.optional(v.array(targetValidator)) },
@@ -431,16 +476,21 @@ export const start = adminMutation({
     const last = await latestRun(ctx, project._id);
     if (last && deployRunActive(last.status)) return { ok: false, error: DEPLOY_RUNNING };
     const pending = project.deployPending ?? null;
-    if (!mainIsAhead(pending, deployedCommitOf(project, target)) || !pending) return { ok: false, error: DEPLOY_NOTHING };
-    if (pending.sha !== cleanCommitSha(args.sha)) return { ok: false, error: DEPLOY_STALE };
-    const allowed = deployTargetsAllowed(args.targets ?? ['web'], pending.parts);
+    // Until `main` is compared nobody knows what it holds.
+    if (!pending) return { ok: false, error: DEPLOY_NOTHING };
+    const deployed = deployedCommitOf(project, target);
+    const ahead = mainIsAhead(pending, deployed);
+    const allowed = deployTargetsAllowed(args.targets ?? ['web'], { ahead });
     if (!allowed.ok) return { ok: false, error: allowed.error };
-    const split = await splitPending(ctx, project._id, pending.commits);
+    const sha = ahead ? pending.sha : deployed;
+    if (sha !== cleanCommitSha(args.sha)) return { ok: false, error: DEPLOY_STALE };
+    const split = ahead ? await splitPending(ctx, project._id, pending.commits) : { milestones: [], loose: [] };
+    const mac = allowed.targets.includes('mac');
     const now = Date.now();
     const runId = await ctx.db.insert('deployRuns', {
       orgId: project.orgId,
       projectId: project._id,
-      sha: pending.sha,
+      sha,
       status: 'starting',
       step: 'dispatch',
       targets: allowed.targets,
@@ -448,7 +498,8 @@ export const start = adminMutation({
       startedAt: now,
       attempt: 1,
       milestoneIds: split.milestones.map((row) => row._id),
-      looseCount: Math.max(0, pending.total - split.milestones.length),
+      looseCount: ahead ? Math.max(0, pending.total - split.milestones.length) : 0,
+      ...(mac ? { macVersion: nextMacVersion(await latestVersion(ctx)) } : {}),
     });
     await ctx.scheduler.runAfter(0, internal.deploys.dispatch, { runId });
     await ctx.scheduler.runAfter(DEPLOY_RUN_TIMEOUT_MS, internal.deploys.expire, { runId, attempt: 1 });
@@ -475,6 +526,42 @@ export const retry = adminMutation({
       step: 'dispatch',
       finishedAt: undefined,
       workflowUrl: undefined,
+      macFailure: undefined,
+      attempt,
+    });
+    await ctx.scheduler.runAfter(0, internal.deploys.dispatch, { runId: run._id });
+    await ctx.scheduler.runAfter(DEPLOY_RUN_TIMEOUT_MS, internal.deploys.expire, { runId: run._id, attempt });
+    return { ok: true };
+  },
+});
+
+/**
+ * Retry Mac release: rebuilds the Mac app from the same `main` commit after
+ * its release failed. Peter only. The web deploy stands and is skipped, and
+ * nothing is rolled back. The Mac app steps all run again (a build does not
+ * survive between workflow runs), with the next Mac app version, which never
+ * goes back.
+ */
+export const retryMac = adminMutation({
+  args: { runId: v.id('deployRuns') },
+  handler: async (ctx, args): Promise<Outcome> => {
+    if (!isPeter(ctx.identity)) return { ok: false, error: DEPLOY_ONLY_PETER };
+    if (!deploySetUp()) return { ok: false, error: DEPLOY_NOT_SET_UP };
+    const run = await ctx.db.get(args.runId);
+    if (!run) return { ok: false, error: DEPLOY_NOTHING };
+    const last = await latestRun(ctx, run.projectId);
+    if (!last || last._id !== run._id || run.status !== 'failed') return { ok: false, error: DEPLOY_RUNNING };
+    if (!runTargets(run.targets).includes('mac') || !isMacStep(run.step)) return { ok: false, error: DEPLOY_NO_MAC_FAILURE };
+    const attempt = run.attempt + 1;
+    const stepsDone = stepsDoneOf(run).filter((step) => WEB_STEPS.includes(step));
+    await ctx.db.patch(run._id, {
+      status: 'starting',
+      step: 'dispatch',
+      finishedAt: undefined,
+      workflowUrl: undefined,
+      macFailure: undefined,
+      stepsDone,
+      macVersion: nextMacVersion(await latestVersion(ctx)),
       attempt,
     });
     await ctx.scheduler.runAfter(0, internal.deploys.dispatch, { runId: run._id });
@@ -491,21 +578,23 @@ export const runForDispatch = internalQuery({
     const project = await ctx.db.get(run.projectId);
     const target = project ? deployTargetFor(project.agentRepo) : null;
     if (!target) return null;
+    const targets = runTargets(run.targets);
     return {
       repo: target.repo,
       workflow: target.workflow,
       sha: run.sha,
       attempt: run.attempt,
-      targets: runTargets(run.targets),
+      targets,
       skip: deploySkipSteps(run),
+      macVersion: targets.includes('mac') ? (run.macVersion ?? null) : null,
     };
   },
 });
 
 /**
  * Starts the GitHub deploy workflow on `main` with the targets and the steps
- * to skip, both comma separated. Anything but 204 fails the run at the
- * dispatch step.
+ * to skip, both comma separated, and the Mac app version when the Mac app is
+ * a target. Anything but 204 fails the run at the dispatch step.
  */
 export const dispatch = internalAction({
   args: { runId: v.id('deployRuns') },
@@ -523,7 +612,13 @@ export const dispatch = internalAction({
             headers: { ...githubHeaders(token), 'Content-Type': 'application/json' },
             body: JSON.stringify({
               ref: 'main',
-              inputs: { sha: run.sha, run_id: args.runId, targets: run.targets.join(','), skip: run.skip.join(',') },
+              inputs: {
+                sha: run.sha,
+                run_id: args.runId,
+                targets: run.targets.join(','),
+                skip: run.skip.join(','),
+                ...(run.macVersion ? { mac_version: run.macVersion } : {}),
+              },
             }),
             signal: AbortSignal.timeout(10000),
           },
@@ -539,7 +634,12 @@ export const dispatch = internalAction({
   },
 });
 
-async function finishRun(ctx: MutationCtx, run: Doc<'deployRuns'>, now: number, stepsDone: DeployWorkStep[]) {
+/**
+ * The web part of a run succeeded (Vercel reported): production runs this
+ * commit. Recorded at once, so a Mac app release that fails afterwards leaves
+ * the web deploy recorded as done, with nothing rolled back.
+ */
+async function recordWebDeployed(ctx: MutationCtx, run: Doc<'deployRuns'>, now: number) {
   const project = await ctx.db.get(run.projectId);
   if (project) {
     await ctx.db.patch(project._id, {
@@ -564,6 +664,10 @@ async function finishRun(ctx: MutationCtx, run: Doc<'deployRuns'>, now: number, 
   }
   // Milestones merged before the compare ran, or by hand, that this commit also covers
   // are found by the next compare: they no longer appear after the new deployed commit.
+  if (project) await ctx.scheduler.runAfter(0, internal.deploys.refreshMain, { projectId: project._id });
+}
+
+async function finishRun(ctx: MutationCtx, run: Doc<'deployRuns'>, now: number, stepsDone: DeployWorkStep[]) {
   if (run.askId) {
     const ask = await ctx.db.get(run.askId);
     if (ask) await closeAsk(ctx, ask);
@@ -576,10 +680,13 @@ async function finishRun(ctx: MutationCtx, run: Doc<'deployRuns'>, now: number, 
     finishedAt: now,
     askId: undefined,
   });
-  if (project) await ctx.scheduler.runAfter(0, internal.deploys.refreshMain, { projectId: project._id });
+  // A new Mac app release moves the commit Mac app changes are measured from.
+  if (runTargets(run.targets).includes('mac')) {
+    await ctx.scheduler.runAfter(0, internal.deploys.refreshMain, { projectId: run.projectId });
+  }
 }
 
-async function failRunNow(ctx: MutationCtx, run: Doc<'deployRuns'>, step: DeployStep, now: number, note?: string) {
+async function failRunNow(ctx: MutationCtx, run: Doc<'deployRuns'>, step: DeployStep, now: number, note?: string, reason?: string | null) {
   const line = note ?? deployFailureLine(step, stepsDoneOf(run).includes('convex'), run.targets);
   let askId = run.askId;
   if (!askId) {
@@ -593,7 +700,8 @@ async function failRunNow(ctx: MutationCtx, run: Doc<'deployRuns'>, step: Deploy
       });
     }
   }
-  await ctx.db.patch(run._id, { status: 'failed', step, finishedAt: now, ...(askId ? { askId } : {}) });
+  const macFailure = isMacStep(step) ? (reason ?? note ?? null) : null;
+  await ctx.db.patch(run._id, { status: 'failed', step, finishedAt: now, ...(askId ? { askId } : {}), ...(macFailure ? { macFailure } : {}) });
 }
 
 export const failRun = internalMutation({
@@ -630,6 +738,8 @@ export const report = internalMutation({
     event: eventValidator,
     step: v.optional(stepValidator),
     url: v.optional(v.string()),
+    /** Why a step failed, from the workflow. Kept for a Mac app step. */
+    reason: v.optional(v.string()),
   },
   handler: async (ctx, args): Promise<{ ok: boolean; wrote: boolean }> => {
     const runId = ctx.db.normalizeId('deployRuns', args.runId);
@@ -644,10 +754,15 @@ export const report = internalMutation({
     if (!result.changed) return { ok: true, wrote: false };
     const now = Date.now();
     const current = (await ctx.db.get(run._id)) ?? run;
+    const before = stepsDoneOf(run);
+    const after = result.next.stepsDone ?? before;
+    if (runTargets(run.targets).includes('web') && !before.includes('vercel') && after.includes('vercel')) {
+      await recordWebDeployed(ctx, current, now);
+    }
     if (result.next.status === 'done') {
       await finishRun(ctx, current, now, result.next.stepsDone ?? []);
     } else if (result.next.status === 'failed') {
-      await failRunNow(ctx, current, result.next.step ?? 'dispatch', now);
+      await failRunNow(ctx, current, result.next.step ?? 'dispatch', now, undefined, cleanFailureReason(args.reason));
     } else {
       await ctx.db.patch(run._id, {
         status: result.next.status,
@@ -668,7 +783,7 @@ export const deployRunHttp = httpAction(async (ctx, request) => {
   });
   if (auth === 'unconfigured') return new Response('Deploy to main is not configured', { status: 503 });
   if (auth === 'unauthorized') return new Response('Unauthorized', { status: 401 });
-  let body: { runId?: unknown; sha?: unknown; event?: unknown; step?: unknown; url?: unknown };
+  let body: { runId?: unknown; sha?: unknown; event?: unknown; step?: unknown; url?: unknown; reason?: unknown };
   try {
     body = (await request.json()) as typeof body;
   } catch {
@@ -684,6 +799,7 @@ export const deployRunHttp = httpAction(async (ctx, request) => {
     event: body.event,
     ...(isDeployStep(body.step) ? { step: body.step } : {}),
     ...(typeof body.url === 'string' ? { url: body.url } : {}),
+    ...(cleanFailureReason(body.reason) ? { reason: cleanFailureReason(body.reason)! } : {}),
   });
   return new Response(JSON.stringify(result), {
     status: result.ok ? 200 : 404,

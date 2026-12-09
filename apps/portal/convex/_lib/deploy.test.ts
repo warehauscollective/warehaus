@@ -5,8 +5,13 @@ import {
   DEPLOY_COMMIT_LIMIT,
   DEPLOY_COMPARE_FILE_LIMIT,
   DEPLOY_FIXTURE_STATES,
-  DEPLOY_NO_MAC_CHANGES,
   DEPLOY_NO_TARGETS,
+  DEPLOY_NOTHING,
+  DEPLOY_ONLY_PETER,
+  DEPLOY_WEB_FIRST,
+  cleanFailureReason,
+  compareMacVersions,
+  nextMacVersion,
   MAC_VERSION_SOURCE_PATH,
   NO_DEPLOY_PARTS,
   defaultDeployTargets,
@@ -166,24 +171,55 @@ describe('deploy parts and targets', () => {
     assert.match(readMacVersion(pbxproj) ?? '', /^\d+(\.\d+)*$/);
   });
 
-  it('ticks the Mac app by default only when the commits change it', () => {
+  it('ticks the Mac app by default when it changed since the last release, and alone with nothing new on main', () => {
     const mac = { ...NO_DEPLOY_PARTS, macApp: true };
     assert.deepEqual(defaultDeployTargets(mac), ['web', 'mac']);
-    assert.equal(macDisabledReason(mac), null);
     assert.deepEqual(defaultDeployTargets({ ...NO_DEPLOY_PARTS, portalWeb: true }), ['web']);
-    assert.equal(macDisabledReason(NO_DEPLOY_PARTS), DEPLOY_NO_MAC_CHANGES);
-    assert.equal(macDisabledReason(null), 'No Mac app changes');
+    assert.deepEqual(defaultDeployTargets(null), ['web']);
+    assert.deepEqual(defaultDeployTargets(NO_DEPLOY_PARTS, false), ['mac']);
+    assert.deepEqual(defaultDeployTargets(mac, false), ['mac']);
   });
 
-  it('allows any non-empty set of targets, and the Mac app only when it changed', () => {
-    const mac = { ...NO_DEPLOY_PARTS, macApp: true };
-    assert.deepEqual(deployTargetsAllowed(['mac'], mac), { ok: true, targets: ['mac'] });
-    assert.deepEqual(deployTargetsAllowed(['mac', 'web', 'web'], mac), { ok: true, targets: ['web', 'mac'] });
-    assert.deepEqual(deployTargetsAllowed(['web'], NO_DEPLOY_PARTS), { ok: true, targets: ['web'] });
-    assert.deepEqual(deployTargetsAllowed(['web', 'mac'], NO_DEPLOY_PARTS), { ok: false, error: DEPLOY_NO_MAC_CHANGES });
-    assert.deepEqual(deployTargetsAllowed(['mac'], undefined), { ok: false, error: DEPLOY_NO_MAC_CHANGES });
-    assert.deepEqual(deployTargetsAllowed([], mac), { ok: false, error: DEPLOY_NO_TARGETS });
-    assert.equal(deployTargetsAllowed(['ios'], mac).ok, false);
+  it('never greys the Mac app out for Peter: a tick forces a release', () => {
+    assert.equal(macDisabledReason(true), null);
+    assert.equal(macDisabledReason(false), DEPLOY_ONLY_PETER);
+  });
+
+  it('allows the Mac app whether or not it changed, the web only with main ahead, and the Mac app alone only from the deployed commit', () => {
+    const ahead = { ahead: true };
+    const idle = { ahead: false };
+    assert.deepEqual(deployTargetsAllowed(['mac', 'web', 'web'], ahead), { ok: true, targets: ['web', 'mac'] });
+    assert.deepEqual(deployTargetsAllowed(['web'], ahead), { ok: true, targets: ['web'] });
+    assert.deepEqual(deployTargetsAllowed(['mac'], idle), { ok: true, targets: ['mac'] });
+    assert.deepEqual(deployTargetsAllowed(['mac'], ahead), { ok: false, error: DEPLOY_WEB_FIRST });
+    assert.deepEqual(deployTargetsAllowed(['web'], idle), { ok: false, error: DEPLOY_NOTHING });
+    assert.deepEqual(deployTargetsAllowed(['web', 'mac'], idle), { ok: false, error: DEPLOY_NOTHING });
+    assert.deepEqual(deployTargetsAllowed([], ahead), { ok: false, error: DEPLOY_NO_TARGETS });
+    assert.equal(deployTargetsAllowed(['ios'], ahead).ok, false);
+  });
+
+  it('numbers the next Mac app release by bumping the minor version, from 1.0 at the lowest', () => {
+    assert.equal(nextMacVersion('1.4'), '1.5');
+    assert.equal(nextMacVersion('1.9'), '1.10');
+    assert.equal(nextMacVersion('1.10'), '1.11');
+    assert.equal(nextMacVersion('1.4.0'), '1.5');
+    assert.equal(nextMacVersion('2.0.3'), '2.1');
+    // The app on Peter's Mac today is 0.1.0: the next number is below 1.0, so the first release is 1.0.
+    assert.equal(nextMacVersion('0.1.0'), '1.0');
+    assert.equal(nextMacVersion('0.9'), '1.0');
+    assert.equal(nextMacVersion(null), '1.0');
+    assert.equal(nextMacVersion('not a version'), '1.0');
+    // Never backwards.
+    for (const version of ['0.1.0', '1.0', '1.4', '1.9', '3.99.2']) {
+      assert.ok(compareMacVersions(nextMacVersion(version), version) > 0, version);
+    }
+  });
+
+  it('keeps a failure reason to one short line', () => {
+    assert.equal(cleanFailureReason('  Apple notarization\nrejected the build  '), 'Apple notarization rejected the build');
+    assert.equal(cleanFailureReason('x'.repeat(400))?.length, 300);
+    assert.equal(cleanFailureReason('   '), null);
+    assert.equal(cleanFailureReason(7), null);
   });
 
   it('plans the steps for each set of targets', () => {
@@ -339,9 +375,6 @@ describe('deploys module', () => {
     assert.doesNotMatch(source, /convex deploy|vercel deploy|--prod/);
   });
 
-  it('refuses a run when main moved after the confirm list was made', () => {
-    assert.match(source, /if \(pending\.sha !== cleanCommitSha\(args\.sha\)\) return \{ ok: false, error: DEPLOY_STALE \}/);
-  });
 });
 
 
@@ -413,9 +446,11 @@ describe('counter and button', () => {
   it('has the Mac app fixtures', () => {
     for (const state of ['mac-only', 'running-mac', 'failed-mac'] as const) assert.ok(DEPLOY_FIXTURE_STATES.includes(state));
     const macOnly = deployFixture('mac-only')!;
-    assert.deepEqual(macOnly.defaultTargets, ['web', 'mac']);
+    assert.deepEqual(macOnly.defaultTargets, ['mac']);
+    assert.equal(macOnly.ahead, false);
     assert.equal(macOnly.parts?.portalWeb, false);
-    assert.equal(deployFixture('loose')?.macDisabledReason, 'No Mac app changes');
+    assert.equal(deployFixture('loose')?.macDisabledReason, null);
+    assert.equal(deployFixture('read-only')?.macDisabledReason, 'Only Peter can deploy to main');
     assert.equal(deployFixture('running-mac')?.run?.steps.find((row) => row.state === 'running')?.step, 'mac_notarize');
     const failed = deployFixture('failed-mac')!.run!;
     assert.equal(failed.failure, 'Notarize failed. Convex and Vercel deployed, so the site is live. The Mac app was not published.');
@@ -454,7 +489,7 @@ describe('dialog copy', () => {
       ['Portal web', 'Changes'],
       ['Runner / Mac app', 'Changes'],
     ]);
-    assert.equal(confirm.mac, 'Mac app 0.1.0 → 0.2.0');
+    assert.equal(confirm.mac, 'Mac app 1.4 → 1.5');
     assert.deepEqual(copy.note, { icon: 'InfoCircle', text: 'Deploys main as it is now. Anything merged during the run waits for the next deploy.' });
     assert.deepEqual([copy.cancel, copy.primary], ['Cancel', { label: 'Deploy to main', disabled: false, loading: false }]);
   });
@@ -465,15 +500,17 @@ describe('dialog copy', () => {
     assert.equal(copy.note?.text, 'Deploys main as it is now. Later merges wait for the next deploy.');
   });
 
-  it('greys out the Mac app with No Mac app changes when the commits do not touch it', () => {
+  it('leaves the Mac app unticked but tickable when it did not change since the last release', () => {
     const copy = deployDialogCopy(deployFixture('mac-off')!, false);
     assert.equal(copy.state, 'confirm-no-mac');
     const mac = copy.confirm!.targets[1]!;
-    assert.deepEqual(mac, { key: 'mac', label: 'Mac app', caption: 'No Mac app changes', ticked: false, disabled: true });
+    assert.deepEqual(mac, { key: 'mac', label: 'Mac app', caption: 'No Mac app changes', ticked: false, disabled: false });
     assert.equal(copy.confirm!.parts[3]?.status, 'No change');
-    assert.equal(copy.confirm!.mac, 'Mac app 0.1.0 · stays as it is');
-    // A stale tick on the greyed box does not count.
-    assert.equal(deployDialogCopy(deployFixture('mac-off')!, false, ['mac']).primary?.disabled, true);
+    assert.equal(copy.confirm!.mac, 'Mac app 1.4 · stays as it is');
+    // Peter ticks it to force a release.
+    const forced = deployDialogCopy(deployFixture('mac-off')!, false, ['web', 'mac']);
+    assert.equal(forced.primary?.disabled, false);
+    assert.equal(forced.confirm!.mac, 'Mac app 1.4 → 1.5');
   });
 
   it('lets the Mac app go on its own and disables Deploy to main with nothing ticked', () => {
