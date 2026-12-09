@@ -11,6 +11,7 @@ import {
   RUNNER_APP_REQUIREMENTS,
   RUNNER_CONFIRM_HELPER,
   RUNNER_DOWNLOAD,
+  RUNNER_DOWNLOAD_MAC_APP,
   RUNNER_HEALTH_STATES,
   RUNNER_KEEP_RUNNING,
   RUNNER_LIST_HELPER,
@@ -26,6 +27,8 @@ import {
   runnerHealthCopy,
   runnerOutOfDateCopy,
   runnerRevokeHelper,
+  runnerVersionCopy,
+  runnerVersionRowLine,
   type RunnerHealthRunner,
   type RunnerDot,
   type RunnerHealthCopy,
@@ -34,6 +37,7 @@ import {
 } from '@convex/_lib/runnerHealth';
 import { addUsage, emptyUsageTotals, usageAverages, type RunRow } from '@convex/_lib/agentRun';
 import { DotMatrix } from '@/components/ui/DotMatrix';
+import { Icon } from '@/components/ui/Icon';
 import { PortalModal } from '@/components/ui/PortalModal';
 import { OutlineButton, PrimaryButton } from '@/components/ui/primitives';
 import { useSafeQuery } from '@/hooks/useSafeQuery';
@@ -70,6 +74,43 @@ export function runnerHealthFixture(state: RunnerHealthState, now: number): Runn
     ],
     working: state === 'working' ? FIXTURE_MILESTONE : null,
     building: state === 'offline-building' ? FIXTURE_MILESTONE : null,
+  };
+}
+
+/** `?runner=` version fixtures: Ready with the Mac app version states on the chip. */
+export const RUNNER_VERSION_FIXTURES = ['version-current', 'version-updating', 'version-behind'] as const;
+export type RunnerVersionFixture = (typeof RUNNER_VERSION_FIXTURES)[number];
+
+export function runnerVersionFixtureState(value: string | null | undefined): RunnerVersionFixture | null {
+  return RUNNER_VERSION_FIXTURES.find((state) => state === value) ?? null;
+}
+
+/**
+ * Ready, with versions as on the frames: 1.4 up to date; 1.4 → 1.5 updating
+ * (released 20 minutes ago); 1.3 on studio-mini-prod, latest 1.5 (released
+ * two days ago).
+ */
+export function runnerVersionFixture(state: RunnerVersionFixture, now: number): RunnerHealthView {
+  const view = runnerHealthFixture('ready', now);
+  const [mbp, mini] = view.runners as [RunnerHealthRunner, RunnerHealthRunner];
+  if (state === 'version-current') {
+    return {
+      ...view,
+      runners: [{ ...mbp, appVersion: '1.4' }, { ...mini, appVersion: '1.4' }],
+      latestRelease: { version: '1.4', publishedAt: now - 3 * 24 * 60 * 60_000 },
+    };
+  }
+  if (state === 'version-updating') {
+    return {
+      ...view,
+      runners: [{ ...mbp, appVersion: '1.4' }, { ...mini, appVersion: '1.5' }],
+      latestRelease: { version: '1.5', publishedAt: now - 20 * 60_000 },
+    };
+  }
+  return {
+    ...view,
+    runners: [{ ...mbp, appVersion: '1.5' }, { ...mini, appVersion: '1.3' }],
+    latestRelease: { version: '1.5', publishedAt: now - 2 * 24 * 60 * 60_000 },
   };
 }
 
@@ -235,6 +276,7 @@ export function RunnerStatusChip({
     <span
       data-testid="runner-status-chip"
       data-runner-state={copy.state}
+      data-runner-version={copy.version?.state}
       data-size={compact ? 'compact' : 'default'}
       style={{
         display: 'inline-flex',
@@ -547,6 +589,7 @@ export function RunnerListBody({
   runners,
   production,
   now,
+  latestRelease,
   onRevoke,
   onPairAnother,
 }: {
@@ -554,6 +597,8 @@ export function RunnerListBody({
   runners: RunnerHealthRunner[];
   production: boolean;
   now: number;
+  /** With a release, each row shows its version before when it was seen. */
+  latestRelease?: RunnerHealthView['latestRelease'];
   onRevoke: (runnerId: string) => void;
   onPairAnother: () => void;
 }) {
@@ -563,19 +608,28 @@ export function RunnerListBody({
       <Heading dot={copy.dot} label={copy.label} tone={copy.warning ? 'var(--warning)' : undefined} />
       <Field label={`RUNNERS ON ${production ? 'PRODUCTION' : 'SHARED DEV'}`} value={`${registered.length} registered`} />
       <ul className="flex flex-col" style={{ gap: 12, margin: 0, padding: 0, listStyle: 'none' }}>
-        {registered.map((runner) => (
+        {registered.map((runner) => {
+          const versionLine = runnerVersionRowLine(runner, latestRelease, now);
+          return (
           <li key={runner.id} data-testid="runner-list-row" className="flex items-center justify-between" style={{ gap: 12 }}>
             <span className="flex flex-col" style={{ gap: 2, minWidth: 0 }}>
               <span style={{ fontSize: 14, color: 'var(--fg)', overflowWrap: 'anywhere' }}>{runner.id}</span>
-              <span className="ds-mono" style={{ fontSize: 10, color: 'var(--muted)' }}>
-                SEEN {runner.lastSeenAt != null ? agoLabelLong(runner.lastSeenAt, now).toUpperCase() : 'NEVER'}
-              </span>
+              {versionLine ? (
+                <span data-testid="runner-list-version" className="ds-mono" style={{ fontSize: 10, color: 'var(--muted)' }}>
+                  {versionLine}
+                </span>
+              ) : (
+                <span className="ds-mono" style={{ fontSize: 10, color: 'var(--muted)' }}>
+                  SEEN {runner.lastSeenAt != null ? agoLabelLong(runner.lastSeenAt, now).toUpperCase() : 'NEVER'}
+                </span>
+              )}
             </span>
             <button type="button" data-testid="runner-list-revoke" onClick={() => onRevoke(runner.id)} className={FOCUS} style={{ ...plainButton, fontSize: 12, color: 'var(--muted)' }}>
               Revoke
             </button>
           </li>
-        ))}
+          );
+        })}
       </ul>
       <Helper>{RUNNER_LIST_HELPER}</Helper>
       <Actions>
@@ -642,6 +696,39 @@ export function RunnerOutOfDateBody({ view, now }: { view: RunnerHealthView; now
   );
 }
 
+/**
+ * Behind (runner-version-chip.md): the runner furthest behind, its version
+ * against the latest, and the one manual download. No last runs and no
+ * Manage runners.
+ */
+export function RunnerBehindBody({ copy, now, download }: { copy: RunnerHealthCopy; now: number; download: RunnerDownload }) {
+  const version = copy.version;
+  if (!version) return null;
+  return (
+    <Stack step="status">
+      <Heading dot="warning" label="Behind" tone="var(--warning)" />
+      <div className="flex flex-col" style={{ gap: 12 }}>
+        <Field label="RUNNER" value={version.runner} />
+        <Field label="VERSION" value={version.field} />
+        <Field label="LAST SEEN" value={version.lastSeenAt != null ? agoLabel(version.lastSeenAt, now) : '—'} />
+        <Field label="MILESTONE" value={copy.milestone} />
+      </div>
+      <Helper tone="var(--warning)">{version.helper}</Helper>
+      {download ? (
+        <a
+          data-testid="runner-download-mac-app"
+          href={download.url}
+          className={FOCUS}
+          style={{ display: 'inline-flex', alignItems: 'center', gap: 6, alignSelf: 'flex-start', fontSize: 14, color: 'var(--fg)', textDecoration: 'underline', textUnderlineOffset: 3 }}
+        >
+          <Icon name="ExportSquare" />
+          {RUNNER_DOWNLOAD_MAC_APP}
+        </a>
+      ) : null}
+    </Stack>
+  );
+}
+
 /** Modal content: status, the fields, what to do on the Mac while offline, and the helper line. */
 export function RunnerStatusBody({ copy, usage, onManage }: { copy: RunnerHealthCopy; usage?: RunnerUsageCopy | null; onManage?: () => void }) {
   const tone = copy.warning ? 'var(--warning)' : undefined;
@@ -653,6 +740,7 @@ export function RunnerStatusBody({ copy, usage, onManage }: { copy: RunnerHealth
       </div>
       <div className="flex flex-col" style={{ gap: 12 }}>
         <Field label="RUNNER" value={copy.runner} />
+        {copy.version ? <Field label="VERSION" value={copy.version.field} /> : null}
         {usage ? <Field label="MODEL" value={usage.model} /> : null}
         <Field label="LAST SEEN" value={copy.lastSeen} />
         <Field label="MILESTONE" value={copy.milestone} />
@@ -888,7 +976,12 @@ export function RunnerHealth({
   // The usage read runs only while the modal shows a runner's status.
   const usageFor = querying && open && step === 'status' ? usageRunnerId(query.data) : null;
   const runnerUsage = useSafeQuery<RunnerUsageView | null>(api.runners.runnerUsage, usageFor ? { runnerId: usageFor, hostSlug } : 'skip');
-  const release = useSafeQuery<RunnerDownload>(api.runnerApp.latestDownload, querying && settingUp ? { hostSlug } : 'skip');
+  // Behind shows Download the Mac app on the status step, so the latest build is read then too.
+  const behind = now != null && query.data ? runnerVersionCopy(query.data, now)?.state === 'behind' : false;
+  const release = useSafeQuery<RunnerDownload>(
+    api.runnerApp.latestDownload,
+    querying && (settingUp || (open && step === 'status' && behind)) ? { hostSlug } : 'skip',
+  );
   const fixtureStep = fixtures ? params.get('runnerModal') : null;
   useEffect(() => {
     if (!fixtureStep || fixtureOpened) return;
@@ -917,7 +1010,12 @@ export function RunnerHealth({
   }, [step, found]);
 
   if (!staff || now == null) return null;
-  const view = fixtures ? runnerHealthFixture(runnerFixtureState(params.get('runner')), now) : query.data;
+  const versionFixture = fixtures ? runnerVersionFixtureState(params.get('runner')) : null;
+  const view = fixtures
+    ? versionFixture
+      ? runnerVersionFixture(versionFixture, now)
+      : runnerHealthFixture(runnerFixtureState(params.get('runner')), now)
+    : query.data;
   if (!view) return null;
   const copy = runnerHealthCopy(view, now);
   const download: RunnerDownload = fixtures ? FIXTURE_DOWNLOAD : release.data;
@@ -996,6 +1094,7 @@ export function RunnerHealth({
         runners={view.runners}
         production={view.production}
         now={now}
+        latestRelease={view.latestRelease}
         onRevoke={(id) => {
           setRevoking(id);
           go('revoke');
@@ -1017,6 +1116,8 @@ export function RunnerHealth({
     );
   } else if (runnerOutOfDateCopy(view, now)) {
     body = <RunnerOutOfDateBody view={view} now={now} />;
+  } else if (copy.version?.state === 'behind') {
+    body = <RunnerBehindBody copy={copy} now={now} download={download} />;
   } else if (registered.length > 0) {
     body = <RunnerStatusBody copy={copy} usage={usage} onManage={() => go('runners')} />;
   }

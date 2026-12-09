@@ -400,10 +400,12 @@ export function runnerClient({ url, token, runnerId, fetch: fetchImpl = globalTh
     // The runner app sends `paused` on every call so the Portal can show Paused.
     // `held` is every run in progress: each one gets a sign of life (protocol 4).
     // The answer may name runs to stop (protocol 5): read it with stopRequests().
-    ping: ({ paused, held } = {}) =>
+    // `appVersion` is the Mac app version on this Mac (WAREHAUS_APP_VERSION), for the chip.
+    ping: ({ paused, held, appVersion } = {}) =>
       post(RUNNER_PATHS.ping, {
         ...(paused != null ? { paused } : {}),
         ...(held?.length ? { held } : {}),
+        ...(appVersion ? { appVersion } : {}),
       }),
     appRelease: () => post(RUNNER_APP_RELEASE_PATH, {}),
     // The runner revoking its own registration, for Remove this runner in the app.

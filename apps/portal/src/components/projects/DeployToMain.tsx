@@ -67,9 +67,10 @@ export function DeployCounter({ copy, onOpen }: { copy: DeployChipCopy; onOpen?:
  * counter open the detailed Deploy modal (DeployModal), which starts a run with
  * the ticked targets or retries a failed one. Other staff open it read-only.
  * One reactive query; on mount it asks the server to compare `main` once.
- * Fixture previews read `?deploy=` (ready, mac-off, mac-only, running,
- * running-mac, failed, failed-mac, read-only, and idle, loose, none for the
- * counter) and `?deployModal=open`, and make no query.
+ * Fixture previews read `?deploy=` (ready, mac-off, mac-forced, mac-only,
+ * mac-only-zero, running, running-mac, failed, failed-mac,
+ * failed-mac-web-done, read-only, and idle, loose, none for the counter) and
+ * `?deployModal=open`, and make no query.
  * Renders nothing for a client or on a project with no deploy set up. With
  * nothing waiting it stays: "0 to deploy" and, for Peter, a disabled button.
  */
@@ -100,6 +101,7 @@ export function DeployToMain({
   const check = useMutation(api.deploys.check);
   const start = useMutation(api.deploys.start);
   const retry = useMutation(api.deploys.retry);
+  const retryMac = useMutation(api.deploys.retryMac);
 
   const checkedFor = useRef<string | null>(null);
   const hasTarget = query.data != null;
@@ -149,8 +151,14 @@ export function DeployToMain({
     const runId = view.run.id as Id<'deployRuns'>;
     void run(() => retry({ runId, hostSlug }) as Promise<Outcome>);
   };
-  // Idle has nothing to show beyond the counter, so only the button (disabled) stays.
-  const openable = chip.state !== 'idle';
+  const retryMacRun = () => {
+    if (!view.isPeter || view.run?.status !== 'failed') return;
+    const runId = view.run.id as Id<'deployRuns'>;
+    void run(() => retryMac({ runId, hostSlug }) as Promise<Outcome>);
+  };
+  // Idle opens only once `main` is compared: then it is a Mac app only release
+  // from the deployed commit. Before that only the counter shows.
+  const openable = chip.state !== 'idle' || view.sha != null;
   return (
     <div data-testid="deploy-to-main" data-deploy-state={chip.state} className="flex items-center gap-2">
       <DeployCounter copy={chip} onOpen={openable ? () => setOpen(true) : undefined} />
@@ -178,6 +186,7 @@ export function DeployToMain({
           onClose={close}
           onStart={startRun}
           onRetry={retryRun}
+          onRetryMac={retryMacRun}
         />
       ) : null}
     </div>

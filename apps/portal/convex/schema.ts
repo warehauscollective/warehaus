@@ -817,6 +817,12 @@ export default defineSchema({
      * runner app on the same version leaves this false or absent.
      */
     grilling: v.optional(v.boolean()),
+    /**
+     * The Mac app version on that Mac, from its last ping (`appVersion`, set by
+     * the app as `WAREHAUS_APP_VERSION`). Absent for an app from before
+     * automatic updates, which does not send it.
+     */
+    appVersion: v.optional(v.string()),
   })
     .index('by_runnerId', ['runnerId'])
     .index('by_registeredAt', ['registeredAt']),

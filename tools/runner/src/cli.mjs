@@ -131,9 +131,16 @@ function honourStops(reply) {
   return reply;
 }
 
+/**
+ * The Mac app version on this Mac, which the app passes as WAREHAUS_APP_VERSION.
+ * Sent on every ping for the version on the runner chip. Absent when the
+ * runner runs outside the app.
+ */
+const APP_VERSION = (process.env.WAREHAUS_APP_VERSION ?? '').trim() || undefined;
+
 /** A ping, with any stop in its answer honoured and any merged branch it names cleaned up. */
 async function ping(config, body) {
-  return tidy(config, honourStops(await client(config).ping(body)));
+  return tidy(config, honourStops(await client(config).ping({ ...body, appVersion: APP_VERSION })));
 }
 
 /** The repository and branch each run in progress works on, so a branch in use is never cleaned up. */

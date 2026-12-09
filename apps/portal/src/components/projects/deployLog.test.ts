@@ -45,30 +45,32 @@ describe('deploySteps', () => {
 });
 
 describe('deploySteps with the Mac app', () => {
-  it('lists the Mac app build, sign, notarize and publish after the web steps', () => {
-    const row: DeployLogRow = { ...base, targets: ['web', 'mac'] };
+  it('lists one Mac app step after the web steps, Released with its version once published', () => {
+    const row: DeployLogRow = { ...base, targets: ['web', 'mac'], macVersion: '1.5' };
     const steps = deploySteps(row);
-    assert.deepEqual(steps.map((step) => step.label), ['Dispatch', 'Convex', 'Vercel', 'Mac app build', 'Sign', 'Notarize', 'Publish']);
-    assert.deepEqual(steps.map((step) => step.state), ['done', 'done', 'done', 'done', 'done', 'done', 'done']);
-    assert.equal(steps[6]?.note, 'Published 15:06 UTC');
+    assert.deepEqual(steps.map((step) => step.label), ['Dispatch', 'Convex', 'Vercel', 'Mac app']);
+    assert.deepEqual(steps.map((step) => step.state), ['done', 'done', 'done', 'done']);
+    assert.equal(steps[3]?.note, 'Released 1.5 15:06 UTC');
     assert.equal(steps[2]?.note, 'Built');
   });
 
   it('a Mac-app-only run has no web steps', () => {
     const steps = deploySteps({ ...base, targets: ['mac'], convexDone: false });
-    assert.deepEqual(steps.map((step) => step.key), ['dispatch', 'mac_build', 'mac_sign', 'mac_notarize', 'mac_publish']);
+    assert.deepEqual(steps.map((step) => step.key), ['dispatch', 'mac']);
   });
 
-  it('a run failed at notarize shows the steps before it done and publish not run', () => {
+  it('a run failed at notarize keeps the web done and the Mac app Failed at Notarize', () => {
     const row: DeployLogRow = { ...base, status: 'failed', step: 'mac_notarize', targets: ['web', 'mac'] };
     const steps = deploySteps(row);
-    assert.deepEqual(steps.map((step) => step.state), ['done', 'done', 'done', 'done', 'done', 'failed', 'waiting']);
-    assert.equal(steps[6]?.note, 'Did not run');
+    assert.deepEqual(steps.map((step) => step.state), ['done', 'done', 'done', 'failed']);
+    assert.equal(steps[3]?.note, 'Failed at Notarize');
   });
 
-  it('a running Mac step reads its verb', () => {
+  it('a running Mac step reads its verb, and waits while the web runs', () => {
     const steps = deploySteps({ ...base, status: 'running', step: 'mac_sign', finishedAt: null, targets: ['web', 'mac'] });
     assert.equal(steps.find((step) => step.state === 'active')?.note, 'Signing…');
+    const web = deploySteps({ ...base, status: 'running', step: 'vercel', finishedAt: null, targets: ['web', 'mac'] });
+    assert.deepEqual(web.map((step) => step.state), ['done', 'done', 'active', 'waiting']);
   });
 
   it('a web-only row keeps the three steps', () => {
@@ -77,7 +79,7 @@ describe('deploySteps with the Mac app', () => {
 });
 
 describe('DeployModalContent', () => {
-  const render = (state: DeployFixtureState, narrow = false, ticked?: Array<'web' | 'mac'>) =>
+  const render = (state: DeployFixtureState, narrow = false, ticked?: boolean) =>
     renderToStaticMarkup(
       createElement(DeployModalContent, {
         copy: deployDialogCopy(deployFixture(state)!, narrow, ticked),
@@ -91,16 +93,20 @@ describe('DeployModalContent', () => {
     );
 
   it('renders every fixture state at 1440 and 390', () => {
-    for (const state of ['ready', 'mac-off', 'mac-only', 'running', 'running-mac', 'failed', 'failed-mac', 'read-only'] as const) {
+    for (const state of ['ready', 'mac-off', 'mac-forced', 'mac-only', 'mac-only-zero', 'running', 'running-mac', 'failed', 'failed-mac', 'failed-mac-web-done', 'read-only'] as const) {
       for (const narrow of [false, true]) assert.match(render(state, narrow), /data-deploy-dialog="/);
     }
   });
 
-  it('ready shows the targets, milestones with PR links, commits, parts and the Mac version', () => {
+  it('ready shows the Mac app checkbox, milestones with PR links, commits, parts and the version', () => {
     const html = render('ready');
     assert.match(html, /data-deploy-dialog="confirm"/);
-    assert.match(html, /data-testid="deploy-target-web" data-ticked="true"/);
-    assert.match(html, /data-testid="deploy-target-mac" data-ticked="true" data-disabled="false"/);
+    assert.match(html, /MAC APP RELEASE/);
+    assert.match(html, /data-testid="deploy-mac-box" data-ticked="true" data-disabled="false"/);
+    assert.match(html, /Also release the Mac app/);
+    assert.match(html, /Runner or Mac app code changed since 1.4/);
+    assert.match(html, />VERSION</);
+    assert.doesNotMatch(html, /TARGETS/);
     assert.match(html, /href="https:\/\/github.com\/warehauscollective\/warehaus\/pull\/212" target="_blank" rel="noreferrer"/);
     assert.match(html, /PR #(<!-- -->)?212/);
     assert.match(html, /37c0fcf → fffffff · 4 commits/);
@@ -110,28 +116,53 @@ describe('DeployModalContent', () => {
     assert.doesNotMatch(html, /data-testid="deploy-steps"/);
   });
 
-  it('mac-off leaves the Mac app unticked but tickable, with No Mac app changes', () => {
+  it('mac-off leaves the Mac app unticked but tickable, and mac-forced ticks it', () => {
     const html = render('mac-off');
     assert.match(html, /data-deploy-dialog="confirm-no-mac"/);
-    assert.match(html, /data-testid="deploy-target-mac" data-ticked="false" data-disabled="false"/);
-    assert.match(html, /No Mac app changes/);
+    assert.match(html, /data-testid="deploy-mac-box" data-ticked="false" data-disabled="false"/);
+    assert.match(html, /No Mac app changes since 1.4. Tick to release it anyway./);
+    assert.match(html, /Mac app 1.4 · stays as it is/);
+    const forced = render('mac-forced');
+    assert.match(forced, /data-testid="deploy-mac-box" data-ticked="true"/);
+    assert.match(forced, /Mac app 1.4 → 1.5/);
   });
 
-  it('running shows each step and the GitHub run link, and no targets', () => {
+  it('mac-only-zero releases only the Mac app with no WHAT CHANGES row and Deploy to main enabled', () => {
+    const html = render('mac-only-zero');
+    assert.match(html, /data-deploy-dialog="mac-only"/);
+    assert.match(html, /Releases only the Mac app. Web stays as deployed./);
+    assert.match(html, /37c0fcf · deployed main, no new commits/);
+    assert.doesNotMatch(html, /WHAT CHANGES/);
+    assert.match(html, /data-testid="deploy-confirm"/);
+    assert.doesNotMatch(html, /disabled=""[^>]*data-testid="deploy-confirm"/);
+    const off = render('mac-only-zero', false, false);
+    assert.match(off, /disabled=""[^>]*data-testid="deploy-confirm"/);
+  });
+
+  it('running shows each step and the GitHub run link, and no checkbox', () => {
     const html = render('running-mac');
     assert.match(html, /data-testid="deploy-step-mac_notarize" data-step-state="running"/);
     assert.match(html, /Notarizing…/);
     assert.match(html, /MAC APP BUILD/);
     assert.match(html, /data-testid="deploy-run-link" href="https:\/\/github.com\/warehauscollective\/warehaus\/actions\/runs\/1"/);
     assert.match(html, /View GitHub run/);
-    assert.doesNotMatch(html, /data-testid="deploy-target-/);
+    assert.doesNotMatch(html, /data-testid="deploy-mac-box/);
   });
 
-  it('failed names the step and offers Retry', () => {
-    const html = render('failed-mac');
-    assert.match(html, /data-testid="deploy-step-mac_notarize" data-step-state="failed"/);
-    assert.match(html, /Notarize failed/);
+  it('a web failure offers Retry and says the Mac app was not released', () => {
+    const html = render('failed');
+    assert.match(html, /The Mac app was not released./);
+    assert.match(html, /Not released/);
     assert.match(html, />Retry</);
+  });
+
+  it('failed-mac-web-done shows the reason and Retry Mac release', () => {
+    const html = render('failed-mac-web-done');
+    assert.match(html, /data-deploy-dialog="failed-mac"/);
+    assert.match(html, /data-testid="deploy-step-mac_notarize" data-step-state="failed"/);
+    assert.match(html, /Mac app 1.5 was not released./);
+    assert.match(html, /data-testid="deploy-mac-reason"[^>]*>Reason: Apple notarization rejected the build/);
+    assert.match(html, />Retry Mac release</);
   });
 
   it('read-only shows the notice and only Close', () => {
@@ -169,6 +200,44 @@ describe('DeployLogView', () => {
     const html = view(deployLogFixture('list'));
     assert.match(html, /href="\?milestone=fixture-filters"/);
     assert.match(html, /1 commit with no milestone/);
+  });
+
+  it('a run with the web deployed and the Mac app failed shows Mac app failed, the reason and Retry Mac release for Peter', () => {
+    const rows = deployLogFixture('mac-failed');
+    const peter = renderToStaticMarkup(
+      createElement(DeployLogView, {
+        rows,
+        summary: deployFixture('ready'),
+        state: 'ready',
+        narrow: false,
+        now: NOW,
+        onLoadMore: () => undefined,
+        onRetryMac: () => undefined,
+      }),
+    );
+    assert.match(peter, /data-testid="deploy-log-status"[^>]*>.*?Mac app failed/);
+    assert.match(peter, /f44c86e · 2 milestones · Web and Mac app 1.5/);
+    assert.match(peter, /Mac app failed at Notarize · Web deployed, so the site is live. Mac app 1.5 was not released./);
+    assert.match(peter, /data-testid="deploy-log-step-mac" data-step-state="failed"/);
+    assert.match(peter, /Failed at Notarize/);
+    assert.match(peter, /data-testid="deploy-log-mac-reason"[^>]*>Apple notarization rejected the build/);
+    assert.match(peter, /data-testid="deploy-log-retry-mac"/);
+    assert.match(peter, />Retry Mac release</);
+    // Other staff do not get the button.
+    const staff = renderToStaticMarkup(
+      createElement(DeployLogView, {
+        rows,
+        summary: deployFixture('read-only'),
+        state: 'ready',
+        narrow: false,
+        now: NOW,
+        onLoadMore: () => undefined,
+        onRetryMac: () => undefined,
+      }),
+    );
+    assert.doesNotMatch(staff, /deploy-log-retry-mac/);
+    // 390 rows name the Mac app version only.
+    assert.match(view(rows, 'ready', true), /f44c86e · 2 milestones · Mac app 1.5/);
   });
 
   it('shows the failure line on a failed run', () => {

@@ -31,9 +31,9 @@ import { adminQuery } from './_lib/wrappers';
  * main numbers the next release from it (`nextMacVersion`) and measures Mac
  * app changes from its commit.
  */
-export async function latestMacRelease(ctx: QueryCtx): Promise<{ version: string; sha: string | null } | null> {
+export async function latestMacRelease(ctx: QueryCtx): Promise<{ version: string; sha: string | null; publishedAt: number } | null> {
   const row = await ctx.db.query('runnerAppReleases').withIndex('by_build').order('desc').first();
-  return row ? { version: row.version, sha: row.sha ?? null } : null;
+  return row ? { version: row.version, sha: row.sha ?? null, publishedAt: row.publishedAt } : null;
 }
 
 /** The newest Mac app release's version, or null before the first one. */

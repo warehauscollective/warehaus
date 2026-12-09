@@ -242,6 +242,7 @@ export const summary = adminQuery({
             failure: shown.status === 'failed' ? runFailureLine(shown) : null,
             workflowUrl: shown.workflowUrl ?? null,
             targets: runTargets(shown.targets),
+            macVersion: runTargets(shown.targets).includes('mac') ? (shown.macVersion ?? null) : null,
             steps: deployStepStates(shown),
           }
         : null,
@@ -290,6 +291,7 @@ export const history = adminQuery({
         targets: runTargets(run.targets),
         stepsDone: stepsDoneOf(run),
         macFailure: run.status === 'failed' && isMacStep(run.step) ? (run.macFailure ?? null) : null,
+        macVersion: runTargets(run.targets).includes('mac') ? (run.macVersion ?? null) : null,
       });
     }
     return { page, isDone: result.isDone, continueCursor: result.continueCursor };

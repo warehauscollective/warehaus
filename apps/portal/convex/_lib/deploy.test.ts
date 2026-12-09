@@ -399,11 +399,19 @@ describe('counter and button', () => {
     });
   });
 
-  it('reads 0 to deploy with a disabled button for Peter when nothing waits', () => {
+  it('reads 0 to deploy with a disabled button for Peter when nothing waits and main is not compared', () => {
     assert.deepEqual(deployChipCopy(deployFixture('idle')), {
       state: 'idle',
       label: '0 to deploy',
       button: { label: 'Deploy to main', disabled: true },
+    });
+  });
+
+  it('at 0 to deploy lets Peter press Deploy to main for a Mac app only release once main is compared', () => {
+    assert.deepEqual(deployChipCopy(deployFixture('mac-only-zero')), {
+      state: 'idle',
+      label: '0 to deploy',
+      button: { label: 'Deploy to main', disabled: false },
     });
   });
 
@@ -444,7 +452,9 @@ describe('counter and button', () => {
   });
 
   it('has the Mac app fixtures', () => {
-    for (const state of ['mac-only', 'running-mac', 'failed-mac'] as const) assert.ok(DEPLOY_FIXTURE_STATES.includes(state));
+    for (const state of ['mac-only', 'mac-only-zero', 'mac-forced', 'running-mac', 'failed-mac', 'failed-mac-web-done'] as const) {
+      assert.ok(DEPLOY_FIXTURE_STATES.includes(state));
+    }
     const macOnly = deployFixture('mac-only')!;
     assert.deepEqual(macOnly.defaultTargets, ['mac']);
     assert.equal(macOnly.ahead, false);
@@ -464,7 +474,7 @@ describe('counter and button', () => {
 });
 
 describe('dialog copy', () => {
-  it('shows the targets, milestones with pull requests, commits, parts and Mac version before a deploy', () => {
+  it('shows the Mac app checkbox, milestones with pull requests, commits, parts and the version before a deploy', () => {
     const copy = deployDialogCopy(deployFixture('ready')!, false);
     assert.equal(copy.state, 'confirm');
     assert.equal(copy.readOnly, false);
@@ -473,23 +483,21 @@ describe('dialog copy', () => {
     assert.equal(copy.notice, null);
     assert.equal(copy.run, null);
     const confirm = copy.confirm!;
-    assert.deepEqual(confirm.targets, [
-      { key: 'web', label: 'Web', caption: 'Convex and Vercel', ticked: true, disabled: false },
-      { key: 'mac', label: 'Mac app', caption: 'Build, sign, notarize, publish', ticked: true, disabled: false },
-    ]);
+    assert.deepEqual(confirm.mac, { label: 'Also release the Mac app', caption: 'Runner or Mac app code changed since 1.4', ticked: true, disabled: false });
+    assert.deepEqual(confirm.targets, ['web', 'mac']);
     assert.deepEqual(confirm.milestones, [
       { name: 'Add filters in the project list', pr: 212, href: 'https://github.com/warehauscollective/warehaus/pull/212' },
       { name: 'Iconsax icons across the Portal', pr: 214, href: 'https://github.com/warehauscollective/warehaus/pull/214' },
     ]);
     assert.equal(confirm.range, '37c0fcf → fffffff');
     assert.equal(confirm.count, '4 commits');
-    assert.deepEqual(confirm.parts.map((part) => [part.label, part.status]), [
+    assert.deepEqual(confirm.parts!.map((part) => [part.label, part.status]), [
       ['Convex functions', 'Changes'],
       ['Convex schema', 'No change'],
       ['Portal web', 'Changes'],
       ['Runner / Mac app', 'Changes'],
     ]);
-    assert.equal(confirm.mac, 'Mac app 1.4 → 1.5');
+    assert.equal(confirm.version, 'Mac app 1.4 → 1.5');
     assert.deepEqual(copy.note, { icon: 'InfoCircle', text: 'Deploys main as it is now. Anything merged during the run waits for the next deploy.' });
     assert.deepEqual([copy.cancel, copy.primary], ['Cancel', { label: 'Deploy to main', disabled: false, loading: false }]);
   });
@@ -503,26 +511,63 @@ describe('dialog copy', () => {
   it('leaves the Mac app unticked but tickable when it did not change since the last release', () => {
     const copy = deployDialogCopy(deployFixture('mac-off')!, false);
     assert.equal(copy.state, 'confirm-no-mac');
-    const mac = copy.confirm!.targets[1]!;
-    assert.deepEqual(mac, { key: 'mac', label: 'Mac app', caption: 'No Mac app changes', ticked: false, disabled: false });
-    assert.equal(copy.confirm!.parts[3]?.status, 'No change');
-    assert.equal(copy.confirm!.mac, 'Mac app 1.4 · stays as it is');
+    assert.deepEqual(copy.confirm!.mac, {
+      label: 'Also release the Mac app',
+      caption: 'No Mac app changes since 1.4. Tick to release it anyway.',
+      ticked: false,
+      disabled: false,
+    });
+    assert.deepEqual(copy.confirm!.targets, ['web']);
+    assert.equal(copy.confirm!.parts![3]?.status, 'No change');
+    assert.equal(copy.confirm!.version, 'Mac app 1.4 · stays as it is');
     // Peter ticks it to force a release.
-    const forced = deployDialogCopy(deployFixture('mac-off')!, false, ['web', 'mac']);
+    const forced = deployDialogCopy(deployFixture('mac-off')!, false, true);
     assert.equal(forced.primary?.disabled, false);
-    assert.equal(forced.confirm!.mac, 'Mac app 1.4 → 1.5');
+    assert.deepEqual(forced.confirm!.targets, ['web', 'mac']);
+    assert.equal(forced.confirm!.version, 'Mac app 1.4 → 1.5');
   });
 
-  it('lets the Mac app go on its own and disables Deploy to main with nothing ticked', () => {
-    const view = deployFixture('mac-only')!;
-    assert.equal(deployDialogCopy(view, false, ['mac']).primary?.disabled, false);
-    assert.deepEqual(deployDialogCopy(view, false, ['mac']).confirm!.targets.map((target) => target.ticked), [false, true]);
-    assert.equal(deployDialogCopy(view, false, []).primary?.disabled, true);
-    assert.equal(deployDialogCopy({ ...view, sha: null }, false).primary?.disabled, true);
+  it('mac-forced opens with the Mac app ticked by hand and no Mac app changes', () => {
+    const copy = deployDialogCopy(deployFixture('mac-forced')!, false);
+    assert.equal(copy.state, 'confirm-no-mac');
+    assert.equal(copy.confirm!.mac.ticked, true);
+    assert.equal(copy.confirm!.mac.caption, 'No Mac app changes since 1.4. Tick to release it anyway.');
+    assert.equal(copy.confirm!.version, 'Mac app 1.4 → 1.5');
+  });
+
+  it('at 0 to deploy releases only the Mac app from the deployed commit, enabled only while ticked', () => {
+    const view = deployFixture('mac-only-zero')!;
+    const copy = deployDialogCopy(view, false);
+    assert.equal(copy.state, 'mac-only');
+    assert.equal(copy.title, 'Deploy to main?');
+    assert.equal(copy.lead, 'Nothing new to deploy. This releases only the Mac app, built from the deployed main commit 37c0fcf.');
+    assert.deepEqual(copy.confirm!.mac, {
+      label: 'Also release the Mac app',
+      caption: 'Releases only the Mac app. Web stays as deployed.',
+      ticked: true,
+      disabled: false,
+    });
+    assert.deepEqual(copy.confirm!.targets, ['mac']);
+    assert.equal(copy.confirm!.noMilestones, 'No milestone is waiting.');
+    assert.equal(`${copy.confirm!.range} · ${copy.confirm!.count}`, '37c0fcf · deployed main, no new commits');
+    assert.equal(copy.confirm!.parts, null);
+    assert.equal(copy.confirm!.version, 'Mac app 1.4 → 1.5');
+    assert.deepEqual(copy.note, { icon: 'InfoCircle', text: 'Web is not deployed again. Only the Mac app changes; the site stays as it is.' });
+    assert.deepEqual([copy.cancel, copy.primary], ['Cancel', { label: 'Deploy to main', disabled: false, loading: false }]);
+    const narrow = deployDialogCopy(view, true);
+    assert.equal(narrow.lead, 'Nothing new to deploy. This releases only the Mac app from 37c0fcf.');
+    assert.equal(narrow.confirm!.count, 'Deployed main, no new commits');
+    assert.equal(narrow.note?.text, 'Web is not deployed again. Only the Mac app changes.');
+    // Unticked, nothing would run.
+    const off = deployDialogCopy(view, false, false);
+    assert.deepEqual(off.confirm!.targets, []);
+    assert.equal(off.primary?.disabled, true);
+    assert.equal(off.confirm!.version, 'Mac app 1.4 · stays as it is');
   });
 
   it('says so when no milestone waits, with the singular for one commit', () => {
-    const copy = deployDialogCopy(deployFixture('mac-only')!, false);
+    const loose = deployFixture('loose')!;
+    const copy = deployDialogCopy({ ...loose, commitTotal: 1, range: { from: '37c0fcf', to: 'fffffff', count: 1 } }, false);
     assert.equal(copy.lead, '1 commit goes to production from one main commit.');
     assert.deepEqual(copy.confirm!.milestones, []);
     assert.equal(copy.confirm!.noMilestones, 'No milestone is waiting.');
@@ -555,9 +600,15 @@ describe('dialog copy', () => {
     assert.equal(deployDialogCopy(deployFixture('running')!, true).lead, 'Deploying 2 milestones. You can close this.');
   });
 
+  it('runs the web first and holds the Mac app as waiting for web', () => {
+    const copy = deployDialogCopy(deployFixture('deploying')!, false);
+    assert.equal(copy.run!.line, '37c0fcf · Web, then Mac app 1.5');
+    assert.deepEqual(copy.run!.steps.map((step) => step.status), ['Done', 'Building…', 'Waiting for web', 'Waiting', 'Waiting', 'Waiting']);
+  });
+
   it('names each Mac app step while it runs', () => {
     const copy = deployDialogCopy(deployFixture('running-mac')!, false);
-    assert.equal(copy.run!.line, '37c0fcf · Web and Mac app');
+    assert.equal(copy.run!.line, '37c0fcf · Web, then Mac app 1.5');
     assert.deepEqual(copy.run!.steps.map((step) => step.status), ['Done', 'Done', 'Done', 'Done', 'Notarizing…', 'Waiting']);
     assert.equal(deployStepStatus('mac_build', 'running'), 'Building…');
     assert.equal(deployStepStatus('mac_sign', 'running'), 'Signing…');
@@ -569,8 +620,16 @@ describe('dialog copy', () => {
   it('names the failed step and offers Retry from the same commit', () => {
     const copy = deployDialogCopy(deployFixture('failed')!, false);
     assert.equal(copy.title, 'Deploy failed');
-    assert.equal(copy.lead, 'Convex deployed, then Vercel failed. The site is still on the last Vercel build.');
-    assert.deepEqual(copy.run!.steps.slice(0, 2).map((step) => step.status), ['Done', 'Failed']);
+    assert.equal(copy.lead, 'Convex deployed, then Vercel failed. The site is still on the last Vercel build. The Mac app was not released.');
+    assert.deepEqual(copy.run!.steps.map((step) => step.status), ['Done', 'Failed', 'Not released', 'Not released', 'Not released', 'Not released']);
+    assert.equal(deployDialogCopy(deployFixture('failed')!, true).lead, 'Vercel failed. The site is still on the last build. The Mac app was not released.');
+    const convex = { ...deployFixture('failed')!.run!, step: 'convex' as const, convexDone: false };
+    assert.equal(
+      deployDialogCopy({ ...deployFixture('failed')!, run: convex }, false).lead,
+      'Convex did not deploy. Nothing changed in production. The Mac app was not released.',
+    );
+    const webOnly = { ...deployFixture('failed')!.run!, targets: ['web' as const], failure: null };
+    assert.equal(deployDialogCopy({ ...deployFixture('failed')!, run: webOnly }, false).lead, 'Convex deployed, then Vercel failed. The site is still on the last Vercel build.');
     assert.deepEqual(copy.note, {
       icon: 'Refresh',
       text: 'Retry runs again from the same commit, 37c0fcf. Steps that passed stay done and are skipped.',
@@ -579,11 +638,27 @@ describe('dialog copy', () => {
     assert.equal(deployDialogCopy(deployFixture('failed')!, true).note?.text, 'Retry runs again from 37c0fcf. Steps that passed stay done.');
   });
 
-  it('on a failed Mac app step says the site is live and the later steps did not start', () => {
-    const wide = deployDialogCopy(deployFixture('failed-mac')!, false);
-    assert.equal(wide.lead, 'Notarize failed. Convex and Vercel deployed, so the site is live. The Mac app was not published.');
+  it('on a failed Mac app release keeps the web, gives the reason and offers Retry Mac release', () => {
+    const wide = deployDialogCopy(deployFixture('failed-mac-web-done')!, false);
+    assert.equal(wide.state, 'failed-mac');
+    assert.equal(wide.title, 'Mac app release failed');
+    assert.equal(wide.lead, 'The Mac app release failed. Web deployed, so the site is live. Mac app 1.5 was not released.');
+    assert.equal(wide.run!.line, '37c0fcf · Web, then Mac app 1.5');
     assert.deepEqual(wide.run!.steps.map((step) => step.status), ['Done', 'Done', 'Done', 'Done', 'Failed', 'Not started']);
-    assert.equal(deployDialogCopy(deployFixture('failed-mac')!, true).lead, 'Notarize failed. The site is live. The Mac app was not published.');
+    assert.equal(wide.run!.reason, 'Reason: Apple notarization rejected the build. The app is not signed with a valid Developer ID.');
+    assert.deepEqual(wide.note, {
+      icon: 'Refresh',
+      text: 'Retry Mac release rebuilds the Mac app from the same main commit, 37c0fcf. Web stays as deployed. Nothing is rolled back.',
+    });
+    assert.deepEqual([wide.cancel, wide.primary], ['Close', { label: 'Retry Mac release', disabled: false, loading: false }]);
+    const narrow = deployDialogCopy(deployFixture('failed-mac-web-done')!, true);
+    assert.equal(narrow.lead, 'The Mac app release failed. The site is live. Mac app 1.5 was not released.');
+    assert.equal(narrow.note?.text, 'Retry Mac release rebuilds from 37c0fcf. Web stays as deployed.');
+    // No reason from the workflow: no reason line.
+    assert.equal(deployDialogCopy(deployFixture('failed-mac')!, false).run!.reason, null);
+    // A Mac app only release that failed names the step.
+    const alone = { ...deployFixture('failed-mac')!.run!, targets: ['mac' as const] };
+    assert.equal(deployDialogCopy({ ...deployFixture('failed-mac')!, run: alone }, false).lead, 'Notarize failed. The Mac app was not published.');
   });
 
   it('is read-only for staff other than Peter: the notice, no ticking, only Close', () => {
@@ -591,9 +666,10 @@ describe('dialog copy', () => {
     assert.equal(copy.readOnly, true);
     assert.equal(copy.title, 'Deploy to main');
     assert.equal(copy.notice, 'Only Peter can deploy to main');
-    assert.ok(copy.confirm!.targets.every((target) => target.disabled));
+    assert.equal(copy.confirm!.mac.disabled, true);
     assert.deepEqual([copy.cancel, copy.primary], ['Close', null]);
-    const failed = deployDialogCopy({ ...deployFixture('failed-mac')!, isPeter: false }, false);
+    const failed = deployDialogCopy({ ...deployFixture('failed-mac-web-done')!, isPeter: false }, false);
+    assert.equal(failed.state, 'failed-mac');
     assert.equal(failed.notice, 'Only Peter can deploy to main');
     assert.equal(failed.primary, null);
     assert.equal(failed.note, null);
@@ -601,7 +677,7 @@ describe('dialog copy', () => {
   });
 
   it('has a fixture for every modal state', () => {
-    for (const state of ['ready', 'mac-off', 'mac-only', 'running', 'running-mac', 'failed', 'failed-mac', 'read-only'] as const) {
+    for (const state of ['ready', 'mac-off', 'mac-forced', 'mac-only', 'mac-only-zero', 'running', 'running-mac', 'failed', 'failed-mac', 'failed-mac-web-done', 'read-only'] as const) {
       assert.ok(DEPLOY_FIXTURE_STATES.includes(state));
       assert.ok(deployFixture(state));
     }
@@ -666,7 +742,21 @@ describe('deploy log rows', () => {
       duration: '4m 12s',
       started: 'Nov 27 · 20:14 UTC',
       summary: '2 milestones · 1 loose commit',
+      release: null,
+      failure: null,
     });
+  });
+
+  it('a run whose web deployed and whose Mac app release failed reads Mac app failed with the step', () => {
+    const row: DeployLogRow = { ...base, status: 'failed', step: 'mac_notarize', targets: ['web', 'mac'], macVersion: '1.5', failure: 'x' };
+    const copy = deployLogRowCopy(row, now);
+    assert.equal(copy.status, 'Mac app failed');
+    assert.equal(copy.tone, 'danger');
+    assert.deepEqual(copy.release, { wide: 'Web and Mac app 1.5', narrow: 'Mac app 1.5' });
+    assert.equal(copy.failure, 'Mac app failed at Notarize · Web deployed, so the site is live. Mac app 1.5 was not released.');
+    // A web failure keeps the old line.
+    assert.equal(deployLogRowCopy({ ...row, step: 'vercel' }, now).status, 'Failed · Vercel');
+    assert.equal(deployLogRowCopy({ ...row, step: 'vercel' }, now).failure, 'x');
   });
 
   it('a failed run names the step that failed', () => {
