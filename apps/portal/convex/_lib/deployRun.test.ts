@@ -200,6 +200,40 @@ describe('deploy to main', () => {
     assert.equal((t.row(runId) as Row).step, 'mac_sign');
   });
 
+  // Mac App Updates, task 01: reproduces why the Mac app box was disabled. On 2026-12-08
+  // #260 (which changed apps/mac/scripts/build-release.sh) went out web only, because the
+  // production Convex that served that confirm step was still the code from before #260
+  // and had no Mac app target. The next deploy (0110d59, #262) changed no Mac path, so
+  // the box read "No Mac app changes". Mac changes are measured against the last web
+  // deploy, not the last Mac app release, so once main equals the web deploy the Mac
+  // change is lost: summary greys the box out and start refuses a Mac-only release with
+  // "Nothing to deploy". Task 3 of the milestone fixes this; this test then passes.
+  it.todo('lets Peter release the Mac app when the web is deployed but the Mac app code was never released (todo: Mac App Updates task 3, measure Mac changes against the last Mac release)', async () => {
+    const t = memoryCtx();
+    const { projectId } = seedMilestoneWorld(
+      t,
+      { name: 'More deploy options', status: 'Shipped', previewPrNumber: 260, mergedAt: 1000, deployFinishedAt: 2000 },
+      {
+        agentRepo: REPO,
+        deployedCommit: HEAD,
+        deployedAt: 2000,
+        // The compare after the web deploy: main is the deployed commit, nothing changed since it.
+        deployPending: { sha: HEAD, total: 0, commits: [], checkedAt: Date.now(), parts: { ...WEB_PARTS, convexFunctions: false, portalWeb: false } },
+      },
+    );
+    const storageId = t.storeFile();
+    // The newest Mac app release is older than HEAD, which holds Mac app changes.
+    t.seed('runnerAppReleases', { version: '0.1.0', build: 408, storageId, sha256: 'x', size: 1, minMacOS: '14.0', publishedAt: 1 });
+
+    const view = await t.call<DeploySummary | null>(summary, { projectId }, { as: 'peter' });
+    assert.equal(view?.waiting, 0);
+    // Today: 'No Mac app changes', the box is greyed out and the chip is idle with Deploy to main disabled.
+    assert.equal(view?.macDisabledReason, null);
+    // Today: { ok: false, error: 'Nothing to deploy' }.
+    const result = await t.call<{ ok: boolean }>(start, { projectId, sha: HEAD, targets: ['mac'] }, { as: 'peter' });
+    assert.equal(result.ok, true);
+  });
+
   it('tells other staff they are not Peter, and gives a project with no deploy nothing', async () => {
     const { t, projectId } = world();
     const view = await t.call<DeploySummary | null>(summary, { projectId }, { as: 'staff' });
