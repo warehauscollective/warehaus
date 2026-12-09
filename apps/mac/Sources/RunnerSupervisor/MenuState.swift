@@ -45,9 +45,9 @@ public struct MenuState: Equatable, Sendable {
     public var primary: [MenuItem]
     /// Needs attention only: Pause or Resume moves down to where the update line was.
     public var secondaryPause: MenuItem?
-    /// False on Needs attention, which has no update line in the design.
+    /// False on Needs attention, which has no version line in the design.
     public var showsUpdateLine: Bool
-    /// Working: "Update waits for this run", greyed out.
+    /// Working: an update that is ready waits for the run to end.
     public var updateWaitsForRun: Bool
 
     public init(
@@ -68,7 +68,14 @@ public struct MenuState: Equatable, Sendable {
 
     /// Maps the runner's state to the menu. `pauseRequested` is the person's
     /// choice, which the runner applies after any run in progress.
-    public static func from(_ snapshot: RunnerSnapshot, pauseRequested: Bool, now: Date, timeZone: TimeZone = .current) -> MenuState {
+    /// `updateFailures` is how many self-updates failed in a row; at three the
+    /// menu shows Needs attention (brief, Failed update on a Mac).
+    public static func from(_ snapshot: RunnerSnapshot, pauseRequested: Bool, now: Date, timeZone: TimeZone = .current, updateFailures: Int = 0) -> MenuState {
+        if updateFailures >= AppUpdateRule.failuresBeforeAttention, snapshot.attention == nil {
+            var failing = snapshot
+            failing.attention = .updateFailing
+            return from(failing, pauseRequested: pauseRequested, now: now, timeZone: timeZone)
+        }
         let wait = snapshot.usageLimitWait(at: now)
         if let reason = snapshot.attention {
             let pause = pauseRequested ? MenuItem("Resume runner", .resume) : MenuItem("Pause runner", .pause)
@@ -143,6 +150,18 @@ public struct MenuState: Equatable, Sendable {
         }
     }
 
+    /// The version line under the status rows: "Version 1.4, up to date", or
+    /// "Version 1.4, updating to 1.5" while an update downloads, waits for the
+    /// run to end, or installs. A failed one says it will retry at the next check.
+    public static func versionLine(_ phase: UpdatePhase, current: AppBuild) -> String {
+        if let incoming = phase.incomingVersion { return "Version \(current.version), updating to \(incoming)" }
+        switch phase {
+        case .failed: return "Update failed, will retry"
+        case .notWritable: return "Can't update here. Move the app to Applications."
+        default: return "Version \(current.version), up to date"
+        }
+    }
+
     /// Under the runs still going: "Usage limit: no new work until 8:31 AM".
     static func usageLimitRunsLine(_ until: Date, now: Date, timeZone: TimeZone) -> String {
         "Usage limit: no new work until \(resetTime(until, now: now, timeZone: timeZone))"
@@ -197,6 +216,7 @@ public struct MenuState: Equatable, Sendable {
         case .runnerMissing: return "The runner files are missing. Download the app again from the Portal."
         case .keepsStopping: return "The runner keeps stopping. It restarts on its own."
         case .wrongDeployment: return "This Mac is paired to a deployment this build can't use."
+        case .updateFailing: return "Update failed three times in a row. The app keeps retrying."
         }
     }
 
@@ -206,7 +226,7 @@ public struct MenuState: Equatable, Sendable {
         case .unauthorized, .notPaired: return MenuItem("Pair with the Portal…", .pairAgain)
         case .outOfDate: return MenuItem("Check for update", .checkForUpdate)
         case .keepsStopping: return MenuItem("Restart runner", .restartRunner)
-        case .unreachable, .runnerMissing, .wrongDeployment: return nil
+        case .unreachable, .runnerMissing, .wrongDeployment, .updateFailing: return nil
         }
     }
 

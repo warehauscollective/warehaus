@@ -20,12 +20,15 @@ public enum AttentionReason: String, Codable, Sendable, CaseIterable {
     case keepsStopping = "keeps_stopping"
     /// The saved pairing points at a deployment this build refuses.
     case wrongDeployment = "wrong_deployment"
+    /// The app's own self-update failed three times in a row. Set by the
+    /// app, never by the runner; the app keeps retrying every 15 minutes.
+    case updateFailing = "update_failing"
 
     /// True when only a person can fix it. Only these send a notification.
     /// The runner retries an unreachable Portal and a stopped process on its own.
     public var needsPerson: Bool {
         switch self {
-        case .unreachable, .keepsStopping: return false
+        case .unreachable, .keepsStopping, .updateFailing: return false
         default: return true
         }
     }

@@ -54,10 +54,19 @@ public struct AppBuild: Equatable, Sendable {
 }
 
 public enum AppUpdateRule {
-    /// Ask on launch, then this often, and on Check for update.
-    public static let checkInterval: TimeInterval = 6 * 60 * 60
+    /// Ask on launch, then this often (brief, Updating). Each check is one
+    /// small Portal read through the runner's secret (decision 0005).
+    public static let checkInterval: TimeInterval = 15 * 60
+    /// Failed checks, downloads or installs in a row before the menu shows Needs attention.
+    public static let failuresBeforeAttention = 3
     public static let teamIdentifier = "7XQWUC33C7"
+    /// The swap keeps the bundle id and the team signing, so the new app
+    /// reads the same UserDefaults and the runner the same Keychain item.
     public static let bundleIdentifier = "co.warehaus.runner.app"
+    /// The Keychain service the runner secret is under (`KEYCHAIN_SERVICE` in
+    /// tools/runner/src/lib.mjs). The runner reads it through `security`, so
+    /// replacing the app never touches it: no re-pairing after an update.
+    public static let keychainService = "warehaus-runner"
 
     /// `runnerAppNeedsUpdate` in apps/portal/convex/_lib/runnerApp.ts: a higher
     /// release build than this app's. An app without a build number (a debug
@@ -158,12 +167,15 @@ public enum UpdateVerifier {
 // MARK: - When to install
 
 public enum InstallGate {
-    /// Between runs only: idle, paused, or no runner process. A run in
+    /// Between runs only: paused, no runner process, or idle once the runner
+    /// has confirmed it holds for the update (it claims nothing new). A run in
     /// progress always finishes first; a starting runner gets to say where it
-    /// is before the app stops it.
+    /// is before the app stops it. Idle without the hold is not enough: the
+    /// runner could claim work the moment the app stops it.
     public static func safeToInstall(_ snapshot: RunnerSnapshot) -> Bool {
         switch snapshot.activity {
-        case .idle, .paused, .stopped: return true
+        case .paused, .stopped: return true
+        case .idle: return snapshot.heldForUpdate
         case .working, .starting: return false
         }
     }
@@ -184,37 +196,12 @@ public enum UpdatePhase: Equatable, Sendable {
     case notWritable
 }
 
-/// One row: the line, its trailing text, and whether Check for update follows it.
-public struct UpdateLine: Equatable, Sendable {
-    public var title: String
-    public var trailing: String?
-    public var offersCheck: Bool
-
-    public init(title: String, trailing: String?, offersCheck: Bool) {
-        self.title = title
-        self.trailing = trailing
-        self.offersCheck = offersCheck
-    }
-
-    /// The wording in design iteration 2. `working` is a run in progress.
-    public static func from(_ phase: UpdatePhase, current: AppBuild, working: Bool) -> UpdateLine {
-        let mine = "v\(current.version)"
-        switch phase {
-        case .upToDate:
-            // An update found now would wait for the run anyway.
-            return UpdateLine(title: "Up to date", trailing: mine, offersCheck: !working)
-        case .checking:
-            return UpdateLine(title: "Checking for update…", trailing: mine, offersCheck: false)
-        case let .downloading(version):
-            return UpdateLine(title: "Downloading update…", trailing: "v\(version)", offersCheck: false)
-        case let .ready(version):
-            return UpdateLine(title: working ? "Update waits for this run" : "Installs before the next run", trailing: "v\(version)", offersCheck: false)
-        case let .installing(version):
-            return UpdateLine(title: "Installing update…", trailing: "v\(version)", offersCheck: false)
-        case let .failed(reason):
-            return UpdateLine(title: "Update failed: \(reason)", trailing: mine, offersCheck: !working)
-        case .notWritable:
-            return UpdateLine(title: "Can't update here. Move the app to Applications.", trailing: mine, offersCheck: false)
+extension UpdatePhase {
+    /// The new version while one is on its way in, else nil.
+    public var incomingVersion: String? {
+        switch self {
+        case let .downloading(version), let .ready(version), let .installing(version): return version
+        case .upToDate, .checking, .failed, .notWritable: return nil
         }
     }
 }

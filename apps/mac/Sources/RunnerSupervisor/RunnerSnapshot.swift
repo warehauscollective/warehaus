@@ -34,6 +34,9 @@ public struct RunnerSnapshot: Equatable, Sendable {
     public var runs: [WorkInfo] = []
     /// Claude hit its usage limit: the runner takes no new work until this time.
     public var usageLimitUntil: Date?
+    /// An update is downloaded and the runner has confirmed it claims nothing
+    /// new. Set by the supervisor, never by a runner line on its own.
+    public var heldForUpdate = false
 
     public init(
         runnerId: String? = nil,

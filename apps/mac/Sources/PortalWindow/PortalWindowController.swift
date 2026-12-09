@@ -41,6 +41,8 @@ public final class PortalWindowController: NSObject {
     private var lastInputAt = Date()
     private var inputMonitor: Any?
     private var idleTimer: Timer?
+    /// The page to open first instead of home, after an update relaunch.
+    private var restoreURL: URL?
 
     public init(
         origins: PortalOrigins?,
@@ -90,6 +92,27 @@ public final class PortalWindowController: NSObject {
         } else {
             pendingLinks.append(link)
         }
+    }
+
+    // MARK: - Update relaunch
+
+    /// Before the update swap: saves whether the window is open, its frame
+    /// and the Portal page it shows.
+    public func saveForRelaunch() {
+        let url = webView?.url.flatMap { origins?.isPortal($0) == true ? $0 : nil }
+        WindowRestore.save(WindowRestore(open: window?.isVisible == true, frame: window?.frame, url: url, savedAt: Date()))
+    }
+
+    /// At launch: when an update just relaunched the app, puts the window back
+    /// as it was (or leaves it closed if it was) and returns true. False on an
+    /// ordinary launch.
+    public func restoreAfterUpdate() -> Bool {
+        guard let state = WindowRestore.take() else { return false }
+        if let url = state.url, origins?.isPortal(url) == true { restoreURL = url }
+        guard state.open else { return true }
+        show()
+        if let frame = state.frame { window?.setFrame(frame, display: true) }
+        return true
     }
 
     // MARK: - Window
@@ -172,8 +195,10 @@ public final class PortalWindowController: NSObject {
             showRefusal("This debug build only opens a localhost Portal. Launch it with -PortalURL http://localhost:<port>/projects.")
             return
         }
+        let start = restoreURL ?? origins.home
+        restoreURL = nil
         guard origins.flavor == .debug else {
-            loadFresh(origins.home)
+            loadFresh(start)
             return
         }
         // Debug: block production Convex before the first request, or load nothing.
@@ -189,7 +214,7 @@ public final class PortalWindowController: NSObject {
                     return
                 }
                 webView.configuration.userContentController.add(list)
-                self.loadFresh(origins.home)
+                self.loadFresh(start)
             }
         }
     }

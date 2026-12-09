@@ -70,6 +70,85 @@ final class RunnerSupervisorTests: XCTestCase {
         XCTAssertEqual(runner.menu.status, .ready)
     }
 
+    func testAnUpdateHoldClaimsNothingNewButLetsTheRunFinish() throws {
+        let runner = supervisor()
+        runner.start()
+        let child = try XCTUnwrap(processes.last)
+        child.emit(#"{"type":"started","runnerId":"peter-mbp-prod","production":true,"paused":false}"#)
+        child.emit(#"{"type":"working","kind":"task","milestone":"Launch","taskOrder":1}"#)
+
+        runner.holdForUpdate()
+        XCTAssertEqual(child.sent, ["pause"], "the same path as Pause after these runs")
+        XCTAssertFalse(child.terminated, "a run is never cut short")
+        XCTAssertFalse(pauseStore.paused, "the hold is never saved as the person's Pause")
+        XCTAssertFalse(runner.snapshot.heldForUpdate)
+        XCTAssertFalse(InstallGate.safeToInstall(runner.snapshot))
+        XCTAssertEqual(runner.menu.status, .working)
+
+        child.emit(#"{"type":"finished","kind":"task","milestone":"Launch","taskOrder":1,"status":"done"}"#)
+        child.emit(#"{"type":"idle"}"#)
+        XCTAssertFalse(InstallGate.safeToInstall(runner.snapshot), "idle before the runner confirms the hold")
+
+        child.emit(#"{"type":"paused"}"#)
+        XCTAssertTrue(runner.snapshot.heldForUpdate)
+        XCTAssertTrue(InstallGate.safeToInstall(runner.snapshot))
+        XCTAssertEqual(runner.menu.status, .ready, "held for an update is not shown as Paused")
+    }
+
+    func testResumeDoesNotLiftAnUpdateHold() throws {
+        let runner = supervisor()
+        runner.start()
+        let child = try XCTUnwrap(processes.last)
+        child.emit(#"{"type":"idle"}"#)
+        runner.holdForUpdate()
+        child.emit(#"{"type":"paused"}"#)
+        runner.pause()
+        runner.resume()
+        XCTAssertEqual(child.sent, ["pause", "pause"], "no resume while the update waits")
+        XCTAssertTrue(runner.snapshot.heldForUpdate)
+        XCTAssertEqual(runner.menu.status, .ready)
+    }
+
+    func testAFailedInstallLiftsTheHoldAndTheQueueGoesOn() throws {
+        let runner = supervisor()
+        runner.start()
+        let child = try XCTUnwrap(processes.last)
+        child.emit(#"{"type":"idle"}"#)
+        runner.holdForUpdate()
+        child.emit(#"{"type":"paused"}"#)
+        runner.releaseUpdateHold()
+        XCTAssertEqual(child.sent, ["pause", "resume"])
+        XCTAssertFalse(runner.snapshot.heldForUpdate)
+        XCTAssertFalse(runner.updateHold)
+    }
+
+    func testAPausedRunnerIsAlreadyHeldAndStaysPaused() throws {
+        pauseStore.paused = true
+        let runner = supervisor()
+        runner.start()
+        let child = try XCTUnwrap(processes.last)
+        child.emit(#"{"type":"started","runnerId":"peter-mbp-prod","production":true,"paused":true}"#)
+        runner.holdForUpdate()
+        XCTAssertTrue(child.sent.isEmpty)
+        XCTAssertTrue(InstallGate.safeToInstall(runner.snapshot))
+        XCTAssertEqual(runner.menu.status, .paused)
+        runner.releaseUpdateHold()
+        XCTAssertTrue(child.sent.isEmpty, "a person's Pause stays")
+    }
+
+    func testARestartWhileHeldStartsPausedForTheUpdate() throws {
+        let runner = supervisor()
+        runner.start()
+        runner.holdForUpdate()
+        runner.restart()
+        XCTAssertEqual(processes.made.last?.arguments.contains("--paused"), true)
+        let child = try XCTUnwrap(processes.last)
+        child.emit(#"{"type":"started","runnerId":"peter-mbp-prod","production":true,"paused":true}"#)
+        XCTAssertTrue(runner.snapshot.heldForUpdate)
+        XCTAssertEqual(runner.menu.status, .ready)
+        XCTAssertFalse(pauseStore.paused)
+    }
+
     func testPauseDuringARunKeepsWorkingUntilTheRunnerSaysPaused() throws {
         let runner = supervisor()
         runner.start()

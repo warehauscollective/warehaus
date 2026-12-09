@@ -3,8 +3,9 @@ import XCTest
 @testable import RunnerMenu
 @testable import RunnerSupervisor
 
-private struct FakeSource: ReleaseSource {
+private final class FakeSource: ReleaseSource, @unchecked Sendable {
     var release: AppRelease?
+    init(release: AppRelease?) { self.release = release }
     func latest() async throws -> AppRelease? { release }
 }
 
@@ -61,15 +62,32 @@ final class AppUpdaterTests: XCTestCase {
                                        bundleIdentifier: "co.warehaus.runner.app", build: 312, gatekeeperAccepted: true)
     var stops = 0
     var starts = 0
+    var holds = 0
+    var releases = 0
+    /// The order the updater called the runner and window hooks in.
+    var calls: [String] = []
+    /// A runner held for the update with nothing running.
+    let held: RunnerSnapshot = {
+        var snapshot = RunnerSnapshot(activity: .idle)
+        snapshot.heldForUpdate = true
+        return snapshot
+    }()
 
     private func updater(_ workspace: FakeWorkspace, _ swapper: FakeSwapper, release: AppRelease?) -> AppUpdater {
+        updater(workspace, swapper, source: FakeSource(release: release))
+    }
+
+    private func updater(_ workspace: FakeWorkspace, _ swapper: FakeSwapper, source: FakeSource) -> AppUpdater {
         AppUpdater(
             current: AppBuild(version: "0.1.0", build: 309),
-            source: FakeSource(release: release),
+            source: source,
             workspace: workspace,
             swapper: swapper,
-            stopRunner: { [unowned self] in self.stops += 1 },
-            startRunner: { [unowned self] in self.starts += 1 },
+            stopRunner: { [unowned self] in self.stops += 1; self.calls.append("stop") },
+            startRunner: { [unowned self] in self.starts += 1; self.calls.append("start") },
+            holdRunner: { [unowned self] in self.holds += 1; self.calls.append("hold") },
+            releaseRunner: { [unowned self] in self.releases += 1; self.calls.append("release") },
+            saveWindow: { [unowned self] in self.calls.append("saveWindow") },
             system: OperatingSystemVersion(majorVersion: 15, minorVersion: 0, patchVersion: 0),
             sleep: { _ in await Task.yield() }
         )
@@ -95,16 +113,23 @@ final class AppUpdaterTests: XCTestCase {
         await settle()
         await subject.check()
         XCTAssertEqual(subject.phase, .ready(version: "0.1.1"))
+        XCTAssertEqual(holds, 1, "the runner stops claiming new work once the update is downloaded")
         XCTAssertEqual(swapper.swapped, 0)
         XCTAssertEqual(stops, 0)
-        XCTAssertEqual(subject.line(working: true).title, "Update waits for this run")
+        XCTAssertEqual(subject.versionLine, "Version 0.1.0, updating to 0.1.1")
 
         subject.runnerChanged(RunnerSnapshot(activity: .working(WorkInfo(kind: .task, milestone: "Launch", taskOrder: 3))))
         await settle()
         XCTAssertEqual(swapper.swapped, 0)
 
+        // Idle, but the runner has not confirmed the hold yet: it could still claim.
         subject.runnerChanged(RunnerSnapshot(activity: .idle))
         await settle()
+        XCTAssertEqual(swapper.swapped, 0)
+
+        subject.runnerChanged(held)
+        await settle()
+        XCTAssertEqual(calls, ["hold", "saveWindow", "stop"], "the window is saved before the swap, the runner stopped only between runs")
         XCTAssertEqual(stops, 1)
         XCTAssertEqual(swapper.swapped, 1)
         XCTAssertEqual(swapper.launched, 1)
@@ -119,7 +144,7 @@ final class AppUpdaterTests: XCTestCase {
         swapper.checksIn = false
         swapper.newAppRuns = false
         let subject = updater(workspace, swapper, release: release)
-        subject.runnerChanged(RunnerSnapshot(activity: .idle))
+        subject.runnerChanged(held)
         await settle()
         await subject.check()
         await settle()
@@ -127,6 +152,8 @@ final class AppUpdaterTests: XCTestCase {
         XCTAssertEqual(swapper.rolledBack, 1)
         XCTAssertEqual(swapper.finished, 0)
         XCTAssertEqual(starts, 1, "the runner starts again on the old app")
+        XCTAssertEqual(Array(calls.suffix(2)), ["release", "start"], "the hold is lifted before the runner starts again")
+        XCTAssertEqual(subject.versionLine, "Update failed, will retry")
         XCTAssertEqual(subject.phase, .failed(reason: "the new version didn't start"))
     }
 
@@ -165,5 +192,41 @@ final class AppUpdaterTests: XCTestCase {
         await subject.check()
         XCTAssertEqual(subject.phase, .notWritable)
         XCTAssertEqual(workspace.unzipped, 0)
+    }
+
+    func testAPausedRunnerStillInstalls() async {
+        let workspace = FakeWorkspace(facts: goodFacts, measured: (5000, sha))
+        let swapper = FakeSwapper()
+        let subject = updater(workspace, swapper, release: release)
+        subject.runnerChanged(RunnerSnapshot(activity: .paused))
+        await subject.check()
+        await settle()
+        XCTAssertEqual(swapper.swapped, 1, "pausing stops runs, not updates")
+        XCTAssertEqual(swapper.finished, 1)
+    }
+
+    func testUpToDateSaysSoAndChecksAgainLater() async {
+        let workspace = FakeWorkspace(facts: goodFacts, measured: (5000, sha))
+        let subject = updater(workspace, FakeSwapper(), release: nil)
+        await subject.check()
+        XCTAssertEqual(subject.versionLine, "Version 0.1.0, up to date")
+        XCTAssertEqual(holds, 0)
+    }
+
+    func testThreeFailuresInARowCountUpAndUpToDateResets() async {
+        let workspace = FakeWorkspace(facts: goodFacts, measured: (5000, String(repeating: "e", count: 64)))
+        let swapper = FakeSwapper()
+        let source = FakeSource(release: release)
+        let subject = updater(workspace, swapper, source: source)
+        for expected in 1...3 {
+            await subject.check()
+            XCTAssertEqual(subject.failuresInARow, expected)
+            XCTAssertEqual(subject.phase, .failed(reason: "the download didn't match"))
+        }
+        XCTAssertEqual(swapper.swapped, 0, "a bad download is never installed")
+        XCTAssertEqual(holds, 0, "a bad download never holds the runner")
+        source.release = nil
+        await subject.check()
+        XCTAssertEqual(subject.failuresInARow, 0)
     }
 }

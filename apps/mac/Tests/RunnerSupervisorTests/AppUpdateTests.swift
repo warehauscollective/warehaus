@@ -87,30 +87,63 @@ final class InstallGateTests: XCTestCase {
         let work = WorkInfo(kind: .task, milestone: "Launch", taskOrder: 3)
         XCTAssertFalse(InstallGate.safeToInstall(RunnerSnapshot(activity: .working(work))))
         XCTAssertFalse(InstallGate.safeToInstall(RunnerSnapshot(activity: .starting)))
-        XCTAssertTrue(InstallGate.safeToInstall(RunnerSnapshot(activity: .idle)))
         XCTAssertTrue(InstallGate.safeToInstall(RunnerSnapshot(activity: .paused)))
         XCTAssertTrue(InstallGate.safeToInstall(RunnerSnapshot(activity: .stopped)))
     }
+
+    func testIdleInstallsOnlyOnceTheRunnerHoldsForTheUpdate() {
+        var idle = RunnerSnapshot(activity: .idle)
+        XCTAssertFalse(InstallGate.safeToInstall(idle), "idle but not held: it could claim work any moment")
+        idle.heldForUpdate = true
+        XCTAssertTrue(InstallGate.safeToInstall(idle))
+    }
 }
 
-final class UpdateLineTests: XCTestCase {
-    let current = AppBuild(version: "0.1.0", build: 309)
+final class UpdateScheduleTests: XCTestCase {
+    func testChecksEveryFifteenMinutes() {
+        XCTAssertEqual(AppUpdateRule.checkInterval, 15 * 60)
+        XCTAssertEqual(AppUpdateRule.failuresBeforeAttention, 3)
+    }
+}
 
-    func testWording() {
-        XCTAssertEqual(UpdateLine.from(.upToDate, current: current, working: false), UpdateLine(title: "Up to date", trailing: "v0.1.0", offersCheck: true))
-        XCTAssertEqual(UpdateLine.from(.upToDate, current: current, working: true).offersCheck, false)
-        XCTAssertEqual(UpdateLine.from(.checking, current: current, working: false).title, "Checking for update…")
-        XCTAssertEqual(UpdateLine.from(.downloading(version: "0.1.1"), current: current, working: false),
-                       UpdateLine(title: "Downloading update…", trailing: "v0.1.1", offersCheck: false))
-        XCTAssertEqual(UpdateLine.from(.ready(version: "0.1.1"), current: current, working: true).title, "Update waits for this run")
-        XCTAssertEqual(UpdateLine.from(.ready(version: "0.1.1"), current: current, working: false).title, "Installs before the next run")
-        XCTAssertEqual(UpdateLine.from(.installing(version: "0.1.1"), current: current, working: false).title, "Installing update…")
-        let failed = UpdateLine.from(.failed(reason: UpdateRejection.checksumMismatch.reason), current: current, working: false)
-        XCTAssertEqual(failed.title, "Update failed: the download didn't match")
-        XCTAssertTrue(failed.offersCheck)
-        XCTAssertEqual(UpdateLine.from(.notWritable, current: current, working: false).title, "Can't update here. Move the app to Applications.")
+/// The swap must keep what the runner registration hangs on, so an updated
+/// app never has to pair again (brief, Macs on the current version).
+final class RunnerRegistrationTests: XCTestCase {
+    private let repo = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent().deletingLastPathComponent()
+
+    private func text(_ path: String) throws -> String {
+        try String(contentsOf: repo.appendingPathComponent(path), encoding: .utf8)
     }
 
+    func testTheBundleIdNeverChanges() throws {
+        XCTAssertEqual(AppUpdateRule.bundleIdentifier, "co.warehaus.runner.app")
+        let project = try text("apps/mac/App/WarehausRunner.xcodeproj/project.pbxproj")
+        let ids = project.split(whereSeparator: \.isNewline)
+            .filter { $0.contains("PRODUCT_BUNDLE_IDENTIFIER =") }
+            .map { $0.split(separator: "=")[1].trimmingCharacters(in: CharacterSet(charactersIn: " ;\"")) }
+        XCTAssertFalse(ids.isEmpty)
+        XCTAssertEqual(Set(ids), [AppUpdateRule.bundleIdentifier], "a new bundle id loses the saved window, pause and login item")
+        XCTAssertTrue(try text("apps/mac/App/Info.plist").contains("<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>"))
+    }
+
+    func testTheTeamSigningNeverChanges() throws {
+        XCTAssertEqual(AppUpdateRule.teamIdentifier, "7XQWUC33C7")
+        XCTAssertTrue(try text("apps/mac/App/WarehausRunner.xcodeproj/project.pbxproj").contains("DEVELOPMENT_TEAM = \(AppUpdateRule.teamIdentifier);"))
+        XCTAssertTrue(try text("apps/mac/scripts/build-release.sh").contains("TEAM_ID=\"\(AppUpdateRule.teamIdentifier)\""))
+    }
+
+    func testTheKeychainServiceNeverChanges() throws {
+        XCTAssertEqual(AppUpdateRule.keychainService, "warehaus-runner")
+        XCTAssertTrue(
+            try text("tools/runner/src/lib.mjs").contains("export const KEYCHAIN_SERVICE = '\(AppUpdateRule.keychainService)';"),
+            "the runner secret moves to a new Keychain item and every Mac must pair again"
+        )
+    }
+}
+
+final class SwapOutcomeTests: XCTestCase {
     func testSwapOutcome() {
         XCTAssertEqual(SwapOutcome.decide(checkedIn: true, newAppRunning: true, waited: 1), .keepNew)
         XCTAssertEqual(SwapOutcome.decide(checkedIn: false, newAppRunning: true, waited: 1), .keepWaiting)

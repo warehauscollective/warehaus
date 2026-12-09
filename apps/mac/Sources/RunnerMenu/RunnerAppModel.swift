@@ -15,6 +15,10 @@ public protocol RunnerControl: AnyObject {
     func resume()
     func restart()
     func remove() async -> RemoveOutcome
+    /// An update is downloaded: take no new work, let runs finish.
+    func holdForUpdate()
+    /// The update did not install: take work again unless paused.
+    func releaseUpdateHold()
 }
 
 extension RunnerSupervisor: RunnerControl {
@@ -27,6 +31,8 @@ extension RunnerSupervisor: RunnerControl {
 @MainActor
 public protocol PortalOpening: AnyObject {
     func show()
+    /// Before the update swap: whether the window is open, its frame and page.
+    func saveForRelaunch()
 }
 
 extension PortalWindowController: PortalOpening {}
@@ -38,7 +44,8 @@ public final class RunnerAppModel: ObservableObject {
     @Published public private(set) var menu: MenuState
     @Published public private(set) var runnerId: String?
     @Published public private(set) var loginItemOn: Bool
-    @Published public private(set) var updateLine: UpdateLine
+    /// "Version 1.4, up to date" or "Version 1.4, updating to 1.5".
+    @Published public private(set) var versionLine: String
     @Published public private(set) var removing = false
     @Published public private(set) var removeMessage: String?
 
@@ -80,7 +87,7 @@ public final class RunnerAppModel: ObservableObject {
         self.now = now
         menu = MenuState.from(RunnerSnapshot(), pauseRequested: false, now: now())
         loginItemOn = loginItem.isEnabled
-        updateLine = updater.line(working: false)
+        versionLine = updater.versionLine
         updater.$phase
             .sink { [weak self] _ in DispatchQueue.main.async { self?.refresh() } }
             .store(in: &bag)
@@ -147,7 +154,10 @@ public final class RunnerAppModel: ObservableObject {
             workspace: LiveUpdateWorkspace(),
             swapper: LiveAppSwapper(extraArguments: forwarded),
             stopRunner: { control.stop() },
-            startRunner: { control.start() }
+            startRunner: { control.start() },
+            holdRunner: { control.holdForUpdate() },
+            releaseRunner: { control.releaseUpdateHold() },
+            saveWindow: { PortalWindowController.shared.saveForRelaunch() }
         )
         UpdateCheckIn.writeIfAsked(arguments: arguments)
         let setup = SetupModel(policy: policy, system: setupSystem, facts: setupFixture?.facts, showsPairing: setupFixture?.showsPairing ?? false)
@@ -213,11 +223,11 @@ public final class RunnerAppModel: ObservableObject {
     }
 
     private func refresh() {
-        menu = MenuState.from(snapshot, pauseRequested: pauseRequested, now: now())
-        updateLine = updater.line(working: snapshot.isWorking)
+        menu = MenuState.from(snapshot, pauseRequested: pauseRequested, now: now(), updateFailures: updater.failuresInARow)
+        versionLine = updater.versionLine
     }
 
-    /// Self-update checks: now, then every six hours. They start once the app
+    /// Self-update checks: now, then every 15 minutes (AppUpdateRule.checkInterval). They start once the app
     /// runs its own runner, since the check goes through the runner's secret.
     public func startUpdateChecks() {
         guard updateTimer == nil else { return }

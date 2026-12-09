@@ -185,6 +185,31 @@ final class MenuStateTests: XCTestCase {
         XCTAssertEqual(menu.primary.last, MenuItem("Open Portal", .openPortal))
     }
 
+    func testVersionLine() {
+        let current = AppBuild(version: "1.4", build: 14)
+        XCTAssertEqual(MenuState.versionLine(.upToDate, current: current), "Version 1.4, up to date")
+        XCTAssertEqual(MenuState.versionLine(.checking, current: current), "Version 1.4, up to date")
+        XCTAssertEqual(MenuState.versionLine(.downloading(version: "1.5"), current: current), "Version 1.4, updating to 1.5")
+        XCTAssertEqual(MenuState.versionLine(.ready(version: "1.5"), current: current), "Version 1.4, updating to 1.5")
+        XCTAssertEqual(MenuState.versionLine(.installing(version: "1.5"), current: current), "Version 1.4, updating to 1.5")
+        XCTAssertEqual(MenuState.versionLine(.failed(reason: "the download didn't match"), current: current), "Update failed, will retry")
+        XCTAssertEqual(MenuState.versionLine(.notWritable, current: current), "Can't update here. Move the app to Applications.")
+    }
+
+    func testThreeFailedUpdatesInARowIsNeedsAttention() {
+        let ready = snapshot([started, .idle])
+        XCTAssertEqual(MenuState.from(ready, pauseRequested: false, now: now, updateFailures: 2).status, .ready)
+        let failing = MenuState.from(ready, pauseRequested: false, now: now, updateFailures: 3)
+        XCTAssertEqual(failing.status, .needsAttention)
+        XCTAssertEqual(failing.lines, ["Update failed three times in a row. The app keeps retrying."])
+        XCTAssertEqual(failing.primary, [MenuItem("Open Portal", .openPortal)])
+        XCTAssertEqual(failing.secondaryPause, MenuItem("Pause runner", .pause))
+        XCTAssertFalse(AttentionReason.updateFailing.needsPerson, "it retries on its own: no notification")
+        // A reason from the runner itself comes first.
+        let github = snapshot([started, .idle, .attention(.github)])
+        XCTAssertEqual(MenuState.from(github, pauseRequested: false, now: now, updateFailures: 3).lines, [MenuState.message(for: .github)])
+    }
+
     func testAgo() {
         XCTAssertEqual(MenuState.ago(now.addingTimeInterval(-20), now: now), "just now")
         XCTAssertEqual(MenuState.ago(now.addingTimeInterval(-12 * 60), now: now), "12m ago")

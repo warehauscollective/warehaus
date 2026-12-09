@@ -40,6 +40,8 @@ public final class RunnerAppDelegate: NSObject, NSApplicationDelegate {
             for window in NSApp.windows where window.identifier?.rawValue.hasPrefix(RunnerScenes.removeWindowID) == true {
                 window.close()
             }
+            // An update relaunch puts the window back where it was instead.
+            if PortalWindowController.shared.restoreAfterUpdate() { return }
             guard RunnerAppModel.opensPortalAtLaunch() else { return }
             PortalWindowController.shared.show()
         }
