@@ -3,8 +3,19 @@ import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
 import React, { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { RUNNER_HEALTH_STATES, runnerHealthCopy, runnerHealthState } from '@convex/_lib/runnerHealth';
 import {
+  RUNNER_BEFORE_AUTO_UPDATES,
+  RUNNER_HEALTH_STATES,
+  RUNNER_UPDATING_MS,
+  runnerHealthCopy,
+  runnerHealthState,
+  runnerVersionCopy,
+  runnerVersionRowLine,
+  runnerVersionState,
+  type RunnerHealthView,
+} from '@convex/_lib/runnerHealth';
+import {
+  RunnerBehindBody,
   RunnerConfirmBody,
   RunnerListBody,
   RunnerOutOfDateBody,
@@ -20,7 +31,10 @@ import {
   runnerModalStep,
   runnerUsageCopy,
   runnerUsageFixture,
+  runnerVersionFixture,
+  runnerVersionFixtureState,
   RUNNER_USAGE_ROWS,
+  RUNNER_VERSION_FIXTURES,
 } from './RunnerStatus';
 
 // The test runner compiles JSX to React.createElement, so React has to be in scope.
@@ -142,11 +156,11 @@ describe('runner status is staff only', () => {
 
   it('moves the relative times on a local clock, not a second query', () => {
     // The chip's one query, plus the pairing lookup that runs only while staff confirm a code.
-    // Health, the pairing lookup while confirming, the download only while setting up,
-    // and the runner's usage only while the modal shows its status.
+    // Health, the pairing lookup while confirming, the download only while setting up
+    // or while the status step shows Behind, and the runner's usage only while the modal shows its status.
     assert.equal((source.match(/useSafeQuery</g) ?? []).length, 4);
     assert.match(source, /querying && open && step === 'status' \? usageRunnerId/);
-    assert.match(source, /querying && settingUp \? \{ hostSlug \} : 'skip'/);
+    assert.match(source, /querying && \(settingUp \|\| \(open && step === 'status' && behind\)\) \? \{ hostSlug \} : 'skip'/);
     assert.match(source, /RUNNER_CLOCK_MS = 20_000/);
     assert.match(source, /window\.setInterval\(\(\) => setNow\(Date\.now\(\)\), intervalMs\)/);
   });
@@ -334,5 +348,149 @@ describe('runner status modal usage', () => {
     const fixture = runnerUsageFixture(NOW);
     const unnamed = { ...fixture, runs: fixture.runs.map((run) => ({ ...run, model: null, effort: null })) };
     assert.equal(runnerUsageCopy(unnamed, NOW)?.model, '—');
+  });
+});
+
+describe('Mac app version on the runner chip', () => {
+  const HOUR = RUNNER_UPDATING_MS;
+  const latest = { version: '1.5', publishedAt: NOW - 20 * 60_000 };
+  const withRunners = (runners: RunnerHealthView['runners'], release = latest): RunnerHealthView => ({
+    ...runnerHealthFixture('ready', NOW),
+    runners,
+    latestRelease: release,
+  });
+  const fresh = NOW - 4 * 60_000;
+
+  it('rates one runner: up to date, Updating inside the hour, then Behind', () => {
+    assert.equal(runnerVersionState('1.5', latest, NOW), 'up-to-date');
+    assert.equal(runnerVersionState('1.6', latest, NOW), 'up-to-date');
+    assert.equal(runnerVersionState('1.4', latest, NOW), 'updating');
+    assert.equal(runnerVersionState('1.4', { ...latest, publishedAt: NOW - HOUR }, NOW), 'behind');
+    assert.equal(runnerVersionState('1.9', { version: '1.10', publishedAt: NOW - 2 * HOUR }, NOW), 'behind');
+    assert.equal(runnerVersionState(null, { ...latest, publishedAt: NOW - 2 * HOUR }, NOW), 'behind');
+  });
+
+  it('shows nothing new before the first release', () => {
+    const view = runnerHealthFixture('ready', NOW);
+    assert.equal(runnerVersionCopy(view, NOW), null);
+    assert.equal(runnerHealthCopy(view, NOW).compactLabel, 'Ready');
+  });
+
+  it('Up to date: Ready · version, and the version line on hover', () => {
+    const copy = runnerHealthCopy(withRunners([{ id: 'peter-mbp-prod', lastSeenAt: fresh, appVersion: '1.5' }]), NOW);
+    assert.equal(copy.compactLabel, 'Ready · 1.5');
+    assert.equal(copy.label, 'Runner ready');
+    assert.equal(copy.meta, 'Version 1.5 · up to date');
+    assert.equal(copy.version?.field, 'Mac app 1.5 · up to date');
+    assert.equal(copy.warning, false);
+    assert.equal(copy.dot, 'ready');
+  });
+
+  it('Updating: within the hour, the green dot', () => {
+    const copy = runnerHealthCopy(withRunners([{ id: 'peter-mbp-prod', lastSeenAt: fresh, appVersion: '1.4' }]), NOW);
+    assert.equal(copy.compactLabel, 'Updating');
+    assert.equal(copy.meta, 'Version 1.4 → 1.5 · within the hour');
+    assert.equal(copy.version?.field, 'Mac app 1.4 → 1.5 · updating');
+    assert.equal(copy.dot, 'ready');
+    assert.equal(copy.warning, false);
+  });
+
+  it('Behind: the warning style, naming the runner and both versions', () => {
+    const release = { version: '1.5', publishedAt: NOW - 2 * HOUR };
+    const copy = runnerHealthCopy(withRunners([{ id: 'studio-mini-prod', lastSeenAt: fresh, appVersion: '1.3' }], release), NOW);
+    assert.equal(copy.compactLabel, 'Behind');
+    assert.equal(copy.meta, '1.3 on studio-mini-prod · latest 1.5');
+    assert.equal(copy.version?.field, 'Mac app 1.3 on this Mac · latest 1.5');
+    assert.equal(copy.version?.helper, 'studio-mini-prod updates itself at its next check, within 15 minutes of coming online.');
+    assert.equal(copy.dot, 'warning');
+    assert.equal(copy.warning, true);
+  });
+
+  it('Behind with an app that sends no version asks for the one manual download', () => {
+    const release = { version: '1.5', publishedAt: NOW - 2 * HOUR };
+    const copy = runnerHealthCopy(withRunners([{ id: 'studio-mini-prod', lastSeenAt: fresh, appVersion: null }], release), NOW);
+    assert.equal(copy.meta, '— on studio-mini-prod · latest 1.5');
+    assert.equal(copy.version?.helper, RUNNER_BEFORE_AUTO_UPDATES);
+  });
+
+  it('with several runners shows the worst case and the runner furthest behind', () => {
+    const old = { version: '1.5', publishedAt: NOW - 2 * HOUR };
+    const runners = [
+      { id: 'a', lastSeenAt: fresh, appVersion: '1.5' },
+      { id: 'b', lastSeenAt: fresh, appVersion: '1.4' },
+      { id: 'c', lastSeenAt: fresh, appVersion: '1.2' },
+    ];
+    assert.equal(runnerVersionCopy(withRunners(runners, old), NOW)?.runner, 'c');
+    assert.equal(runnerVersionCopy(withRunners(runners, old), NOW)?.state, 'behind');
+    assert.equal(runnerVersionCopy(withRunners(runners), NOW)?.state, 'updating');
+    assert.equal(runnerVersionCopy(withRunners([runners[0]!]), NOW)?.state, 'up-to-date');
+  });
+
+  it('only replaces Ready: Working and Offline stay as they are', () => {
+    const working = { ...withRunners([{ id: 'a', lastSeenAt: fresh, appVersion: '1.3' }]), working: { milestoneId: 'm', milestoneName: 'M' } };
+    assert.equal(runnerHealthCopy(working, NOW).compactLabel, 'Working');
+    assert.equal(runnerHealthCopy(working, NOW).version, null);
+  });
+
+  it('lists each runner with its version before when it was seen', () => {
+    const release = { version: '1.5', publishedAt: NOW - 2 * HOUR };
+    assert.equal(runnerVersionRowLine({ id: 'a', lastSeenAt: NOW - 4 * 60_000, appVersion: '1.5' }, release, NOW), 'Version 1.5 · up to date · seen 4 min ago');
+    assert.equal(runnerVersionRowLine({ id: 'a', lastSeenAt: NOW - 4 * 60_000, appVersion: '1.3' }, release, NOW), 'Version 1.3 · behind · seen 4 min ago');
+    assert.equal(runnerVersionRowLine({ id: 'a', lastSeenAt: NOW - 4 * 60_000, appVersion: '1.4' }, latest, NOW), 'Version 1.4 · updating · seen 4 min ago');
+    assert.equal(runnerVersionRowLine({ id: 'a', lastSeenAt: null }, null, NOW), null);
+  });
+
+  it('reads the version fixtures and renders each chip at both sizes', () => {
+    assert.equal(runnerVersionFixtureState('version-behind'), 'version-behind');
+    assert.equal(runnerVersionFixtureState('ready'), null);
+    const expected = {
+      'version-current': ['Ready · 1.4', 'Version 1.4 · up to date'],
+      'version-updating': ['Updating', 'Version 1.4 → 1.5 · within the hour'],
+      'version-behind': ['Behind', '1.3 on studio-mini-prod · latest 1.5'],
+    } as const;
+    for (const state of RUNNER_VERSION_FIXTURES) {
+      const copy = runnerHealthCopy(runnerVersionFixture(state, NOW), NOW);
+      const compact = text(renderToStaticMarkup(createElement(RunnerStatusChip, { copy, compact: true })));
+      const expanded = text(renderToStaticMarkup(createElement(RunnerStatusChip, { copy })));
+      assert.equal(compact, expected[state][0], state);
+      assert.equal(expanded, `${copy.label} · ${expected[state][1]}`, state);
+    }
+    const behindChip = renderToStaticMarkup(createElement(RunnerStatusChip, { copy: runnerHealthCopy(runnerVersionFixture('version-behind', NOW), NOW) }));
+    assert.match(behindChip, /data-runner-version="behind"/);
+    assert.match(behindChip, /border:1px solid var\(--warning\)/);
+  });
+
+  it('the Ready body shows VERSION after RUNNER', () => {
+    const copy = runnerHealthCopy(runnerVersionFixture('version-current', NOW), NOW);
+    assert.match(text(renderToStaticMarkup(createElement(RunnerStatusBody, { copy }))), /RUNNER peter-mbp-prod VERSION Mac app 1.4 · up to date LAST SEEN/);
+  });
+
+  it('the Behind body names the runner and links the download, with no runs or Manage runners', () => {
+    const copy = runnerHealthCopy(runnerVersionFixture('version-behind', NOW), NOW);
+    const html = renderToStaticMarkup(createElement(RunnerBehindBody, { copy, now: NOW, download: { url: 'https://storage.test/app.zip', version: '1.5' } }));
+    assert.match(
+      text(html),
+      /^Behind RUNNER studio-mini-prod VERSION Mac app 1.3 on this Mac · latest 1.5 LAST SEEN 3d ago MILESTONE — studio-mini-prod updates itself at its next check, within 15 minutes of coming online. Download the Mac app$/,
+    );
+    assert.match(html, /href="https:\/\/storage.test\/app.zip"/);
+    assert.doesNotMatch(html, /runner-manage|runner-last-runs/);
+    const none = renderToStaticMarkup(createElement(RunnerBehindBody, { copy, now: NOW, download: null }));
+    assert.doesNotMatch(none, /runner-download-mac-app/);
+  });
+
+  it('the Runners list shows each version', () => {
+    const view = runnerVersionFixture('version-behind', NOW);
+    const html = renderToStaticMarkup(
+      createElement(RunnerListBody, {
+        copy: runnerHealthCopy(view, NOW),
+        runners: view.runners,
+        production: true,
+        now: NOW,
+        latestRelease: view.latestRelease,
+        onRevoke: () => undefined,
+        onPairAnother: () => undefined,
+      }),
+    );
+    assert.match(text(html), /peter-mbp-prod Version 1.5 · up to date · seen 4 min ago Revoke studio-mini-prod Version 1.3 · behind · seen 3 days ago Revoke/);
   });
 });

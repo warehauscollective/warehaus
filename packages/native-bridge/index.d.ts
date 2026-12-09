@@ -39,8 +39,14 @@ export type Attention = { type: 'attention'; count: number; alerts: AttentionAle
 
 export type OpenExternal = { type: 'openExternal'; url: string };
 
+/**
+ * A newer web Portal is live. `commit` is the deployed commit. The shell
+ * reloads on the next focus or when idle, never while `typing` or `modalOpen`.
+ */
+export type WebUpdateReady = { type: 'webUpdateReady'; commit: string; typing: boolean; modalOpen: boolean };
+
 export type ShellMessage = ShellHello | Navigate;
-export type PageMessage = Attention | OpenExternal;
+export type PageMessage = Attention | OpenExternal | WebUpdateReady;
 
 export type Decoded<T> = { ok: true; message: T } | { ok: false; reason: string };
 

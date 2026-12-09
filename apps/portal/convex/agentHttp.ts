@@ -128,6 +128,13 @@ async function designCheckScreenshot(ctx: ActionCtx, request: Request, runnerId:
   return json({ ok: true, storageId }, 200);
 }
 
+/** `1.4` or `1.4.2` from the ping body, or null for anything else. */
+export function runnerAppVersion(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const version = value.trim();
+  return /^\d{1,3}\.\d{1,3}(?:\.\d{1,4})?$/.test(version) ? version : null;
+}
+
 export const agentHttp = httpAction(async (ctx, request) => {
   const runnerId = (request.headers.get('x-runner-id') ?? '').trim().toLowerCase();
   if (!RUNNER_ID_PATTERN.test(runnerId)) return json({ error: RUNNER_ID_INVALID }, 400);
@@ -146,12 +153,15 @@ export const agentHttp = httpAction(async (ctx, request) => {
   // Protocol 4: claims and pings list the runs the runner holds, and each gets a sign of life.
   const signsOfLife = protocolVersion >= SIGN_OF_LIFE_PROTOCOL;
   const held = signsOfLife && Array.isArray(body.held) ? heldRunIds(body.held) : [];
+  // The Mac app version, on a ping only. An app from before automatic updates sends none.
+  const appVersion = path === RUNNER_PATHS.ping ? runnerAppVersion(body.appVersion) : null;
   const alive = await ctx.runMutation(internal.agent.touchRunner, {
     runnerId,
     tokenHash: await sha256Hex(bearer),
     protocolVersion,
     ...(paused !== undefined ? { paused } : {}),
     ...(held.length ? { alive: held } : {}),
+    ...(appVersion ? { appVersion } : {}),
   });
   if (!alive.ok) return json({ error: alive.error }, alive.status);
 

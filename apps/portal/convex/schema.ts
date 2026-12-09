@@ -103,8 +103,12 @@ export default defineSchema({
             macApp: v.boolean(),
           }),
         ),
-        /** The Mac app version on `main`, read only when the commits change the Mac app. */
+        /** The Mac app version on `main`. No longer read: the Portal numbers each release. */
         macVersion: v.optional(v.string()),
+        /** Mac app or runner code changed between the last Mac app release and `main`. */
+        macChanged: v.optional(v.boolean()),
+        /** The last Mac app release's commit that Mac compare started from. */
+        macBase: v.optional(v.string()),
       }),
     ),
     description: v.optional(v.string()),
@@ -565,6 +569,10 @@ export default defineSchema({
     looseCount: v.number(),
     /** The workflow run on GitHub, once it reports. */
     workflowUrl: v.optional(v.string()),
+    /** The version this run's Mac app release takes (`nextMacVersion`). Passed to the workflow. */
+    macVersion: v.optional(v.string()),
+    /** Why the Mac app release failed, from the workflow. The web deploy stands. */
+    macFailure: v.optional(v.string()),
     /** The open Ask on Peter after a failure. Cleared when a retry succeeds. */
     askId: v.optional(v.id('milestoneNotes')),
   }).index('by_projectId', ['projectId']),
@@ -809,6 +817,12 @@ export default defineSchema({
      * runner app on the same version leaves this false or absent.
      */
     grilling: v.optional(v.boolean()),
+    /**
+     * The Mac app version on that Mac, from its last ping (`appVersion`, set by
+     * the app as `WAREHAUS_APP_VERSION`). Absent for an app from before
+     * automatic updates, which does not send it.
+     */
+    appVersion: v.optional(v.string()),
   })
     .index('by_runnerId', ['runnerId'])
     .index('by_registeredAt', ['registeredAt']),
@@ -850,6 +864,11 @@ export default defineSchema({
     size: v.number(),
     minMacOS: v.string(),
     publishedAt: v.number(),
+    /**
+     * The `main` commit the release was built from. Deploy to main measures
+     * Mac app changes from it. Absent on a release from before it was sent.
+     */
+    sha: v.optional(v.string()),
   })
     .index('by_build', ['build']),
 

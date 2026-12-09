@@ -43,6 +43,10 @@ public enum RemoveOutcome: Equatable, Sendable {
 public final class RunnerSupervisor: ObservableObject {
     @Published public private(set) var snapshot = RunnerSnapshot()
     @Published public private(set) var pauseRequested: Bool
+    /// A downloaded update waits: the runner claims nothing new, lets its runs
+    /// finish, and the app then installs. Not the person's Pause: it is never
+    /// saved and the menu never shows Paused for it.
+    @Published public private(set) var updateHold = false
 
     public let policy: DeploymentPolicy
     private let pairing: PairingReading
@@ -102,7 +106,7 @@ public final class RunnerSupervisor: ObservableObject {
         guard policy.allows(agentURL: saved.agentURL) else { return needsAttention(.wrongDeployment) }
         guard let installation = locator.locate() else { return needsAttention(.runnerMissing) }
 
-        let child = processes.make(installation, arguments: policy.runnerArguments(paused: pauseRequested))
+        let child = processes.make(installation, arguments: policy.runnerArguments(paused: pauseRequested || updateHold))
         child.onLine = { [weak self] line in self?.receive(line) }
         child.onExit = { [weak self] code in self?.exited(code) }
         do {
@@ -141,8 +145,38 @@ public final class RunnerSupervisor: ObservableObject {
 
     public func resume() {
         setPaused(false)
+        // A held runner stays held: the update installs first, and the
+        // relaunched app takes work again.
+        if updateHold {
+            if snapshot.activity == .paused { snapshot.activity = .idle }
+            return
+        }
         process?.send("resume")
         if snapshot.activity == .paused { snapshot.activity = .idle }
+    }
+
+    /// An update is downloaded: the same path as Pause after these runs, but
+    /// not saved and not shown as Paused. Runs in progress finish; nothing new
+    /// is claimed. Once the runner says it is paused, `snapshot.heldForUpdate`
+    /// is true and the app may install.
+    public func holdForUpdate() {
+        guard !updateHold else { return }
+        updateHold = true
+        if process == nil || snapshot.activity == .paused {
+            snapshot.heldForUpdate = true
+            return
+        }
+        process?.send("pause")
+    }
+
+    /// The install did not happen (it failed or rolled back): take work again
+    /// unless the person paused.
+    public func releaseUpdateHold() {
+        guard updateHold else { return }
+        updateHold = false
+        snapshot.heldForUpdate = false
+        guard !pauseRequested else { return }
+        process?.send("resume")
     }
 
     /// Remove this runner, after the confirm dialog: stops the runner, then
@@ -172,6 +206,7 @@ public final class RunnerSupervisor: ObservableObject {
             return
         }
         snapshot.apply(event, at: now())
+        if updateHold { followHold(event) }
         if case .working = event { restartAttempt = 0 }
         if case .idle = event { restartAttempt = 0 }
     }
@@ -192,6 +227,20 @@ public final class RunnerSupervisor: ObservableObject {
         schedule(delay) { [weak self] in
             guard let self, !self.stopping, self.process == nil else { return }
             self.start()
+        }
+    }
+
+    /// The runner's paused line while held for an update is the hold taking
+    /// effect. Unless the person paused too, it shows as idle between runs.
+    private func followHold(_ event: RunnerEvent) {
+        switch event {
+        case .paused, .started(_, _, true):
+            snapshot.heldForUpdate = true
+            if !pauseRequested { snapshot.activity = .idle }
+        case .working:
+            snapshot.heldForUpdate = false
+        default:
+            break
         }
     }
 

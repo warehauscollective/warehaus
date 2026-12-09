@@ -1,6 +1,6 @@
 import Foundation
 
-/// The Swift copy of `packages/native-bridge/index.mjs`. Same four messages,
+/// The Swift copy of `packages/native-bridge/index.mjs`. Same five messages,
 /// same rules, checked against the same `fixtures/messages.json`.
 public enum NativeBridge {
     /// Bump only with a matching TypeScript change.
@@ -68,6 +68,9 @@ public enum ShellMessage: Equatable, Sendable {
 public enum PageMessage: Equatable, Sendable {
     case attention(count: Int, alerts: [AttentionAlert])
     case openExternal(url: URL)
+    /// A newer web Portal is live at `commit`. Reload on the next focus or
+    /// when idle, never while the page says it is `typing` or has a modal open.
+    case webUpdateReady(commit: String, typing: Bool, modalOpen: Bool)
 }
 
 public struct BridgeRefusal: Error, Equatable, Sendable {
@@ -81,6 +84,7 @@ public enum BridgeDecoder {
         switch m["type"] as? String {
         case "attention": return decodeAttention(m)
         case "openExternal": return decodeOpenExternal(m)
+        case "webUpdateReady": return decodeWebUpdateReady(m)
         case "shell.hello", "navigate":
             return refuse("\(m["type"]!) is not a page to shell message")
         default: return refuse("unknown message type")
@@ -96,7 +100,7 @@ public enum BridgeDecoder {
         case "navigate":
             guard let url = m["url"] as? String, isPortalLink(url) else { return refuse("url must be a warehaus:// link") }
             return .success(.navigate(url: url))
-        case "attention", "openExternal":
+        case "attention", "openExternal", "webUpdateReady":
             return refuse("\(m["type"]!) is not a shell to page message")
         default: return refuse("unknown message type")
         }
@@ -155,6 +159,22 @@ public enum BridgeDecoder {
             return refuse("url must be an https link")
         }
         return .success(.openExternal(url: url))
+    }
+
+    private static func decodeWebUpdateReady(_ m: [String: Any]) -> Result<PageMessage, BridgeRefusal> {
+        guard let commit = m["commit"] as? String,
+              commit.range(of: "^[0-9a-f]{40}$", options: .regularExpression) != nil
+        else { return refuse("commit must be a 40 character commit sha") }
+        guard let typing = bool(m["typing"]), let modalOpen = bool(m["modalOpen"]) else {
+            return refuse("typing and modalOpen must be true or false")
+        }
+        return .success(.webUpdateReady(commit: commit, typing: typing, modalOpen: modalOpen))
+    }
+
+    /// JSON booleans arrive as NSNumber backed by CFBoolean; plain numbers are refused.
+    private static func bool(_ value: Any?) -> Bool? {
+        guard let n = value as? NSNumber, CFGetTypeID(n) == CFBooleanGetTypeID() else { return nil }
+        return n.boolValue
     }
 
     private static func isPortalLink(_ text: String) -> Bool {

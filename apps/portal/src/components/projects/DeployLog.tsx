@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, type CSSProperties, type ReactNode } from 'react';
-import { usePaginatedQuery, type PaginatedQueryReference } from 'convex/react';
+import { useMutation, usePaginatedQuery, type PaginatedQueryReference } from 'convex/react';
 import { useSearchParams } from 'next/navigation';
 import { api } from '@convex/_generated/api';
 import type { Id } from '@convex/_generated/dataModel';
@@ -15,6 +15,9 @@ import {
   deployStepName,
   deployStepPlan,
   deployStepStatus,
+  DEPLOY_RETRY_MAC,
+  macReleaseFailed,
+  runTargets,
   type DeployLogRow,
   type DeployStep,
   type DeployLogTone,
@@ -69,7 +72,8 @@ export function useDeploysTab({
 }
 
 export type DeployStepState = 'done' | 'active' | 'failed' | 'waiting';
-export type DeployStepLine = { key: DeployStep; label: string; state: DeployStepState; note: string };
+/** `mac` is the Mac app release as one line: build, sign, notarize and publish. */
+export type DeployStepLine = { key: DeployStep | 'mac'; label: string; state: DeployStepState; note: string };
 
 /** "20:14 UTC". */
 export function deployClock(at: number): string {
@@ -88,10 +92,12 @@ const DONE_NOTE: Record<DeployStep, string> = {
 };
 
 /**
- * The steps of one run (dispatch, then Convex and Vercel for Web, then the
- * Mac app build, sign, notarize and publish for the Mac app) and where each
- * stands. Only the start and the finish are stored, so the finish time goes
- * on the last step that completed.
+ * The steps of one run (dispatch, then Convex and Vercel for Web, then one
+ * Mac app line for the Mac app release) and where each stands. The Mac app
+ * line covers build, sign, notarize and publish: it reads the verb of the step
+ * in hand, "Failed at <Step>" on a failed release, and "Released <version>"
+ * once published. Only the start and the finish are stored, so the finish time
+ * goes on the last step that completed.
  */
 export function deploySteps(row: DeployLogRow): DeployStepLine[] {
   const order: DeployStep[] = ['dispatch', ...deployStepPlan(row.targets)];
@@ -105,7 +111,7 @@ export function deploySteps(row: DeployLogRow): DeployStepLine[] {
   }
   else current = row.convexDone ? 2 : row.status === 'failed' ? 0 : 1;
   const last = order.length - 1;
-  return order.map((key, index) => {
+  const lines = order.map((key, index) => {
     let state: DeployStepState;
     if (index < current) state = 'done';
     else if (index === current) state = row.status === 'failed' ? 'failed' : 'active';
@@ -117,8 +123,24 @@ export function deploySteps(row: DeployLogRow): DeployStepLine[] {
     else if (key === 'dispatch') note = `Started ${deployClock(row.startedAt)}`;
     else if (index === last && finished) note = `${DONE_NOTE[key]} ${finished}`;
     else note = DONE_NOTE[key];
-    return { key, label: deployStepName(key), state, note };
+    return { key, label: deployStepName(key), state, note } as DeployStepLine;
   });
+  const macLines = lines.filter((line) => line.key.startsWith('mac_'));
+  if (macLines.length === 0) return lines;
+  const failedAt = macLines.find((line) => line.state === 'failed');
+  const activeAt = macLines.find((line) => line.state === 'active');
+  let mac: DeployStepLine;
+  if (failedAt) {
+    mac = { key: 'mac', label: 'Mac app', state: 'failed', note: `Failed at ${failedAt.label}` };
+  } else if (activeAt) {
+    mac = { key: 'mac', label: 'Mac app', state: 'active', note: activeAt.note };
+  } else if (macLines.every((line) => line.state === 'done')) {
+    const released = row.macVersion ? `Released ${row.macVersion}` : 'Released';
+    mac = { key: 'mac', label: 'Mac app', state: 'done', note: finished ? `${released} ${finished}` : released };
+  } else {
+    mac = { key: 'mac', label: 'Mac app', state: 'waiting', note: macLines[0]!.note };
+  }
+  return [...lines.filter((line) => !line.key.startsWith('mac_')), mac];
 }
 
 /** "Workflow portal-deploy #152" from a GitHub Actions run URL. */
@@ -198,8 +220,20 @@ function looseLine(count: number): string {
 }
 
 /** Released milestones, steps and run facts. The 1440 expanded row and the 390 sheet share it. */
-function DeployDetail({ row, narrow, onOpenMilestone }: { row: DeployLogRow; narrow: boolean; onOpenMilestone?: (id: string) => void }) {
+function DeployDetail({
+  row,
+  narrow,
+  onOpenMilestone,
+  onRetryMac,
+}: {
+  row: DeployLogRow;
+  narrow: boolean;
+  onOpenMilestone?: (id: string) => void;
+  /** Retry Mac release, for Peter on the latest run when its Mac app release failed. */
+  onRetryMac?: () => void;
+}) {
   const steps = deploySteps(row);
+  const copy = deployLogRowCopy(row, 0);
   const facts: Array<[string, ReactNode]> = [
     ['Attempt', String(row.attempt)],
     ['Commit', row.sha],
@@ -228,9 +262,14 @@ function DeployDetail({ row, narrow, onOpenMilestone }: { row: DeployLogRow; nar
             <span style={mono}>{step.note}</span>
           </div>
         ))}
-        {row.failure ? (
+        {copy.failure ? (
           <p data-testid="deploy-log-failure" style={{ ...body, margin: 0, color: 'var(--danger-text)' }}>
-            {row.failure}
+            {copy.failure}
+          </p>
+        ) : null}
+        {row.macFailure && macReleaseFailed(row) ? (
+          <p data-testid="deploy-log-mac-reason" style={{ ...mono, margin: 0, color: 'var(--danger)' }}>
+            {row.macFailure}
           </p>
         ) : null}
       </div>
@@ -243,15 +282,23 @@ function DeployDetail({ row, narrow, onOpenMilestone }: { row: DeployLogRow; nar
           </div>
         ))}
         {row.workflowUrl ? <WorkflowLink url={row.workflowUrl}>{workflowLabel(row.workflowUrl)}</WorkflowLink> : null}
+        {onRetryMac ? (
+          <span className="mt-1">
+            <OutlineButton testId="deploy-log-retry-mac" nowrap height={42} paddingInline={16} onClick={onRetryMac}>
+              {DEPLOY_RETRY_MAC}
+            </OutlineButton>
+          </span>
+        ) : null}
       </div>
     </div>
   );
 }
 
-function RowHeadline({ row, summary }: { row: DeployLogRow; summary: string }) {
+function RowHeadline({ row, summary, release }: { row: DeployLogRow; summary: string; release: string | null }) {
   return (
     <span style={{ ...body, fontWeight: 500 }}>
       {row.sha} · {summary}
+      {release ? ` · ${release}` : ''}
     </span>
   );
 }
@@ -268,6 +315,7 @@ function WideRow({
   open,
   onToggle,
   onOpenMilestone,
+  onRetryMac,
   now,
 }: {
   row: DeployLogRow;
@@ -275,6 +323,7 @@ function WideRow({
   open: boolean;
   onToggle: () => void;
   onOpenMilestone?: (id: string) => void;
+  onRetryMac?: () => void;
   now: number;
 }) {
   const copy = deployLogRowCopy(row, now);
@@ -291,9 +340,9 @@ function WideRow({
           {copy.status}
         </span>
         <div className="flex min-w-0 flex-col gap-1">
-          <RowHeadline row={row} summary={copy.summary} />
+          <RowHeadline row={row} summary={copy.summary} release={copy.release?.wide ?? null} />
           <span style={mono}>{startedLine(row, copy.duration, false)}</span>
-          {row.failure ? <span style={{ ...body, color: 'var(--danger-text)' }}>{row.failure}</span> : null}
+          {copy.failure ? <span style={{ ...body, color: 'var(--danger-text)' }}>{copy.failure}</span> : null}
         </div>
         <div className="flex items-center gap-4">
           {row.workflowUrl ? <WorkflowLink url={row.workflowUrl}>View workflow</WorkflowLink> : null}
@@ -313,7 +362,7 @@ function WideRow({
       </div>
       {open ? (
         <div id={detailId} style={{ marginTop: 20 }}>
-          <DeployDetail row={row} narrow={false} onOpenMilestone={onOpenMilestone} />
+          <DeployDetail row={row} narrow={false} onOpenMilestone={onOpenMilestone} onRetryMac={onRetryMac} />
         </div>
       ) : null}
     </li>
@@ -331,9 +380,9 @@ function NarrowRow({ row, first, onOpen, now }: { row: DeployLogRow; first: bool
         </span>
         <span style={mono}>{copy.started}</span>
       </div>
-      <RowHeadline row={row} summary={copy.summary} />
+      <RowHeadline row={row} summary={copy.summary} release={copy.release?.narrow ?? null} />
       <span style={mono}>{startedLine(row, copy.duration, true)}</span>
-      {row.failure ? <span style={{ ...body, color: 'var(--danger-text)' }}>{row.failure}</span> : null}
+      {copy.failure ? <span style={{ ...body, color: 'var(--danger-text)' }}>{copy.failure}</span> : null}
       <div className="mt-1 flex items-center justify-between gap-2">
         {row.workflowUrl ? <WorkflowLink url={row.workflowUrl}>View workflow</WorkflowLink> : <span />}
         <button
@@ -351,7 +400,19 @@ function NarrowRow({ row, first, onOpen, now }: { row: DeployLogRow; first: bool
   );
 }
 
-function DetailSheet({ row, onClose, onOpenMilestone, now }: { row: DeployLogRow; onClose: () => void; onOpenMilestone?: (id: string) => void; now: number }) {
+function DetailSheet({
+  row,
+  onClose,
+  onOpenMilestone,
+  onRetryMac,
+  now,
+}: {
+  row: DeployLogRow;
+  onClose: () => void;
+  onOpenMilestone?: (id: string) => void;
+  onRetryMac?: () => void;
+  now: number;
+}) {
   const copy = deployLogRowCopy(row, now);
   const took = row.finishedAt != null ? `took ${copy.duration}` : copy.duration;
   return (
@@ -375,6 +436,7 @@ function DetailSheet({ row, onClose, onOpenMilestone, now }: { row: DeployLogRow
         <DeployDetail
           row={row}
           narrow
+          onRetryMac={onRetryMac}
           onOpenMilestone={
             onOpenMilestone
               ? (id) => {
@@ -471,6 +533,7 @@ export function DeployLogView({
   now,
   onLoadMore,
   onOpenMilestone,
+  onRetryMac,
 }: {
   rows: DeployLogRow[];
   summary: DeploySummary | null | undefined;
@@ -479,8 +542,15 @@ export function DeployLogView({
   now: number;
   onLoadMore: () => void;
   onOpenMilestone?: (id: string) => void;
+  /** Retry Mac release for a run. Shown only to Peter, on the latest run when its Mac app release failed. */
+  onRetryMac?: (runId: string) => void;
 }) {
   const [openId, setOpenId] = useState<string | null>(rows[0]?.id ?? null);
+  const latest = rows[0];
+  const retryFor = (row: DeployLogRow) =>
+    onRetryMac && summary?.isPeter && latest && row.id === latest.id && macReleaseFailed(row) && runTargets(row.targets).includes('mac')
+      ? () => onRetryMac(row.id)
+      : undefined;
   const [sheetId, setSheetId] = useState<string | null>(null);
   const latestDone = rows.find((row) => row.status === 'done') ?? null;
   const sheetRow = sheetId ? rows.find((row) => row.id === sheetId) ?? null : null;
@@ -509,6 +579,7 @@ export function DeployLogView({
                     open={openId === row.id}
                     onToggle={() => setOpenId((current) => (current === row.id ? null : row.id))}
                     onOpenMilestone={onOpenMilestone}
+                    onRetryMac={retryFor(row)}
                   />
                 ),
               )}
@@ -525,7 +596,7 @@ export function DeployLogView({
         )}
       </div>
       {narrow && sheetRow ? (
-        <DetailSheet row={sheetRow} now={now} onClose={() => setSheetId(null)} onOpenMilestone={onOpenMilestone} />
+        <DetailSheet row={sheetRow} now={now} onClose={() => setSheetId(null)} onOpenMilestone={onOpenMilestone} onRetryMac={retryFor(sheetRow)} />
       ) : null}
     </div>
   );
@@ -538,6 +609,7 @@ const historyQuery = api.deploys.history as unknown as PaginatedQueryReference;
 function LiveDeployLog({ projectId, hostSlug, narrow, onOpenMilestone }: { projectId: string; hostSlug?: string; narrow: boolean; onOpenMilestone?: (id: string) => void }) {
   const summary = useSafeQuery<DeploySummary | null>(api.deploys.summary, { projectId: projectId as Id<'projects'>, hostSlug });
   const history = usePaginatedQuery(historyQuery, { projectId: projectId as Id<'projects'>, hostSlug }, { initialNumItems: DEPLOY_LOG_PAGE_SIZE });
+  const retryMac = useMutation(api.deploys.retryMac);
   if (summary.error) throw new Error(summary.error);
   const state: DeployLogListState =
     history.status === 'LoadingFirstPage'
@@ -556,6 +628,10 @@ function LiveDeployLog({ projectId, hostSlug, narrow, onOpenMilestone }: { proje
       now={Date.now()}
       onLoadMore={() => history.loadMore(DEPLOY_LOG_PAGE_SIZE)}
       onOpenMilestone={onOpenMilestone}
+      onRetryMac={(runId) => {
+        // The run's state comes back through the summary and history queries.
+        void retryMac({ runId: runId as Id<'deployRuns'>, hostSlug }).catch(() => undefined);
+      }}
     />
   );
 }
@@ -573,6 +649,7 @@ function FixtureDeployLog({ narrow, onOpenMilestone }: { narrow: boolean; onOpen
       now={Date.UTC(2026, 10, 30, 12)}
       onLoadMore={() => undefined}
       onOpenMilestone={onOpenMilestone}
+      onRetryMac={() => undefined}
     />
   );
 }
@@ -581,7 +658,7 @@ function FixtureDeployLog({ narrow, onOpenMilestone }: { narrow: boolean; onOpen
  * Staff-only Deploys tab on the project page (Figma P10 · Project deploys):
  * every Deploy to main run, newest first, 20 a page, with the released
  * milestones, the steps and the workflow link. Clients get nothing and make no
- * query. Fixture previews read `?deployLog=list|empty|failed|running`.
+ * query. Fixture previews read `?deployLog=list|empty|failed|running|mac-failed`.
  */
 export function DeployLog({ projectId, staff, fixtures, live, hostSlug, onOpenMilestone }: DeployLogProps) {
   const narrow = useMaxWidth(767);

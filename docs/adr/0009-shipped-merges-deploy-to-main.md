@@ -175,3 +175,21 @@ D3. **The Mac app steps.** `portal-deploy.yml` runs the Mac app on a macOS job a
 D4. **Retry skips steps that succeeded.** A failed run keeps the steps that passed. Retry runs again from the same commit and tells the workflow to skip them. The Mac app build is redone unless publish succeeded, because build output does not outlive a workflow run.
 
 D5. **The detailed Deploy modal replaces the simple confirm.** Deploy to main and the counter open it. Before a run it shows the targets, the Shipped milestones with their pull request links, the commit range from the deployed commit to `main` with a count, which parts change (Convex functions, Convex schema, Portal web, Runner / Mac app), and the Mac app version current → new. During a run it shows each step live and links the GitHub run. On failure it names the step and offers Retry (Peter only). It covers only the deploy about to run or running; history stays in the Deploys tab. Staff other than Peter open it read-only with "Only Peter can deploy to main". Clients never see it (`deploys.summary` is staff only). Spec: `docs/design/deploy-modal.md`.
+
+## Amendment, 2026-12-08: the Mac app releases on its own, after web, with automatic versions
+
+Built in the Portal milestone "Mac App Updates" (task 3, server side). It settles D2 of the amendment of 2026-12-07 and replaces D1's Mac app rule. Who deploys does not change: only Peter, only from `main`, only through Deploy to main.
+
+Why: on 2026-12-08 a Mac app change (#260) went out web only, and the next deploy measured Mac app changes from that web deploy, so the box read "No Mac app changes" and the Mac app could never be released until another commit touched `apps/mac` or `tools/runner` (task 1's finding).
+
+M1. **Target rules** (`deployTargetsAllowed()` in `apps/portal/convex/_lib/deploy.ts`). Web needs `main` ahead of production. The Mac app is allowed whether or not it changed: Peter's tick forces a release. While `main` is ahead the web always goes, so a Mac app release alone ("Mac app only") is only for a `main` production already runs; it builds from the deployed commit. Anything else is refused: no target, an unknown target, the web with nothing new ("Nothing to deploy"), or the Mac app alone while `main` is ahead ("The web deploys first, then the Mac app"). A Convex schema change does not need its own rule: the web always goes with it.
+
+M2. **Mac app changes are measured from the last Mac app release.** Each release stores the `main` commit it was built from (`runnerAppReleases.sha`, sent by `publish-release.sh`). `deploys.refreshMain` makes one more bounded GitHub compare from that commit to `main` when it differs from the deployed commit. `summary.parts.macApp` and the default tick read that answer, so a Mac change that went out web only still ticks the box. A release with no commit recorded (every one before this amendment) counts as changed.
+
+M3. **The modal opens at 0 waiting.** `summary` returns the parts, the Mac app tick and the commit to send even when nothing waits. With nothing new on `main` the Mac app starts ticked, and Deploy to main releases only the Mac app from the deployed commit.
+
+M4. **Release order.** The Mac app job runs only after the web job succeeded, or alone when the run has no web step. If Convex or Vercel fails, no Mac app is released.
+
+M5. **A failed Mac app release leaves the web deploy standing.** The Portal records the web as deployed (deployed commit, milestones deployed) as soon as Vercel reports, not when the whole run ends. A Mac app failure marks the run failed at its step with the reason from the workflow (`deployRuns.macFailure`), and nothing is rolled back. Peter's **Retry Mac release** (`deploys.retryMac`) rebuilds the Mac app from the same commit with the web steps skipped. The generic Retry stays for a web failure.
+
+M6. **Versions are automatic.** No one types a version. A run with the Mac app takes `nextMacVersion(latest)`: the minor version after the newest release (1.4 to 1.5, 1.9 to 1.10), and 1.0 for the first release or after a version below 1.0 (the app on Peter's Mac was 0.1.0). Numbers never go back. The Portal stores it on the run and passes it to the workflow as `mac_version`; `build-release.sh` takes it as `MARKETING_VERSION` and refuses an empty or malformed one on a release build.

@@ -424,6 +424,9 @@ export function memoryCtx() {
         if (table !== '_storage') throw new MemoryCtxError(`Unknown system table "${table}"`);
         return makeQuery(store, table, readLog);
       },
+      normalizeId(table: string, id: string) {
+        return table === '_storage' && typeof id === 'string' && tableOf(id) === '_storage' ? id : null;
+      },
     },
   };
 

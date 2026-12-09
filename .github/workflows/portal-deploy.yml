@@ -4,9 +4,13 @@ name: portal-deploy
 # Deploy to main. From one commit on main it deploys the targets he ticked:
 #   web  Convex production, then Vercel production (job `deploy`, Linux)
 #   mac  the Mac app: build, sign, notarize and publish (job `mac`, macOS),
-#        after the web job when both are ticked, alone for the Mac app only
+#        only after the web job succeeded when both are ticked, alone for a
+#        Mac app release from the deployed commit. If the web fails, no Mac
+#        app is released. A Mac app failure leaves the web deploy standing.
 # Each step reports back to the Portal (scripts/deploy-report.mjs). A retry
-# passes the steps that already succeeded on this commit in `skip`.
+# passes the steps that already succeeded on this commit in `skip`. The Mac
+# app version comes from the Portal in `mac_version` (it numbers each release;
+# no one types one) and goes to the build as MARKETING_VERSION.
 #
 # Secrets come from the protected `production` environment, which is limited
 # to this workflow on main (repository secrets are read there too):
@@ -38,6 +42,11 @@ on:
         required: false
         default: ""
         type: string
+      mac_version:
+        description: The version the Mac app release takes (1.4, 1.5), from the Portal. Needed when targets include mac.
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
@@ -53,6 +62,7 @@ env:
   DEPLOY_RUN_ID: ${{ inputs.run_id }}
   DEPLOY_TARGETS: ${{ inputs.targets }}
   DEPLOY_SKIP: ${{ inputs.skip }}
+  DEPLOY_MAC_VERSION: ${{ inputs.mac_version }}
   # The Portal's report route on production Convex: /deploy-run
   DEPLOY_REPORT_URL: https://unique-turtle-383.convex.site/deploy-run
   WORKFLOW_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -102,6 +112,10 @@ jobs:
           # The Mac app's build output does not survive between runs, so a
           # retry builds, signs and notarizes again unless publish succeeded.
           if has "$targets" mac && ! has "$DEPLOY_SKIP" mac_publish; then mac=true; fi
+          if [ "$mac" = true ]; then
+            [[ "$DEPLOY_MAC_VERSION" =~ ^[0-9]{1,3}\.[0-9]{1,3}(\.[0-9]{1,4})?$ ]] \
+              || { echo "mac_version must look like 1.4 when the Mac app is a target"; exit 1; }
+          fi
           web=false
           if [ "$convex" = true ] || [ "$vercel" = true ]; then web=true; fi
           if [ "$web" = false ] && [ "$mac" = false ]; then
@@ -113,7 +127,7 @@ jobs:
             echo "web=$web"
             echo "mac=$mac"
           } >> "$GITHUB_OUTPUT"
-          echo "Targets: $targets. Skip: ${DEPLOY_SKIP:-none}. Convex $convex, Vercel $vercel, Mac app $mac."
+          echo "Targets: $targets. Skip: ${DEPLOY_SKIP:-none}. Convex $convex, Vercel $vercel, Mac app $mac${DEPLOY_MAC_VERSION:+ $DEPLOY_MAC_VERSION}."
 
       - name: Report the failure
         if: failure()
@@ -194,7 +208,9 @@ jobs:
         run: |
           set -euo pipefail
           [ -z "$(git status --porcelain)" ] || { echo "The checkout is not clean"; git status --short; exit 1; }
-          npx --yes vercel@50.14.0 deploy --prod --yes --token "$VERCEL_TOKEN"
+          # The build's commit, so the Mac app window can tell a newer web Portal is live.
+          npx --yes vercel@50.14.0 deploy --prod --yes --token "$VERCEL_TOKEN" \
+            --build-env NEXT_PUBLIC_PORTAL_BUILD_SHA="$(git rev-parse HEAD)"
 
       - name: Report Vercel deployed
         if: env.RUN_VERCEL == 'true'
@@ -217,14 +233,17 @@ jobs:
   mac:
     name: Mac app (build, sign, notarize and publish)
     needs: [plan, deploy]
-    # After the web job when both targets are ticked (and only if it
-    # succeeded), alone when the web job had nothing to do.
+    # Only after the web job succeeded when both targets are ticked, so a
+    # failed Convex or Vercel deploy releases no Mac app. Alone only when the
+    # plan had no web step (a Mac app release from the deployed commit, or a
+    # Retry Mac release that skips the web steps that already succeeded).
     if: >-
       always()
       && github.ref == 'refs/heads/main'
       && needs.plan.result == 'success'
       && needs.plan.outputs.mac == 'true'
-      && (needs.deploy.result == 'success' || needs.deploy.result == 'skipped')
+      && (needs.deploy.result == 'success'
+          || (needs.deploy.result == 'skipped' && needs.plan.outputs.web == 'false'))
     runs-on: macos-15
     environment: production
     timeout-minutes: 60
@@ -232,6 +251,10 @@ jobs:
       DEPLOY_REPORT_SECRET: ${{ secrets.DEPLOY_REPORT_SECRET }}
       DEPLOY_STEP: mac_build
       WEB_RAN: ${{ needs.deploy.result == 'success' }}
+      # The release number from the Portal. build-release.sh refuses an empty or bad one.
+      MARKETING_VERSION: ${{ inputs.mac_version }}
+      # The Mac app scripts write a failed stage's reason here; the failure report sends it.
+      DEPLOY_FAILURE_REASON_FILE: apps/mac/build/failure-reason.txt
     # Each stage sets DEPLOY_STEP before it runs, so a failure names it, and
     # reports when it succeeds. build-release.sh runs once per stage
     # (--stage build|sign|notarize) in the same checkout. The notarize stage

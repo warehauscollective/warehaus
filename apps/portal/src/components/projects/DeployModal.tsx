@@ -4,10 +4,10 @@ import { useState, type CSSProperties, type ReactNode } from 'react';
 import {
   deployDialogCopy,
   type DeployDialogCopy,
+  type DeployMacBox,
   type DeployStepRow,
   type DeploySummary,
   type DeployTargetKey,
-  type DeployTargetRow,
 } from '@convex/_lib/deploy';
 import { Icon } from '@/components/ui/Icon';
 import { PortalModal } from '@/components/ui/PortalModal';
@@ -36,27 +36,31 @@ function Row({ label, labelWidth, first, children, testId }: { label: string; la
   );
 }
 
-function TargetBox({ target, readOnly, onToggle }: { target: DeployTargetRow; readOnly: boolean; onToggle: (key: DeployTargetKey, on: boolean) => void }) {
-  const greyed = target.disabled && !readOnly;
+/**
+ * "Also release the Mac app" under MAC APP RELEASE. Never greyed for Peter:
+ * he can tick it with no changes to force a release. Other staff see it at 70%
+ * and cannot tick it.
+ */
+function MacBox({ box, readOnly, onToggle }: { box: DeployMacBox; readOnly: boolean; onToggle: (on: boolean) => void }) {
   return (
     <label
-      data-testid={`deploy-target-${target.key}`}
-      data-ticked={target.ticked ? 'true' : 'false'}
-      data-disabled={target.disabled ? 'true' : 'false'}
-      className="flex flex-1 items-start gap-3"
+      data-testid="deploy-mac-box"
+      data-ticked={box.ticked ? 'true' : 'false'}
+      data-disabled={box.disabled ? 'true' : 'false'}
+      className="flex items-start gap-3"
       style={{
-        border: `1px solid ${target.ticked && !target.disabled ? 'var(--fg)' : 'var(--border)'}`,
+        border: `1px solid ${box.ticked && !box.disabled ? 'var(--fg)' : 'var(--border)'}`,
         borderRadius: 12,
         padding: '12px 14px',
-        opacity: greyed ? 0.45 : readOnly ? 0.7 : 1,
-        cursor: target.disabled ? 'default' : 'pointer',
+        opacity: readOnly ? 0.7 : 1,
+        cursor: box.disabled ? 'default' : 'pointer',
         minWidth: 0,
       }}
     >
-      <PortalCheckbox checked={target.ticked} disabled={target.disabled} onChange={(on) => onToggle(target.key, on)} />
+      <PortalCheckbox checked={box.ticked} disabled={box.disabled} onChange={onToggle} />
       <span className="flex min-w-0 flex-col">
-        <span style={{ ...body, fontWeight: 500 }}>{target.label}</span>
-        <span style={mono}>{target.caption}</span>
+        <span style={{ ...body, fontWeight: 500 }}>{box.label}</span>
+        <span style={mono}>{box.caption}</span>
       </span>
     </label>
   );
@@ -97,7 +101,7 @@ export function DeployModalContent({
   error: string | null;
   onClose: () => void;
   onPrimary: () => void;
-  onToggle: (key: DeployTargetKey, on: boolean) => void;
+  onToggle: (on: boolean) => void;
 }) {
   const confirm = copy.confirm;
   const run = copy.run;
@@ -121,12 +125,8 @@ export function DeployModalContent({
         {confirm ? (
           <>
             <div className="flex flex-col gap-2">
-              <span style={mono}>TARGETS</span>
-              <div className={narrow ? 'flex flex-col gap-2' : 'flex gap-3'}>
-                {confirm.targets.map((target) => (
-                  <TargetBox key={target.key} target={target} readOnly={copy.readOnly} onToggle={onToggle} />
-                ))}
-              </div>
+              <span style={mono}>MAC APP RELEASE</span>
+              <MacBox box={confirm.mac} readOnly={copy.readOnly} onToggle={onToggle} />
             </div>
             <div data-testid="deploy-rows" style={card}>
               <Row label="MILESTONES" labelWidth={labelWidth} first testId="deploy-milestones">
@@ -156,6 +156,7 @@ export function DeployModalContent({
                   </span>
                 )}
               </Row>
+              {confirm.parts ? (
               <Row label="WHAT CHANGES" labelWidth={labelWidth} first={false} testId="deploy-parts">
                 {confirm.parts.map((part) => (
                   <span key={part.key} data-part={part.key} data-changes={part.changes ? 'true' : 'false'} className="flex items-center gap-2">
@@ -168,8 +169,9 @@ export function DeployModalContent({
                   </span>
                 ))}
               </Row>
-              <Row label="MAC APP" labelWidth={labelWidth} first={false} testId="deploy-mac-version">
-                <span style={body}>{confirm.mac}</span>
+              ) : null}
+              <Row label="VERSION" labelWidth={labelWidth} first={false} testId="deploy-mac-version">
+                <span style={body}>{confirm.version}</span>
               </Row>
             </div>
           </>
@@ -203,6 +205,11 @@ export function DeployModalContent({
                 </div>
               ))}
             </div>
+            {run.reason ? (
+              <p data-testid="deploy-mac-reason" style={{ ...mono, margin: 0, color: 'var(--danger)' }}>
+                {run.reason}
+              </p>
+            ) : null}
             {run.link ? (
               <a data-testid="deploy-run-link" href={run.link.href} target="_blank" rel="noreferrer" style={{ ...linkStyle, ...body }}>
                 {run.link.label}
@@ -243,7 +250,8 @@ export function DeployModalContent({
 /**
  * The detailed Deploy modal. It reads the summary the project page already
  * holds, keeps the ticked targets, and hands Deploy to main and Retry back to
- * DeployToMain, which calls `deploys.start` and `deploys.retry`.
+ * DeployToMain, which calls `deploys.start`, `deploys.retry` and, for a
+ * failed Mac app release, `deploys.retryMac` (Retry Mac release, Peter only).
  */
 export function DeployModal({
   view,
@@ -253,6 +261,7 @@ export function DeployModal({
   onClose,
   onStart,
   onRetry,
+  onRetryMac,
 }: {
   view: DeploySummary;
   narrow: boolean;
@@ -261,17 +270,19 @@ export function DeployModal({
   onClose: () => void;
   onStart: (targets: DeployTargetKey[]) => void;
   onRetry: () => void;
+  onRetryMac: () => void;
 }) {
-  const [ticked, setTicked] = useState<DeployTargetKey[]>(view.defaultTargets);
+  const [ticked, setTicked] = useState<boolean>(view.defaultTargets.includes('mac'));
   const copy = deployDialogCopy(view, narrow, ticked);
-  const toggle = (key: DeployTargetKey, on: boolean) => {
+  const toggle = (on: boolean) => {
     if (copy.readOnly || busy) return;
-    setTicked((now) => (on ? [...now.filter((item) => item !== key), key] : now.filter((item) => item !== key)));
+    setTicked(on);
   };
   const primary = () => {
     if (copy.readOnly || !copy.primary || copy.primary.disabled) return;
-    if (copy.confirm) onStart(copy.confirm.targets.filter((target) => target.ticked).map((target) => target.key));
+    if (copy.confirm) onStart(copy.confirm.targets);
     else if (copy.state === 'failed') onRetry();
+    else if (copy.state === 'failed-mac') onRetryMac();
   };
   return (
     <PortalModal

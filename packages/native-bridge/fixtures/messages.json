@@ -78,6 +78,16 @@
       "name": "open an external link",
       "direction": "pageToShell",
       "message": { "type": "openExternal", "url": "https://github.com/warehauscollective/warehaus/pull/185" }
+    },
+    {
+      "name": "web update ready while idle",
+      "direction": "pageToShell",
+      "message": { "type": "webUpdateReady", "commit": "1debf1f0c2a9e6b3d4f5a6b7c8d9e0f1a2b3c4d5", "typing": false, "modalOpen": false }
+    },
+    {
+      "name": "web update ready while typing in a modal",
+      "direction": "pageToShell",
+      "message": { "type": "webUpdateReady", "commit": "1debf1f0c2a9e6b3d4f5a6b7c8d9e0f1a2b3c4d5", "typing": true, "modalOpen": true }
     }
   ],
   "invalid": [
@@ -185,6 +195,21 @@
       "name": "open a file link",
       "direction": "pageToShell",
       "message": { "type": "openExternal", "url": "file:///etc/passwd" }
+    },
+    {
+      "name": "web update ready with a short commit",
+      "direction": "pageToShell",
+      "message": { "type": "webUpdateReady", "commit": "1debf1f", "typing": false, "modalOpen": false }
+    },
+    {
+      "name": "web update ready without typing",
+      "direction": "pageToShell",
+      "message": { "type": "webUpdateReady", "commit": "1debf1f0c2a9e6b3d4f5a6b7c8d9e0f1a2b3c4d5", "modalOpen": false }
+    },
+    {
+      "name": "web update ready sent by the shell",
+      "direction": "shellToPage",
+      "message": { "type": "webUpdateReady", "commit": "1debf1f0c2a9e6b3d4f5a6b7c8d9e0f1a2b3c4d5", "typing": false, "modalOpen": false }
     }
   ]
 }

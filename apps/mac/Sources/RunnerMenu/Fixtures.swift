@@ -66,6 +66,18 @@ public final class FixtureControl: RunnerControl {
     public func start() {}
     public func stop() {}
     public func restart() {}
+    /// Debug fixtures run no runner: the hold is the next idle moment.
+    public func holdForUpdate() {
+        var (snapshot, paused) = subject.value
+        snapshot.heldForUpdate = true
+        subject.send((snapshot, paused))
+    }
+
+    public func releaseUpdateHold() {
+        var (snapshot, paused) = subject.value
+        snapshot.heldForUpdate = false
+        subject.send((snapshot, paused))
+    }
 
     public func pause() {
         var (snapshot, _) = subject.value

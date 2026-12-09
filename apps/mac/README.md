@@ -79,6 +79,20 @@ notifications on top of both (ADR-0006, decision 8):
   claims `badge` and `openExternal` always and `notify` only while the Mac
   allows it, and is sent again when that changes. Clicking a notification
   opens the window and hands the alert's raw link to the page.
+
+  Dock and window: the app always has a Dock icon (no `LSUIElement`). Every
+  launch, by hand or at login, opens the window; a Dock click always brings
+  it to the front, building it again if needed. Closing it (red button or
+  Cmd-W) only hides it: the app, the runner and the Dock icon stay, and only
+  Quit stops the app.
+
+  Matching the web: every load and reload clears the WKWebView disk and
+  memory caches (never cookies or local storage) and loads past the cache.
+  When production runs a newer web build than the page, the page sends
+  `webUpdateReady` with whether someone is typing or has a modal open. The
+  window reloads the page it is on at the next focus, or after 2 minutes
+  with no input (`WebReload`), never while typing or with a modal open, and
+  at most once per deployed commit.
 - **NotificationRouting** is the one `UNUserNotificationCenter` delegate.
   The window tags its notifications `source: portal`, the runner menu tags
   its act-only ones `source: runner`, and the app delegate registers a click
@@ -109,19 +123,49 @@ Between runs, never during one (Portal decision 0005, ADR-0005 amendment of
 2026-11-26). The rules are in `AppUpdate.swift` (RunnerSupervisor), the file
 and process work in `AppUpdater.swift` (RunnerMenu).
 
-- Checks on launch, every 6 hours and on Check for update, once the app runs
-  its own runner, through `app-release` (`POST /agent/app-release`). Newer
-  means a higher build number.
+Silent and automatic on every staff Mac: no prompt, no terminal, no
+re-pairing, and no Check for update item.
+
+- Checks on launch and every 15 minutes (`AppUpdateRule.checkInterval`), once
+  the app runs its own runner, through `app-release` (`POST /agent/app-release`
+  with the runner secret, decision 0005): one small Portal read per check.
+  Newer means a higher build number.
 - Downloads to `~/Library/Application Support/co.warehaus.runner.app/Updates`
   and checks size and SHA-256, then `codesign --verify`, team `7XQWUC33C7`,
   bundle id `co.warehaus.runner.app`, the build named by the release, and
-  `spctl`.
-- Installs only when the runner is idle, paused or stopped: stops it, swaps
-  the bundle (rollback copy in `Updates/rollback`), and opens the new app with
-  `-UpdateCheckIn <file>`. The old app rolls back if there is no check-in
-  within 45 seconds.
+  `spctl`. A download that fails any check is thrown away and never
+  installed; the current version keeps running and the next check tries
+  again. The menu says "Update failed, will retry", and after three failures
+  in a row Needs attention.
+- With an update downloaded, the supervisor holds the runner
+  (`RunnerSupervisor.holdForUpdate`): the same `pause` as Pause after these
+  runs, but never saved and never shown as Paused in the menu. Runs in
+  progress finish; nothing new is claimed. A run is never cut short.
+- Installs once the runner has confirmed the hold (its `paused` line), or is
+  paused or stopped (`InstallGate`): saves the Portal window (open or not,
+  its frame and page, `WindowRestore` in UserDefaults), stops the runner,
+  swaps the bundle (rollback copy in `Updates/rollback`), and opens the new
+  app with `-UpdateCheckIn <file>`. The old app rolls back if there is no
+  check-in within 45 seconds, and the runner takes work again.
+- The new app puts the window back where it was and starts the runner with
+  the saved Pause choice, so the queue goes on, and a paused Mac comes back
+  Paused. Pausing stops runs, not updates.
+- The swap keeps the bundle id and the team signing, and the runner secret
+  stays in the Keychain under the `warehaus-runner` service, which the runner
+  reads through `security`. So an update never asks to pair again.
+  `RunnerRegistrationTests` fails if any of the three changes.
+- The menu shows "Version 1.4, up to date", or "Version 1.4, updating to 1.5"
+  while an update downloads, waits for a run or installs.
 - An app it cannot replace in place says "Can't update here. Move the app to
   Applications."
+
+### Macs on an older app
+
+A Mac on a version from before 15-minute silent updates takes one manual
+download: Download the Mac app from the runner health chip in the Portal,
+quit the old app and replace it in Applications. The new app finds the
+runner registration in the Keychain and the saved runner file, so it does
+not pair again. Every later release arrives on its own.
 
 ## Production only
 
@@ -174,8 +218,9 @@ To check the Portal window against a local fixtures preview (no Convex):
 PORTAL_PORT=3190 NEXT_PUBLIC_SITE_URL=http://localhost:3190 NEXT_PUBLIC_PORTAL_FIXTURES=1 npm run dev -w @warehaus/portal
 ```
 
-Then run the debug app with `-RunnerFixture ready -OpenPortalWindow YES
--PortalURL http://localhost:3190/projects`. Debug-only arguments
+Then run the debug app with `-RunnerFixture ready
+-PortalURL http://localhost:3190/projects` (the window opens at launch;
+`-OpenPortalWindow NO` keeps it closed). Debug-only arguments
 `-PortalWindowSize 1024x768`, `-PortalAppearance dark|light` and
 `-PortalWindowSnapshot <folder>` size the window, force the appearance and
 write a PNG plus what the page made of the shell (`data-shell`, the hello,

@@ -19,6 +19,8 @@ export type RunnerHealthRunner = {
   protocolVersion?: number | null;
   /** Paused from the runner app on its Mac: it takes no new work. */
   paused?: boolean;
+  /** The Mac app version from its last ping. Null for an app from before automatic updates. */
+  appVersion?: string | null;
 };
 export type RunnerHealthMilestone = { milestoneId: string; milestoneName: string };
 
@@ -39,6 +41,8 @@ export type RunnerHealthView = {
   registeredCount?: number;
   /** The lowest runner protocol the Portal takes claims from. */
   protocolMin?: number;
+  /** The latest Mac app release, for the version on the chip. Null before the first one. */
+  latestRelease?: { version: string; publishedAt: number } | null;
 };
 
 export const RUNNER_HEALTH_STATES = ['ready', 'working', 'paused', 'offline', 'offline-building', 'no-repo', 'no-runner'] as const;
@@ -148,6 +152,127 @@ const LABEL: Record<RunnerHealthState, { full: string; compact: string }> = {
 
 export type RunnerDot = 'ready' | 'warning' | 'offline' | 'unset';
 
+/** A runner is Updating for this long after a release, then Behind (Mac App Updates brief). */
+export const RUNNER_UPDATING_MS = 60 * 60_000;
+
+export const RUNNER_VERSION_STATES = ['up-to-date', 'updating', 'behind'] as const;
+export type RunnerVersionState = (typeof RUNNER_VERSION_STATES)[number];
+
+export const RUNNER_DOWNLOAD_MAC_APP = 'Download the Mac app';
+export const RUNNER_BEFORE_AUTO_UPDATES =
+  'This Mac app is from before automatic updates, so it cannot update itself. Download the Mac app once: it replaces the old app and keeps the runner paired. Every later update is automatic.';
+
+/** `1.4` or `1.4.2` as numbers, or null. */
+function versionParts(value: string | null | undefined): number[] | null {
+  const match = /^(\d{1,3})\.(\d{1,3})(?:\.(\d{1,4}))?$/.exec(value?.trim() ?? '');
+  return match ? [Number(match[1]), Number(match[2]), Number(match[3] ?? 0)] : null;
+}
+
+/** Sort compare for Mac app versions. A missing or unreadable version sorts first. */
+export function compareAppVersions(a: string | null | undefined, b: string | null | undefined): number {
+  const left = versionParts(a);
+  const right = versionParts(b);
+  if (!left || !right) return (left ? 1 : 0) - (right ? 1 : 0);
+  return left[0]! - right[0]! || left[1]! - right[1]! || left[2]! - right[2]!;
+}
+
+/**
+ * One runner against the latest release: up to date when it runs that
+ * version or a later one; Updating for up to an hour after the release;
+ * then Behind. An app that sends no version counts as the oldest.
+ */
+export function runnerVersionState(
+  appVersion: string | null | undefined,
+  latest: { version: string; publishedAt: number },
+  now: number,
+): RunnerVersionState {
+  if (appVersion && compareAppVersions(appVersion, latest.version) >= 0) return 'up-to-date';
+  return now - latest.publishedAt < RUNNER_UPDATING_MS ? 'updating' : 'behind';
+}
+
+const VERSION_RANK: Record<RunnerVersionState, number> = { 'up-to-date': 0, updating: 1, behind: 2 };
+const VERSION_WORD: Record<RunnerVersionState, string> = { 'up-to-date': 'up to date', updating: 'updating', behind: 'behind' };
+
+export type RunnerVersionCopy = {
+  state: RunnerVersionState;
+  /** The runner the chip names: the one furthest behind, or the latest seen when all are up to date. */
+  runner: string;
+  /** Its version, or — when its app sends none. */
+  onMac: string;
+  latest: string;
+  label: string;
+  compactLabel: string;
+  meta: string;
+  /** The VERSION field in the modal. */
+  field: string;
+  /** Behind only: why, and what to do. */
+  helper: string | null;
+  /** Its last-seen time, for the Behind body. Null when never seen. */
+  lastSeenAt: number | null;
+};
+
+/**
+ * The version states on the runner chip (docs/design/runner-version-chip.md).
+ * With several runners the chip shows the worst case: Behind if any runner is
+ * behind, else Updating, else Up to date, naming the runner furthest behind.
+ * Null before the first release or with no runner.
+ */
+export function runnerVersionCopy(view: RunnerHealthView, now: number): RunnerVersionCopy | null {
+  const latest = view.latestRelease;
+  if (!latest || view.runners.length === 0) return null;
+  const rated = view.runners.map((runner) => ({ runner, state: runnerVersionState(runner.appVersion, latest, now) }));
+  const worst = rated.reduce((a, b) => (VERSION_RANK[b.state] > VERSION_RANK[a.state] ? b : a)).state;
+  const pick =
+    worst === 'up-to-date'
+      ? latestRunner(view.runners)!
+      : rated
+          .filter((one) => one.state === worst)
+          .map((one) => one.runner)
+          .reduce((a, b) => (compareAppVersions(b.appVersion, a.appVersion) < 0 ? b : a));
+  const onMac = pick.appVersion ?? RUNNER_EMPTY;
+  const base = { state: worst, runner: pick.id, onMac, latest: latest.version, lastSeenAt: pick.lastSeenAt };
+  if (worst === 'up-to-date') {
+    const version = pick.appVersion ?? latest.version;
+    return {
+      ...base,
+      label: 'Runner ready',
+      compactLabel: `Ready · ${version}`,
+      meta: `Version ${version} · up to date`,
+      field: `Mac app ${version} · up to date`,
+      helper: null,
+    };
+  }
+  if (worst === 'updating') {
+    return {
+      ...base,
+      label: 'Updating',
+      compactLabel: 'Updating',
+      meta: `Version ${onMac} → ${latest.version} · within the hour`,
+      field: `Mac app ${onMac} → ${latest.version} · updating`,
+      helper: null,
+    };
+  }
+  return {
+    ...base,
+    label: 'Behind',
+    compactLabel: 'Behind',
+    meta: `${onMac} on ${pick.id} · latest ${latest.version}`,
+    field: `Mac app ${onMac} on this Mac · latest ${latest.version}`,
+    // An app that sends no version is from before automatic updates and needs the one manual download.
+    helper: pick.appVersion
+      ? `${pick.id} updates itself at its next check, within 15 minutes of coming online.`
+      : RUNNER_BEFORE_AUTO_UPDATES,
+  };
+}
+
+/** The second line of one runner in the Runners list: "Version 1.4 · up to date · seen 4 min ago". */
+export function runnerVersionRowLine(runner: RunnerHealthRunner, latest: RunnerHealthView['latestRelease'], now: number): string | null {
+  if (!latest) return null;
+  const state = runnerVersionState(runner.appVersion, latest, now);
+  const seen = runner.lastSeenAt != null ? agoLabelLong(runner.lastSeenAt, now) : RUNNER_NOT_SEEN;
+  return `Version ${runner.appVersion ?? RUNNER_EMPTY} · ${VERSION_WORD[state]} · seen ${seen}`;
+}
+
 export type RunnerHealthCopy = {
   state: RunnerHealthState;
   dot: RunnerDot;
@@ -163,6 +288,8 @@ export type RunnerHealthCopy = {
   lastSeen: string;
   milestone: string;
   helper: string;
+  /** The Mac app version states, on Ready only. Null otherwise or before the first release. */
+  version: RunnerVersionCopy | null;
 };
 
 /** Every string the chip and the modal show for one state. */
@@ -173,6 +300,7 @@ export function runnerHealthCopy(view: RunnerHealthView, now: number): RunnerHea
     warning: state === 'offline-building',
     label: LABEL[state].full,
     compactLabel: LABEL[state].compact,
+    version: null,
   };
   if (state === 'no-repo') {
     return {
@@ -221,13 +349,26 @@ export function runnerHealthCopy(view: RunnerHealthView, now: number): RunnerHea
     };
   }
   if (state === 'ready') {
-    return {
+    const ready: RunnerHealthCopy = {
       ...base,
       ...fields,
       dot: 'ready',
       meta: `${name} · seen ${seen}`,
       milestone: RUNNER_EMPTY,
       helper: 'The runner will start an agent when a milestone moves to Building.',
+    };
+    // The version states replace Ready when the runner is ready.
+    const version = runnerVersionCopy(view, now);
+    if (!version) return ready;
+    const behind = version.state === 'behind';
+    return {
+      ...ready,
+      version,
+      label: version.label,
+      compactLabel: version.compactLabel,
+      meta: version.meta,
+      dot: behind ? 'warning' : 'ready',
+      warning: behind,
     };
   }
   if (state === 'offline-building') {

@@ -7,6 +7,10 @@
  *
  * Reads DEPLOY_REPORT_URL, DEPLOY_REPORT_SECRET, DEPLOY_RUN_ID, DEPLOY_SHA,
  * DEPLOY_STEP and WORKFLOW_URL from the environment. It deploys nothing.
+ * A failure also sends its reason, one line: DEPLOY_FAILURE_REASON, or the
+ * first line of the file DEPLOY_FAILURE_REASON_FILE names (the Mac app
+ * scripts write apps/mac/build/failure-reason.txt). The Portal shows it on a
+ * failed Mac app release.
  * A report the Portal refuses fails the step, so a deploy never goes on
  * without the Portal knowing where it is.
  */
@@ -18,7 +22,29 @@ export const EVENTS = new Set([
   'failed',
 ]);
 
-export function reportBody(event, env) {
+import { readFileSync } from 'node:fs';
+
+/** One line, at most 300 characters, or null. */
+export function cleanReason(value) {
+  if (typeof value !== 'string') return null;
+  const line = value.replace(/\s+/g, ' ').trim().slice(0, 300);
+  return line || null;
+}
+
+/** The failure reason from the environment or the file it names, or null. */
+export function failureReason(env, readFile = (path) => readFileSync(path, 'utf8')) {
+  const direct = cleanReason(env.DEPLOY_FAILURE_REASON);
+  if (direct) return direct;
+  const path = env.DEPLOY_FAILURE_REASON_FILE?.trim();
+  if (!path) return null;
+  try {
+    return cleanReason(readFile(path).split('\n').find((line) => line.trim()) ?? '');
+  } catch {
+    return null;
+  }
+}
+
+export function reportBody(event, env, reason = null) {
   if (!EVENTS.has(event)) throw new Error(`Unknown event: ${event}`);
   const runId = env.DEPLOY_RUN_ID?.trim();
   const sha = env.DEPLOY_SHA?.trim();
@@ -30,6 +56,7 @@ export function reportBody(event, env) {
     event,
     ...(event === 'failed' && step && STEPS.has(step) ? { step } : {}),
     ...(env.WORKFLOW_URL ? { url: env.WORKFLOW_URL } : {}),
+    ...(event === 'failed' && cleanReason(reason) ? { reason: cleanReason(reason) } : {}),
   };
 }
 
@@ -37,7 +64,7 @@ async function send(event, env) {
   const url = env.DEPLOY_REPORT_URL?.trim();
   const secret = env.DEPLOY_REPORT_SECRET?.trim();
   if (!url || !secret) throw new Error('DEPLOY_REPORT_URL and DEPLOY_REPORT_SECRET are required');
-  const body = JSON.stringify(reportBody(event, env));
+  const body = JSON.stringify(reportBody(event, env, event === 'failed' ? failureReason(env) : null));
   let last = '';
   for (let attempt = 1; attempt <= 5; attempt += 1) {
     try {

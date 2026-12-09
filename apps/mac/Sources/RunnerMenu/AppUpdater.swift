@@ -5,8 +5,9 @@ import RunnerSupervisor
 import os
 
 // Self-update between runs, never during one. AppUpdater holds the order:
-// check, download, verify, wait for a moment between runs, swap, relaunch,
-// and roll back if the new app doesn't check in. The work behind it is in
+// check (on launch and every 15 minutes), download, verify, hold the runner
+// so it claims nothing new, wait for its runs to end, save the window, swap,
+// relaunch, and roll back if the new app doesn't check in. Silent: no prompt. The work behind it is in
 // three small protocols so the tests use fakes.
 
 /// Where the latest release comes from: the runner's `app-release` command.
@@ -50,6 +51,8 @@ public protocol AppSwapping: AnyObject {
 @MainActor
 public final class AppUpdater: ObservableObject {
     @Published public private(set) var phase: UpdatePhase = .upToDate
+    /// Failed checks, downloads and installs in a row. Up to date resets it.
+    public private(set) var failuresInARow = 0
 
     public let current: AppBuild
     private let source: ReleaseSource
@@ -57,6 +60,9 @@ public final class AppUpdater: ObservableObject {
     private let swapper: AppSwapping
     private let stopRunner: () -> Void
     private let startRunner: () -> Void
+    private let holdRunner: () -> Void
+    private let releaseRunner: () -> Void
+    private let saveWindow: () -> Void
     private let system: OperatingSystemVersion
     private let sleep: (TimeInterval) async -> Void
     private let log = Logger(subsystem: "co.warehaus.runner.app", category: "update")
@@ -72,6 +78,9 @@ public final class AppUpdater: ObservableObject {
         swapper: AppSwapping,
         stopRunner: @escaping () -> Void,
         startRunner: @escaping () -> Void,
+        holdRunner: @escaping () -> Void = {},
+        releaseRunner: @escaping () -> Void = {},
+        saveWindow: @escaping () -> Void = {},
         system: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion,
         sleep: @escaping (TimeInterval) async -> Void = { try? await Task.sleep(for: .seconds($0)) }
     ) {
@@ -81,17 +90,21 @@ public final class AppUpdater: ObservableObject {
         self.swapper = swapper
         self.stopRunner = stopRunner
         self.startRunner = startRunner
+        self.holdRunner = holdRunner
+        self.releaseRunner = releaseRunner
+        self.saveWindow = saveWindow
         self.system = system
         self.sleep = sleep
     }
 
-    public func line(working: Bool) -> UpdateLine {
-        UpdateLine.from(phase, current: current, working: working)
+    /// "Version 1.4, up to date" or "Version 1.4, updating to 1.5".
+    public var versionLine: String {
+        MenuState.versionLine(phase, current: current)
     }
 
     // MARK: Check and download
 
-    /// On launch, every six hours, and on Check for update.
+    /// On launch and every 15 minutes. A failed check retries at the next one.
     public func check() async {
         guard !checking else { return }
         switch phase {
@@ -106,16 +119,15 @@ public final class AppUpdater: ObservableObject {
             release = try await source.latest()
         } catch {
             log.error("Update check failed: \(error.localizedDescription, privacy: .public)")
-            phase = .failed(reason: "couldn't reach the Portal")
-            return
+            return fail("couldn't reach the Portal")
         }
         guard let release, AppUpdateRule.needsUpdate(installed: current.build, latest: release) else {
+            failuresInARow = 0
             phase = .upToDate
             return
         }
         guard AppUpdateRule.runs(on: system, minMacOS: release.minMacOS) else {
-            phase = .failed(reason: "it needs macOS \(release.minMacOS)")
-            return
+            return fail("it needs macOS \(release.minMacOS)")
         }
         guard swapper.canReplace() else {
             phase = .notWritable
@@ -141,24 +153,34 @@ public final class AppUpdater: ObservableObject {
             }
             readyApp = app
             phase = .ready(version: release.version)
+            // Stop claiming new work; runs in progress finish first.
+            holdRunner()
             await installIfSafe()
         } catch {
             log.error("Update download failed: \(error.localizedDescription, privacy: .public)")
             workspace.discard()
-            phase = .failed(reason: "the download didn't finish")
+            fail("the download didn't finish")
         }
     }
 
+    /// A failed or unsigned download is thrown away and never installed.
     private func reject(_ problem: UpdateRejection) {
         log.error("Update rejected: \(String(describing: problem), privacy: .public)")
         workspace.discard()
         readyApp = nil
-        phase = .failed(reason: problem.reason)
+        fail(problem.reason)
+    }
+
+    /// The current version keeps running; the next check tries again.
+    private func fail(_ reason: String) {
+        failuresInARow += 1
+        phase = .failed(reason: reason)
     }
 
     // MARK: Install between runs
 
-    /// The supervisor's latest state. A verified update installs on the first idle moment.
+    /// The supervisor's latest state. A verified update installs once the
+    /// runner holds with no run in progress (InstallGate).
     public func runnerChanged(_ snapshot: RunnerSnapshot) {
         self.snapshot = snapshot
         Task { await installIfSafe() }
@@ -167,6 +189,8 @@ public final class AppUpdater: ObservableObject {
     private func installIfSafe() async {
         guard case let .ready(version) = phase, let app = readyApp, InstallGate.safeToInstall(snapshot) else { return }
         phase = .installing(version: version)
+        // The relaunched app opens the window where it was.
+        saveWindow()
         stopRunner()
         do {
             try swapper.swap(in: app)
@@ -174,7 +198,8 @@ public final class AppUpdater: ObservableObject {
             log.error("Swap failed: \(error.localizedDescription, privacy: .public)")
             workspace.discard()
             readyApp = nil
-            phase = .failed(reason: "the app couldn't be replaced")
+            fail("the app couldn't be replaced")
+            releaseRunner()
             startRunner()
             return
         }
@@ -210,7 +235,8 @@ public final class AppUpdater: ObservableObject {
         }
         workspace.discard()
         readyApp = nil
-        phase = .failed(reason: "the new version didn't start")
+        fail("the new version didn't start")
+        releaseRunner()
         startRunner()
     }
 }

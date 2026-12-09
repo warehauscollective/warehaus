@@ -1,4 +1,4 @@
-import { SHELL_HANDLER_NAME, decodeShellMessage } from '@warehaus/native-bridge';
+import { SHELL_HANDLER_NAME, decodePageMessage, decodeShellMessage, type WebUpdateReady } from '@warehaus/native-bridge';
 import { portalLinkHref } from '../nav/portalLink';
 
 /**
@@ -68,4 +68,46 @@ export function shellNavigateHref(current: ShellState, value: unknown): string |
   const decoded = decodeShellMessage(value);
   if (!decoded.ok || decoded.message.type !== 'navigate') return null;
   return portalLinkHref(decoded.message.url);
+}
+
+/** Whether reloading now would lose something: text being typed, or an open modal. */
+export type PageActivity = { typing: boolean; modalOpen: boolean };
+
+/** Inputs that take no typing; focus on one does not hold a reload back. */
+const NOT_TYPED = new Set(['button', 'submit', 'reset', 'checkbox', 'radio', 'range', 'color', 'file', 'image', 'hidden']);
+/** PortalModal marks an open modal `aria-modal="true"`; a native <dialog> is open with `open`. */
+export const MODAL_SELECTOR = '[aria-modal="true"], dialog[open]';
+
+type FocusTarget = { tagName?: string; type?: string; isContentEditable?: boolean } | null | undefined;
+type ActivityDocument = { activeElement: unknown; querySelector: (selector: string) => unknown };
+
+/** What the page is doing now, read from the DOM. Pure over the document it is given. */
+export function pageActivity(doc: ActivityDocument): PageActivity {
+  const el = doc.activeElement as FocusTarget;
+  const tag = el?.tagName?.toLowerCase();
+  const typing =
+    tag === 'textarea' ||
+    (tag === 'input' && !NOT_TYPED.has((el?.type ?? 'text').toLowerCase())) ||
+    el?.isContentEditable === true;
+  return { typing, modalOpen: doc.querySelector(MODAL_SELECTOR) != null };
+}
+
+/**
+ * The `webUpdateReady` to send the shell, or null. Only inside the Mac app,
+ * and only when production runs another commit than this page was built from
+ * (a build with no commit, a preview or local one, never asks). The bridge's
+ * own decoder checks it, so the page never posts what the shell drops.
+ */
+export function webUpdateMessage(
+  shell: ShellState,
+  buildSha: string | null | undefined,
+  deployedSha: string | null | undefined,
+  activity: PageActivity,
+): WebUpdateReady | null {
+  if (!shell.isMacApp) return null;
+  const build = buildSha?.trim().toLowerCase();
+  const deployed = deployedSha?.trim().toLowerCase();
+  if (!build || !deployed || build === deployed) return null;
+  const decoded = decodePageMessage({ type: 'webUpdateReady', commit: deployed, ...activity });
+  return decoded.ok && decoded.message.type === 'webUpdateReady' ? decoded.message : null;
 }

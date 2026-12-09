@@ -27,7 +27,8 @@ public struct RunnerMenuView: View {
                 MenuRow(pause.title) { model.perform(pause.action) }
             }
             if menu.showsUpdateLine {
-                updateRows(waitsForRun: menu.updateWaitsForRun)
+                // Updates are silent and automatic: a line, never a button (brief, Updating).
+                MenuRow(model.versionLine, enabled: false) {}
             }
             MenuRow("Start at login", trailing: model.loginItemOn ? "On" : "Off") { model.toggleLoginItem() }
             MenuDivider()
@@ -47,14 +48,6 @@ public struct RunnerMenuView: View {
                 .overlay(RoundedRectangle(cornerRadius: PortalSize.menuRadius).strokeBorder(PortalToken.border2.dark))
         )
         .environment(\.colorScheme, .dark)
-    }
-
-    /// The update line, then Check for update (design iteration 2, AppUpdate.swift).
-    @ViewBuilder
-    private func updateRows(waitsForRun: Bool) -> some View {
-        let line = model.updateLine
-        MenuRow(line.title, trailing: line.trailing, enabled: false) {}
-        if line.offersCheck { MenuRow("Check for update") { model.checkForUpdate() } }
     }
 }
 

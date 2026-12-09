@@ -188,30 +188,86 @@ export function isDeployTargetKey(value: unknown): value is DeployTargetKey {
   return value === 'web' || value === 'mac';
 }
 
-/** Web and Mac app when the commits change the Mac app, otherwise Web. */
-export function defaultDeployTargets(parts: DeployParts | null | undefined): DeployTargetKey[] {
+/**
+ * The targets ticked when the modal opens. `parts.macApp` is Mac app or runner
+ * code changed since the last Mac app release, not since the last web deploy.
+ * With `main` ahead of production the web always goes, with the Mac app ticked
+ * when it changed. With nothing new on `main` the only run is a Mac app
+ * release, so the Mac app starts ticked (Mac App Updates brief).
+ */
+export function defaultDeployTargets(parts: DeployParts | null | undefined, ahead = true): DeployTargetKey[] {
+  if (!ahead) return ['mac'];
   return parts?.macApp ? ['web', 'mac'] : ['web'];
 }
 
-/** Why the Mac app box is greyed out, or null when it can be ticked. */
-export function macDisabledReason(parts: DeployParts | null | undefined): string | null {
-  return parts?.macApp ? null : DEPLOY_NO_MAC_CHANGES;
+/**
+ * Why the Mac app box cannot be ticked, or null when it can. Peter can always
+ * tick it: a tick with no Mac app changes since the last release forces one.
+ * Other staff see it read-only.
+ */
+export function macDisabledReason(isPeter: boolean): string | null {
+  return isPeter ? null : DEPLOY_ONLY_PETER;
 }
 
+export const DEPLOY_WEB_FIRST = 'main has new commits. The web deploys first, then the Mac app.';
+
 /**
- * The one place the target rule lives, so it can change later. Today: any
- * non-empty set of known targets, and the Mac app only when the commits
- * change it. Returns the targets in a fixed order, without repeats.
+ * The one place the target rule lives (ADR-0009, amendment of 2026-12-08).
+ * Callers have already checked the caller is Peter. Web needs `main` ahead of
+ * production. The Mac app is allowed whether or not it changed, because a tick
+ * forces a release. While `main` is ahead the web always goes: a Mac app
+ * release alone is only for a `main` production already runs, so the app never
+ * runs code the site does not. Returns the targets in a fixed order, without
+ * repeats.
  */
 export function deployTargetsAllowed(
   targets: readonly unknown[],
-  parts: DeployParts | null | undefined,
+  state: { ahead: boolean },
 ): { ok: true; targets: DeployTargetKey[] } | { ok: false; error: string } {
   if (!targets.every(isDeployTargetKey)) return { ok: false, error: DEPLOY_UNKNOWN_TARGET };
   const picked = DEPLOY_TARGET_KEYS.filter((key) => targets.includes(key));
   if (picked.length === 0) return { ok: false, error: DEPLOY_NO_TARGETS };
-  if (picked.includes('mac') && !parts?.macApp) return { ok: false, error: DEPLOY_NO_MAC_CHANGES };
+  if (picked.includes('web') && !state.ahead) return { ok: false, error: DEPLOY_NOTHING };
+  if (!picked.includes('web') && state.ahead) return { ok: false, error: DEPLOY_WEB_FIRST };
   return { ok: true, targets: picked };
+}
+
+const MAC_VERSION = /^(\d{1,3})\.(\d{1,3})(?:\.(\d{1,4}))?$/;
+
+/** `1.4` or `1.4.0` as numbers, or null. */
+export function parseMacVersion(value: string | null | undefined): { major: number; minor: number; patch: number } | null {
+  const match = MAC_VERSION.exec(value?.trim() ?? '');
+  if (!match) return null;
+  return { major: Number(match[1]), minor: Number(match[2]), patch: Number(match[3] ?? 0) };
+}
+
+/** Negative, zero or positive, like a sort compare. An unreadable version sorts first. */
+export function compareMacVersions(a: string | null | undefined, b: string | null | undefined): number {
+  const left = parseMacVersion(a);
+  const right = parseMacVersion(b);
+  if (!left || !right) return (left ? 1 : 0) - (right ? 1 : 0);
+  return left.major - right.major || left.minor - right.minor || left.patch - right.patch;
+}
+
+export const FIRST_MAC_VERSION = '1.0';
+
+/**
+ * The version the next Mac app release takes: the minor version after the
+ * latest one (1.4 to 1.5, 1.9 to 1.10). No one types a version. The first
+ * release, or one after a version below 1.0, is 1.0. Numbers never go back.
+ */
+export function nextMacVersion(latest: string | null | undefined): string {
+  const parsed = parseMacVersion(latest);
+  if (!parsed) return FIRST_MAC_VERSION;
+  const next = `${parsed.major}.${parsed.minor + 1}`;
+  return compareMacVersions(next, FIRST_MAC_VERSION) < 0 ? FIRST_MAC_VERSION : next;
+}
+
+/** A failure reason from the workflow: one line, at most 300 characters, or null. */
+export function cleanFailureReason(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const line = value.replace(/\s+/g, ' ').trim().slice(0, 300);
+  return line || null;
 }
 
 export type DeployPending = {
@@ -223,8 +279,15 @@ export type DeployPending = {
   checkedAt: number;
   /** What the commits change. Absent on a list made before parts were read. */
   parts?: DeployParts;
-  /** The Mac app version on `main`, read only when the commits change the Mac app. */
+  /** The Mac app version on `main`. No longer read: the Portal numbers each release. */
   macVersion?: string;
+  /**
+   * Mac app or runner code changed between the last Mac app release and `main`.
+   * Absent on a list made before Mac changes were measured from the release.
+   */
+  macChanged?: boolean;
+  /** The commit of the last Mac app release the Mac compare started from, when one is recorded. */
+  macBase?: string;
 };
 
 /** True when `main` holds commits production does not run yet. */
@@ -447,7 +510,11 @@ export type DeploySummary = {
   waiting: number;
   /** `main` holds commits production does not run. */
   ahead: boolean;
-  /** `main` as last compared. Sent back when a run starts. */
+  /**
+   * The commit a run starts from, sent back when it starts: `main` as last
+   * compared when it is ahead, otherwise the deployed commit (a Mac app
+   * release alone). Null until `main` is compared.
+   */
   sha: string | null;
   /** The milestones that go out, with the pull request each merged in. */
   milestones: Array<{ id: string; name: string; mergedAt: number | null; pr: number | null }>;
@@ -456,14 +523,19 @@ export type DeploySummary = {
   commitTotal: number;
   /** Short shas from the deployed commit to `main`'s latest, and the commits between. Null until `main` is compared. */
   range: { from: string; to: string; count: number } | null;
-  /** What the commits change. Null until `main` is compared with parts. */
+  /**
+   * What the commits change. `macApp` is Mac app or runner code changed since
+   * the last Mac app release. Null until `main` is compared with parts.
+   */
   parts: DeployParts | null;
-  /** The Mac app version published now, and the one this deploy publishes. */
+  /** The Mac app version published now, and the one a Mac app release takes next. */
   macVersion: { current: string | null; next: string | null };
   /** The targets ticked when the modal opens. */
   defaultTargets: DeployTargetKey[];
   /** Why the Mac app cannot be ticked, or null. */
   macDisabledReason: string | null;
+  /** Why the shown run's Mac app release failed, from the workflow. Null otherwise. */
+  macFailure: string | null;
   run: {
     id: string;
     status: 'starting' | 'running' | 'failed';
@@ -474,6 +546,8 @@ export type DeploySummary = {
     failure: string | null;
     workflowUrl: string | null;
     targets: DeployTargetKey[];
+    /** The version this run's Mac app release takes, when the Mac app is a target. */
+    macVersion: string | null;
     /** Every step in order, with its state. */
     steps: Array<{ step: DeployWorkStep; state: DeployStepState }>;
   } | null;
@@ -509,7 +583,9 @@ export function deployChipCopy(view: DeploySummary | null | undefined): DeployCh
     return { state: 'failed', label: 'Deploy failed', button: peter ? { label: DEPLOY_RETRY, disabled: false } : null };
   }
   if (view.waiting === 0 && !view.ahead) {
-    return { state: 'idle', label: '0 to deploy', button: peter ? { label: DEPLOY_BUTTON, disabled: true } : null };
+    // Nothing new on `main`, but once it is compared Peter can still release
+    // the Mac app alone from the deployed commit (Mac App Updates brief).
+    return { state: 'idle', label: '0 to deploy', button: peter ? { label: DEPLOY_BUTTON, disabled: !view.sha } : null };
   }
   return {
     state: 'ready',
@@ -535,21 +611,23 @@ export function mergedDayLabel(at: number): string {
   return `${MONTHS[date.getUTCMonth()]} ${date.getUTCDate()}`;
 }
 
-export type DeployDialogState = 'confirm' | 'confirm-no-mac' | 'running' | 'failed';
+export type DeployDialogState = 'confirm' | 'confirm-no-mac' | 'mac-only' | 'running' | 'failed' | 'failed-mac';
 
 export type DeployPartRow = { key: keyof DeployParts; label: string; changes: boolean; status: string };
-export type DeployTargetRow = { key: DeployTargetKey; label: string; caption: string; ticked: boolean; disabled: boolean };
 export type DeployStepRow = { step: DeployWorkStep; label: string; state: DeployStepState; status: string };
+
+/** The "Also release the Mac app" box under MAC APP RELEASE. */
+export type DeployMacBox = { label: string; caption: string; ticked: boolean; disabled: boolean };
 
 /**
  * Everything the detailed Deploy modal shows (Figma Organism/ConfirmFrame,
- * Kind=deploy-main, docs/design/deploy-modal.md). Before a run: targets,
- * milestones, the commit range, the parts and the Mac app version. During
+ * Kind=deploy-main, docs/design/deploy-modal.md). Before a run: the Mac app
+ * checkbox, milestones, the commit range, the parts and the version. During
  * or after a failed run: the run line, every step and the GitHub run link.
  */
 export type DeployDialogCopy = {
   state: DeployDialogState;
-  /** Staff other than Peter: the notice, no targets to tick, only Close. */
+  /** Staff other than Peter: the notice, no box to tick, only Close. */
   readOnly: boolean;
   title: string;
   lead: string;
@@ -557,20 +635,26 @@ export type DeployDialogCopy = {
   notice: string | null;
   /** Before a run. Null during or after one. */
   confirm: {
-    targets: DeployTargetRow[];
+    mac: DeployMacBox;
+    /** What Deploy to main sends: web unless Mac app only, plus the Mac app when ticked. */
+    targets: DeployTargetKey[];
     milestones: Array<{ name: string; pr: number | null; href: string | null }>;
     /** "No milestone is waiting." when the list is empty. */
     noMilestones: string;
     range: string;
     count: string;
-    parts: DeployPartRow[];
-    mac: string;
+    /** Null in the Mac app only state, which has no WHAT CHANGES row. */
+    parts: DeployPartRow[] | null;
+    /** The VERSION row: "Mac app 1.4 → 1.5". */
+    version: string;
   } | null;
   /** During or after a failed run. Null before one. */
   run: {
-    /** "a41e0c2 · Web only". */
+    /** "a41e0c2 · Web, then Mac app 1.5". */
     line: string;
     steps: DeployStepRow[];
+    /** "Reason: …" under the steps of a failed Mac app release. */
+    reason: string | null;
     link: { label: string; href: string } | null;
   } | null;
   note: { icon: 'InfoCircle' | 'Refresh'; text: string } | null;
@@ -579,10 +663,8 @@ export type DeployDialogCopy = {
   primary: { label: string; disabled: boolean; loading: boolean } | null;
 };
 
-export const DEPLOY_TARGET_LABELS: Record<DeployTargetKey, { label: string; caption: string }> = {
-  web: { label: 'Web', caption: 'Convex and Vercel' },
-  mac: { label: 'Mac app', caption: 'Build, sign, notarize, publish' },
-};
+export const DEPLOY_MAC_BOX_LABEL = 'Also release the Mac app';
+export const DEPLOY_RETRY_MAC = 'Retry Mac release';
 
 const PART_LABELS: Array<[keyof DeployParts, string]> = [
   ['convexFunctions', 'Convex functions'],
@@ -626,37 +708,79 @@ export function deployStepStatus(step: DeployWorkStep, state: DeployStepState): 
   return state === 'running' ? STEP_RUNNING[step] : STEP_STATUS[state];
 }
 
+function isMacWorkStep(step: DeployStep | null | undefined): step is MacDeployStep {
+  return step != null && step.startsWith('mac_');
+}
+
+/** A run whose web deploy passed and whose Mac app release failed. */
+export function macReleaseFailed(run: { status: DeployRunStatus; step?: DeployStep | null; targets?: readonly DeployTargetKey[] | null }): boolean {
+  return run.status === 'failed' && isMacWorkStep(run.step) && runTargets(run.targets).includes('mac');
+}
+
 function pullUrl(repo: string, pr: number): string {
   return `https://github.com/${repo}/pull/${pr}`;
 }
 
-function runCopy(run: NonNullable<DeploySummary['run']>): NonNullable<DeployDialogCopy['run']> {
+function runLine(run: NonNullable<DeploySummary['run']>): string {
+  const targets = runTargets(run.targets);
+  if (targets.length === 2 && run.macVersion) return `${run.sha} · Web, then Mac app ${run.macVersion}`;
+  return `${run.sha} · ${deployTargetsLabel(targets)}`;
+}
+
+/**
+ * One step's words. With both targets, the Mac app waits for the web: its
+ * build reads "Waiting for web" until Vercel is done, and after a web failure
+ * every Mac app step reads "Not released".
+ */
+function stepStatusInRun(run: NonNullable<DeploySummary['run']>, step: DeployWorkStep, state: DeployStepState): string {
+  const both = runTargets(run.targets).length === 2;
+  if (both && isMacWorkStep(step) && state !== 'skipped' && state !== 'done') {
+    const webFailed = run.status === 'failed' && !isMacWorkStep(run.step);
+    if (webFailed) return 'Not released';
+    const webDone = run.steps.filter((row) => row.step === 'convex' || row.step === 'vercel').every((row) => row.state === 'done');
+    if (!webDone && step === 'mac_build') return 'Waiting for web';
+  }
+  return deployStepStatus(step, state);
+}
+
+function runCopy(run: NonNullable<DeploySummary['run']>, reason: string | null): NonNullable<DeployDialogCopy['run']> {
   return {
-    line: `${run.sha} · ${deployTargetsLabel(run.targets)}`,
-    steps: run.steps.map(({ step, state }) => ({ step, label: deployStepLabel(step), state, status: deployStepStatus(step, state) })),
+    line: runLine(run),
+    steps: run.steps.map(({ step, state }) => ({ step, label: deployStepLabel(step), state, status: stepStatusInRun(run, step, state) })),
+    reason,
     link: run.workflowUrl ? { label: DEPLOY_VIEW_RUN, href: run.workflowUrl } : null,
   };
 }
 
+const MAC_NOT_RELEASED = 'The Mac app was not released.';
+
 function failedLead(run: NonNullable<DeploySummary['run']>, narrow: boolean): string {
   const step = run.step ?? 'dispatch';
-  const mac = step.startsWith('mac_');
-  if (narrow && mac && runTargets(run.targets).includes('web')) {
-    return `${deployStepName(step)} failed. The site is live. The Mac app was not published.`;
+  const withMac = runTargets(run.targets).includes('mac');
+  if (withMac && step === 'vercel') {
+    return narrow
+      ? `Vercel failed. The site is still on the last build. ${MAC_NOT_RELEASED}`
+      : `${deployFailureLine('vercel', true)} ${MAC_NOT_RELEASED}`;
   }
+  if (withMac && step === 'convex' && !run.convexDone) return `${deployFailureLine('convex', false)} ${MAC_NOT_RELEASED}`;
   return run.failure ?? deployFailureLine(step, run.convexDone, run.targets);
+}
+
+function failedMacLead(run: NonNullable<DeploySummary['run']>, narrow: boolean): string {
+  const step = run.step ?? 'mac_build';
+  if (!runTargets(run.targets).includes('web')) return `${deployStepName(step)} failed. The Mac app was not published.`;
+  const version = run.macVersion ?? 'release';
+  return narrow
+    ? `The Mac app release failed. The site is live. Mac app ${version} was not released.`
+    : `The Mac app release failed. Web deployed, so the site is live. Mac app ${version} was not released.`;
 }
 
 /**
  * The detailed Deploy modal for the state the project is in. `narrow` is the
- * 390 bottom sheet, with shorter lines. `ticked` is what Peter has ticked;
- * it defaults to the summary's default targets.
+ * 390 bottom sheet, with shorter lines. `ticked` is whether Peter has ticked
+ * "Also release the Mac app"; it defaults to the summary's default targets.
  */
-export function deployDialogCopy(
-  view: DeploySummary,
-  narrow: boolean,
-  ticked: readonly DeployTargetKey[] = view.defaultTargets,
-): DeployDialogCopy {
+export function deployDialogCopy(view: DeploySummary, narrow: boolean, ticked: boolean = view.defaultTargets.includes('mac')): DeployDialogCopy {
   const readOnly = !view.isPeter;
   const notice = readOnly ? DEPLOY_ONLY_PETER : null;
   const run = view.run;
@@ -669,10 +793,32 @@ export function deployDialogCopy(
       lead: narrow ? `Deploying ${count}. You can close this.` : `Deploying ${count} to production. You can close this and the deploy keeps running.`,
       notice,
       confirm: null,
-      run: runCopy(run),
+      run: runCopy(run, null),
       note: { icon: 'InfoCircle', text: 'Another deploy cannot start until this one finishes.' },
       cancel: 'Close',
       primary: readOnly ? null : { label: DEPLOY_BUTTON_BUSY, disabled: true, loading: true },
+    };
+  }
+  if (run && macReleaseFailed(run)) {
+    const reason = view.macFailure ? `Reason: ${view.macFailure}` : null;
+    return {
+      state: 'failed-mac',
+      readOnly,
+      title: 'Mac app release failed',
+      lead: failedMacLead(run, narrow),
+      notice,
+      confirm: null,
+      run: runCopy(run, reason),
+      note: readOnly
+        ? null
+        : {
+            icon: 'Refresh',
+            text: narrow
+              ? `Retry Mac release rebuilds from ${run.sha}. Web stays as deployed.`
+              : `Retry Mac release rebuilds the Mac app from the same main commit, ${run.sha}. Web stays as deployed. Nothing is rolled back.`,
+          },
+      cancel: 'Close',
+      primary: readOnly ? null : { label: DEPLOY_RETRY_MAC, disabled: false, loading: false },
     };
   }
   if (run) {
@@ -683,7 +829,7 @@ export function deployDialogCopy(
       lead: failedLead(run, narrow),
       notice,
       confirm: null,
-      run: runCopy(run),
+      run: runCopy(run, null),
       note: readOnly
         ? null
         : {
@@ -696,19 +842,56 @@ export function deployDialogCopy(
       primary: readOnly ? null : { label: DEPLOY_RETRY, disabled: false, loading: false },
     };
   }
+  const macOnly = !view.ahead;
   const parts = view.parts ?? NO_DEPLOY_PARTS;
-  const macReason = view.macDisabledReason;
-  const picked = DEPLOY_TARGET_KEYS.filter((key) => ticked.includes(key) && !(key === 'mac' && macReason));
-  const targets: DeployTargetRow[] = DEPLOY_TARGET_KEYS.map((key) => {
-    const disabled = readOnly || (key === 'mac' && macReason != null);
+  const targets: DeployTargetKey[] = [...(macOnly ? [] : (['web'] as const)), ...(ticked ? (['mac'] as const) : [])];
+  const last = view.macVersion.current ?? '—';
+  const caption = macOnly
+    ? 'Releases only the Mac app. Web stays as deployed.'
+    : parts.macApp
+      ? `Runner or Mac app code changed since ${last}`
+      : `No Mac app changes since ${last}. Tick to release it anyway.`;
+  const version = ticked && view.macVersion.next ? `Mac app ${last} → ${view.macVersion.next}` : `Mac app ${last} · stays as it is`;
+  const allowed = deployTargetsAllowed(targets, { ahead: view.ahead });
+  const milestones = view.milestones.map((milestone) => ({
+    name: milestone.name,
+    pr: milestone.pr,
+    href: milestone.pr != null && view.repo ? pullUrl(view.repo, milestone.pr) : null,
+  }));
+  const mac: DeployMacBox = { label: DEPLOY_MAC_BOX_LABEL, caption, ticked, disabled: readOnly };
+  const primary = readOnly ? null : { label: DEPLOY_BUTTON, disabled: !view.sha || !allowed.ok, loading: false };
+  const title = readOnly ? 'Deploy to main' : 'Deploy to main?';
+  const cancel = readOnly ? 'Close' : 'Cancel';
+  if (macOnly) {
     return {
-      key,
-      label: DEPLOY_TARGET_LABELS[key].label,
-      caption: key === 'mac' && macReason ? macReason : DEPLOY_TARGET_LABELS[key].caption,
-      ticked: picked.includes(key),
-      disabled,
+      state: 'mac-only',
+      readOnly,
+      title,
+      lead: narrow
+        ? `Nothing new to deploy. This releases only the Mac app from ${view.deployed}.`
+        : `Nothing new to deploy. This releases only the Mac app, built from the deployed main commit ${view.deployed}.`,
+      notice,
+      confirm: {
+        mac,
+        targets,
+        milestones,
+        noMilestones: 'No milestone is waiting.',
+        range: view.deployed,
+        count: narrow ? 'Deployed main, no new commits' : 'deployed main, no new commits',
+        parts: null,
+        version,
+      },
+      run: null,
+      note: {
+        icon: 'InfoCircle',
+        text: narrow
+          ? 'Web is not deployed again. Only the Mac app changes.'
+          : 'Web is not deployed again. Only the Mac app changes; the site stays as it is.',
+      },
+      cancel,
+      primary,
     };
-  });
+  }
   const milestoneCount = view.milestones.length;
   const commits = view.range?.count ?? view.commitTotal;
   const commitWord = commitsPhrase(commits);
@@ -722,27 +905,21 @@ export function deployDialogCopy(
       ? `${shipped} and ${commitWord} go to production.`
       : `${shipped} and ${commitWord} go to production from one main commit.`;
   }
-  const current = view.macVersion.current ?? '—';
-  const mac = parts.macApp && view.macVersion.next ? `Mac app ${current} → ${view.macVersion.next}` : `Mac app ${current} · stays as it is`;
-  const allowed = deployTargetsAllowed(picked, view.parts);
   return {
-    state: macReason ? 'confirm-no-mac' : 'confirm',
+    state: parts.macApp ? 'confirm' : 'confirm-no-mac',
     readOnly,
-    title: readOnly ? 'Deploy to main' : 'Deploy to main?',
+    title,
     lead,
     notice,
     confirm: {
+      mac,
       targets,
-      milestones: view.milestones.map((milestone) => ({
-        name: milestone.name,
-        pr: milestone.pr,
-        href: milestone.pr != null && view.repo ? pullUrl(view.repo, milestone.pr) : null,
-      })),
+      milestones,
       noMilestones: 'No milestone is waiting.',
       range: `${view.range?.from ?? view.deployed} → ${view.range?.to ?? view.deployed}`,
       count: commitWord,
       parts: PART_LABELS.map(([key, label]) => ({ key, label, changes: parts[key], status: parts[key] ? 'Changes' : 'No change' })),
-      mac,
+      version,
     },
     run: null,
     note: {
@@ -751,16 +928,18 @@ export function deployDialogCopy(
         ? 'Deploys main as it is now. Later merges wait for the next deploy.'
         : 'Deploys main as it is now. Anything merged during the run waits for the next deploy.',
     },
-    cancel: readOnly ? 'Close' : 'Cancel',
-    primary: readOnly ? null : { label: DEPLOY_BUTTON, disabled: !view.sha || !allowed.ok, loading: false },
+    cancel,
+    primary,
   };
 }
 
 /**
- * `?deploy=` fixture states. The modal's states are ready, mac-off, mac-only,
- * running, running-mac, failed, failed-mac and read-only; idle, loose and
- * none cover the counter, and ready-staff and deploying are older names kept
- * for links already in use.
+ * `?deploy=` fixture states. The modal's states are ready, mac-off,
+ * mac-forced (Mac app ticked by hand with no changes), mac-only,
+ * mac-only-zero (0 to deploy, Mac app only), running, running-mac, failed,
+ * failed-mac, failed-mac-web-done (with the workflow's reason) and
+ * read-only; idle, loose and none cover the counter, and ready-staff and
+ * deploying are older names kept for links already in use.
  */
 export const DEPLOY_FIXTURE_STATES = [
   'idle',
@@ -769,12 +948,15 @@ export const DEPLOY_FIXTURE_STATES = [
   'read-only',
   'loose',
   'mac-off',
+  'mac-forced',
   'mac-only',
+  'mac-only-zero',
   'deploying',
   'running',
   'running-mac',
   'failed',
   'failed-mac',
+  'failed-mac-web-done',
   'none',
 ] as const;
 export type DeployFixtureState = (typeof DEPLOY_FIXTURE_STATES)[number];
@@ -798,9 +980,13 @@ function fixtureRun(state: DeployRunState & { status: 'starting' | 'running' | '
     failure: state.status === 'failed' ? deployFailureLine(state.step, done.includes('convex'), targets) : null,
     workflowUrl,
     targets,
+    macVersion: targets.includes('mac') ? '1.5' : null,
     steps: deployStepStates({ ...state, targets }),
   };
 }
+
+/** The reason in the Figma frame for a failed Mac app release. */
+export const FIXTURE_MAC_FAILURE = 'Apple notarization rejected the build. The app is not signed with a valid Developer ID.';
 
 /** Fixture previews: `?deploy=` picks the state. The copy matches the Figma frames. */
 export function deployFixture(state: DeployFixtureState): DeploySummary | null {
@@ -825,9 +1011,10 @@ export function deployFixture(state: DeployFixtureState): DeploySummary | null {
     commitTotal: 4,
     range: { from: '37c0fcf', to: 'fffffff', count: 4 },
     parts,
-    macVersion: { current: '0.1.0', next: '0.2.0' },
+    macVersion: { current: '1.4', next: '1.5' },
     defaultTargets: defaultDeployTargets(parts),
-    macDisabledReason: macDisabledReason(parts),
+    macDisabledReason: macDisabledReason(state !== 'ready-staff' && state !== 'read-only'),
+    macFailure: null,
     run: null,
   };
   const webOnly: DeployParts = { ...parts, macApp: false };
@@ -842,9 +1029,7 @@ export function deployFixture(state: DeployFixtureState): DeploySummary | null {
       commitTotal: 0,
       range: null,
       parts: null,
-      macVersion: { current: '0.1.0', next: '0.1.0' },
-      defaultTargets: defaultDeployTargets(null),
-      macDisabledReason: macDisabledReason(null),
+      defaultTargets: defaultDeployTargets(null, false),
     };
   }
   if (state === 'loose') {
@@ -855,18 +1040,32 @@ export function deployFixture(state: DeployFixtureState): DeploySummary | null {
       commitTotal: 2,
       range: { from: '37c0fcf', to: 'fffffff', count: 2 },
       parts: webOnly,
-      macVersion: { current: '0.1.0', next: '0.1.0' },
       defaultTargets: defaultDeployTargets(webOnly),
-      macDisabledReason: macDisabledReason(webOnly),
     };
   }
   if (state === 'mac-off') {
     return {
       ...base,
       parts: webOnly,
-      macVersion: { current: '0.1.0', next: '0.1.0' },
       defaultTargets: defaultDeployTargets(webOnly),
-      macDisabledReason: macDisabledReason(webOnly),
+    };
+  }
+  if (state === 'mac-forced') {
+    // No Mac app changes, and Peter ticked the box by hand to force a release.
+    return { ...base, parts: webOnly, defaultTargets: ['web', 'mac'] };
+  }
+  if (state === 'mac-only-zero') {
+    return {
+      ...base,
+      waiting: 0,
+      ahead: false,
+      sha: '37c0fcf'.padEnd(40, '0'),
+      milestones: [],
+      loose: [],
+      commitTotal: 0,
+      range: null,
+      parts: NO_DEPLOY_PARTS,
+      defaultTargets: defaultDeployTargets(NO_DEPLOY_PARTS, false),
     };
   }
   if (state === 'running') {
@@ -880,9 +1079,9 @@ export function deployFixture(state: DeployFixtureState): DeploySummary | null {
       milestones: [],
       commitTotal: 1,
       range: { from: '37c0fcf', to: 'fffffff', count: 1 },
+      ahead: false,
       parts: macOnly,
-      defaultTargets: defaultDeployTargets(macOnly),
-      macDisabledReason: macDisabledReason(macOnly),
+      defaultTargets: defaultDeployTargets(macOnly, false),
     };
   }
   if (state === 'deploying') {
@@ -895,11 +1094,20 @@ export function deployFixture(state: DeployFixtureState): DeploySummary | null {
     };
   }
   if (state === 'failed') {
-    return { ...base, run: fixtureRun({ status: 'failed', step: 'vercel', stepsDone: ['convex'], targets: ['web'] }, FIXTURE_RUN_URL) };
+    return { ...base, run: fixtureRun({ status: 'failed', step: 'vercel', stepsDone: ['convex'], targets: ['web', 'mac'] }, FIXTURE_RUN_URL) };
   }
   if (state === 'failed-mac') {
     return {
       ...base,
+      run: fixtureRun({ status: 'failed', step: 'mac_notarize', stepsDone: ['convex', 'vercel', 'mac_build', 'mac_sign'], targets: ['web', 'mac'] }, FIXTURE_RUN_URL),
+    };
+  }
+  if (state === 'failed-mac-web-done') {
+    return {
+      ...base,
+      waiting: 0,
+      ahead: false,
+      macFailure: FIXTURE_MAC_FAILURE,
       run: fixtureRun({ status: 'failed', step: 'mac_notarize', stepsDone: ['convex', 'vercel', 'mac_build', 'mac_sign'], targets: ['web', 'mac'] }, FIXTURE_RUN_URL),
     };
   }
@@ -932,6 +1140,10 @@ export type DeployLogRow = {
   targets?: DeployTargetKey[];
   /** Steps that succeeded, so a retry's skipped steps read done. */
   stepsDone?: DeployWorkStep[];
+  /** Why the Mac app release failed, from the workflow. */
+  macFailure?: string | null;
+  /** The version the run's Mac app release takes, when the Mac app is a target. */
+  macVersion?: string | null;
 };
 
 /** The most rows one page of the Deploys tab reads. */
@@ -948,6 +1160,10 @@ export type DeployLogRowCopy = {
   started: string;
   /** "2 milestones · 1 loose commit". */
   summary: string;
+  /** "Web and Mac app 1.5" at 1440 and "Mac app 1.5" at 390, on a run with the Mac app. Null otherwise. */
+  release: { wide: string; narrow: string } | null;
+  /** The failure line under the title, or null. */
+  failure: string | null;
 };
 
 function pad2(value: number): string {
@@ -975,17 +1191,28 @@ function failedStatusLabel(step: DeployStep | null): string {
 export function deployLogRowCopy(row: DeployLogRow, now: number): DeployLogRowCopy {
   void now;
   const finished = row.status === 'done' || row.status === 'failed';
-  const status = row.status === 'done' ? 'Done' : row.status === 'failed' ? failedStatusLabel(row.step) : 'Deploying';
+  const macFailed = macReleaseFailed(row) && runTargets(row.targets).includes('web');
+  const status = macFailed ? 'Mac app failed' : row.status === 'done' ? 'Done' : row.status === 'failed' ? failedStatusLabel(row.step) : 'Deploying';
   const tone: DeployLogTone = row.status === 'done' ? 'success' : row.status === 'failed' ? 'danger' : 'info';
+  const targets = runTargets(row.targets);
+  const version = row.macVersion ?? null;
+  const release =
+    targets.includes('mac') && version
+      ? { wide: targets.length === 2 ? `Web and Mac app ${version}` : `Mac app ${version}`, narrow: `Mac app ${version}` }
+      : null;
+  const failure =
+    macFailed && row.step
+      ? `Mac app failed at ${deployStepName(row.step)} · Web deployed, so the site is live. Mac app ${version ?? 'release'} was not released.`
+      : row.failure;
   const duration = finished && row.finishedAt != null ? deployDurationLabel(row.finishedAt - row.startedAt) : 'Running…';
   const at = new Date(row.startedAt);
   const started = `${mergedDayLabel(row.startedAt)} · ${pad2(at.getUTCHours())}:${pad2(at.getUTCMinutes())} UTC`;
   const parts = [milestonesPhrase(row.milestones.length)];
   if (row.looseCount > 0) parts.push(row.looseCount === 1 ? '1 loose commit' : `${row.looseCount} loose commits`);
-  return { status, tone, duration, started, summary: parts.join(' · ') };
+  return { status, tone, duration, started, summary: parts.join(' · '), release, failure };
 }
 
-export const DEPLOY_LOG_FIXTURE_STATES = ['list', 'empty', 'failed', 'running'] as const;
+export const DEPLOY_LOG_FIXTURE_STATES = ['list', 'empty', 'failed', 'running', 'mac-failed'] as const;
 export type DeployLogFixtureState = (typeof DEPLOY_LOG_FIXTURE_STATES)[number];
 
 export function deployLogFixtureState(value: string | null | undefined): DeployLogFixtureState {
@@ -1063,6 +1290,33 @@ export function deployLogFixture(state: DeployLogFixtureState): DeployLogRow[] {
         looseCount: 2,
         failure: deployFailureLine('vercel', true),
         milestones: [{ id: 'fixture-figma', name: 'Figma Link Update' }],
+      },
+      ...done,
+    ];
+  }
+  if (state === 'mac-failed') {
+    return [
+      {
+        id: 'fixture-log-4',
+        status: 'failed',
+        step: 'mac_notarize',
+        convexDone: true,
+        sha: 'f44c86e',
+        attempt: 1,
+        startedAt: Date.UTC(2026, 11, 8, 16, 40),
+        finishedAt: Date.UTC(2026, 11, 8, 16, 58, 21),
+        startedBy: 'Peter',
+        workflowUrl: `${FIXTURE_WORKFLOW}/4`,
+        looseCount: 0,
+        failure: deployFailureLine('mac_notarize', true, ['web', 'mac']),
+        milestones: [
+          { id: 'fixture-figma', name: 'Figma Link Update' },
+          { id: 'fixture-mac', name: 'Mac App Updates' },
+        ],
+        targets: ['web', 'mac'],
+        stepsDone: ['convex', 'vercel', 'mac_build', 'mac_sign'],
+        macFailure: FIXTURE_MAC_FAILURE,
+        macVersion: '1.5',
       },
       ...done,
     ];

@@ -99,6 +99,7 @@ import { loadClaimableTasks, loadLinkedTasks, loadMilestoneTaskSet, loadedTask, 
 import { PortalAuthError } from './_lib/identity';
 import { adminMutation, adminQuery } from './_lib/wrappers';
 import { RUNNER_READY_WITHIN_MS, type RunnerHealthView } from './_lib/runnerHealth';
+import { latestMacRelease } from './runnerApp';
 import {
   NO_RUNNER_NOTE_SCAN,
   NO_RUNNER_SCAN,
@@ -256,8 +257,10 @@ export const touchRunner = internalMutation({
     paused: v.optional(v.boolean()),
     /** Protocol 4: the run ids the runner holds right now. Each gets a sign of life. */
     alive: v.optional(v.array(v.string())),
+    /** The Mac app version from the ping body. Stored only when it changed. */
+    appVersion: v.optional(v.string()),
   },
-  handler: async (ctx, { runnerId, tokenHash, protocolVersion, paused, alive }) => {
+  handler: async (ctx, { runnerId, tokenHash, protocolVersion, paused, alive, appVersion }) => {
     const now = Date.now();
     const row = await ctx.db
       .query('agentRunners')
@@ -280,9 +283,11 @@ export const touchRunner = internalMutation({
     const cleanup = pending.length ? { cleanup: pending } : {};
     const versionChanged = protocolVersion != null && row?.protocolVersion !== protocolVersion;
     const pause = runnerPausePatch(row?.pausedAt, paused, now);
+    const appChanged = appVersion != null && row?.appVersion !== appVersion;
+    const app = appChanged ? { appVersion } : {};
     if (!decision.write) {
-      if (row && (versionChanged || pause)) {
-        await ctx.db.patch(row._id, { ...(versionChanged ? { protocolVersion } : {}), ...(pause ?? {}) });
+      if (row && (versionChanged || pause || appChanged)) {
+        await ctx.db.patch(row._id, { ...(versionChanged ? { protocolVersion } : {}), ...(pause ?? {}), ...app });
       }
       return { ok: true as const, registered, ...stops, ...cleanup };
     }
@@ -293,7 +298,8 @@ export const touchRunner = internalMutation({
         row.count === decision.count &&
         row.lastSeenAt === decision.lastSeenAt &&
         !versionChanged &&
-        !pause;
+        !pause &&
+        !appChanged;
       if (!same) {
         await ctx.db.patch(row._id, {
           windowStart: decision.windowStart,
@@ -301,6 +307,7 @@ export const touchRunner = internalMutation({
           lastSeenAt: decision.lastSeenAt,
           ...version,
           ...(pause ?? {}),
+          ...app,
         });
       }
     } else {
@@ -310,6 +317,7 @@ export const touchRunner = internalMutation({
         count: decision.count,
         lastSeenAt: decision.lastSeenAt,
         ...version,
+        ...app,
       });
     }
     return { ok: true as const, registered, ...stops, ...cleanup };
@@ -2262,7 +2270,10 @@ export const runnerHealth = adminQuery({
     const production = (process.env.CONVEX_CLOUD_URL ?? '').includes(PRODUCTION_DEPLOYMENT);
     // Registered runners serve every project with a repository.
     const registered = await registeredRunners(ctx);
-    const base = { production, protocolMin: RUNNER_PROTOCOL_MIN, registeredCount: registered.length };
+    // The latest Mac app release, for the version on the chip: one row with `.first()`.
+    const release = await latestMacRelease(ctx);
+    const latestRelease = release ? { version: release.version, publishedAt: release.publishedAt } : null;
+    const base = { production, protocolMin: RUNNER_PROTOCOL_MIN, registeredCount: registered.length, latestRelease };
     if (!repo) return { ...base, repoSet: false, repo: null, runnerAllowed: false, runners: [], working: null, building: null };
     const runners: RunnerHealthView['runners'] = registered.map((row) => ({
       id: row.runnerId,
@@ -2270,6 +2281,7 @@ export const runnerHealth = adminQuery({
       registered: true,
       protocolVersion: row.protocolVersion ?? null,
       paused: row.pausedAt != null,
+      appVersion: row.appVersion ?? null,
     }));
     if (runners.length === 0) return { ...base, repoSet: true, repo, runnerAllowed: false, runners: [], working: null, building: null };
     let working: RunnerHealthView['working'] = null;

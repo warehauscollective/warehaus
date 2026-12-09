@@ -1,4 +1,4 @@
-import { MAX_ALERTS, SHELL_HANDLER_NAME, decodePageMessage, type Attention } from '@warehaus/native-bridge';
+import { MAX_ALERTS, SHELL_HANDLER_NAME, decodePageMessage, type Attention, type PageMessage } from '@warehaus/native-bridge';
 import type { ShellState } from './shellState';
 
 /**
@@ -39,7 +39,7 @@ type WebkitWindow = {
 };
 
 /** Posts one message to the Mac app's `warehaus` handler. False when there is none. */
-export function postToShell(win: unknown, message: Attention): boolean {
+export function postToShell(win: unknown, message: PageMessage): boolean {
   const handler = (win as WebkitWindow | null | undefined)?.webkit?.messageHandlers?.[SHELL_HANDLER_NAME];
   if (!handler || typeof handler.postMessage !== 'function') return false;
   try {

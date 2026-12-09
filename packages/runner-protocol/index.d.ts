@@ -116,7 +116,7 @@ export type RunnerClient = {
     /** This runner can work a grilling turn. Without it none is handed out. */
     grilling?: boolean;
   }): Promise<Record<string, unknown>>;
-  ping(input?: { paused?: boolean; held?: string[] }): Promise<Record<string, unknown>>;
+  ping(input?: { paused?: boolean; held?: string[]; appVersion?: string }): Promise<Record<string, unknown>>;
   appRelease(): Promise<Record<string, unknown>>;
   unpair(): Promise<Record<string, unknown>>;
   event(input: { runId: string; type: string; summary: string }): Promise<Record<string, unknown>>;

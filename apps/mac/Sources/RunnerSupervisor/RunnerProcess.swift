@@ -39,11 +39,19 @@ public final class NodeRunnerProcess: RunnerProcess {
 
     /// A small environment: the runner reads its secret from the Keychain and
     /// passes Claude only an allowlist (tools/runner/src/lib.mjs, `childEnv`).
-    static func environment(path: [String]) -> [String: String] {
+    /// `WAREHAUS_APP_VERSION` is this app's version, which the runner sends on
+    /// every ping for the version on the Portal's runner chip.
+    static func environment(
+        path: [String],
+        appVersion: String? = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String
+    ) -> [String: String] {
         let parent = ProcessInfo.processInfo.environment
         var env: [String: String] = ["PATH": path.joined(separator: ":")]
         for key in ["HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "SSH_AUTH_SOCK"] {
             if let value = parent[key] { env[key] = value }
+        }
+        if let version = appVersion?.trimmingCharacters(in: .whitespaces), !version.isEmpty {
+            env["WAREHAUS_APP_VERSION"] = version
         }
         return env
     }

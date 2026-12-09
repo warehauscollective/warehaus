@@ -2,8 +2,8 @@
  * Native bridge: the one place the web Portal and a native shell (the Mac app)
  * agree on the messages between them. ADR-0006, decision 7.
  *
- * Four messages. Shell to page: `shell.hello`, `navigate`. Page to shell:
- * `attention`, `openExternal`. The Swift copy in `swift/` decodes the same
+ * Five messages. Shell to page: `shell.hello`, `navigate`. Page to shell:
+ * `attention`, `openExternal`, `webUpdateReady`. The Swift copy in `swift/` decodes the same
  * examples in `fixtures/messages.json`; a change here changes all three.
  *
  * Only the shell sync module in PortalShell imports this. Pages ask
@@ -30,7 +30,7 @@ export const SHELL_HANDLER_NAME = 'warehaus';
 export const SHELL_EVENT = 'warehaus:shell';
 
 const SHELL_TO_PAGE = new Set(['shell.hello', 'navigate']);
-const PAGE_TO_SHELL = new Set(['attention', 'openExternal']);
+const PAGE_TO_SHELL = new Set(['attention', 'openExternal', 'webUpdateReady']);
 
 const fail = (reason) => ({ ok: false, reason });
 const isObject = (v) => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -101,11 +101,25 @@ function decodeOpenExternal(m) {
   return { ok: true, message: { type: 'openExternal', url: m.url } };
 }
 
+const COMMIT_SHA = /^[0-9a-f]{40}$/;
+
+/**
+ * A newer web Portal is live: `commit` is the deployed commit, which is not the
+ * one this page was built from. `typing` and `modalOpen` say whether reloading
+ * now would lose something; the page sends it again when they change.
+ */
+function decodeWebUpdateReady(m) {
+  if (typeof m.commit !== 'string' || !COMMIT_SHA.test(m.commit)) return fail('commit must be a 40 character commit sha');
+  if (typeof m.typing !== 'boolean' || typeof m.modalOpen !== 'boolean') return fail('typing and modalOpen must be true or false');
+  return { ok: true, message: { type: 'webUpdateReady', commit: m.commit, typing: m.typing, modalOpen: m.modalOpen } };
+}
+
 const DECODERS = {
   'shell.hello': decodeHello,
   navigate: decodeNavigate,
   attention: decodeAttention,
   openExternal: decodeOpenExternal,
+  webUpdateReady: decodeWebUpdateReady,
 };
 
 function decode(value, allowed, direction) {
