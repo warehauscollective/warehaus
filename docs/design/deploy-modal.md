@@ -4,6 +4,8 @@ Design for the Portal milestone "More deploy options", task 01. Drawn in [Wareha
 
 Peter has not approved this design yet. No build task starts until he presses Approve designs.
 
+**Updated 2026-12-08 for the milestone "Mac App Updates", task 02.** The two target boxes are replaced by one "Also release the Mac app" checkbox, and the modal gains the Mac-only and failed Mac release states. See [Mac app release](#mac-app-release-mac-app-updates-task-02) below. Where that section differs from the sections above it, that section wins. Peter has not approved it yet.
+
 Build tasks copy the strings below character for character.
 
 ## What it replaces
@@ -148,11 +150,122 @@ Staff other than Peter. The content is the same as the state the deploy is in. T
 
 During a running or failed deploy, read-only shows the same steps and View GitHub run, with the notice and only Close.
 
+## Mac app release (Mac App Updates, task 02)
+
+Drawn on 2026-12-08 for the milestone "Mac App Updates", following the milestone brief (Releasing, Release order, Failed Mac release, Mac-only release, Version numbers). Bodies were edited in place and two states were added. Nothing was moved or archived, so `figma-id-map.md` has no new rows. The library is not published.
+
+### What changed in Figma
+
+| What | Node | Where |
+|---|---|---|
+| `Organism/ConfirmFrame/Body`, `Kind=deploy-main`, edited in place: `confirm`, `confirm-no-mac`, `read-only` (the checkbox and the VERSION row), `running` (web first, then the Mac app waiting), `failed` (now a web failure) | same IDs as above | Component Library / Organisms, set [`785:5528`](https://www.figma.com/design/TS3DcaCgrIdYf0jhvnMy3k/Warehaus-Studio?node-id=785-5528) |
+| `Organism/ConfirmFrame/Body`: new `State=mac-only` | `1482:57902` (center), `1482:57965` (bottom) | same set |
+| `Organism/ConfirmFrame/Body`: new `State=failed-mac` | `1482:57804` (center), `1482:57853` (bottom) | same set |
+| `Organism/ConfirmFrame`, `Kind=deploy-main`: new `State=mac-only` and `State=failed-mac` | `1483:21605`, `1483:21983` (center); `1483:21793`, `1483:22133` (bottom) | Component Library / Organisms, set [`721:10343`](https://www.figma.com/design/TS3DcaCgrIdYf0jhvnMy3k/Warehaus-Studio?node-id=721-10343) |
+| `Molecule/Row/Deploy`: new `State=mac-failed` | `1483:59381` (1440 closed), `1483:59398` (1440 open), `1483:59415` (390) | Projects / Local components, set `1393:11093` |
+| `Organism/DeployDetail`: new `State=mac-failed` | `1483:59437` (1440), `1483:59488` (390) | Projects / Local components, set `1395:28425` |
+| `DeployLog`, `State=default`: the list now starts with an open Mac release failed run; the Nov 30 run is closed | `1395:28426` (1440), `1395:28675` (390) | Projects / Local components, set `1395:28864` |
+| Changelog lines | `1483:63603` (P02), `1483:63604` (P10) | P02 Changelog `1164:30808`, P10 Changelog `1396:30105` |
+
+New overlay frames. Each Dark frame is a component and each Light frame is an instance of it in Light mode. The existing overlay frames in the table above follow the edited bodies, so all four frames of Ready, Ready with no Mac app changes, Deploying, Failed and Read-only show the new design.
+
+| State | `State` value | 1440 Dark | 1440 Light | 390 Dark | 390 Light | Section |
+|---|---|---|---|---|---|---|
+| Mac app only | `mac-only` | `1483:58398` | `1483:58549` | `1483:58604` | `1483:58759` | P02 OVERLAYS |
+| Mac release failed | `failed-mac` | `1483:58816` | `1483:58978` | `1483:59062` | `1483:59228` | P02 OVERLAYS |
+| Deploys tab, Mac release failed run | `mac-failed` | in the screen `1396:28563` | `1396:29531` | detail overlay `1483:59916` (row in `1396:29057`) | `1483:59977` | P10 |
+
+### The checkbox replaces the targets
+
+- Web always deploys, except in the Mac-only state. The two target boxes are gone. In their place, under the label MAC APP RELEASE, one full-width option box holds `Atom/Checkbox` and the line "Also release the Mac app", with a Mono 12 muted caption.
+- Ticked by default when the commits since the last Mac app release change `apps/mac` or `tools/runner`. Caption: "Runner or Mac app code changed since `<last version>`".
+- Unticked by default when they do not. It is not greyed: Peter can tick it to force a release. Caption: "No Mac app changes since `<last version>`. Tick to release it anyway."
+- Peter only, and from main only. Other staff see the box as it is, at 70% opacity, and cannot tick it (read-only).
+- The summary row that was MAC APP is now VERSION. Ticked: "Mac app `<last>` → `<next>`", for example "Mac app 1.4 → 1.5". Unticked: "Mac app `<last>` · stays as it is". The server fills in both numbers. No one types a version.
+
+### Mac app only (`mac-only`)
+
+Shown when the counter is "0 to deploy" (nothing Shipped and no new commits on main). Deploy to main is enabled only while the Mac app is ticked, and the box starts ticked. Unticked, the button is disabled.
+
+| Element | 1440 | 390 |
+|---|---|---|
+| Title | Deploy to main? | Deploy to main? |
+| Lead | Nothing new to deploy. This releases only the Mac app, built from the deployed main commit `<deployed sha>`. | Nothing new to deploy. This releases only the Mac app from `<deployed sha>`. |
+| Checkbox caption | Releases only the Mac app. Web stays as deployed. | same |
+| MILESTONES | No milestone is waiting. | same |
+| COMMITS | `<deployed sha>` · deployed main, no new commits | `<deployed sha>`, then "Deployed main, no new commits" on the next line |
+| WHAT CHANGES | not shown | not shown |
+| VERSION | Mac app `<last>` → `<next>` | same |
+| Note (InfoCircle) | Web is not deployed again. Only the Mac app changes; the site stays as it is. | Web is not deployed again. Only the Mac app changes. |
+| Buttons | Cancel · Deploy to main | Cancel · Deploy to main |
+
+The steps during the run are the same as Deploying, with CONVEX and VERCEL reading Skipped and the run line `<sha>` · Mac app only.
+
+### Running order (`running`)
+
+Web runs first, Convex then Vercel. The Mac app starts only after both have deployed.
+
+| Element | Copy |
+|---|---|
+| Run line | `<main sha>` · Web, then Mac app `<next>` (Web only and Mac app only as before) |
+| MAC APP BUILD while web runs | Waiting for web |
+| SIGN, NOTARIZE, PUBLISH while web runs | Waiting |
+
+Once Vercel is done, the Mac app steps use the running copy above (Building…, Signing…, Notarizing…, Publishing…).
+
+### Web failed (`failed`)
+
+If Convex or Vercel fails, no Mac app is released.
+
+| Element | 1440 | 390 |
+|---|---|---|
+| Title | Deploy failed | Deploy failed |
+| Lead (Vercel) | Convex deployed, then Vercel failed. The site is still on the last Vercel build. The Mac app was not released. | Vercel failed. The site is still on the last build. The Mac app was not released. |
+| Lead (Convex) | Convex did not deploy. Nothing changed in production. The Mac app was not released. | same |
+| Mac app steps | Not released | Not released |
+| Note, buttons | as in 3. Failed: Retry runs the whole deploy again from the same commit | same |
+
+### Mac release failed (`failed-mac`)
+
+Web deployed and stands. There is no rollback.
+
+| Element | 1440 | 390 |
+|---|---|---|
+| Title | Mac app release failed | Mac app release failed |
+| Lead | The Mac app release failed. Web deployed, so the site is live. Mac app `<next>` was not released. | The Mac app release failed. The site is live. Mac app `<next>` was not released. |
+| Run line | `<main sha>` · Web, then Mac app `<next>` | same |
+| Steps | CONVEX and VERCEL Done; Mac app steps Done up to the failed one, which reads Failed in danger red; later steps Not started | same |
+| Reason (Mono 12, `portal/danger`, under the steps) | Reason: `<reason from the workflow>`. The frame reads "Reason: Apple notarization rejected the build. The app is not signed with a valid Developer ID." | same |
+| Link | View GitHub run | View GitHub run |
+| Note (Refresh icon) | Retry Mac release rebuilds the Mac app from the same main commit, `<sha>`. Web stays as deployed. Nothing is rolled back. | Retry Mac release rebuilds from `<sha>`. Web stays as deployed. |
+| Buttons | Close · Retry Mac release (Peter only) | Close · Retry Mac release |
+
+Other staff see the same content with the read-only notice and only Close.
+
+### Deploys tab row (`DeployLog.tsx`)
+
+A run whose web deploy passed and whose Mac app release failed.
+
+| Element | Copy |
+|---|---|
+| Status (danger dot) | Mac app failed |
+| Title | `<sha>` · `<n>` milestones · Web and Mac app `<next>` (390: `<sha>` · `<n>` milestones · Mac app `<next>`) |
+| Failure line (danger) | Mac app failed at `<Step>` · Web deployed, so the site is live. Mac app `<next>` was not released. |
+| Detail, STEPS | Dispatch, Convex and Vercel as today, then **Mac app** with a danger dot and "Failed at `<Step>`" |
+| Detail, reason (Mono 12, danger, under the steps) | `<reason>` |
+| Detail, RUN | Attempt, Commit, Started by, Workflow link as today, then the button **Retry Mac release** (secondary, Peter only; other staff do not see it) |
+| 390 detail overlay header | Deploy `<sha>`, then "Mac app failed · `<date>` · `<time>` · took `<duration>`" with the danger dot |
+
+A run with the Mac app released reads Done like any other run, and its STEPS list the Mac app step with "Released `<version>` `<time>`" (not drawn: the same layout as the other steps).
+
 ## Every string
 
 Cancel · Close · Deploy to main · Deploy to main? · Deploying to main · Deploying… · Deploy failed · Retry · TARGETS · Web · Convex and Vercel · Mac app · Build, sign, notarize, publish · No Mac app changes · MILESTONES · PR #`<n>` · No milestone is waiting. · COMMITS · `<sha>` → `<sha>` · `<n>` commits · WHAT CHANGES · Convex functions · Convex schema · Portal web · Runner / Mac app · Changes · No change · MAC APP · Mac app `<current>` → `<new>` · Mac app `<current>` · stays as it is · `<n>` Shipped milestones and `<n>` commits go to production from one main commit. · `<n>` milestones and `<n>` commits go to production. · Deploys main as it is now. Anything merged during the run waits for the next deploy. · Deploys main as it is now. Later merges wait for the next deploy. · Deploying `<n>` milestones to production. You can close this and the deploy keeps running. · Deploying `<n>` milestones. You can close this. · Web only · Web and Mac app · Mac app only · CONVEX · VERCEL · MAC APP BUILD · SIGN · NOTARIZE · PUBLISH · Done · Deploying… · Building… · Signing… · Notarizing… · Publishing… · Waiting · Skipped · Failed · Not started · View GitHub run · Another deploy cannot start until this one finishes. · Retry runs again from the same commit, `<sha>`. Steps that passed stay done and are skipped. · Retry runs again from `<sha>`. Steps that passed stay done. · Convex did not deploy. Nothing changed in production. · Convex deployed, then Vercel failed. The site is still on the last Vercel build. · `<Step>` failed. Convex and Vercel deployed, so the site is live. The Mac app was not published. · `<Step>` failed. The site is live. The Mac app was not published. · `<Step>` failed. The Mac app was not published. · The deploy did not start. Nothing changed in production. · Only Peter can deploy to main
 
+Added by Mac App Updates, task 02: MAC APP RELEASE · Also release the Mac app · Runner or Mac app code changed since `<version>` · No Mac app changes since `<version>`. Tick to release it anyway. · Releases only the Mac app. Web stays as deployed. · VERSION · Mac app `<last>` → `<next>` · Mac app `<last>` · stays as it is · Nothing new to deploy. This releases only the Mac app, built from the deployed main commit `<sha>`. · Nothing new to deploy. This releases only the Mac app from `<sha>`. · `<sha>` · deployed main, no new commits · Deployed main, no new commits · Web is not deployed again. Only the Mac app changes; the site stays as it is. · Web is not deployed again. Only the Mac app changes. · `<sha>` · Web, then Mac app `<next>` · Waiting for web · Not released · The Mac app was not released. · Vercel failed. The site is still on the last build. The Mac app was not released. · Mac app release failed · The Mac app release failed. Web deployed, so the site is live. Mac app `<next>` was not released. · The Mac app release failed. The site is live. Mac app `<next>` was not released. · Reason: `<reason>` · Retry Mac release · Retry Mac release rebuilds the Mac app from the same main commit, `<sha>`. Web stays as deployed. Nothing is rolled back. · Retry Mac release rebuilds from `<sha>`. Web stays as deployed. · Mac app failed · Web and Mac app `<next>` · Mac app failed at `<Step>` · Web deployed, so the site is live. Mac app `<next>` was not released. · Failed at `<Step>` · Released `<version>` `<time>`
+
 ## Open questions for Peter
 
-1. Target rules are still open (brief). The design lets Peter untick Web, and disables Deploy to main when nothing is ticked. Should a Convex schema change force Web on?
-2. The Mac app version comes from the release workflow (`apps/mac/build/release.json`). The design assumes the build task can work out the next version before the run starts.
+1. Settled by the Mac App Updates brief: Web always deploys (except Mac app only), and the Mac app is one checkbox. Web can no longer be unticked.
+2. Settled by the Mac App Updates brief: the Portal stores the latest release and the server works out the next number (for example 1.4, then 1.5), so the modal can show it before the run starts.
+3. The frames show a Mac app only deploy as "Deploy to main?" with the Deploy to main button. Should the title or the button say Release Mac app instead?
