@@ -112,6 +112,7 @@ import type * as projectContext from "../projectContext.js";
 import type * as projectContextApi from "../projectContextApi.js";
 import type * as projectCreate from "../projectCreate.js";
 import type * as projectListPrefs from "../projectListPrefs.js";
+import type * as projectSourceLinks from "../projectSourceLinks.js";
 import type * as projects from "../projects.js";
 import type * as registrationGate from "../registrationGate.js";
 import type * as resourceCreate from "../resourceCreate.js";
@@ -258,6 +259,7 @@ declare const fullApi: ApiFromModules<{
   projectContextApi: typeof projectContextApi;
   projectCreate: typeof projectCreate;
   projectListPrefs: typeof projectListPrefs;
+  projectSourceLinks: typeof projectSourceLinks;
   projects: typeof projects;
   registrationGate: typeof registrationGate;
   resourceCreate: typeof resourceCreate;

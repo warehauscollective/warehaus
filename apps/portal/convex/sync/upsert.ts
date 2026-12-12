@@ -20,6 +20,7 @@ import { heldTaskProjectId } from '../_lib/milestoneDetails';
 import { v } from 'convex/values';
 import { notionWriteAllowedForTask } from '../_lib/milestoneReview';
 import { isPortalResource } from '../_lib/portalResources';
+import { mergeSeed, seedFromNotion } from '../_lib/sourceLinks';
 import { internal } from '../_generated/api';
 import { internalMutation, internalQuery } from '../_generated/server';
 import type { Id } from '../_generated/dataModel';
@@ -106,8 +107,18 @@ export const upsertProject = internalMutation({
       .withIndex('by_notionPageId', (q) => q.eq('notionPageId', args.notionPageId))
       .unique();
     const now = Date.now();
+    // Source links are copied from the Notion Figma Link and Docs URL once.
+    // After sourceLinksSeededAt is set, a pull never touches sourceLinks again.
+    const seed =
+      existing?.sourceLinksSeededAt == null
+        ? {
+            sourceLinks: mergeSeed(existing?.sourceLinks ?? [], seedFromNotion(fields.figmaLink, fields.docsUrl)),
+            sourceLinksSeededAt: now,
+          }
+        : {};
     const patch = {
       ...fields,
+      ...seed,
       ...visibilityStamp(hiddenReason, now, Boolean(existing)),
       lastSyncedAt: now,
     };
