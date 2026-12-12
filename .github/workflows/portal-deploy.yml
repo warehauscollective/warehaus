@@ -12,6 +12,14 @@ name: portal-deploy
 # app version comes from the Portal in `mac_version` (it numbers each release;
 # no one types one) and goes to the build as MARKETING_VERSION.
 #
+# Version skew: this file is read from main, but the Portal that dispatches it
+# is the one in production, which can be a deploy behind. The plan job must
+# accept the inputs the deployed Portal sends, so a new input never blocks the
+# deploy that ships the Portal that sends it. Check a new input in the job that
+# needs it, not in the plan job. Example: a Portal from before mac_version sends
+# none, so the web still deploys and only the Mac app job fails, and Retry Mac
+# release on the new Portal numbers it.
+#
 # Secrets come from the protected `production` environment, which is limited
 # to this workflow on main (repository secrets are read there too):
 #   CONVEX_DEPLOY_KEY      production deploy key for unique-turtle-383
@@ -112,10 +120,7 @@ jobs:
           # The Mac app's build output does not survive between runs, so a
           # retry builds, signs and notarizes again unless publish succeeded.
           if has "$targets" mac && ! has "$DEPLOY_SKIP" mac_publish; then mac=true; fi
-          if [ "$mac" = true ]; then
-            [[ "$DEPLOY_MAC_VERSION" =~ ^[0-9]{1,3}\.[0-9]{1,3}(\.[0-9]{1,4})?$ ]] \
-              || { echo "mac_version must look like 1.4 when the Mac app is a target"; exit 1; }
-          fi
+          # mac_version is checked in the mac job, not here (see Version skew above).
           web=false
           if [ "$convex" = true ] || [ "$vercel" = true ]; then web=true; fi
           if [ "$web" = false ] && [ "$mac" = false ]; then
@@ -278,6 +283,18 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+
+      - name: Check the Mac app version from the Portal
+        # Here, not in the plan job: a Portal from before mac_version sends none,
+        # and that must not stop its own web deploy (see Version skew above).
+        run: |
+          set -euo pipefail
+          if ! [[ "$MARKETING_VERSION" =~ ^[0-9]{1,3}\.[0-9]{1,3}(\.[0-9]{1,4})?$ ]]; then
+            mkdir -p "$(dirname "$DEPLOY_FAILURE_REASON_FILE")"
+            echo "The Portal sent no Mac app version. Press Retry Mac release." >"$DEPLOY_FAILURE_REASON_FILE"
+            echo "::error::mac_version must look like 1.4 when the Mac app is a target, not \"$MARKETING_VERSION\"."
+            exit 1
+          fi
 
       - name: Report started
         # The web job already reported it when it ran.
