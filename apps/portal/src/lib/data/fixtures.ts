@@ -1,5 +1,6 @@
 import { isStudioProjectName, withoutClientLeaks } from '@/lib/data/clientDetail';
 import type { PortalSnapshot } from '@/lib/data/view-models';
+import type { SourceLink } from '@convex/_lib/sourceLinks';
 import { FIXTURE_CLIENT_SESSION, FIXTURE_SESSION } from '@/lib/data/portalFixtures';
 import {
   buildActivityFeed,
@@ -92,6 +93,20 @@ export const FIXTURE_CLIENTS = [
   },
 ];
 
+const NO_SOURCE_LINKS: SourceLink[] = [];
+
+/** Fixture source links for the first project. The first is the main source. */
+const FIXTURE_SOURCE_LINKS: SourceLink[] = [
+  {
+    id: 'src-figma',
+    url: 'https://www.figma.com/design/TS3DcaCgrIdYf0jhvnMy3k/Warehaus-Studio?node-id=689-31057',
+    kind: 'figma',
+    name: 'Warehaus Studio',
+    note: 'Every Portal screen and the component library',
+  },
+  { id: 'src-doc', url: 'https://www.notion.so/warehaus/brand-guide', kind: 'doc', name: 'Brand guide' },
+];
+
 export const FIXTURE_PROJECTS = [
   {
     id: 'p-site',
@@ -103,8 +118,7 @@ export const FIXTURE_PROJECTS = [
     startDate: '2026-09-01',
     endDate: '2026-11-20',
     liveUrl: null,
-    figmaLink: null,
-    docsUrl: null,
+    sourceLinks: FIXTURE_SOURCE_LINKS,
     stack: ['Next.js'],
     clientName: 'Northwind',
     clientSlug: 'northwind',
@@ -125,8 +139,7 @@ export const FIXTURE_PROJECTS = [
     startDate: '2026-01-04',
     endDate: '2026-03-01',
     liveUrl: null,
-    figmaLink: null,
-    docsUrl: null,
+    sourceLinks: NO_SOURCE_LINKS,
     stack: [],
     clientName: 'Northwind',
     clientSlug: 'northwind',
@@ -147,8 +160,7 @@ export const FIXTURE_PROJECTS = [
     startDate: null,
     endDate: null,
     liveUrl: null,
-    figmaLink: null,
-    docsUrl: null,
+    sourceLinks: NO_SOURCE_LINKS,
     stack: [],
     clientName: 'Warehaus',
     clientSlug: 'warehaus-internal',
@@ -169,8 +181,7 @@ export const FIXTURE_PROJECTS = [
     startDate: null,
     endDate: null,
     liveUrl: null,
-    figmaLink: null,
-    docsUrl: null,
+    sourceLinks: NO_SOURCE_LINKS,
     stack: ['Next.js'],
     clientName: 'Northwind',
     clientSlug: 'northwind',
@@ -191,8 +202,7 @@ export const FIXTURE_PROJECTS = [
     startDate: null,
     endDate: null,
     liveUrl: null,
-    figmaLink: null,
-    docsUrl: null,
+    sourceLinks: NO_SOURCE_LINKS,
     stack: ['Next.js'],
     clientName: 'Northwind',
     clientSlug: 'northwind',
@@ -439,8 +449,7 @@ export const FIXTURE_SNAPSHOT: PortalSnapshot = {
     startDate: p.startDate,
     endDate: p.endDate,
     liveUrl: p.liveUrl,
-    figmaLink: p.figmaLink,
-    docsUrl: p.docsUrl,
+    sourceLinks: p.sourceLinks,
     stack: p.stack,
     notionPageId: p.notionPageId,
     lastSyncedAt: p.lastSyncedAt,

@@ -93,8 +93,8 @@ export const getSnapshot = clientQuery({
         startDate: p.startDate ?? null,
         endDate: p.endDate ?? null,
         liveUrl: p.liveUrl ?? null,
-        figmaLink: p.figmaLink ?? null,
-        docsUrl: p.docsUrl ?? null,
+        // Ordered; the first is the main source. Replaces the old Notion Figma Link and Docs URL.
+        sourceLinks: p.sourceLinks ?? [],
         stack: p.stack ?? [],
         // Sync time only. Clients need it to sort "last updated". Not a Notion id.
         lastSyncedAt: p.lastSyncedAt,

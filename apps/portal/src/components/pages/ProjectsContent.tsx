@@ -78,6 +78,7 @@ import {
 } from '@/components/projects/ProjectListStates';
 import { AgentDriverSetting } from '@/components/projects/AgentDriverSetting';
 import { ProjectRepoSetting } from '@/components/projects/ProjectRepoSetting';
+import { ProjectSourceLinks } from '@/components/projects/ProjectSourceLinks';
 import { TaskDetailModal } from '@/components/tasks/TaskDetailModal';
 import { PROJECT_UNAVAILABLE } from '@warehaus/portal-sync';
 import { rememberTileElement, useRouteSurfaceKey } from '@/components/layout/PortalRouteSurface';
@@ -487,6 +488,16 @@ export function ProjectsContent() {
               onOpenClient={openLinkedClient}
               summary={summary}
             />
+            <div style={{ marginTop: 24 }}>
+              <ProjectSourceLinks
+                key={`${openProject.id}-sources`}
+                projectId={openProject.id}
+                links={openProject.sourceLinks ?? []}
+                readOnly={!isStaff}
+                fixtures={fixtures}
+                hostSlug={hostSlug}
+              />
+            </div>
             {isStaff ? (
               <div style={{ marginTop: 24 }}>
                 <ProjectRepoSetting

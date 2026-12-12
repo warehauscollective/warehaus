@@ -9,6 +9,7 @@
  * - Task board columns derived from `status` + `isDone` (see TASK_BOARD_COLUMNS)
  */
 
+import type { SourceLink } from '@convex/_lib/sourceLinks';
 import type { LinearTaskRead, MilestoneSeam, TaskPlatformView } from '@warehaus/portal-sync';
 
 export type PortalTenantMeta = {
@@ -36,8 +37,8 @@ export type PortalProject = {
   startDate: string | null;
   endDate: string | null;
   liveUrl: string | null;
-  figmaLink: string | null;
-  docsUrl: string | null;
+  /** Ordered source links (Figma files, docs). The first is the main source. */
+  sourceLinks: SourceLink[];
   stack: string[];
   notionPageId?: string | null;
   lastSyncedAt?: number | null;
