@@ -58,7 +58,11 @@ export async function readProjectContext(ctx: QueryCtx | MutationCtx, projectId:
     .query('projectContextEntries')
     .withIndex('by_projectId_kind_key', (q) => q.eq('projectId', projectId))
     .take(MAX_ROWS);
-  return { projectId, projectName: project.name, ...buildContextView(rows) };
+  // Read-only here. Staff edit source links in the Portal UI. The first is the main source.
+  const sourceLinks = (project.sourceLinks ?? []).map(({ url, kind, name, note }) =>
+    note ? { url, kind, name, note } : { url, kind, name },
+  );
+  return { projectId, projectName: project.name, sourceLinks, ...buildContextView(rows) };
 }
 
 /** Set, change, or clear brief fields. A field left out is not touched; an empty one is cleared. */

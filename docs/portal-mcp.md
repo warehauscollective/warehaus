@@ -225,6 +225,8 @@ The brief has four fields: `goal`, `audience`, `outOfScope`, `doneWhen`. A field
 
 `save_milestone_brief` saves the settled answers from grilling one milestone: `milestoneId` and `brief`, plain sentences, at most 8 KB. It replaces the whole brief, so send everything settled so far; the same text writes nothing, and a Shipped milestone is refused. Staff open grilling on an Idea or Planning milestone in the Portal (`milestones.startGrilling`). While it is open no planning run is queued, and a queued one is taken off the queue. Staff finish it (`milestones.finishGrilling`), and a Planning milestone with no tasks has its plan queued. The runner gives the brief to the planner and to every task run as the settled answers. A brief saved with no grilling open is stored and holds nothing.
 
+`get_project_context` also returns `sourceLinks`: the project's source links (Figma files and docs), in order, each with `url`, `kind` (`figma`, `doc` or `other`), `name` and an optional `note`. The first is the main source. They are read-only here; staff add, edit, reorder and remove them on the Project details tab. A project holds at most 20.
+
 Glossary terms match without regard to case. Writing a term again updates its definition. Decisions are numbered per project from 0001 and a number is never reused. Recording the same title again returns the first record.
 
 Writes need an `idempotencyKey`. A write records which bot made it from the token name (`grok`, `claude`, or `other`), not a person: one `grok-bot` token serves every Grok chat. There is no tool that deletes context. A concealed client reads as `Project not found`.

@@ -215,6 +215,17 @@ describe('design check agent', () => {
     assert.match(designCheckPrompt(template, { ...work, check: {} }, {}), /\(none stored on the milestone\)[\s\S]*The browser is not signed in\./);
   });
 
+  it('lists the project source links beside the Figma frames as reference files', () => {
+    const sources = [
+      { url: 'https://www.figma.com/design/k/Studio', kind: 'figma', name: 'Studio', main: true },
+      { url: 'https://www.figma.com/design/k/m?node-id=1-2', kind: 'figma', name: 'Milestone Figma' },
+    ];
+    const prompt = designCheckPrompt(template, { ...work, check: { ...work.check, sources } }, {});
+    assert.doesNotMatch(prompt, /\{\{\w+\}\}/);
+    assert.match(prompt, /<<<END FIGMA>>>[\s\S]*reference files[\s\S]*<<<SOURCES>>>\n- \[Figma\] Studio: https:\/\/www\.figma\.com\/design\/k\/Studio\n- \[Figma\] Milestone Figma: https:\/\/www\.figma\.com\/design\/k\/m\?node-id=1-2\n<<<END SOURCES>>>/);
+    assert.match(designCheckPrompt(template, work, {}), /<<<SOURCES>>>\n\(none stored on the project\)\n<<<END SOURCES>>>/);
+  });
+
   it('reads a pass and a fail from the end of the output', () => {
     const screens = [{ screen: 'review-card', path: '/projects/p/milestones/m', figma: 'https://www.figma.com/design/k/f?node-id=1-2' }];
     assert.deepEqual(parseDesignCheckOutput(`Looked at four frames.\n${JSON.stringify({ result: 'pass', screens, findings: [] })}\n`), {

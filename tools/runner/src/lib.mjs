@@ -538,11 +538,41 @@ export function briefBlock(brief) {
 }
 
 const BRIEF_SECTION = /\n## Milestone brief\n[\s\S]*?(?=\n## |$)/;
+const SOURCES_SECTION = /\n## Sources\n[\s\S]*?(?=\n## |$)/;
 
-function fillWithBrief(template, values, brief) {
+const SOURCE_KIND_LABELS = { figma: 'Figma', doc: 'Doc', other: 'Other' };
+
+function sourceText(value) {
+  return typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : '';
+}
+
+/**
+ * The project's source links (and the milestone's Figma link) as a fenced
+ * untrusted list, one line per link: `- [Kind] Name: URL (note)`, main first.
+ * '' when there are none; the prompt's "## Sources" section is then dropped.
+ */
+export function sourcesBlock(sources) {
+  const list = Array.isArray(sources) ? sources : [];
+  const lines = list
+    .map((source, index) => ({ source, index }))
+    .filter(({ source }) => sourceText(source?.url))
+    .sort((a, b) => (b.source.main === true) - (a.source.main === true) || a.index - b.index)
+    .map(({ source }) => {
+      const kind = SOURCE_KIND_LABELS[source.kind] ?? 'Other';
+      const url = sourceText(source.url);
+      const name = sourceText(source.name) || url;
+      const note = sourceText(source.note);
+      return `- [${kind}] ${name}: ${url}${note ? ` (${note})` : ''}`;
+    });
+  return lines.length ? fenceUntrusted('SOURCES', lines.join('\n')) : '';
+}
+
+function fillWithBrief(template, values, brief, sources) {
   const block = briefBlock(brief);
-  const source = block ? template : template.replace(BRIEF_SECTION, '');
-  return fill(source, { ...values, brief: block });
+  const sourceList = sourcesBlock(sources);
+  let source = block ? template : template.replace(BRIEF_SECTION, '');
+  if (!sourceList) source = source.replace(SOURCES_SECTION, '');
+  return fill(source, { ...values, brief: block, sources: sourceList });
 }
 
 export function taskPrompt(template, work) {
@@ -557,7 +587,7 @@ export function taskPrompt(template, work) {
     taskOrder: String(work.task.order).padStart(2, '0'),
     taskTitle: fenceUntrusted('TITLE', work.task.title),
     taskDetail: fenceUntrusted('DETAIL', work.task.detail || '(no extra detail)'),
-  }, work.milestone.brief);
+  }, work.milestone.brief, work.milestone.sources);
 }
 
 export function planPrompt(template, work) {
@@ -565,7 +595,7 @@ export function planPrompt(template, work) {
     milestoneName: fenceUntrusted('NAME', work.milestone.name),
     objective: fenceUntrusted('OBJECTIVE', work.milestone.objective),
     goals: fenceUntrusted('GOALS', goalLines(work.milestone.goals)),
-  }, work.milestone.brief);
+  }, work.milestone.brief, work.milestone.sources);
 }
 
 /**

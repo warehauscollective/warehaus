@@ -4,6 +4,7 @@ import { Icon } from '@/components/ui/Icon';
 import { createdViaLabel } from '@convex/_lib/milestoneTasks';
 import { type MilestoneStatus } from '@convex/_lib/milestoneStatus';
 import type { MilestoneRoadmapView } from '@convex/_lib/milestones';
+import type { SourceLink } from '@convex/_lib/sourceLinks';
 import { FIXTURE_CONTACTS, FIXTURE_PROJECTS } from '@/lib/data/fixtures';
 import { type OwnerChoice } from './milestoneDetailsEdit';
 import { type PortalTask } from '@/lib/data/view-models';
@@ -19,8 +20,7 @@ export type RoadmapProject = {
   endDate?: string | null;
   clientName?: string | null;
   liveUrl?: string | null;
-  figmaLink?: string | null;
-  docsUrl?: string | null;
+  sourceLinks?: readonly SourceLink[];
   description?: string | null;
   publishToWarehaus?: boolean;
   internal?: boolean;

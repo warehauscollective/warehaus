@@ -588,6 +588,16 @@ describe('project context tools', () => {
     assert.equal(planToolCall('save_project_brief', { projectId: 'p', goal: 'g'.repeat(1201), idempotencyKey: 'k' }).ok, false);
   });
 
+  it('describes source links on get_project_context as read-only, the first the main source', () => {
+    const tool = portalTools.find((item) => item.name === 'get_project_context');
+    assert.ok(tool);
+    assert.match(tool.description, /sourceLinks/);
+    assert.match(tool.description, /the first is the main source/);
+    assert.match(tool.description, /read-only here/);
+    assert.equal(tool.write, false);
+    assert.equal(portalTools.some((item) => /source_link/.test(item.name)), false);
+  });
+
   it('blocks context writes for a read token and allows context reads', async () => {
     let called = 0;
     const call = async () => {

@@ -8,6 +8,7 @@
 
 import { DESIGN_CHECK_FRAMES, DESIGN_CHECK_PROTOCOL, type DesignCheckFinding, type DesignCheckScreen } from '@warehaus/runner-protocol';
 import { eventSummary } from './agentRun';
+import type { RunnerSource } from './sourceLinks';
 
 /** Newest runs on a milestone read to decide a design check claim. */
 export const DESIGN_CHECK_RUN_SCAN = 5;
@@ -164,7 +165,9 @@ export function findingTaskDraft(input: {
  * What the runner is told about the check, beside the milestone: which
  * iteration it checks, the four frames to screenshot, the Figma screens to
  * compare with, the build under review, and the milestone's tasks, so a
- * finding can name the one it revises.
+ * finding can name the one it revises. `sources` are the project's source
+ * links (and the milestone's Figma link), read beside the frames as the
+ * reference files.
  */
 export function designCheckPayload(
   milestone: {
@@ -174,11 +177,13 @@ export function designCheckPayload(
     previewCommit?: string | null;
   },
   tasks: readonly DesignCheckTaskRow[] = [],
+  sources: readonly RunnerSource[] = [],
 ) {
   return {
     iteration: milestone.iteration ?? 1,
     frames: DESIGN_CHECK_FRAMES.map((frame) => ({ ...frame })),
     figmaFrameUrls: [...(milestone.figmaFrameUrls ?? [])],
+    sources: sources.map((source) => ({ ...source })),
     tasks: designCheckTaskList(tasks),
     /** The Vercel branch preview, when one is attached. The runner can also build the branch itself. */
     previewUrl: milestone.previewUrl?.trim() || null,

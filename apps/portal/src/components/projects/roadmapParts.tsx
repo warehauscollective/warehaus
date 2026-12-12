@@ -7,14 +7,11 @@ import {
   Panel,
   fieldStyle,
 } from './milestoneChrome';
+import { ProjectSourceLinksView } from './ProjectSourceLinks';
 import { type RoadmapProject, type MilestoneActivityItem, resourceLabel } from './milestoneTile';
 
 export function ProjectResources({ project, extra }: { project: RoadmapProject; extra?: ReactNode }) {
-  const links = [
-    project.figmaLink ? { label: 'Figma', url: project.figmaLink } : null,
-    project.docsUrl ? { label: 'Docs', url: project.docsUrl } : null,
-    project.liveUrl ? { label: 'Live site', url: project.liveUrl } : null,
-  ].filter((link): link is { label: string; url: string } => link != null);
+  const sourceLinks = project.sourceLinks ?? [];
   return (
     <div className="flex flex-col gap-4">
       <Panel>
@@ -22,19 +19,18 @@ export function ProjectResources({ project, extra }: { project: RoadmapProject; 
         {project.description ? (
           <p style={{ marginTop: 12, fontSize: 14, lineHeight: '21px', color: 'var(--muted)' }}>{project.description}</p>
         ) : null}
-        {links.length === 0 ? (
-          <p style={{ marginTop: 12, fontSize: 14, color: 'var(--muted)' }}>No project links yet.</p>
-        ) : (
+        {project.liveUrl ? (
           <ul className="mt-4 flex flex-col gap-2">
-            {links.map((link) => (
-              <li key={link.label}>
-                <a href={link.url} target="_blank" rel="noreferrer" style={{ color: 'var(--fg)', fontSize: 14 }}>
-                  {link.label}
-                </a>
-              </li>
-            ))}
+            <li>
+              <a href={project.liveUrl} target="_blank" rel="noreferrer" style={{ color: 'var(--fg)', fontSize: 14 }}>
+                Live site
+              </a>
+            </li>
           </ul>
-        )}
+        ) : null}
+        <div style={{ marginTop: 16 }}>
+          <ProjectSourceLinksView links={sourceLinks} readOnly panel={false} />
+        </div>
       </Panel>
       {extra}
     </div>

@@ -5,6 +5,7 @@ import { staffRowsFor, staffVisibleClients } from './_lib/staffRead';
 import { adminMutation, adminQuery, clientQuery } from './_lib/wrappers';
 import { PortalAuthError } from './_lib/identity';
 import { AGENT_REPO_INVALID, agentRepo, buildAgent } from './_lib/agentRun';
+import type { SourceLink } from './_lib/sourceLinks';
 import type { Doc, Id } from './_generated/dataModel';
 import type { MutationCtx, QueryCtx } from './_generated/server';
 
@@ -19,8 +20,7 @@ function toClientProject(row: {
   startDate?: string;
   endDate?: string;
   liveUrl?: string;
-  figmaLink?: string;
-  docsUrl?: string;
+  sourceLinks?: SourceLink[];
   stack?: string[];
   externalId?: string;
 }) {
@@ -34,8 +34,7 @@ function toClientProject(row: {
     startDate: row.startDate ?? null,
     endDate: row.endDate ?? null,
     liveUrl: row.liveUrl ?? null,
-    figmaLink: row.figmaLink ?? null,
-    docsUrl: row.docsUrl ?? null,
+    sourceLinks: row.sourceLinks ?? [],
     stack: row.stack ?? [],
   };
 }

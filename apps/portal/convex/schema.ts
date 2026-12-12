@@ -119,6 +119,24 @@ export default defineSchema({
     liveUrl: v.optional(v.string()),
     figmaLink: v.optional(v.string()),
     docsUrl: v.optional(v.string()),
+    /**
+     * The project's source links (Figma files, docs). Portal-owned: staff edit
+     * them, nothing writes them to Notion. The first link is the main source.
+     * At most 20 (`SOURCE_LINK_LIMIT` in `_lib/sourceLinks.ts`).
+     */
+    sourceLinks: v.optional(
+      v.array(
+        v.object({
+          id: v.string(),
+          url: v.string(),
+          kind: v.union(v.literal('figma'), v.literal('doc'), v.literal('other')),
+          name: v.string(),
+          note: v.optional(v.string()),
+        }),
+      ),
+    ),
+    /** Set once the Notion Figma Link and Docs URL were copied into sourceLinks. A pull never seeds again. */
+    sourceLinksSeededAt: v.optional(v.number()),
     stack: v.optional(v.array(v.string())),
     /** SERVER gate inputs */
     type: v.array(v.string()),

@@ -16,6 +16,9 @@ Iteration under check: {{iteration}}. Branch: `{{branch}}`.
 Figma frames stored on the milestone:
 {{figmaLinks}}
 
+The project's source files, the reference files beside those frames (the main source first). Use them to find the Figma screens a frame does not cover:
+{{sources}}
+
 The milestone's tasks, by number, with the commit each one left:
 {{tasks}}
 
