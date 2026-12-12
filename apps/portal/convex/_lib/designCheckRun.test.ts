@@ -29,6 +29,8 @@ const REPO = 'warehauscollective/warehaus';
 const SECRET = 'runner-secret-for-tests';
 const SOURCE_TASK = 'portal-milestone';
 const FIGMA = 'https://www.figma.com/design/TS3DcaCgrIdYf0jhvnMy3k/Warehaus-Studio?node-id=1166-14090';
+const STUDIO = 'https://www.figma.com/design/TS3DcaCgrIdYf0jhvnMy3k/Warehaus-Studio';
+const MILESTONE_FIGMA = 'https://www.figma.com/design/TS3DcaCgrIdYf0jhvnMy3k/Warehaus-Studio?node-id=689-31057';
 const ENTERED = 1_000;
 
 type Row = Record<string, unknown> & { _id: string };
@@ -37,7 +39,7 @@ type Claim = {
   resumed: boolean;
   runId?: string;
   driver?: string;
-  milestone?: { id: string; branch: string; status: string };
+  milestone?: { id: string; branch: string; status: string; sources?: unknown };
   check?: ReturnType<typeof designCheckPayload>;
   task?: { id: string };
 };
@@ -60,7 +62,11 @@ function assertBounded(t: MemoryCtx) {
 async function world() {
   const t = memoryCtx();
   const orgId = seedOrg(t, { slug: 'warehaus', companyName: 'Warehaus' });
-  const projectId = seedProject(t, orgId, { name: 'Warehaus Portal', agentRepo: REPO });
+  const projectId = seedProject(t, orgId, {
+    name: 'Warehaus Portal',
+    agentRepo: REPO,
+    sourceLinks: [{ id: 's1', url: STUDIO, kind: 'figma', name: 'Warehaus Studio', note: 'Every Portal screen' }],
+  });
   t.seed('agentRunners', {
     runnerId: RUNNER,
     windowStart: 0,
@@ -158,10 +164,12 @@ describe('the design check rule', () => {
       { name: 'Archived', milestoneOrder: 4, archivedAt: 5 },
       { name: 'Parked', milestoneOrder: 5, stage: 'Parked' },
     ];
-    assert.deepEqual(designCheckPayload({ iteration: 3, figmaFrameUrls: [FIGMA], previewUrl: ' https://preview.test ', previewCommit: 'abc1234' }, tasks), {
+    const sources = [{ url: STUDIO, kind: 'figma' as const, name: 'Warehaus Studio', main: true as const }];
+    assert.deepEqual(designCheckPayload({ iteration: 3, figmaFrameUrls: [FIGMA], previewUrl: ' https://preview.test ', previewCommit: 'abc1234' }, tasks, sources), {
       iteration: 3,
       frames: DESIGN_CHECK_FRAMES.map((frame) => ({ ...frame })),
       figmaFrameUrls: [FIGMA],
+      sources,
       tasks: [
         { number: 1, title: 'Design the card', kind: 'design', commit: null },
         { number: 4, title: 'Build the card', kind: 'build', commit: 'abc1234' },
@@ -174,6 +182,7 @@ describe('the design check rule', () => {
       iteration: 1,
       frames: DESIGN_CHECK_FRAMES.map((frame) => ({ ...frame })),
       figmaFrameUrls: [],
+      sources: [],
       tasks: [],
       previewUrl: null,
       commit: null,
@@ -184,7 +193,7 @@ describe('the design check rule', () => {
 describe('claiming a design check', () => {
   it('hands a visual milestone at Ready to Ship to a protocol 6 runner, as its own kind of run', async () => {
     const { t, milestone } = await world();
-    const { milestoneId } = milestone({ previewUrl: 'https://preview.test', previewCommit: 'abc1234' });
+    const { milestoneId } = milestone({ previewUrl: 'https://preview.test', previewCommit: 'abc1234', figmaUrl: MILESTONE_FIGMA });
     const work = await claim(t);
     assert.equal(work.kind, 'design_check');
     assert.equal(work.resumed, false);
@@ -193,11 +202,17 @@ describe('claiming a design check', () => {
     assert.equal(work.milestone?.branch, 'milestone/review-card-1');
     assert.equal(work.milestone?.status, 'Ready to Ship');
     assert.equal(work.task, undefined);
+    assert.deepEqual(work.milestone?.sources, work.check?.sources);
     assert.deepEqual(work.check?.tasks.map((task) => task.kind).sort(), ['build', 'design']);
     assert.deepEqual(work.check, {
       iteration: 2,
       frames: DESIGN_CHECK_FRAMES.map((frame) => ({ ...frame })),
       figmaFrameUrls: [FIGMA],
+      // The project's source links, main first, then the milestone's Figma link. Also on the milestone.
+      sources: [
+        { url: STUDIO, kind: 'figma', name: 'Warehaus Studio', note: 'Every Portal screen', main: true },
+        { url: MILESTONE_FIGMA, kind: 'figma', name: 'Milestone Figma' },
+      ],
       tasks: (work.check?.tasks ?? []).map((task) => ({ ...task })),
       previewUrl: 'https://preview.test',
       commit: 'abc1234',

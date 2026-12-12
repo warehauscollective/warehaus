@@ -16,6 +16,12 @@ Staff grilled this milestone before planning. The brief below holds the settled 
 
 {{brief}}
 
+## Sources
+
+Read these before working:
+
+{{sources}}
+
 ## Your task
 
 Task {{taskOrder}}: **{{taskTitle}}**

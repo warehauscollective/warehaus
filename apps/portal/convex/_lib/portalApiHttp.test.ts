@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { portalApiPrefixRoutes, portalApiRoutes } from '../http';
 import { portalApiHttp } from '../portalApi';
+import { read as readContext } from '../projectContextApi';
 import { memoryCtx } from './memoryCtx.testkit';
+import { seedOrg, seedProject } from './seedRows.testkit';
 
 describe('portalApiHttp', () => {
   it('rejects a missing bearer before any Convex call', async () => {
@@ -70,5 +72,40 @@ describe('portalApiHttp', () => {
         { list: true, args: { person: 'peter', personOptional: true } },
       ],
     );
+  });
+  it('returns the project source links, in order, in the context body', async () => {
+    const t = memoryCtx();
+    const orgId = seedOrg(t, { slug: 'warehaus', companyName: 'Warehaus' });
+    const projectId = seedProject(t, orgId, {
+      name: 'Warehaus Portal',
+      sourceLinks: [
+        { id: 's1', url: 'https://www.figma.com/design/k/Studio', kind: 'figma', name: 'Warehaus Studio', note: 'Every Portal screen' },
+        { id: 's2', url: 'https://docs.example.com/spec', kind: 'doc', name: 'Spec' },
+      ],
+    });
+    const response = await t.callHttp(
+      portalApiHttp,
+      new Request(`https://portal.test/api/v1/context?projectId=${projectId}`, {
+        headers: { authorization: 'Bearer whp_testtokenvalue0001' },
+      }),
+      {
+        respond: (call) => {
+          if (call.name.endsWith('consumeToken')) {
+            return { ok: true, tokenId: 'apiTokens:token', name: 'claude', scope: 'read' };
+          }
+          if (call.name.endsWith('projectContextApi:read') || call.name.endsWith('projectContextApi.read')) {
+            return t.call(readContext, call.args);
+          }
+          return undefined;
+        },
+      },
+    );
+    assert.equal(response.status, 200);
+    const body = (await response.json()) as { projectName: string; sourceLinks: unknown };
+    assert.equal(body.projectName, 'Warehaus Portal');
+    assert.deepEqual(body.sourceLinks, [
+      { url: 'https://www.figma.com/design/k/Studio', kind: 'figma', name: 'Warehaus Studio', note: 'Every Portal screen' },
+      { url: 'https://docs.example.com/spec', kind: 'doc', name: 'Spec' },
+    ]);
   });
 });

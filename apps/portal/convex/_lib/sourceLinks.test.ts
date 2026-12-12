@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
 import {
+  runnerSources,
   SOURCE_LINK_LIMIT,
   SOURCE_LINK_LIMIT_REACHED,
   SOURCE_LINK_NAME_REQUIRED,
@@ -268,5 +269,31 @@ describe('Notion seed on project upsert', () => {
     for (const path of ['../sync/pull.ts', '../sync/outbox.ts', '../sync/outboxWork.ts', '../sync/projectCreateWrite.ts', '../sync/notionApi.ts']) {
       assert.doesNotMatch(read(path), /sourceLinks/, path);
     }
+  });
+});
+
+describe('runnerSources', () => {
+  const studio = { id: 's1', url: 'https://www.figma.com/design/k/Studio', kind: 'figma' as const, name: 'Studio', note: 'Screens' };
+  const spec = { id: 's2', url: 'https://docs.example.com/spec', kind: 'doc' as const, name: 'Spec' };
+
+  it('lists the project links in order, the first as main, then the milestone Figma link', () => {
+    assert.deepEqual(runnerSources([studio, spec], ' https://www.figma.com/design/k/m?node-id=1-2 '), [
+      { url: studio.url, kind: 'figma', name: 'Studio', note: 'Screens', main: true },
+      { url: spec.url, kind: 'doc', name: 'Spec' },
+      { url: 'https://www.figma.com/design/k/m?node-id=1-2', kind: 'figma', name: 'Milestone Figma' },
+    ]);
+  });
+
+  it('skips the milestone Figma link when the list holds it, or it is empty or invalid', () => {
+    assert.deepEqual(runnerSources([studio], studio.url).length, 1);
+    assert.deepEqual(runnerSources([studio], '').length, 1);
+    assert.deepEqual(runnerSources([studio], 'not a url').length, 1);
+    assert.deepEqual(runnerSources(undefined, null), []);
+  });
+
+  it('gives a milestone Figma link alone when the project has no links', () => {
+    assert.deepEqual(runnerSources([], 'https://www.figma.com/design/k/m'), [
+      { url: 'https://www.figma.com/design/k/m', kind: 'figma', name: 'Milestone Figma' },
+    ]);
   });
 });

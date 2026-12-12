@@ -608,7 +608,7 @@ export const portalTools: PortalTool[] = [
   {
     name: 'get_project_context',
     description:
-      'Read one project\'s context: the brief (goal, audience, outOfScope, doneWhen), glossary terms, and recorded decisions. Staff only. summary.incomplete is true when no brief field is set; run a grilling session before planning work on such a project. Read this before asking the user anything about a project, and use the glossary\'s words.',
+      'Read one project\'s context: the brief (goal, audience, outOfScope, doneWhen), glossary terms, recorded decisions, and sourceLinks (the project\'s Figma files and docs, as url, kind, name and note; the first is the main source). Staff only. Source links are read-only here: staff add and edit them in the Portal. summary.incomplete is true when no brief field is set; run a grilling session before planning work on such a project. Read this before asking the user anything about a project, and use the glossary\'s words.',
     write: false,
     schema: { projectId: z.string().min(1) },
     call: (args) => ({ method: 'GET', path: '/api/v1/context', search: { projectId: String(args.projectId) } }),

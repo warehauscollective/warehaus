@@ -116,6 +116,7 @@ import { PRODUCTION_DEPLOYMENT } from './_lib/reviewPreview';
 import { uniqueMilestoneBranch } from './_lib/milestoneBranchStore';
 import { planningRunsInWindow, queuePlanning } from './planningQueue';
 import { grillHoldsPlanning, milestoneBrief } from './_lib/milestoneGrill';
+import { runnerSources } from './_lib/sourceLinks';
 import { pendingBranchCleanups, reportBranchCleanup } from './_lib/branchCleanupStore';
 import { GRILL_DEFAULT_FAILURE, GRILL_NOT_A_GRILL, readGrillReport, savedCounts } from './_lib/grillRun';
 import { failLostTarget, grillSessionPayload, grillTargetRows, requeueGrillSession, writeGrillSaves } from './_lib/grillRunStore';
@@ -227,6 +228,11 @@ async function milestoneContext(ctx: QueryCtx, milestone: Doc<'milestones'>, bra
     designApprovedAt: milestone.designApprovedAt ?? null,
     /** The settled answers from milestone grilling, or null. The planner and task prompts carry it. */
     brief: milestoneBrief(milestone),
+    /**
+     * What to read before working: the project's source links in order (the
+     * first has main: true), then the milestone's Figma link when it has one.
+     */
+    sources: runnerSources(project?.sourceLinks, milestone.figmaUrl),
   };
 }
 
@@ -424,12 +430,13 @@ async function runPayload(ctx: MutationCtx, run: Doc<'agentRuns'>) {
   if (run.kind === 'design_check') {
     // The milestone left Ready to Ship, or the check got its result another way. Nothing to resume.
     if (!designCheckPending(milestone)) return null;
+    const context = await milestoneContext(ctx, milestone, branch);
     return {
       kind: 'design_check' as const,
       driver: 'claude_code' as const,
       runId: run._id,
-      milestone: await milestoneContext(ctx, milestone, branch),
-      check: designCheckPayload(milestone, await designCheckTasks(ctx, milestone)),
+      milestone: context,
+      check: designCheckPayload(milestone, await designCheckTasks(ctx, milestone), context.sources),
     };
   }
   if (run.kind === 'build') {

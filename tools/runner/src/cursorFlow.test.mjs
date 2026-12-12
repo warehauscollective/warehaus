@@ -166,12 +166,22 @@ describe('cursor build against a real repository', () => {
     assert.match(launch.body.prompt.text, /Portal-Task: <id>/);
     assert.match(launch.body.prompt.text, /id tasks:1/);
     assert.match(launch.body.prompt.text, /Open no pull request\. Do not merge\. Do not deploy\./);
+    // No source links on the milestone: no Sources block.
+    assert.equal(launch.body.prompt.text.includes('SOURCES'), false);
     // The Portal hears the agent started, with its id and link.
     assert.deepEqual(state.portal, [
       { path: '/agent/build', body: { runId: 'agentRuns:1', status: 'running', agentId: AGENT_ID, agentUrl: AGENT_URL } },
     ]);
     // No pull request yet: there is no commit to review.
     assert.equal(state.gh.some((args) => args[0] === 'pr'), false);
+  });
+
+  it('carries the project source links in the agent prompt', async () => {
+    const work = job();
+    work.milestone = { ...work.milestone, sources: [{ url: 'https://www.figma.com/design/k/Studio', kind: 'figma', name: 'Studio', note: 'Screens', main: true }] };
+    assert.equal(await step(work), 'running');
+    const text = state.cursor[0].body.prompt.text;
+    assert.match(text, /Sources\. Read these before working:\n<<<SOURCES>>>\n- \[Figma\] Studio: https:\/\/www\.figma\.com\/design\/k\/Studio \(Screens\)\n<<<END SOURCES>>>/);
   });
 
   it('sends the key to Cursor only, never to the Portal, a prompt or the log', async () => {

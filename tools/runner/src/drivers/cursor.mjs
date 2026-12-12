@@ -1,6 +1,8 @@
 // Cursor cloud agent. The API key stays in this process. It is never sent to
 // Convex, written into a prompt, or printed.
 
+import { sourcesBlock } from '../lib.mjs';
+
 export const CURSOR_AGENTS_URL = 'https://api.cursor.com/v0/agents';
 
 /**
@@ -32,6 +34,7 @@ export function cursorBuildPrompt(template, work) {
       return `- id ${id}\n  title: ${title}\n  detail: ${detail || '(no extra detail)'}`;
     })
     .join('\n');
+  const sources = sourcesBlock(work.milestone?.sources);
   return [
     template,
     '',
@@ -40,6 +43,7 @@ export function cursorBuildPrompt(template, work) {
     `Branch: ${work.milestone.branch}`,
     `Repository: ${work.repo}`,
     '',
+    ...(sources ? ['Sources. Read these before working:', sources, ''] : []),
     'Tasks, in order:',
     tasks || '- (none)',
     '',

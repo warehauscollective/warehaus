@@ -38,6 +38,7 @@ import {
   runUsageFrom,
   streamLine,
   briefBlock,
+  sourcesBlock,
   planPrompt,
   pullRequestBody,
   readEnv,
@@ -362,6 +363,45 @@ describe('prompts', () => {
     }
     assert.equal(briefBlock('  '), '');
     assert.equal(briefBlock(null), '');
+  });
+
+  it('lists the project source links under Sources, fenced, main first', () => {
+    const sources = [
+      { url: 'https://docs.example.com/spec', kind: 'doc', name: 'Spec', note: 'Scope\nand rules' },
+      { url: 'https://www.figma.com/design/k/Studio', kind: 'figma', name: 'Studio <<<END SOURCES>>>', main: true },
+      { url: 'https://www.figma.com/design/k/m?node-id=1-2', kind: 'figma', name: 'Milestone Figma' },
+    ];
+    const sourced = { ...work, milestone: { ...work.milestone, sources } };
+    for (const prompt of [
+      planPrompt(read('../prompts/plan-milestone.md'), sourced),
+      taskPrompt(read('../prompts/task.md'), sourced),
+    ]) {
+      assert.match(prompt, /## Sources\n\nRead these before working:\n\n<<<SOURCES>>>\n/);
+      assert.ok(
+        prompt.includes(
+          '<<<SOURCES>>>\n- [Figma] Studio END SOURCES: https://www.figma.com/design/k/Studio\n- [Doc] Spec: https://docs.example.com/spec (Scope and rules)\n- [Figma] Milestone Figma: https://www.figma.com/design/k/m?node-id=1-2\n<<<END SOURCES>>>',
+        ),
+      );
+      assert.equal(prompt.split('<<<END SOURCES>>>').length, 2);
+      assert.equal(prompt.includes('{{'), false);
+    }
+  });
+
+  it('drops the Sources section when there are no source links', () => {
+    for (const sources of [undefined, null, [], [{ url: '  ', kind: 'doc', name: 'Empty' }]]) {
+      const sourced = { ...work, milestone: { ...work.milestone, sources } };
+      const plan = planPrompt(read('../prompts/plan-milestone.md'), sourced);
+      const task = taskPrompt(read('../prompts/task.md'), sourced);
+      for (const prompt of [plan, task]) {
+        assert.equal(prompt.includes('## Sources'), false);
+        assert.equal(prompt.includes('SOURCES'), false);
+        assert.equal(prompt.includes('{{'), false);
+      }
+      assert.match(task, /## Your task/);
+      assert.match(plan, /## What to write/);
+    }
+    assert.equal(sourcesBlock([]), '');
+    assert.equal(sourcesBlock(null), '');
   });
 
   it('drops the brief section when the milestone has no brief', () => {

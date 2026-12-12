@@ -22,6 +22,12 @@ Staff grilled this milestone before planning. The brief below holds the settled 
 
 {{brief}}
 
+## Sources
+
+Read these before working:
+
+{{sources}}
+
 ## What to write
 
 Reply with one JSON object and nothing else. 3 to 8 tasks, in the order they should be done. Each task starts its own run, so fewer tasks finish sooner:

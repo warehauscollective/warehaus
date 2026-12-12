@@ -146,3 +146,37 @@ export function sameSourceLinks(a: readonly SourceLink[], b: readonly SourceLink
     );
   });
 }
+
+/** One source a runner reads before working. `main` is set on the project's first link. */
+export type RunnerSource = {
+  url: string;
+  kind: SourceLinkKind;
+  name: string;
+  note?: string;
+  main?: true;
+};
+
+export const MILESTONE_FIGMA_SOURCE_NAME = 'Milestone Figma';
+
+/**
+ * What a runner is told to read before working: the project's source links in
+ * order (the first is the main source), then the milestone's Figma link when
+ * it has one and the list does not already hold it.
+ */
+export function runnerSources(
+  links: readonly SourceLink[] | null | undefined,
+  milestoneFigmaUrl?: string | null,
+): RunnerSource[] {
+  const out: RunnerSource[] = (links ?? []).map((link, index) => ({
+    url: link.url,
+    kind: link.kind,
+    name: link.name,
+    ...(link.note ? { note: link.note } : {}),
+    ...(index === 0 ? { main: true as const } : {}),
+  }));
+  const figma = sourceLinkUrl(milestoneFigmaUrl);
+  if (figma && !out.some((source) => source.url === figma)) {
+    out.push({ url: figma, kind: 'figma', name: MILESTONE_FIGMA_SOURCE_NAME });
+  }
+  return out;
+}
