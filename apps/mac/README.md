@@ -298,10 +298,25 @@ Only the release job reads these secrets. It runs by hand, from `main` only.
 - Swift never parses `warehaus://` links. It hands them to the page with
   `navigate`.
 
-## Open items
+## Cursor key
 
-- The runner gets only an allowlist of the app's environment (`HOME`, `USER`,
-  `LOGNAME`, `SHELL`, `TMPDIR`, `LANG`, `SSH_AUTH_SOCK`), so a runner under the
-  app has no `CURSOR_API_KEY` and Cursor builds block with a note. Claude Code
-  projects are not affected. A fix needs its own task, with no terminal step
-  for staff.
+Cursor builds need the staff member's own Cursor API key on their Mac. It is
+optional: Not set is a normal state and never stops the checklist being
+complete, and Claude Code builds never need it.
+
+- The checklist has a Cursor key row under the three steps (Not set, Set with
+  Replace and Remove, the entry field, the rejected-key error). After set-up,
+  Cursor key… in the menu opens the checklist at that row.
+- The app checks a pasted key with Cursor (`GET https://api.cursor.com/v0/me`)
+  and saves only a key Cursor accepts. It writes it with the Security framework
+  (`CursorKeyStore.swift`), never as a command argument, as its own entry under
+  the runner's service: `warehaus-runner`, account `cursor-api-key`. The entry's
+  access list trusts the app and `/usr/bin/security`.
+- The runner reads the entry fresh at the start of each Cursor build, so Replace
+  and Remove need no restart. The app never reads the key back, never shows it,
+  never logs it and never puts it in the runner's environment or arguments.
+- Remove runner deletes the key too.
+- With no key, or a key Cursor rejects, only that Cursor build blocks (cause
+  Failed). The note names the runner and says to enter or replace the key here,
+  and its Ask waits on the staff member who paired that runner, or on Peter.
+  Once the key is fixed, staff press Rerun.

@@ -465,3 +465,21 @@ export function runnerClient({ url, token, runnerId, fetch: fetchImpl = globalTh
       }),
   };
 }
+
+// A Cursor build blocked by this Mac's own Cursor key. The reason travels as
+// the usual `/agent/build` failed reason (nothing new on the wire). The Portal
+// reads the prefix to send the Ask to the staff member who paired the runner.
+// It names the runner and never carries any part of the key.
+export const CURSOR_KEY_MISSING = 'No Cursor key on';
+export const CURSOR_KEY_REJECTED = 'Cursor rejected the key on';
+
+export function cursorKeyBlockReason(problem, runnerId) {
+  const mac = String(runnerId ?? '').trim() || 'this Mac';
+  return problem === 'rejected'
+    ? `${CURSOR_KEY_REJECTED} ${mac}. Replace it in the Warehaus Runner app on that Mac (Cursor key, in Set up), then press Rerun.`
+    : `${CURSOR_KEY_MISSING} ${mac}. Enter it in the Warehaus Runner app on that Mac (Cursor key, in Set up), then press Rerun.`;
+}
+
+export function isCursorKeyBlock(reason) {
+  return typeof reason === 'string' && (reason.startsWith(`${CURSOR_KEY_MISSING} `) || reason.startsWith(`${CURSOR_KEY_REJECTED} `));
+}

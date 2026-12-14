@@ -32,8 +32,10 @@ import { cursorBuild } from './drivers/cursorBuild.mjs';
 import { runInstall, runUninstall } from './install.mjs';
 import { repoTools } from './repo.mjs';
 import {
+  deleteCursorKey,
   deleteKeychainSecret,
   deploymentFor,
+  readCursorKey,
   readKeychainSecret,
   readSavedConfig,
   removeSavedConfig,
@@ -42,6 +44,7 @@ import {
 import { DESIGN_CHECK_KIND, GRILLING_KIND, isRunKind, runnerClient, stopRequests } from '../../../packages/runner-protocol/index.mjs';
 import {
   agentLabel,
+  pickCursorKey,
   agentSettings,
   attentionForStatus,
   branchCleanups,
@@ -648,7 +651,11 @@ async function doDesignCheck(config, work) {
   return 'done';
 }
 
-/** One step of a Cursor build. The key stays in this process: see drivers/cursorBuild.mjs. */
+/**
+ * One step of a Cursor build. The key stays in this process: see drivers/cursorBuild.mjs.
+ * It is read fresh each time, the Keychain's first (the Mac app's), else
+ * the key in the environment from a Terminal start, so Replace and Remove in the app need no restart.
+ */
 function doBuild(config, work) {
   say(`Cursor · ${work.milestone.name} · ${work.milestone.branch}`);
   const checkout = checkoutFor(work);
@@ -657,7 +664,8 @@ function doBuild(config, work) {
     checkout,
     repoName: work.milestone.repo,
     work,
-    key: (process.env.CURSOR_API_KEY ?? '').trim(),
+    key: pickCursorKey({ keychain: readCursorKey(), env: process.env.CURSOR_API_KEY }),
+    runnerId: config.id,
     tools,
     call: (path, body) => client(config).post(path, body),
     say,
@@ -763,7 +771,8 @@ async function runRemove({ production }) {
     }
   }
   runUninstall({ production, say });
-  const keychainGone = deleteKeychainSecret(deployment.name, id);
+  // The Cursor key goes with the runner: it is this Mac's, kept for this runner only.
+  const keychainGone = deleteKeychainSecret(deployment.name, id) && deleteCursorKey();
   removeSavedConfig(production);
   say(`${id || 'This runner'}: ${revoked ? 'revoked in the Portal' : 'NOT revoked in the Portal'}, launchd agent removed, ${keychainGone ? 'Keychain secret deleted' : 'Keychain secret could not be deleted'}.`);
   if (!keychainGone) process.exit(4);

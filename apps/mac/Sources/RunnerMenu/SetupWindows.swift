@@ -51,6 +51,14 @@ public final class SetupWindows: SetUpFlow {
         model.perform(.signInToGitHub)
     }
 
+    public func cursorKey() {
+        showChecklist()
+    }
+
+    public func removeCursorKey() -> Bool {
+        model.forgetCursorKey()
+    }
+
     // MARK: Pairing window
 
     private func showPairing() {

@@ -139,7 +139,8 @@ export const confirmPairing = adminMutation({
     const existing = await runnerRow(ctx, runnerId);
     if (existing?.registeredAt != null) return { ok: false as const, error: RUNNER_ID_TAKEN };
     const registeredBy = ctx.identity.name ?? ctx.identity.email ?? 'staff';
-    const registration = { tokenHash: pairing.tokenHash, registeredAt: now, registeredBy, revokedAt: undefined };
+    const registeredByContact = ctx.db.normalizeId('contacts', ctx.identity.contactId) ?? undefined;
+    const registration = { tokenHash: pairing.tokenHash, registeredAt: now, registeredBy, registeredByContact, revokedAt: undefined };
     if (existing) await ctx.db.patch(existing._id, registration);
     else await ctx.db.insert('agentRunners', { runnerId, windowStart: 0, count: 0, ...registration });
     await ctx.db.patch(pairing._id, { status: 'confirmed', runnerId, confirmedAt: now, confirmedBy: registeredBy });

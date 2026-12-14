@@ -4,7 +4,7 @@ The runner is a small Node CLI that takes milestone work from the production Por
 
 A project picks its build agent: Claude Code or Cursor. Planning always uses Claude Code, read-only. Building uses the project's agent.
 
-Claude Code has no model API key here. The runner never reads or forwards a Claude sign-in. The only program it starts for Claude work is the official `claude` CLI, using the sign-in already on the Mac. The Cursor API key, `CURSOR_API_KEY`, lives on this Mac with the runner. It is never set on Convex, Vercel, chat, or Notion, and it is never printed.
+Claude Code has no model API key here. The runner never reads or forwards a Claude sign-in. The only program it starts for Claude work is the official `claude` CLI, using the sign-in already on the Mac. The Cursor API key lives on this Mac with the runner: in the Keychain, entered in the Mac app, or `CURSOR_API_KEY` for a runner started from Terminal. It is never set on Convex, Vercel, chat, or Notion, and it is never printed.
 
 ## For staff: set up a Mac as a runner
 
@@ -80,7 +80,7 @@ Staff see every registered runner in the same modal, under Manage runners, and c
 
 `--production` is never the default. It is required at set-up, and a host paired to production refuses to start without it. The local preview and the Vercel preview still run against shared dev only. Production stores the Vercel preview's link on its milestone and nothing else.
 
-For a project set to Cursor, the runner reads `CURSOR_API_KEY` from its environment. Leave it unset everywhere else. A missing key blocks that build and leaves a note. It does not get sent to Claude. **Gap:** the Mac app passes the runner only an allowlist of its environment (`HOME`, `USER`, `LOGNAME`, `SHELL`, `TMPDIR`, `LANG`, `SSH_AUTH_SOCK`), so a runner under the app has no Cursor key and Cursor builds there block. Claude Code projects are not affected. A fix belongs in its own task.
+For a project set to Cursor, the runner reads the key at the start of each Cursor build: first the Keychain entry the Mac app saves (service `warehaus-runner`, account `cursor-api-key`, entered under Cursor key in the app's checklist), else `CURSOR_API_KEY` from its environment for a runner started from Terminal. When both are set, the Keychain key wins. The key goes only to Cursor's API: never to the Portal, a prompt, a log, or a Claude Code process's environment or arguments. With no key, or a key Cursor rejects, only that Cursor build blocks (cause Failed) with a note that names this runner and says to enter or replace the key in the Mac app; its Ask waits on the staff member who paired the runner, or on Peter if no one is recorded. Once the key is fixed, staff press Rerun. Claude Code builds keep running. `remove` deletes the Cursor key with the runner's secret.
 
 The Claude process gets an allowlist of its environment and holds no runner secret. Copying the hooks from `hooks/settings.example.json` into `.claude/settings.json` posts nothing from inside the session, because the runner does not pass its secret on. The runner still reports when a run starts and when it finishes. File contents and command output stay on the host.
 

@@ -25,6 +25,20 @@ export const DEPLOYMENTS = Object.freeze({
 /** The macOS Keychain service the runner secret is stored under. */
 export const KEYCHAIN_SERVICE = 'warehaus-runner';
 
+/**
+ * The Keychain account of this Mac's Cursor API key, under KEYCHAIN_SERVICE.
+ * One key per Mac. The Mac app writes it with the Security framework; the
+ * runner reads it at the start of each Cursor build, so Replace and Remove
+ * need no restart. apps/mac CursorKey.account names the same entry.
+ */
+export const CURSOR_KEY_ACCOUNT = 'cursor-api-key';
+
+/** The Cursor key to use: the Keychain's, else CURSOR_API_KEY from a Terminal start. '' when neither is set. */
+export function pickCursorKey({ keychain, env }) {
+  const saved = String(keychain ?? '').trim();
+  return saved || String(env ?? '').trim();
+}
+
 export const USAGE = `Usage:
   npm run runner -- setup [--production] [--id <runner-id>] [--supervised]
   npm run runner -- install [--production]

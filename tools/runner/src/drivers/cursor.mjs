@@ -82,8 +82,9 @@ export async function cursorRequest({ key, path, method, body, fetchImpl }) {
     data = null;
   }
   if (!response.ok) {
-    const reason = response.status === 401 ? 'Cursor refused the API key' : `Cursor returned HTTP ${response.status}`;
-    return { ok: false, error: reason };
+    const rejected = response.status === 401;
+    const reason = rejected ? 'Cursor refused the API key' : `Cursor returned HTTP ${response.status}`;
+    return { ok: false, error: reason, ...(rejected ? { rejected: true } : {}) };
   }
   return { ok: true, agent: readCursorAgent(data) };
 }

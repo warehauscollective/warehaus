@@ -93,6 +93,10 @@ public final class SystemNotifier: AttentionNotifying {
 public protocol SetUpFlow {
     func pair()
     func signInToGitHub()
+    /// Opens the checklist at the Cursor key row.
+    func cursorKey()
+    /// Remove runner: deletes this Mac's Cursor key with it. True when it is gone.
+    func removeCursorKey() -> Bool
 }
 
 // MARK: - Links

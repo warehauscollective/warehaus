@@ -448,3 +448,17 @@ describe('milestone branch', () => {
     assert.equal(isMilestoneBranch(null), false);
   });
 });
+
+describe('Cursor key block reason', () => {
+  it('names the Mac, says what to do, and is recognised', async () => {
+    const { cursorKeyBlockReason, isCursorKeyBlock } = await import('./index.mjs');
+    const missing = cursorKeyBlockReason('missing', 'maya-mbp-prod');
+    const rejected = cursorKeyBlockReason('rejected', 'maya-mbp-prod');
+    assert.match(missing, /^No Cursor key on maya-mbp-prod\. Enter it in the Warehaus Runner app/);
+    assert.match(rejected, /^Cursor rejected the key on maya-mbp-prod\. Replace it in the Warehaus Runner app/);
+    assert.equal(isCursorKeyBlock(missing), true);
+    assert.equal(isCursorKeyBlock(rejected), true);
+    assert.equal(isCursorKeyBlock('The Cursor agent stopped'), false);
+    assert.equal(isCursorKeyBlock(null), false);
+  });
+});

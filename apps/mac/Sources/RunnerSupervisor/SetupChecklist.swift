@@ -64,12 +64,21 @@ public struct SetupFacts: Equatable, Sendable {
     public var pair: PairFact
     /// The old launchd agent from `npm run runner -- install` is still on this Mac.
     public var oldAgent: OldAgentFact
+    /// This Mac's Cursor key. Optional: it never stops the checklist being complete.
+    public var cursorKey: CursorKeyFact
 
-    public init(github: GitHubFact = .checking, claude: ClaudeFact = .checking, pair: PairFact = .notPaired, oldAgent: OldAgentFact = .none) {
+    public init(
+        github: GitHubFact = .checking,
+        claude: ClaudeFact = .checking,
+        pair: PairFact = .notPaired,
+        oldAgent: OldAgentFact = .none,
+        cursorKey: CursorKeyFact = .checking
+    ) {
         self.github = github
         self.claude = claude
         self.pair = pair
         self.oldAgent = oldAgent
+        self.cursorKey = cursorKey
     }
 }
 
@@ -102,6 +111,10 @@ public enum ChecklistAction: Equatable, Sendable {
     case pair
     case replaceOldAgent
     case retry(ChecklistStep)
+    /// Opens the Cursor key entry field: Add key, or Replace.
+    case enterCursorKey
+    case cancelCursorKey
+    case removeCursorKey
 }
 
 public enum RowStatus: Equatable, Sendable {
@@ -139,6 +152,8 @@ public struct ChecklistState: Equatable, Sendable {
     public static let debugFooter = "Debug build · shared dev · never touches the production runner"
 
     public var rows: [ChecklistRow]
+    /// Under the three steps. Optional, so it is not one of `rows` and never counts toward `complete`.
+    public var cursorKey: CursorKeyRow
     public var notice: OldAgentNotice?
     public var footer: String
     /// Every step is done and the old agent is gone: the app may start its runner.
@@ -157,6 +172,7 @@ public struct ChecklistState: Equatable, Sendable {
         }
         return ChecklistState(
             rows: [github, claude, pair],
+            cursorKey: CursorKeyRow.from(facts.cursorKey),
             notice: notice,
             footer: policy.production ? releaseFooter : debugFooter,
             complete: toolsReady && pair.status == .done && agentClear

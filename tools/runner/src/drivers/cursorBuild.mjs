@@ -6,6 +6,7 @@
 // Everything outside this function is passed in, so the whole branch flow
 // runs in a test against a throwaway repository with the Cursor API mocked.
 
+import { cursorKeyBlockReason } from '../../../../packages/runner-protocol/index.mjs';
 import { mapCursorCommits, parseGitLog } from '../lib.mjs';
 import { cursorBuildPrompt, cursorCreateBody, cursorRequest } from './cursor.mjs';
 
@@ -16,19 +17,22 @@ import { cursorBuildPrompt, cursorCreateBody, cursorRequest } from './cursor.mjs
  * @param {string} input.repoName  GitHub `owner/name` the agent works in.
  * @param {object} input.work  The build job from `POST /agent/claim`.
  * @param {string} input.key  The Cursor API key, read by the caller. Empty blocks the build.
+ * @param {string} [input.runnerId]  This runner's id. A missing or rejected key's reason names it, so the Mac's owner knows it is theirs.
  * @param {ReturnType<import('../repo.mjs').repoTools>} input.tools
  * @param {(path: string, body: object) => Promise<object>} input.call  Posts to the Portal.
  * @param {typeof fetch} [input.fetchImpl]  The Cursor HTTP client. Tests pass a mock.
  * @param {(message: string) => void} [input.say]
  * @returns {Promise<'running' | 'settled'>}
  */
-export async function cursorBuild({ config, checkout = config.repo, repoName, work, key, tools, call, fetchImpl, say = () => {} }) {
+export async function cursorBuild({ config, checkout = config.repo, repoName, work, key, runnerId = '', tools, call, fetchImpl, say = () => {} }) {
   const branch = work.milestone.branch;
   const fail = async (reason, extra = {}) => {
     await call('/agent/build', { runId: work.runId, status: 'failed', reason, ...extra });
     return 'settled';
   };
-  if (!key) return fail('The Cursor API key is not set on this runner');
+  // Only this build blocks. The reason names the Mac and never carries any part of the key.
+  const refused = (request) => fail(request.rejected ? cursorKeyBlockReason('rejected', runnerId) : request.error);
+  if (!key) return fail(cursorKeyBlockReason('missing', runnerId));
   let agentId = work.externalId || '';
   let agentUrl = work.externalUrl || '';
   if (!agentId) {
@@ -43,7 +47,7 @@ export async function cursorBuild({ config, checkout = config.repo, repoName, wo
       body: cursorCreateBody({ repo: repoName, branch, prompt }),
       fetchImpl,
     });
-    if (!created.ok) return fail(created.error);
+    if (!created.ok) return refused(created);
     agentId = created.agent.id;
     agentUrl = created.agent.url;
     await call('/agent/build', {
@@ -58,7 +62,7 @@ export async function cursorBuild({ config, checkout = config.repo, repoName, wo
     }
   }
   const looked = await cursorRequest({ key, path: `/${encodeURIComponent(agentId)}`, method: 'GET', fetchImpl });
-  if (!looked.ok) return fail(looked.error);
+  if (!looked.ok) return refused(looked);
   if (looked.agent.state === 'running') {
     say('Cursor agent is still running.');
     return 'running';

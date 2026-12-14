@@ -12,6 +12,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, beforeEach, describe, it } from 'node:test';
+import { cursorKeyBlockReason } from '../../../packages/runner-protocol/index.mjs';
 import { CURSOR_AGENTS_URL } from './drivers/cursor.mjs';
 import { cursorBuild } from './drivers/cursorBuild.mjs';
 import { repoTools } from './repo.mjs';
@@ -137,6 +138,7 @@ describe('cursor build against a real repository', () => {
       repoName: REPO,
       work,
       key,
+      runnerId: 'maya-mbp-prod',
       tools: repoTools({ exec: fakeExec(state), say: (message) => state.said.push(message) }),
       call: async (path, body) => {
         state.portal.push({ path, body });
@@ -277,13 +279,36 @@ describe('cursor build against a real repository', () => {
     state.cursor.length = 0;
     state.cursorStatus = 401;
     await step(job({ runId: 'agentRuns:3' }));
-    assert.deepEqual(state.portal.at(-1).body, { runId: 'agentRuns:3', status: 'failed', reason: 'Cursor refused the API key' });
+    assert.deepEqual(state.portal.at(-1).body, { runId: 'agentRuns:3', status: 'failed', reason: cursorKeyBlockReason('rejected', 'maya-mbp-prod') });
     assert.equal(state.cursor.length, 1);
+
+    // A key Cursor stops accepting while it follows an agent blocks the same way.
+    state.cursor.length = 0;
+    await step(job({ runId: 'agentRuns:5', externalId: AGENT_ID, externalUrl: AGENT_URL }));
+    assert.deepEqual(state.portal.at(-1).body, { runId: 'agentRuns:5', status: 'failed', reason: cursorKeyBlockReason('rejected', 'maya-mbp-prod') });
 
     state.cursor.length = 0;
     await step(job({ runId: 'agentRuns:4' }), '');
-    assert.deepEqual(state.portal.at(-1).body, { runId: 'agentRuns:4', status: 'failed', reason: 'The Cursor API key is not set on this runner' });
+    assert.deepEqual(state.portal.at(-1).body, { runId: 'agentRuns:4', status: 'failed', reason: cursorKeyBlockReason('missing', 'maya-mbp-prod') });
     assert.equal(state.cursor.length, 0);
+  });
+
+  it('names the Mac in a missing or rejected key note, and carries no part of the key', async () => {
+    const fake = 'key_9f3a7c1e5b2d8046aa71c3e9f0b4d6e2';
+    state.cursorStatus = 401;
+    await step(job({ runId: 'agentRuns:6' }), fake);
+    await step(job({ runId: 'agentRuns:7' }), '');
+    const notes = state.portal.map((call) => call.body.reason).filter(Boolean);
+    assert.equal(notes.length, 2);
+    for (const note of notes) {
+      assert.match(note, /maya-mbp-prod/);
+      assert.match(note, /Warehaus Runner app/);
+    }
+    // No run of 6 characters from the key reaches a Portal call or the log.
+    const sent = `${JSON.stringify(state.portal)}\n${state.said.join('\n')}`;
+    for (let at = 0; at + 6 <= fake.length; at += 1) assert.equal(sent.includes(fake.slice(at, at + 6)), false);
+    // Cursor alone got it, in the header.
+    assert.equal(state.cursor[0].headers.authorization, `Bearer ${fake}`);
   });
 
   it('refuses any branch that is not milestone/<slug>, before any push or launch', async () => {

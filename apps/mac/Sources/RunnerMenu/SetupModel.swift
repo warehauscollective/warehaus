@@ -33,7 +33,8 @@ public final class SetupModel: ObservableObject {
             let takeover = system.takeover()
             self.facts = SetupFacts(
                 pair: takeover.adopt.map { .adopted(runnerId: $0.runnerId) } ?? .notPaired,
-                oldAgent: takeover.oldAgent
+                oldAgent: takeover.oldAgent,
+                cursorKey: system.cursorKeyIsSet() ? .set : .notSet
             )
         }
     }
@@ -62,7 +63,15 @@ public final class SetupModel: ObservableObject {
     public func check() async {
         facts.github = await system.githubStatus()
         facts.claude = await system.claudeStatus()
+        refreshCursorKey()
         settle()
+    }
+
+    /// The runner is already running from a pairing this build may use, so
+    /// opening the checklist later (for the Cursor key) must not close it or
+    /// start the runner again.
+    public func markComplete() {
+        wasComplete = true
     }
 
     public func perform(_ action: ChecklistAction) {
@@ -103,7 +112,54 @@ public final class SetupModel: ObservableObject {
             startPairing()
         case .replaceOldAgent:
             replaceOldAgent()
+        case .enterCursorKey:
+            facts.cursorKey = .entering(error: nil)
+        case .cancelCursorKey:
+            refreshCursorKey(force: true)
+        case .removeCursorKey:
+            facts.cursorKey = .removing
+            facts.cursorKey = system.removeCursorKey() ? .notSet : .removeFailed
         }
+    }
+
+    // MARK: Cursor key
+
+    /// Re-reads Set or Not set, unless the person is typing or Cursor is checking.
+    private func refreshCursorKey(force: Bool = false) {
+        switch facts.cursorKey {
+        case .entering, .verifying, .removing:
+            if !force { return }
+        default:
+            break
+        }
+        facts.cursorKey = system.cursorKeyIsSet() ? .set : .notSet
+    }
+
+    /// Checks the pasted key with Cursor and saves it only if Cursor accepts it.
+    /// The key lives in this call only: it never goes into `facts`, the
+    /// checklist, a log or the runner's environment.
+    public func submitCursorKey(_ text: String) async {
+        guard let key = CursorKey.normalized(text) else {
+            facts.cursorKey = .entering(error: CursorKeyFact.emptyMessage)
+            return
+        }
+        facts.cursorKey = .verifying
+        switch await system.checkCursorKey(key) {
+        case .accepted:
+            facts.cursorKey = system.saveCursorKey(key) ? .set : .entering(error: CursorKeyFact.notSavedMessage)
+        case .rejected:
+            facts.cursorKey = .entering(error: CursorKeyFact.rejectedMessage)
+        case .unreachable:
+            facts.cursorKey = .entering(error: CursorKeyFact.unreachableMessage)
+        }
+    }
+
+    /// Remove runner deletes the Cursor key too. True when it is gone.
+    @discardableResult
+    public func forgetCursorKey() -> Bool {
+        let gone = system.removeCursorKey()
+        facts.cursorKey = gone ? .notSet : .removeFailed
+        return gone
     }
 
     // MARK: Pairing

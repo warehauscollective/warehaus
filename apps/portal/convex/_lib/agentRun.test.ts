@@ -380,6 +380,13 @@ describe('event payloads', () => {
     assert.equal(text.includes('ghp_'), false);
   });
 
+  it('masks a Cursor API key', () => {
+    const cursorKey = `key_${'9f3a7c1e'.repeat(8)}`;
+    assert.equal(redactSecrets(`Cursor said no to ${cursorKey}`), 'Cursor said no to [redacted]');
+    // Words that only start with key_ stay.
+    assert.equal(redactSecrets('the key_name field'), 'the key_name field');
+  });
+
   it('cuts the summary to one short line', () => {
     const summary = eventSummary(`  Edited\n  a file ${'x'.repeat(400)}`);
     assert.equal(summary.ok, true);

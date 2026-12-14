@@ -102,11 +102,17 @@ public final class FixtureControl: RunnerControl {
 ///
 ///     -SetupFixture fresh | signed-out | github-code | installing | claude-signin
 ///                   | pairing | expired | takeover | done
+///                   | cursor-entry | cursor-rejected | cursor-set
+///
+/// In the Cursor key fixtures, a pasted key that starts with "bad" is rejected.
 ///
 /// Clicks move the fixture along without running any command.
 @MainActor
 public final class FixtureSetupSystem: SetupSystem {
-    public static let names = ["fresh", "signed-out", "github-code", "installing", "claude-signin", "pairing", "expired", "takeover", "done"]
+    public static let names = [
+        "fresh", "signed-out", "github-code", "installing", "claude-signin", "pairing", "expired", "takeover", "done",
+        "cursor-entry", "cursor-rejected", "cursor-set",
+    ]
 
     public let facts: SetupFacts
     public let showsPairing: Bool
@@ -116,7 +122,7 @@ public final class FixtureSetupSystem: SetupSystem {
         let code = PairingCode(code: "K7QM-4XPA", runnerId: "peter-mbp-prod", expiresAt: now.addingTimeInterval(9 * 60 + 41))
         var pairing = false
         switch name {
-        case "fresh": facts = SetupFacts(github: signedIn, claude: .missing)
+        case "fresh": facts = SetupFacts(github: signedIn, claude: .missing, cursorKey: .notSet)
         case "signed-out": facts = SetupFacts(github: .signedOut, claude: .missing)
         case "github-code": facts = SetupFacts(github: .signingIn(code: "1A2B-3C4D"), claude: .missing)
         case "installing": facts = SetupFacts(github: signedIn, claude: .installing)
@@ -128,10 +134,19 @@ public final class FixtureSetupSystem: SetupSystem {
         case "takeover":
             facts = SetupFacts(github: signedIn, claude: .signedIn(email: nil), pair: .adopted(runnerId: "peter-mbp-prod"),
                                oldAgent: .present(label: "co.warehaus.runner.prod"))
-        case "done": facts = SetupFacts(github: signedIn, claude: .signedIn(email: nil), pair: .paired(runnerId: "peter-mbp-prod"))
+        case "done":
+            facts = SetupFacts(github: signedIn, claude: .signedIn(email: nil), pair: .paired(runnerId: "peter-mbp-prod"), cursorKey: .notSet)
+        case "cursor-entry":
+            facts = SetupFacts(github: signedIn, claude: .signedIn(email: nil), pair: .paired(runnerId: "peter-mbp-prod"), cursorKey: .entering(error: nil))
+        case "cursor-rejected":
+            facts = SetupFacts(github: signedIn, claude: .signedIn(email: nil), pair: .paired(runnerId: "peter-mbp-prod"),
+                               cursorKey: .entering(error: CursorKeyFact.rejectedMessage))
+        case "cursor-set":
+            facts = SetupFacts(github: signedIn, claude: .signedIn(email: nil), pair: .paired(runnerId: "peter-mbp-prod"), cursorKey: .set)
         default: return nil
         }
         showsPairing = pairing
+        cursorKeySaved = facts.cursorKey == .set
     }
 
     public func githubStatus() async -> GitHubFact { facts.github }
@@ -165,6 +180,21 @@ public final class FixtureSetupSystem: SetupSystem {
         return cancel
     }
     public func open(_ url: URL) {}
+
+    private var cursorKeySaved = false
+    public func cursorKeyIsSet() -> Bool { cursorKeySaved }
+    public func checkCursorKey(_ key: String) async -> CursorKeyCheck {
+        try? await Task.sleep(for: .seconds(1))
+        return key.hasPrefix("bad") ? .rejected : .accepted
+    }
+    public func saveCursorKey(_ key: String) -> Bool {
+        cursorKeySaved = true
+        return true
+    }
+    public func removeCursorKey() -> Bool {
+        cursorKeySaved = false
+        return true
+    }
 }
 
 final class FixtureCancel: SetupCancel {

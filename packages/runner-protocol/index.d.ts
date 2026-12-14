@@ -165,3 +165,10 @@ export declare function runnerClient(input: {
   fetch?: typeof fetch;
   timeoutMs?: number;
 }): RunnerClient;
+
+export declare const CURSOR_KEY_MISSING: 'No Cursor key on';
+export declare const CURSOR_KEY_REJECTED: 'Cursor rejected the key on';
+/** The blocked reason for a Cursor build this Mac's key stopped. Names the runner, never the key. */
+export declare function cursorKeyBlockReason(problem: 'missing' | 'rejected', runnerId: string): string;
+/** True for a reason from `cursorKeyBlockReason`. */
+export declare function isCursorKeyBlock(reason: unknown): boolean;
