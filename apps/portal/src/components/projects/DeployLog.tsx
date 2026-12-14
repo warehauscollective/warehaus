@@ -12,6 +12,7 @@ import {
   deployLogFixture,
   deployLogFixtureState,
   deployLogRowCopy,
+  deployFailedStepName,
   deployStepName,
   deployStepPlan,
   deployStepStatus,
@@ -123,7 +124,8 @@ export function deploySteps(row: DeployLogRow): DeployStepLine[] {
     else if (key === 'dispatch') note = `Started ${deployClock(row.startedAt)}`;
     else if (index === last && finished) note = `${DONE_NOTE[key]} ${finished}`;
     else note = DONE_NOTE[key];
-    return { key, label: deployStepName(key), state, note } as DeployStepLine;
+    const label = state === 'failed' ? deployFailedStepName(key, row.failureReason) : deployStepName(key);
+    return { key, label, state, note } as DeployStepLine;
   });
   const macLines = lines.filter((line) => line.key.startsWith('mac_'));
   if (macLines.length === 0) return lines;
@@ -267,9 +269,9 @@ function DeployDetail({
             {copy.failure}
           </p>
         ) : null}
-        {row.macFailure && macReleaseFailed(row) ? (
-          <p data-testid="deploy-log-mac-reason" style={{ ...mono, margin: 0, color: 'var(--danger)' }}>
-            {row.macFailure}
+        {row.status === 'failed' && row.failureReason ? (
+          <p data-testid="deploy-log-mac-reason" data-reason-step={row.step ?? 'dispatch'} style={{ ...mono, margin: 0, color: 'var(--danger)' }}>
+            {row.failureReason}
           </p>
         ) : null}
       </div>

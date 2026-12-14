@@ -19,6 +19,8 @@ import {
   DEPLOY_STALE,
   DEPLOY_TARGETS,
   DEPLOY_WEB_FIRST,
+  deployDialogCopy,
+  deployLogRowCopy,
   type DeployLogRow,
   type DeploySummary,
 } from './deploy';
@@ -139,7 +141,7 @@ describe('deploy to main', () => {
     assert.equal(view?.parts, null);
     assert.deepEqual(view?.defaultTargets, ['web']);
     assert.equal(view?.macDisabledReason, null);
-    assert.equal(view?.macFailure, null);
+    assert.equal(view?.failureReason, null);
     assert.equal(view?.run, null);
     assert.deepEqual(t.reads.unindexed(), []);
   });
@@ -329,6 +331,28 @@ describe('deploy to main', () => {
     assert.equal((t.row(runId) as Row).status, 'failed');
   });
 
+  it('a supervisor test failure reaches the summary, the Deploys tab and the Ask with the run log link', async () => {
+    const { t, projectId } = world({ parts: MAC_PARTS, macChanged: true });
+    const result = await t.call<Outcome>(start, { projectId, sha: HEAD, targets: ['web', 'mac'] }, { as: 'peter' });
+    const runId = (result as { runId: string }).runId;
+    const url = 'https://github.com/warehauscollective/warehaus/actions/runs/77';
+    for (const event of ['started', 'convex_ok', 'vercel_ok'] as const) await t.call(report, { runId, sha: HEAD, event, url });
+    const reason = 'Mac tests: SupervisorTests.testRestart: SupervisorTests.swift:42: error: XCTAssertEqual failed';
+    await t.call(report, { runId, sha: HEAD, event: 'failed', step: 'mac_build', url, reason });
+    assert.equal((t.row(runId) as Row).failureReason, reason);
+    const view = await t.call<DeploySummary | null>(summary, { projectId }, { as: 'peter' });
+    assert.equal(view?.failureReason, reason);
+    const copy = deployDialogCopy(view!, false);
+    assert.equal(copy.run!.reason, `Reason: ${reason}`);
+    assert.equal(copy.run!.steps.find((row) => row.state === 'failed')?.label, 'MAC TESTS');
+    assert.deepEqual(copy.run!.link, { label: 'View GitHub run', href: url });
+    const page = await t.call<HistoryPage>(history, { projectId, paginationOpts: { numItems: 20, cursor: null } }, { as: 'staff' });
+    const row = page!.page[0]!;
+    assert.equal(row.failureReason, reason);
+    assert.equal(row.workflowUrl, url);
+    assert.match(String(deployLogRowCopy(row, 0).failure), /^Mac app failed at Mac tests · /);
+  });
+
   it('a web failure fails the run without starting the Mac app', async () => {
     const { t, projectId, milestoneId } = world({ parts: MAC_PARTS, macChanged: true });
     const result = await t.call<Outcome>(start, { projectId, sha: HEAD, targets: ['web', 'mac'] }, { as: 'peter' });
@@ -338,12 +362,14 @@ describe('deploy to main', () => {
     const failed = t.row(runId) as Row;
     assert.equal(failed.status, 'failed');
     assert.equal(failed.step, 'vercel');
-    assert.equal(failed.macFailure, undefined);
+    // Every step keeps the workflow's reason, not only a Mac app step.
+    assert.equal(failed.failureReason, 'Vercel build failed');
     assert.equal((t.row(projectId) as Row).deployedCommit, undefined);
     assert.equal((t.row(milestoneId) as Row).deployFinishedAt, undefined);
     const view = await t.call<DeploySummary | null>(summary, { projectId }, { as: 'peter' });
     assert.deepEqual(view?.run?.steps.map((row) => row.state), ['done', 'failed', 'not-started', 'not-started', 'not-started', 'not-started']);
-    assert.equal(view?.macFailure, null);
+    assert.equal(view?.failureReason, 'Vercel build failed');
+    assert.equal(deployDialogCopy(view!, false).run!.reason, 'Reason: Vercel build failed');
     // A late Mac app report changes nothing, and Retry Mac release is not for a web failure.
     assert.deepEqual(await t.call(report, { runId, sha: HEAD, event: 'mac_build_ok' }), { ok: true, wrote: false });
     assert.deepEqual(await t.call(retryMac, { runId }, { as: 'peter' }), { ok: false, error: DEPLOY_NO_MAC_FAILURE });
@@ -370,11 +396,11 @@ describe('deploy to main', () => {
     });
     const failed = t.row(runId) as Row;
     assert.equal(failed.status, 'failed');
-    assert.equal(failed.macFailure, 'Apple notarization rejected the build. The app is not signed with a valid Developer ID.');
+    assert.equal(failed.failureReason, 'Apple notarization rejected the build. The app is not signed with a valid Developer ID.');
     // No rollback: production still runs HEAD.
     assert.equal((t.row(projectId) as Row).deployedCommit, HEAD);
     const view = await t.call<DeploySummary | null>(summary, { projectId }, { as: 'peter' });
-    assert.equal(view?.macFailure, 'Apple notarization rejected the build. The app is not signed with a valid Developer ID.');
+    assert.equal(view?.failureReason, 'Apple notarization rejected the build. The app is not signed with a valid Developer ID.');
     assert.deepEqual(view?.run?.steps.map((row) => row.state), ['done', 'done', 'done', 'done', 'failed', 'not-started']);
 
     t.reads.reset();
@@ -385,7 +411,7 @@ describe('deploy to main', () => {
     assert.equal(again.status, 'starting');
     assert.equal(again.sha, HEAD);
     assert.equal(again.attempt, 2);
-    assert.equal(again.macFailure, undefined);
+    assert.equal(again.failureReason, undefined);
     assert.equal(again.macVersion, '1.5');
     // The web steps stay done and are skipped. The Mac app is built, signed and notarized again.
     assert.deepEqual(again.stepsDone, ['convex', 'vercel']);
@@ -667,6 +693,21 @@ describe('deploy history', () => {
       ...fields,
     } as Parameters<MemoryCtx['seed']>[1]);
   }
+
+  it('a run stored before every step kept its reason still shows its Mac app reason', async () => {
+    const { t, orgId, projectId, milestoneId } = world();
+    const starter = seedContact(t, orgId, { name: 'Peter Roquemore', role: 'Warehaus Staff' });
+    seedRun(t, orgId, projectId, starter, {
+      status: 'failed',
+      step: 'mac_sign',
+      milestoneIds: [milestoneId],
+      targets: ['web', 'mac'],
+      stepsDone: ['convex', 'vercel', 'mac_build'],
+      macFailure: 'Signing the app with the Developer ID failed.',
+    });
+    const page = await t.call<HistoryPage>(history, { projectId, paginationOpts: { numItems: 20, cursor: null } }, { as: 'staff' });
+    assert.equal(page!.page[0]!.failureReason, 'Signing the app with the Developer ID failed.');
+  });
 
   it('lists runs newest first with the starter and the milestone names', async () => {
     const { t, orgId, projectId, milestoneId } = world();

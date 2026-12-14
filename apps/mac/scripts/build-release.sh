@@ -42,14 +42,25 @@
 # Output: apps/mac/build/Warehaus Portal.app, and after notarization
 # Warehaus-Portal.zip plus release.json (version, build, sha256, size,
 # minMacOS) for scripts/publish-release.sh. A failure writes its reason, one
-# line, to build/failure-reason.txt, which the deploy workflow reports.
+# line, to build/failure-reason.txt, which the deploy workflow reports: what
+# failed and its first failing test or error line (scripts/failure-reason.sh).
+# A supervisor test failure reads "Mac tests: <first failing test>: <first
+# error line>". Each step's output is kept in build/ (swift-test.log,
+# xcodebuild.log, sign.log, notarize.log, staple.log) and still streamed to
+# the run log.
+#
+# MAC_BUILD_DIR moves build/ (scripts/tests/failure-reason.test.sh uses a
+# temporary one).
 set -euo pipefail
 
 IDENTITY="Developer ID Application: Warehaus LLC (7XQWUC33C7)"
 TEAM_ID="7XQWUC33C7"
 PROFILE="warehaus-notary"
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
-OUT="$HERE/build"
+# shellcheck source=failure-reason.sh
+source "$HERE/scripts/failure-reason.sh"
+REASON_ROOT="$(cd "$HERE/../.." && pwd)"
+OUT="${MAC_BUILD_DIR:-$HERE/build}"
 DERIVED="$OUT/DerivedData"
 APP="$OUT/Warehaus Portal.app"
 ZIP="$OUT/Warehaus-Portal.zip"
@@ -73,12 +84,24 @@ done
 stage() { [[ -z "$STAGE" || "$STAGE" == "$1" ]]; }
 
 step() { printf '\n== %s\n' "$1"; }
-# The reason goes to the log and, one line, to REASON_FILE for the Portal.
+# fail <reason> [log]: the reason goes to the log and, one line, to
+# REASON_FILE for the Portal. With a log, it ends with the log's first error line.
 fail() {
-  echo "$1" >&2
+  local reason="$1" line=""
+  [[ -n "${2:-}" ]] && line="$(first_error_line "$2")"
+  [[ -n "$line" ]] && reason="${reason%.}: $line"
+  echo "$reason" >&2
   mkdir -p "$OUT"
-  printf '%s\n' "$1" >"$REASON_FILE"
+  printf '%s\n' "$(reason_line "$reason" 480)" >"$REASON_FILE"
   exit 1
+}
+# logged <log> <command…>: runs the command with its output streamed to the
+# run log and appended to <log>. Its exit status is the command's.
+logged() {
+  local log="$1"; shift
+  mkdir -p "$OUT"
+  "$@" 2>&1 | tee -a "$log"
+  return "${PIPESTATUS[0]}"
 }
 rm -f "$REASON_FILE"
 
@@ -119,7 +142,13 @@ fi
 
 if stage build; then
   step "Testing the supervisor"
-  (cd "$HERE" && swift test --quiet) || fail "The supervisor tests failed."
+  # The output streams to the run log and stays in swift-test.log, which
+  # names the first failing test and its first error line for the Portal.
+  TEST_LOG="$OUT/swift-test.log"
+  rm -f "$TEST_LOG"
+  if ! logged "$TEST_LOG" swift test --quiet --package-path "$HERE"; then
+    fail "$(swift_test_reason "$TEST_LOG")"
+  fi
 
   step "Building Release (Apple silicon, macOS 14+)"
   rm -rf "$APP" "$ZIP" "$META"
@@ -131,9 +160,12 @@ if stage build; then
   elif [[ -n "${SIGNING_KEYCHAIN:-}" ]]; then
     BUILD_SETTINGS+=("OTHER_CODE_SIGN_FLAGS=--timestamp --keychain $SIGNING_KEYCHAIN")
   fi
-  xcodebuild -project "$HERE/App/WarehausRunner.xcodeproj" -scheme "Warehaus Portal" \
+  BUILD_LOG="$OUT/xcodebuild.log"
+  rm -f "$BUILD_LOG"
+  logged "$BUILD_LOG" xcodebuild -project "$HERE/App/WarehausRunner.xcodeproj" -scheme "Warehaus Portal" \
     -configuration Release -derivedDataPath "$DERIVED" -destination "generic/platform=macOS" \
-    ${BUILD_SETTINGS[@]+"${BUILD_SETTINGS[@]}"} build -quiet || fail "The Release build failed (xcodebuild)."
+    ${BUILD_SETTINGS[@]+"${BUILD_SETTINGS[@]}"} build -quiet \
+    || fail "Mac build: the Release build failed (xcodebuild)." "$BUILD_LOG"
   cp -R "$DERIVED/Build/Products/Release/Warehaus Portal.app" "$APP"
 fi
 
@@ -147,12 +179,17 @@ if stage sign; then
   # identity through the keychain search list, where CI puts its temporary keychain.
   BUNDLE_ARGS=()
   [[ "$ADHOC" == 0 ]] && BUNDLE_ARGS=(--identity "$IDENTITY")
-  "$HERE/scripts/bundle-runtime.sh" "$APP" ${BUNDLE_ARGS[@]+"${BUNDLE_ARGS[@]}"} \
-    || fail "Bundling Node, gh and the runner into the app failed."
-  codesign --force --options runtime "$TIMESTAMP" ${KEYCHAIN_ARGS[@]+"${KEYCHAIN_ARGS[@]}"} \
+  SIGN_LOG="$OUT/sign.log"
+  rm -f "$SIGN_LOG"
+  logged "$SIGN_LOG" "$HERE/scripts/bundle-runtime.sh" "$APP" ${BUNDLE_ARGS[@]+"${BUNDLE_ARGS[@]}"} \
+    || fail "Bundling Node, gh and the runner into the app failed." "$SIGN_LOG"
+  : >"$SIGN_LOG"
+  logged "$SIGN_LOG" codesign --force --options runtime "$TIMESTAMP" ${KEYCHAIN_ARGS[@]+"${KEYCHAIN_ARGS[@]}"} \
     --entitlements "$HERE/App/WarehausRunner.entitlements" --sign "$SIGN_ID" "$APP" \
-    || fail "Signing the app with the Developer ID failed."
-  codesign --verify --deep --strict --verbose=2 "$APP" || fail "The app's signature did not verify."
+    || fail "Signing the app with the Developer ID failed (codesign)." "$SIGN_LOG"
+  : >"$SIGN_LOG"
+  logged "$SIGN_LOG" codesign --verify --deep --strict --verbose=2 "$APP" \
+    || fail "The app's signature did not verify (codesign)." "$SIGN_LOG"
 
   step "Checking the signature"
   SIG="$(codesign -dvv "$APP" 2>&1)"
@@ -185,13 +222,34 @@ fi
 if [[ "$NOTARIZE" == 1 ]]; then
   step "Notarizing (this waits for Apple)"
   ditto -c -k --keepParent "$APP" "$ZIP"
-  xcrun notarytool submit "$ZIP" "${NOTARY_ARGS[@]}" --wait --timeout 30m \
-    || fail "Apple notarization failed or did not finish. See the notarytool log in the workflow run."
+  NOTARY_LOG="$OUT/notarize.log"
+  rm -f "$NOTARY_LOG"
+  submitted=0
+  logged "$NOTARY_LOG" xcrun notarytool submit "$ZIP" "${NOTARY_ARGS[@]}" --wait --timeout 30m || submitted=$?
+  # The submission's last status and id: "Accepted <id>", "Invalid <id>", or
+  # nothing when it never got that far.
+  NOTARY_STATUS="" NOTARY_ID=""
+  read -r NOTARY_STATUS NOTARY_ID <<<"$(notary_status "$NOTARY_LOG")" || true
+  if [[ -z "$NOTARY_STATUS" && "$submitted" != 0 ]]; then
+    fail "Notarization: notarytool submit failed (exit $submitted) before Apple gave a status." "$NOTARY_LOG"
+  fi
+  # No status but a clean exit: stapling below shows whether Apple accepted it.
+  if [[ -n "$NOTARY_STATUS" && "$NOTARY_STATUS" != Accepted ]]; then
+    # Apple's log names what it rejected. Reading it is best effort.
+    why=""
+    if [[ -n "$NOTARY_ID" ]] \
+      && xcrun notarytool log "$NOTARY_ID" "${NOTARY_ARGS[@]}" "$OUT/notary-log.json" >/dev/null 2>&1; then
+      why="$(jq -r '[.issues[]? | "\(.path // "app"): \(.message)"] | first // empty' "$OUT/notary-log.json" 2>/dev/null || true)"
+    fi
+    fail "Notarization: status $NOTARY_STATUS, submission ${NOTARY_ID:-unknown} (xcrun notarytool log ${NOTARY_ID:-<id>})${why:+: $why}"
+  fi
   step "Stapling"
-  # A rejected submission leaves no ticket, so stapling is where it shows.
-  xcrun stapler staple "$APP" \
-    || fail "Stapling failed: Apple did not accept the notarization. See the notarytool log in the workflow run."
-  xcrun stapler validate "$APP" || fail "The stapled ticket did not validate."
+  STAPLE_LOG="$OUT/staple.log"
+  rm -f "$STAPLE_LOG"
+  logged "$STAPLE_LOG" xcrun stapler staple "$APP" \
+    || fail "Stapling failed after notarization ${NOTARY_ID:-<id>} (status ${NOTARY_STATUS:-unknown})." "$STAPLE_LOG"
+  : >"$STAPLE_LOG"
+  logged "$STAPLE_LOG" xcrun stapler validate "$APP" || fail "The stapled ticket did not validate." "$STAPLE_LOG"
   rm -f "$ZIP"
   ditto -c -k --keepParent "$APP" "$ZIP"
 fi
@@ -200,8 +258,10 @@ step "Gatekeeper"
 GK="$(spctl -a -vv "$APP" 2>&1 || true)"
 echo "$GK"
 if [[ "$NOTARIZE" == 1 ]]; then
-  grep -qF "$APP: accepted" <<<"$GK" || fail "Gatekeeper did not accept the app."
-  grep -qF "source=Notarized Developer ID" <<<"$GK" || fail "Gatekeeper does not see a notarized Developer ID app."
+  printf '%s\n' "$GK" >"$OUT/gatekeeper.log"
+  grep -qF "$APP: accepted" <<<"$GK" || fail "Gatekeeper did not accept the app." "$OUT/gatekeeper.log"
+  grep -qF "source=Notarized Developer ID" <<<"$GK" \
+    || fail "Gatekeeper does not see a notarized Developer ID app." "$OUT/gatekeeper.log"
 
   SHA256="$(shasum -a 256 "$ZIP" | awk '{print $1}')"
   SIZE="$(stat -f %z "$ZIP")"

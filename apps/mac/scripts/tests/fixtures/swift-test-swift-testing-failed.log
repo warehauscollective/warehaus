@@ -1,0 +1,7 @@
+Building for debugging...
+Build complete! (3.10s)
+◇ Test run started.
+◇ Test restartsAfterCrash() started.
+✘ Test restartsAfterCrash() recorded an issue at SupervisorTests.swift:42:5: Expectation failed: (state → .stopped) == .running
+✘ Test restartsAfterCrash() failed after 0.010 seconds with 1 issue.
+✘ Test run with 4 tests failed after 0.020 seconds with 1 issue.

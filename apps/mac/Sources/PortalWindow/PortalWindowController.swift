@@ -396,8 +396,10 @@ extension PortalWindowController {
     func loadFresh(_ url: URL) {
         let caches: Set<String> = [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache]
         WKWebsiteDataStore.default().removeData(ofTypes: caches, modifiedSince: .distantPast) { [weak self] in
-            MainActor.assumeIsolated {
-                self?.webView?.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData))
+            // `() -> Void` and `_ =`: load(_:) returns WKNavigation?, and Swift 6.1
+            // (Xcode 16.4, the macos-15 CI image) can't infer assumeIsolated's T here.
+            MainActor.assumeIsolated { () -> Void in
+                _ = self?.webView?.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData))
             }
         }
     }

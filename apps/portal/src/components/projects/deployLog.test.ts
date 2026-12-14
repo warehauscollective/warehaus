@@ -202,6 +202,35 @@ describe('DeployLogView', () => {
     assert.match(html, /1 commit with no milestone/);
   });
 
+  it('the mac-failed fixture holds a supervisor test failure with its first failing test, error line and run log link', () => {
+    const row = deployLogFixture('mac-failed').find((entry) => entry.id === 'fixture-log-mac-tests')!;
+    assert.equal(row.step, 'mac_build');
+    assert.match(String(row.failureReason), /^Mac tests: SupervisorTests\.testRestartsAfterCrash: .*error: /);
+    assert.deepEqual(deploySteps(row).find((step) => step.key === 'mac'), { key: 'mac', label: 'Mac app', state: 'failed', note: 'Failed at Mac tests' });
+    const html = renderToStaticMarkup(
+      createElement(DeployLogView, {
+        rows: [row],
+        summary: deployFixture('read-only'),
+        state: 'ready',
+        narrow: false,
+        now: NOW,
+        onLoadMore: () => undefined,
+      }),
+    );
+    assert.match(html, /Mac app failed at Mac tests · Web deployed, so the site is live. Mac app 1.5 was not released./);
+    assert.match(html, /data-testid="deploy-log-mac-reason" data-reason-step="mac_build"[^>]*>Mac tests: SupervisorTests.testRestartsAfterCrash: /);
+    assert.match(html, /href="https:\/\/github.com\/warehauscollective\/warehaus\/actions\/runs\/5"/);
+  });
+
+  it('a failed web step shows its reason too', () => {
+    const row = { ...deployLogFixture('failed')[0]!, failureReason: 'Vercel: Error: Command "npm run build" exited with 1' };
+    const html = renderToStaticMarkup(
+      createElement(DeployLogView, { rows: [row], summary: deployFixture('read-only'), state: 'ready', narrow: false, now: NOW, onLoadMore: () => undefined }),
+    );
+    assert.match(html, /data-testid="deploy-log-mac-reason" data-reason-step="vercel"[^>]*>Vercel: Error: Command &quot;npm run build&quot; exited with 1/);
+    assert.match(html, /data-testid="deploy-log-step-vercel" data-step-state="failed"/);
+  });
+
   it('a run with the web deployed and the Mac app failed shows Mac app failed, the reason and Retry Mac release for Peter', () => {
     const rows = deployLogFixture('mac-failed');
     const peter = renderToStaticMarkup(

@@ -73,4 +73,30 @@ final class AppSwapperTests: XCTestCase {
         XCTAssertEqual(marker(installed), "old")
         XCTAssertEqual(marker(other), "other")
     }
+
+    /// Pairing lives outside the bundle: the runner secret in the Keychain
+    /// (RunnerRegistrationTests), the runner's own files and the app's data
+    /// next to the update folder. The swap moves the bundle only, so nothing
+    /// a pairing hangs on is touched and the Mac never pairs again.
+    func testTheSwapLeavesPairingAndAppDataAlone() throws {
+        let installed = try makeApp("Applications/Warehaus Portal.app", marker: "old")
+        let newApp = try makeApp("Support/Updates/unzipped/Warehaus Portal.app", marker: "new")
+        let appData = folder.appendingPathComponent("Support/window.json")
+        let runnerHome = folder.appendingPathComponent("home/.warehaus-runner/config.json")
+        for file in [appData, runnerHome] {
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("keep".utf8).write(to: file)
+        }
+        let swapper = LiveAppSwapper(installed: installed, root: folder.appendingPathComponent("Support/Updates"))
+
+        try swapper.swap(in: newApp)
+        XCTAssertEqual(marker(installed), "new")
+        XCTAssertEqual(try String(contentsOf: appData, encoding: .utf8), "keep")
+        XCTAssertEqual(try String(contentsOf: runnerHome, encoding: .utf8), "keep")
+
+        try swapper.rollBack(stopping: 0)
+        XCTAssertEqual(marker(installed), "old")
+        XCTAssertEqual(try String(contentsOf: appData, encoding: .utf8), "keep")
+        XCTAssertEqual(try String(contentsOf: runnerHome, encoding: .utf8), "keep")
+    }
 }

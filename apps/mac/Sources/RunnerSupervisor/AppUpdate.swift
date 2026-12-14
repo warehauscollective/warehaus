@@ -57,6 +57,12 @@ public enum AppUpdateRule {
     /// Ask on launch, then this often (brief, Updating). Each check is one
     /// small Portal read through the runner's secret (decision 0005).
     public static let checkInterval: TimeInterval = 15 * 60
+    /// After the Mac wakes, check once the network is back. A Mac that slept
+    /// through a publish then updates on wake, not up to 15 minutes later.
+    public static let wakeDelay: TimeInterval = 10
+    /// A check right after wake that can't reach the Portal (Wi-Fi still
+    /// joining) tries once more after this, before the 15-minute timer.
+    public static let wakeRetryDelay: TimeInterval = 60
     /// Failed checks, downloads or installs in a row before the menu shows Needs attention.
     public static let failuresBeforeAttention = 3
     public static let teamIdentifier = "7XQWUC33C7"

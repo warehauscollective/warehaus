@@ -54,7 +54,6 @@ public final class RunnerAppModel: ObservableObject {
     private let loginItem: LoginItem
     private let notifier: AttentionNotifying
     public let updater: AppUpdater
-    private var updateTimer: AnyCancellable?
     private let setUp: SetUpFlow
     private let opener: URLOpening
     private let portal: PortalOpening?
@@ -228,13 +227,11 @@ public final class RunnerAppModel: ObservableObject {
         versionLine = updater.versionLine
     }
 
-    /// Self-update checks: now, then every 15 minutes (AppUpdateRule.checkInterval). They start once the app
-    /// runs its own runner, since the check goes through the runner's secret.
+    /// Self-update checks: now, every 15 minutes (AppUpdateRule.checkInterval) and after each wake from
+    /// sleep (AppUpdater.startChecking). They start once the app runs its own runner, since the check goes
+    /// through the runner's secret.
     public func startUpdateChecks() {
-        guard updateTimer == nil else { return }
-        checkForUpdate()
-        updateTimer = Timer.publish(every: AppUpdateRule.checkInterval, on: .main, in: .common).autoconnect()
-            .sink { [weak self] _ in self?.checkForUpdate() }
+        updater.startChecking()
     }
 
     /// One notification per reason, when it first appears and only if a person must act.

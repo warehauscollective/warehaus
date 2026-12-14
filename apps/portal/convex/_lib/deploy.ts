@@ -146,7 +146,11 @@ export type DeployParts = {
   convexSchema: boolean;
   /** The rest of `apps/portal/**`. */
   portalWeb: boolean;
-  /** `apps/mac/**` or `tools/runner/**`: the Mac app bundles the runner. */
+  /**
+   * `apps/mac/**`, `tools/runner/**` or `packages/native-bridge/swift/**`: the
+   * Mac app bundles the runner and compiles the native bridge in. Only these
+   * tick the Mac app by default (ADR-0005); Peter can still force a release.
+   */
   macApp: boolean;
 };
 
@@ -154,6 +158,9 @@ export const NO_DEPLOY_PARTS: DeployParts = { convexFunctions: false, convexSche
 export const ALL_DEPLOY_PARTS: DeployParts = { convexFunctions: true, convexSchema: true, portalWeb: true, macApp: true };
 
 const CONVEX_SCHEMA_PATH = 'apps/portal/convex/schema.ts';
+
+/** What goes into the Mac app: a change under one of these needs a new Mac app release. */
+export const MAC_APP_PATHS: readonly string[] = ['apps/mac/', 'tools/runner/', 'packages/native-bridge/swift/'];
 
 /**
  * Sorts changed paths into parts. Paths under `apps/web`, and any other path
@@ -166,7 +173,7 @@ export function deployParts(files: readonly string[]): DeployParts {
     if (path === CONVEX_SCHEMA_PATH) parts.convexSchema = true;
     else if (path.startsWith('apps/portal/convex/')) parts.convexFunctions = true;
     else if (path.startsWith('apps/portal/')) parts.portalWeb = true;
-    else if (path.startsWith('apps/mac/') || path.startsWith('tools/runner/')) parts.macApp = true;
+    else if (MAC_APP_PATHS.some((prefix) => path.startsWith(prefix))) parts.macApp = true;
   }
   return parts;
 }
@@ -263,12 +270,18 @@ export function nextMacVersion(latest: string | null | undefined): string {
   return compareMacVersions(next, FIRST_MAC_VERSION) < 0 ? FIRST_MAC_VERSION : next;
 }
 
-/** A failure reason from the workflow: one line, at most 300 characters, or null. */
+/** The longest failure reason kept: "Mac tests: <test>: <first error line>" fits. */
+export const DEPLOY_REASON_MAX = 500;
+
+/** A failure reason from the workflow: one line, at most `DEPLOY_REASON_MAX` characters, or null. */
 export function cleanFailureReason(value: unknown): string | null {
   if (typeof value !== 'string') return null;
-  const line = value.replace(/\s+/g, ' ').trim().slice(0, 300);
+  const line = value.replace(/\s+/g, ' ').trim().slice(0, DEPLOY_REASON_MAX);
   return line || null;
 }
+
+/** The prefix build-release.sh gives a supervisor test failure in the Mac app build step. */
+export const MAC_TESTS_REASON_PREFIX = 'Mac tests:';
 
 export type DeployPending = {
   /** `main` when it was last compared. */
@@ -447,6 +460,16 @@ export function deployStepName(step: DeployStep): string {
 }
 
 /**
+ * The name of the step that failed, from the workflow's reason: the Mac app
+ * build step is "Mac tests" when its supervisor tests failed (the reason
+ * starts with "Mac tests:"), and the step's own name otherwise.
+ */
+export function deployFailedStepName(step: DeployStep, reason: string | null | undefined): string {
+  if (step === 'mac_build' && reason?.startsWith(MAC_TESTS_REASON_PREFIX)) return 'Mac tests';
+  return deployStepName(step);
+}
+
+/**
  * "Convex deployed, then Vercel failed." and its siblings, for the Ask and the
  * dialog. `targets` says whether the site was part of the run, for the Mac
  * app steps.
@@ -534,8 +557,11 @@ export type DeploySummary = {
   defaultTargets: DeployTargetKey[];
   /** Why the Mac app cannot be ticked, or null. */
   macDisabledReason: string | null;
-  /** Why the shown run's Mac app release failed, from the workflow. Null otherwise. */
-  macFailure: string | null;
+  /**
+   * Why the shown run failed, from the workflow: one line naming the first
+   * failing test or error, for any step. Null otherwise.
+   */
+  failureReason: string | null;
   run: {
     id: string;
     status: 'starting' | 'running' | 'failed';
@@ -743,11 +769,16 @@ function stepStatusInRun(run: NonNullable<DeploySummary['run']>, step: DeployWor
   return deployStepStatus(step, state);
 }
 
-function runCopy(run: NonNullable<DeploySummary['run']>, reason: string | null): NonNullable<DeployDialogCopy['run']> {
+function runCopy(run: NonNullable<DeploySummary['run']>, failureReason: string | null): NonNullable<DeployDialogCopy['run']> {
   return {
     line: runLine(run),
-    steps: run.steps.map(({ step, state }) => ({ step, label: deployStepLabel(step), state, status: stepStatusInRun(run, step, state) })),
-    reason,
+    steps: run.steps.map(({ step, state }) => ({
+      step,
+      label: state === 'failed' ? deployFailedStepName(step, failureReason).toUpperCase() : deployStepLabel(step),
+      state,
+      status: stepStatusInRun(run, step, state),
+    })),
+    reason: failureReason ? `Reason: ${failureReason}` : null,
     link: run.workflowUrl ? { label: DEPLOY_VIEW_RUN, href: run.workflowUrl } : null,
   };
 }
@@ -766,9 +797,9 @@ function failedLead(run: NonNullable<DeploySummary['run']>, narrow: boolean): st
   return run.failure ?? deployFailureLine(step, run.convexDone, run.targets);
 }
 
-function failedMacLead(run: NonNullable<DeploySummary['run']>, narrow: boolean): string {
+function failedMacLead(view: DeploySummary, run: NonNullable<DeploySummary['run']>, narrow: boolean): string {
   const step = run.step ?? 'mac_build';
-  if (!runTargets(run.targets).includes('web')) return `${deployStepName(step)} failed. The Mac app was not published.`;
+  if (!runTargets(run.targets).includes('web')) return `${deployFailedStepName(step, view.failureReason)} failed. The Mac app was not published.`;
   const version = run.macVersion ?? 'release';
   return narrow
     ? `The Mac app release failed. The site is live. Mac app ${version} was not released.`
@@ -800,15 +831,14 @@ export function deployDialogCopy(view: DeploySummary, narrow: boolean, ticked: b
     };
   }
   if (run && macReleaseFailed(run)) {
-    const reason = view.macFailure ? `Reason: ${view.macFailure}` : null;
     return {
       state: 'failed-mac',
       readOnly,
       title: 'Mac app release failed',
-      lead: failedMacLead(run, narrow),
+      lead: failedMacLead(view, run, narrow),
       notice,
       confirm: null,
-      run: runCopy(run, reason),
+      run: runCopy(run, view.failureReason),
       note: readOnly
         ? null
         : {
@@ -829,7 +859,7 @@ export function deployDialogCopy(view: DeploySummary, narrow: boolean, ticked: b
       lead: failedLead(run, narrow),
       notice,
       confirm: null,
-      run: runCopy(run, null),
+      run: runCopy(run, view.failureReason),
       note: readOnly
         ? null
         : {
@@ -988,6 +1018,10 @@ function fixtureRun(state: DeployRunState & { status: 'starting' | 'running' | '
 /** The reason in the Figma frame for a failed Mac app release. */
 export const FIXTURE_MAC_FAILURE = 'Apple notarization rejected the build. The app is not signed with a valid Developer ID.';
 
+/** A supervisor test failure, as build-release.sh writes it. */
+export const FIXTURE_MAC_TESTS_FAILURE =
+  "Mac tests: SupervisorTests.testRestartsAfterCrash: Tests/SupervisorTests/SupervisorTests.swift:42: error: -[SupervisorTests testRestartsAfterCrash] : XCTAssertEqual failed: (\"stopped\") is not equal to (\"running\")";
+
 /** Fixture previews: `?deploy=` picks the state. The copy matches the Figma frames. */
 export function deployFixture(state: DeployFixtureState): DeploySummary | null {
   if (state === 'none') return null;
@@ -1014,7 +1048,7 @@ export function deployFixture(state: DeployFixtureState): DeploySummary | null {
     macVersion: { current: '1.4', next: '1.5' },
     defaultTargets: defaultDeployTargets(parts),
     macDisabledReason: macDisabledReason(state !== 'ready-staff' && state !== 'read-only'),
-    macFailure: null,
+    failureReason: null,
     run: null,
   };
   const webOnly: DeployParts = { ...parts, macApp: false };
@@ -1107,7 +1141,7 @@ export function deployFixture(state: DeployFixtureState): DeploySummary | null {
       ...base,
       waiting: 0,
       ahead: false,
-      macFailure: FIXTURE_MAC_FAILURE,
+      failureReason: FIXTURE_MAC_FAILURE,
       run: fixtureRun({ status: 'failed', step: 'mac_notarize', stepsDone: ['convex', 'vercel', 'mac_build', 'mac_sign'], targets: ['web', 'mac'] }, FIXTURE_RUN_URL),
     };
   }
@@ -1140,8 +1174,8 @@ export type DeployLogRow = {
   targets?: DeployTargetKey[];
   /** Steps that succeeded, so a retry's skipped steps read done. */
   stepsDone?: DeployWorkStep[];
-  /** Why the Mac app release failed, from the workflow. */
-  macFailure?: string | null;
+  /** Why the run failed, from the workflow: the first failing test or error line, for any step. */
+  failureReason?: string | null;
   /** The version the run's Mac app release takes, when the Mac app is a target. */
   macVersion?: string | null;
 };
@@ -1179,9 +1213,9 @@ export function deployDurationLabel(ms: number): string {
   return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
 }
 
-function failedStatusLabel(step: DeployStep | null): string {
+function failedStatusLabel(step: DeployStep | null, reason: string | null | undefined): string {
   if (step == null || step === 'dispatch') return 'Failed · Did not start';
-  return `Failed · ${deployStepName(step)}`;
+  return `Failed · ${deployFailedStepName(step, reason)}`;
 }
 
 /**
@@ -1192,7 +1226,7 @@ export function deployLogRowCopy(row: DeployLogRow, now: number): DeployLogRowCo
   void now;
   const finished = row.status === 'done' || row.status === 'failed';
   const macFailed = macReleaseFailed(row) && runTargets(row.targets).includes('web');
-  const status = macFailed ? 'Mac app failed' : row.status === 'done' ? 'Done' : row.status === 'failed' ? failedStatusLabel(row.step) : 'Deploying';
+  const status = macFailed ? 'Mac app failed' : row.status === 'done' ? 'Done' : row.status === 'failed' ? failedStatusLabel(row.step, row.failureReason) : 'Deploying';
   const tone: DeployLogTone = row.status === 'done' ? 'success' : row.status === 'failed' ? 'danger' : 'info';
   const targets = runTargets(row.targets);
   const version = row.macVersion ?? null;
@@ -1202,7 +1236,7 @@ export function deployLogRowCopy(row: DeployLogRow, now: number): DeployLogRowCo
       : null;
   const failure =
     macFailed && row.step
-      ? `Mac app failed at ${deployStepName(row.step)} · Web deployed, so the site is live. Mac app ${version ?? 'release'} was not released.`
+      ? `Mac app failed at ${deployFailedStepName(row.step, row.failureReason)} · Web deployed, so the site is live. Mac app ${version ?? 'release'} was not released.`
       : row.failure;
   const duration = finished && row.finishedAt != null ? deployDurationLabel(row.finishedAt - row.startedAt) : 'Running…';
   const at = new Date(row.startedAt);
@@ -1315,7 +1349,26 @@ export function deployLogFixture(state: DeployLogFixtureState): DeployLogRow[] {
         ],
         targets: ['web', 'mac'],
         stepsDone: ['convex', 'vercel', 'mac_build', 'mac_sign'],
-        macFailure: FIXTURE_MAC_FAILURE,
+        failureReason: FIXTURE_MAC_FAILURE,
+        macVersion: '1.5',
+      },
+      {
+        id: 'fixture-log-mac-tests',
+        status: 'failed',
+        step: 'mac_build',
+        convexDone: true,
+        sha: 'c9a61d0',
+        attempt: 1,
+        startedAt: Date.UTC(2026, 11, 8, 11, 5),
+        finishedAt: Date.UTC(2026, 11, 8, 11, 12, 47),
+        startedBy: 'Peter',
+        workflowUrl: `${FIXTURE_WORKFLOW}/5`,
+        looseCount: 1,
+        failure: deployFailureLine('mac_build', true, ['web', 'mac']),
+        milestones: [{ id: 'fixture-mac', name: 'Mac App Updates' }],
+        targets: ['web', 'mac'],
+        stepsDone: ['convex', 'vercel'],
+        failureReason: FIXTURE_MAC_TESTS_FAILURE,
         macVersion: '1.5',
       },
       ...done,
