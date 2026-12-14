@@ -105,15 +105,33 @@ function job(name) {
     .join('\n');
 }
 
-test('the job that runs branch code holds no secret, no token, no environment and no cache', () => {
-  const check = job('check');
-  assert.match(check, /npm ci/);
-  assert.doesNotMatch(check, /secrets\./);
-  assert.doesNotMatch(check, /github\.token|GH_TOKEN|GITHUB_TOKEN/);
-  assert.doesNotMatch(check, /^\s*environment:/m);
-  assert.doesNotMatch(check, /^\s*cache:/m);
-  assert.doesNotMatch(check, /contents: write|pull-requests:/);
-  assert.match(check, /persist-credentials: false/);
+test('the jobs that run branch code hold no secret, no token, no environment and no cache', () => {
+  for (const name of ['check', 'mac-check']) {
+    const text = job(name);
+    assert.doesNotMatch(text, /secrets\./);
+    assert.doesNotMatch(text, /github\.token|GH_TOKEN|GITHUB_TOKEN/);
+    assert.doesNotMatch(text, /^\s*environment:/m);
+    assert.doesNotMatch(text, /^\s*cache:|actions\/cache/m);
+    assert.doesNotMatch(text, /contents: write|pull-requests:/);
+    assert.match(text, /persist-credentials: false/);
+  }
+  assert.match(job('check'), /npm ci/);
+});
+
+test('the Mac supervisor tests run on the merged code when the Mac app or the runner changes', () => {
+  const mac = job('mac-check');
+  assert.match(mac, /runs-on: macos-15/);
+  assert.match(mac, /git diff --name-only origin\/main\.\.\.HEAD/);
+  assert.match(mac, /apps\/mac\/\|tools\/runner\/\|packages\/native-bridge\/swift\//);
+  assert.match(mac, /cd apps\/mac && swift test/);
+  assert.match(mac, /Mac supervisor tests failed on the branch merged with main\./);
+  assert.match(mac, /kind: \$\{\{ steps\.test\.outcome == 'failure' && 'checks'/);
+  const merge = job('merge');
+  assert.match(merge, /needs: \[start, check, mac-check\]/);
+  // A Mac test failure is a failed check: the Portal sends the milestone back to Building.
+  assert.match(merge, /checks\) fail checks "\$\(printf '%s' "\$\{MAC_REASON/);
+  // The merge pushes only the tree both check jobs tested.
+  assert.match(merge, /"\$MAC_TREE" = "\$CHECK_TREE"/);
 });
 
 test('the jobs that hold the secret never check out or install branch code', () => {

@@ -26,7 +26,9 @@ on:
     paths:
       - "apps/mac/**"
       - "tools/runner/**"
+      - "packages/native-bridge/swift/**"
       - ".github/workflows/runner-app-release.yml"
+      - ".github/workflows/portal-deploy.yml"
 
 permissions:
   contents: read
