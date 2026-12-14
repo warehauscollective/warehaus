@@ -2,7 +2,11 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
 import { cursorCreateBody } from './drivers/cursor.mjs';
+import { deleteCursorKey, readCursorKey } from './setup.mjs';
 import {
+  CURSOR_KEY_ACCOUNT,
+  KEYCHAIN_SERVICE,
+  pickCursorKey,
   agentLabel,
   agentSettings,
   BRANCH_CLEANED_LINE,
@@ -732,6 +736,50 @@ describe('drivers', () => {
     assert.equal(env.SSH_AUTH_SOCK, '/tmp/sock');
     assert.equal(env.PATH, '/bin');
     assert.equal(env.HOME, '/tmp');
+  });
+});
+
+describe('Cursor key on this Mac', () => {
+  const FAKE = 'key_5e1c9a7b3d2f80461b9e7c3a5d0f2e84';
+
+  it('uses the Keychain key first, else CURSOR_API_KEY from a Terminal start', () => {
+    assert.equal(pickCursorKey({ keychain: FAKE, env: 'from-terminal' }), FAKE);
+    assert.equal(pickCursorKey({ keychain: '', env: ' from-terminal ' }), 'from-terminal');
+    assert.equal(pickCursorKey({ keychain: '\n', env: undefined }), '');
+  });
+
+  it('reads and deletes its own Keychain entry without the key in any argument', () => {
+    const calls = [];
+    const exec = (program, args, options) => {
+      calls.push({ program, args, options });
+      return args[0] === 'find-generic-password' ? { status: 0, stdout: `${FAKE}\n` } : { status: 44 };
+    };
+    const read = readCursorKey(exec);
+    const gone = deleteCursorKey(exec);
+    if (process.platform !== 'darwin') return;
+    assert.equal(read, FAKE);
+    assert.equal(gone, true);
+    assert.deepEqual(calls[0].args, ['find-generic-password', '-s', KEYCHAIN_SERVICE, '-a', CURSOR_KEY_ACCOUNT, '-w']);
+    assert.deepEqual(calls[1].args, ['delete-generic-password', '-s', KEYCHAIN_SERVICE, '-a', CURSOR_KEY_ACCOUNT]);
+    assert.equal(JSON.stringify(calls).includes(FAKE), false);
+  });
+
+  it('never puts the key in a Claude Code child process environment or arguments', () => {
+    const env = childEnv({ PATH: '/bin', HOME: '/tmp', CURSOR_API_KEY: FAKE }, { PORTAL_AGENT_URL: 'u', RUNNER_ID: 'r', AGENT_RUN_ID: 'a', CURSOR_API_KEY: FAKE });
+    assert.equal(JSON.stringify(env).includes(FAKE), false);
+    for (const kind of ['task', 'plan']) {
+      assert.equal(claudeArgs({ kind, prompt: 'Build the overview' }).join(' ').includes(FAKE), false);
+    }
+    // The CLI reads the key only for the Cursor build, and never hands it to a spawn.
+    const cli = readFileSync(new URL('./cli.mjs', import.meta.url), 'utf8');
+    assert.equal((cli.match(/readCursorKey\(\)/g) ?? []).length, 1);
+    assert.match(cli, /key: pickCursorKey\(\{ keychain: readCursorKey\(\), env: process\.env\.CURSOR_API_KEY \}\)/);
+    assert.equal(/spawn\([^)]*CURSOR/.test(cli), false);
+  });
+
+  it('removes the Cursor key with the runner', () => {
+    const cli = readFileSync(new URL('./cli.mjs', import.meta.url), 'utf8');
+    assert.match(cli, /deleteKeychainSecret\(deployment\.name, id\) && deleteCursorKey\(\)/);
   });
 });
 

@@ -26,6 +26,9 @@ public struct SetupChecklistView: View {
                 ForEach(state.rows, id: \.step) { row in
                     ChecklistRowView(row: row) { model.perform($0) }
                 }
+                CursorKeyRowView(row: state.cursorKey, perform: { model.perform($0) }) { key in
+                    Task { await model.submitCursorKey(key) }
+                }
             }
             if let notice = state.notice {
                 NoticeView(notice: notice) { model.perform($0) }
@@ -108,6 +111,119 @@ struct ChecklistRowView: View {
         case let .problem(title, action):
             Button(title) { perform(action) }.buttonStyle(SecondaryButtonStyle())
         case .done, .working:
+            EmptyView()
+        }
+    }
+}
+
+/// The optional Cursor key row: Not set, Set with Replace and Remove, the
+/// entry field and its error. The key is typed into a SecureField, handed to
+/// the model once, and cleared. Nothing here ever shows it.
+struct CursorKeyRowView: View {
+    let row: CursorKeyRow
+    let perform: (ChecklistAction) -> Void
+    let submit: (String) -> Void
+    @State private var typed = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center, spacing: 12) {
+                indicator
+                    .frame(width: PortalSize.mark, height: PortalSize.mark)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(CursorKeyRow.title)
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(PortalToken.fg.color)
+                        Text(CursorKeyRow.optional)
+                            .font(.system(size: 11))
+                            .foregroundStyle(PortalToken.faint.color)
+                    }
+                    Text(row.detail)
+                        .font(.system(size: 12))
+                        .foregroundStyle(PortalToken.muted.color)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: 270, alignment: .leading)
+                }
+                Spacer(minLength: 12)
+                trailing
+            }
+            if case let .entry(error) = row.status {
+                HStack(spacing: 8) {
+                    SecureField("Cursor API key", text: $typed)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 13, design: .monospaced))
+                        .foregroundStyle(PortalToken.fg.color)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(RoundedRectangle(cornerRadius: PortalSize.buttonRadius).fill(PortalToken.surface.color))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: PortalSize.buttonRadius)
+                                .strokeBorder(error == nil ? PortalToken.border2.color : PortalToken.danger.color)
+                        )
+                        .onSubmit(send)
+                    Button("Cancel") {
+                        typed = ""
+                        perform(.cancelCursorKey)
+                    }
+                    .buttonStyle(SecondaryButtonStyle())
+                    Button("Check and save", action: send)
+                        .buttonStyle(PrimaryButtonStyle())
+                        .disabled(typed.isEmpty)
+                }
+                .padding(.leading, PortalSize.mark + 12)
+                if let error {
+                    Text(error)
+                        .font(.system(size: 12))
+                        .foregroundStyle(PortalToken.danger.color)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.leading, PortalSize.mark + 12)
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, minHeight: 60, alignment: .leading)
+        .portalCard()
+    }
+
+    private func send() {
+        let key = typed
+        typed = ""
+        guard !key.isEmpty else { return }
+        submit(key)
+    }
+
+    @ViewBuilder private var indicator: some View {
+        switch row.status {
+        case .set:
+            ZStack {
+                Circle().fill(PortalToken.success.color)
+                Image(systemName: "checkmark")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(PortalToken.onSuccess.color)
+            }
+        case .working:
+            ProgressView().controlSize(.small)
+        case .entry(error: .some):
+            Image(systemName: "exclamationmark.circle.fill")
+                .resizable()
+                .foregroundStyle(PortalToken.warning.color)
+        case .notSet, .entry:
+            Circle().strokeBorder(PortalToken.border2.color, style: StrokeStyle(lineWidth: PortalSize.markRing, dash: [2, 2]))
+        }
+    }
+
+    @ViewBuilder private var trailing: some View {
+        switch row.status {
+        case .notSet:
+            Button("Add key") { perform(.enterCursorKey) }.buttonStyle(SecondaryButtonStyle())
+        case .set:
+            HStack(spacing: 8) {
+                Button("Replace") { perform(.enterCursorKey) }.buttonStyle(SecondaryButtonStyle())
+                Button("Remove") { perform(.removeCursorKey) }.buttonStyle(SecondaryButtonStyle())
+            }
+        case .working, .entry:
             EmptyView()
         }
     }

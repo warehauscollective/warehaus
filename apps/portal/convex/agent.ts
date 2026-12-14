@@ -69,7 +69,7 @@ import {
 } from './_lib/agentRun';
 import { runRows } from './_lib/runRows';
 import { TROUBLESHOOT_EVENTS, troubleshootView, type TroubleshootView } from './_lib/troubleshoot';
-import { closeAsk, closeAsksOnMilestone, openAsk, openAsks, openAsksOnMilestone, type AskReason } from './_lib/askStore';
+import { closeAsk, closeAsksOnMilestone, openAsk, openAsks, openAsksOnMilestone, runnerOwnerContactId, type AskReason } from './_lib/askStore';
 import { proposedTasksDecision } from './_lib/milestoneBot';
 import { changeMilestoneStatus } from './_lib/milestoneLifecycle';
 import type { MilestoneStatus } from './_lib/milestoneStatus';
@@ -110,7 +110,7 @@ import {
   runnerPausePatch,
 } from './_lib/runnerRegistry';
 import { recordRunnerGrilling, registeredRunners, sweepExpiredPairings } from './_lib/runnerRegistryStore';
-import { RUNNER_PROTOCOL_MIN, STOP_RUN_PROTOCOL, designCheckReport } from '@warehaus/runner-protocol';
+import { RUNNER_PROTOCOL_MIN, STOP_RUN_PROTOCOL, designCheckReport, isCursorKeyBlock } from '@warehaus/runner-protocol';
 import { aliveWriteDue } from './_lib/buildRun';
 import { PRODUCTION_DEPLOYMENT } from './_lib/reviewPreview';
 import { uniqueMilestoneBranch } from './_lib/milestoneBranchStore';
@@ -1653,7 +1653,7 @@ async function rememberAgentLink(
 async function noteBlockedBuild(
   ctx: MutationCtx,
   milestone: Doc<'milestones'>,
-  input: { runnerId: string; at: number; body: string },
+  input: { runnerId: string; at: number; body: string; waitingOn?: Id<'contacts'> },
 ) {
   const open = await openAsksOnMilestone(ctx, milestone._id);
   if (open.some((note) => note.reason === 'blocked' && !note.taskId)) return;
@@ -1662,6 +1662,7 @@ async function noteBlockedBuild(
     addedBy: `runner:${input.runnerId}`,
     at: input.at,
     body: input.body,
+    ...(input.waitingOn ? { waitingOn: input.waitingOn } : {}),
   });
 }
 
@@ -1697,10 +1698,13 @@ async function blockCursorBuild(
       updatedAt: now,
     });
   }
+  // Only the Mac's owner can fix its Cursor key, so that Ask waits on whoever paired the runner (else Peter).
+  const owner = isCursorKeyBlock(why) ? await runnerOwnerContactId(ctx, runnerId) : null;
   await noteBlockedBuild(ctx, milestone, {
     runnerId,
     at: now,
     body: planningBlockedNote({ milestoneName: milestone.name, reason: why }),
+    ...(owner ? { waitingOn: owner } : {}),
   });
   await writeEvent(ctx, {
     orgId: run.orgId,

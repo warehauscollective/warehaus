@@ -35,6 +35,7 @@ import { transitionMilestone } from './milestoneStatus';
 import { MILESTONE_TASK_SET_CAP, TOO_MANY_LINKED } from './milestoneTaskSet';
 import { taskOrigin } from './milestoneTasks';
 import { memoryCtx, type MemoryCtx } from './memoryCtx.testkit';
+import { cursorKeyBlockReason } from '@warehaus/runner-protocol';
 import { seedContact, seedMilestone, seedOrg, seedProject, seedTask } from './seedRows.testkit';
 
 const RUNNER = 'peter-mbp';
@@ -554,6 +555,40 @@ describe('cursor build hold and agent lock', () => {
     assert.notEqual(retried.runId, build.runId);
     assert.equal(rowOf(t, taskId).status, 'In Progress');
     assertBounded(t);
+  });
+
+  it('sends a Cursor key block to the staff member who paired the runner, and other blocks to Peter', async () => {
+    const { t, orgId, milestoneId } = buildingCursor();
+    const peter = seedContact(t, orgId, { email: 'peter@warehaus.co', role: 'Warehaus Staff', name: 'Peter' });
+    const maya = seedContact(t, orgId, { email: 'maya@warehaus.co', role: 'Warehaus Staff', name: 'Maya' });
+    t.seed('agentRunners', { runnerId: RUNNER, windowStart: 0, count: 0, registeredAt: 1, registeredBy: 'Maya', registeredByContact: maya });
+    const blockedAsk = () => t.rows('milestoneNotes').find((row) => row.open === true && row.reason === 'blocked');
+
+    const build = await claim(t);
+    await t.call(reportBuild, { runnerId: RUNNER, runId: build.runId, status: 'failed', reason: cursorKeyBlockReason('missing', RUNNER) });
+    assert.equal(blockedAsk()?.waitingOn, maya);
+    assert.match(String(blockedAsk()?.body), /No Cursor key on peter-mbp/);
+    const task = t.rows('tasks').find((row) => row.milestoneId === milestoneId && row.status === 'Blocked');
+    assert.equal(task?.blockedCause, 'failed');
+
+    // Rerun, then a failure that is not about the key: Peter, as before.
+    for (const note of t.rows('milestoneNotes')) if (note.open) await t.db.patch(note._id, { open: undefined });
+    await retry(t, milestoneId);
+    const next = await claim(t);
+    await t.call(reportBuild, { runnerId: RUNNER, runId: next.runId, status: 'failed', reason: 'The Cursor agent stopped' });
+    assert.equal(blockedAsk()?.waitingOn, peter);
+    assertBounded(t);
+  });
+
+  it('sends a Cursor key block to Peter when no one is recorded as pairing the runner', async () => {
+    const { t, orgId } = buildingCursor();
+    const peter = seedContact(t, orgId, { email: 'peter@warehaus.co', role: 'Warehaus Staff', name: 'Peter' });
+    t.seed('agentRunners', { runnerId: RUNNER, windowStart: 0, count: 0, registeredAt: 1, registeredBy: 'Someone' });
+    const build = await claim(t);
+    await t.call(reportBuild, { runnerId: RUNNER, runId: build.runId, status: 'failed', reason: cursorKeyBlockReason('rejected', RUNNER) });
+    const ask = t.rows('milestoneNotes').find((row) => row.open === true && row.reason === 'blocked');
+    assert.equal(ask?.waitingOn, peter);
+    assert.match(String(ask?.body), /Cursor rejected the key on peter-mbp/);
   });
 
   it('marks done only the tasks that build claimed', async () => {

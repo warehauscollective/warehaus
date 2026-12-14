@@ -16,7 +16,7 @@ public struct RemoveRunnerView: View {
             Text("Remove this runner?")
                 .font(.system(size: 18, weight: .semibold))
                 .foregroundStyle(PortalToken.fg.color)
-            Text("\(model.runnerId ?? "This runner") is revoked in the Portal, removed from login items, and its secret is deleted from this Mac’s Keychain. A run in progress is handed back for Retry.")
+            Text("\(model.runnerId ?? "This runner") is revoked in the Portal, removed from login items, and its secret and Cursor key are deleted from this Mac’s Keychain. A run in progress is handed back for Retry.")
                 .font(.system(size: 13))
                 .foregroundStyle(PortalToken.muted.color)
                 .fixedSize(horizontal: false, vertical: true)

@@ -118,6 +118,21 @@ export async function openAsks(
     .take(limit);
 }
 
+/**
+ * The staff member who paired a runner, for an Ask only that Mac's owner can
+ * answer (a missing or rejected Cursor key). Null when no one is recorded or
+ * they are no longer staff, so the Ask waits on Peter. Two indexed reads.
+ */
+export async function runnerOwnerContactId(ctx: QueryCtx, runnerId: string): Promise<Id<'contacts'> | null> {
+  const runner = await ctx.db
+    .query('agentRunners')
+    .withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId))
+    .unique();
+  if (!runner?.registeredByContact) return null;
+  const contact = await ctx.db.get(runner.registeredByContact);
+  return contact && contact.role === 'Warehaus Staff' ? contact._id : null;
+}
+
 /** What `person` names in a list of Asks: `peter`, a staff email, or a staff contact id. */
 export const ASK_PERSON_PETER = 'peter';
 

@@ -30,6 +30,7 @@ public struct RunnerMenuView: View {
                 // Updates are silent and automatic: a line, never a button (brief, Updating).
                 MenuRow(model.versionLine, enabled: false) {}
             }
+            MenuRow("Cursor key…") { model.openCursorKey() }
             MenuRow("Start at login", trailing: model.loginItemOn ? "On" : "Off") { model.toggleLoginItem() }
             MenuDivider()
             MenuRow("Remove this runner…", role: .destructive) {

@@ -190,6 +190,7 @@ public final class RunnerAppModel: ObservableObject {
         // The runner starts only with a pairing this build may use and no old
         // launchd agent still running the same runner at login.
         if setup.readyWithoutChecklist && setupFixture == nil {
+            setup.markComplete()
             control.start()
             model.startUpdateChecks()
         } else if arguments.string(forKey: "UpdateRelease") != nil, !policy.production {
@@ -269,6 +270,11 @@ public final class RunnerAppModel: ObservableObject {
         Task { await updater.check() }
     }
 
+    /// The checklist, where this Mac's Cursor key is added, replaced or removed.
+    public func openCursorKey() {
+        setUp.cursorKey()
+    }
+
     public func toggleLoginItem() {
         do {
             try loginItem.setEnabled(!loginItem.isEnabled)
@@ -290,6 +296,8 @@ public final class RunnerAppModel: ObservableObject {
         let outcome = await control.remove()
         switch outcome {
         case .removed, .removedNotRevoked:
+            // The runner's remove deletes the Cursor key too; this makes sure, and resets the checklist row.
+            _ = setUp.removeCursorKey()
             if loginItem.isEnabled { try? loginItem.setEnabled(false) }
             loginItemOn = loginItem.isEnabled
             if outcome == .removedNotRevoked {

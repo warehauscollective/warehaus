@@ -11,7 +11,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync }
 import { homedir, hostname } from 'node:os';
 import { join } from 'node:path';
 import { RUNNER_PAIR_PATHS } from '../../../packages/runner-protocol/index.mjs';
-import { DEPLOYMENTS, KEYCHAIN_SERVICE, configFileText, keychainAccount, parseConfigFile, proposedRunnerId } from './lib.mjs';
+import { CURSOR_KEY_ACCOUNT, DEPLOYMENTS, KEYCHAIN_SERVICE, configFileText, keychainAccount, parseConfigFile, proposedRunnerId } from './lib.mjs';
 
 const POLL_EVERY_MS = 3000;
 
@@ -45,6 +45,27 @@ export function deleteKeychainSecret(deploymentName, id) {
     stdio: 'ignore',
   });
   // 44 is errSecItemNotFound: nothing to delete.
+  return removed.status === 0 || removed.status === 44;
+}
+
+/**
+ * This Mac's Cursor key from the Keychain, or ''. Read fresh for each Cursor
+ * build. `security` writes it to this process's pipe only: never printed,
+ * never in an argument or a child's environment.
+ */
+export function readCursorKey(exec = spawnSync) {
+  if (process.platform !== 'darwin') return '';
+  const found = exec('security', ['find-generic-password', '-s', KEYCHAIN_SERVICE, '-a', CURSOR_KEY_ACCOUNT, '-w'], {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'ignore'],
+  });
+  return found.status === 0 ? String(found.stdout ?? '').trim() : '';
+}
+
+/** Deletes this Mac's Cursor key. True when it is gone, including when there was none. */
+export function deleteCursorKey(exec = spawnSync) {
+  if (process.platform !== 'darwin') return true;
+  const removed = exec('security', ['delete-generic-password', '-s', KEYCHAIN_SERVICE, '-a', CURSOR_KEY_ACCOUNT], { stdio: 'ignore' });
   return removed.status === 0 || removed.status === 44;
 }
 

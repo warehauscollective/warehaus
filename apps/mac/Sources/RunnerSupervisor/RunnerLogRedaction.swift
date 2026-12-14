@@ -12,14 +12,26 @@ public enum RunnerLogLine: Equatable, Sendable {
     /// What a line carrying a pairing code is logged as, in place of the line.
     public static let pairingCodeHidden = "[runner line hidden: pairing code]"
 
+    /// What a line that looks like it carries a key or bearer token is logged as.
+    /// The runner never prints the Cursor key; this is the app's own guard.
+    public static let keyHidden = "[runner line hidden: key]"
+
     public init(_ line: String) {
-        if Self.carriesPairingCode(line) {
+        if Self.carriesKey(line) {
+            self = .publicText(Self.keyHidden)
+        } else if Self.carriesPairingCode(line) {
             self = .publicText(Self.pairingCodeHidden)
         } else if line.hasPrefix(RunnerEvent.prefix) {
             self = .publicText(line)
         } else {
             self = .privateText(line)
         }
+    }
+
+    /// A Cursor API key (`key_` and a long run of letters and digits) or a bearer token.
+    static func carriesKey(_ line: String) -> Bool {
+        if line.range(of: #"key_[A-Za-z0-9]{20,}"#, options: .regularExpression) != nil { return true }
+        return line.range(of: #"Bearer\s+\S{12,}"#, options: [.regularExpression, .caseInsensitive]) != nil
     }
 
     /// A `@@warehaus` pairing line or one with a `code` field, a human

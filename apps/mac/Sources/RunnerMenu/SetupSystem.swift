@@ -21,6 +21,17 @@ public protocol SetupSystem: AnyObject {
     /// Starts `setup --supervised`. Events arrive on the main actor.
     func startPairing(_ events: @escaping @MainActor (PairingEvent?) -> Void) -> SetupCancel?
     func open(_ url: URL)
+
+    // MARK: Cursor key (see RunnerSupervisor/CursorKey.swift)
+
+    /// True when this Mac has a Cursor key in the Keychain. Never reads the key.
+    func cursorKeyIsSet() -> Bool
+    /// Asks Cursor whether it accepts the key. The key goes to Cursor's API and nowhere else.
+    func checkCursorKey(_ key: String) async -> CursorKeyCheck
+    /// Saves the key with the Security framework, replacing any old one. True when saved.
+    func saveCursorKey(_ key: String) -> Bool
+    /// Deletes the key. True when it is gone, including when there was none.
+    func removeCursorKey() -> Bool
 }
 
 public protocol SetupCancel: AnyObject {
@@ -160,6 +171,32 @@ public final class LiveSetupSystem: SetupSystem {
     }
 
     public func open(_ url: URL) { NSWorkspace.shared.open(url) }
+
+    // MARK: Cursor key
+
+    public func cursorKeyIsSet() -> Bool { CursorKeyStore.exists() }
+
+    public func checkCursorKey(_ key: String) async -> CursorKeyCheck {
+        var request = URLRequest(url: CursorKey.checkURL, timeoutInterval: 20)
+        request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        // No cache, no cookies, nothing written to disk for this request.
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.finishTasksAndInvalidate() }
+        do {
+            let (_, response) = try await session.data(for: request)
+            let check = CursorKeyCheck.from(status: (response as? HTTPURLResponse)?.statusCode)
+            // The outcome only. Never the key, the header or the body.
+            log.info("Cursor key check: \(String(describing: check), privacy: .public)")
+            return check
+        } catch {
+            log.info("Cursor key check: unreachable")
+            return .unreachable
+        }
+    }
+
+    public func saveCursorKey(_ key: String) -> Bool { CursorKeyStore.save(key) }
+
+    public func removeCursorKey() -> Bool { CursorKeyStore.remove() }
 }
 
 private final class ProcessCancel: SetupCancel {

@@ -129,6 +129,9 @@ describe('pairing from the CLI to the Portal', () => {
     assert.equal(found?.code, code);
     const confirmed = await t.call(confirmPairing, { code, runnerId: 'peter-mbp' }, { as: 'staff' });
     assert.deepEqual(confirmed, { ok: true, runnerId: 'peter-mbp' });
+    // Who paired it is kept as a contact, so an Ask about this Mac's Cursor key waits on them.
+    const registered = t.rows('agentRunners').find((row) => row.runnerId === 'peter-mbp');
+    assert.equal(typeof registered?.registeredByContact, 'string');
 
     const done = await post(t, RUNNER_PAIR_PATHS.poll, { code, pollKey: POLL_KEY });
     assert.deepEqual(done.body, { status: 'confirmed', runnerId: 'peter-mbp' });

@@ -824,6 +824,12 @@ export default defineSchema({
     tokenHash: v.optional(v.string()),
     registeredAt: v.optional(v.number()),
     registeredBy: v.optional(v.string()),
+    /**
+     * The staff contact who confirmed the pairing. A blocked Ask about this
+     * Mac's own set-up (its Cursor key) waits on them. Absent on a runner
+     * paired before it was stored: those Asks wait on Peter.
+     */
+    registeredByContact: v.optional(v.id('contacts')),
     revokedAt: v.optional(v.number()),
     /** The runner protocol version from its last heartbeat. */
     protocolVersion: v.optional(v.number()),
