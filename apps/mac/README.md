@@ -126,10 +126,21 @@ and process work in `AppUpdater.swift` (RunnerMenu).
 Silent and automatic on every staff Mac: no prompt, no terminal, no
 re-pairing, and no Check for update item.
 
-- Checks on launch and every 15 minutes (`AppUpdateRule.checkInterval`), once
-  the app runs its own runner, through `app-release` (`POST /agent/app-release`
-  with the runner secret, decision 0005): one small Portal read per check.
-  Newer means a higher build number.
+- Checks on launch, every 15 minutes (`AppUpdateRule.checkInterval`) and 10
+  seconds after each wake from sleep (`NSWorkspace.didWakeNotification`,
+  `AppUpdateRule.wakeDelay`), once the app runs its own runner, through
+  `app-release` (`POST /agent/app-release` with the runner secret, decision
+  0005): one small Portal read per check. A wake check that can't reach the
+  Portal (Wi-Fi still joining) tries once more a minute later. The schedule
+  is `AppUpdater.startChecking`; the tests drive it with fake ticks and wakes.
+  Newer means a higher build number (`git rev-list --count HEAD` on main, so
+  every publish is higher); the version string is never compared.
+- Timing: an idle Mac picks up a new release within 15 minutes of publish. A
+  Mac that slept through the publish updates within a minute of waking. A Mac
+  in the middle of a run downloads the update, holds, and installs when the
+  run ends: the runner's hold triggers the install at once, and each later
+  check (tick or wake) tries the install again, so it never waits past one
+  tick once idle.
 - Downloads to `~/Library/Application Support/co.warehaus.runner.app/Updates`
   and checks size and SHA-256, then `codesign --verify`, team `7XQWUC33C7`,
   bundle id `co.warehaus.runner.app`, the build named by the release, and
@@ -160,6 +171,13 @@ re-pairing, and no Check for update item.
   Applications."
 
 ### Macs on an older app
+
+Macs on the 2026-12-06 build (or any build since 2026-11-26) already have the
+self-updater, so the first release after the Deploy error fixes milestone
+reaches them by itself, with no manual download. Until they take that release
+they check every 15 minutes and not on wake; after it, they check on wake too.
+If one has not updated an hour after publish, use the manual download below
+once.
 
 A Mac on a version from before 15-minute silent updates takes one manual
 download: Download the Mac app from the runner health chip in the Portal,

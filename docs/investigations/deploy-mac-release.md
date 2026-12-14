@@ -253,6 +253,16 @@ date" when a Mac has not updated within 15 minutes of an idle period. Retry a
 Covered by: task "Make paired Macs update within 15 minutes of publish when
 idle, on wake after sleep, and never mid-run".
 
+Fixed (task 05): `AppUpdater.startChecking` checks at start, every 15 minutes
+and 10 seconds after each `NSWorkspace.didWakeNotification` (once more a
+minute later if the Portal was out of reach). A check while an update waits
+retries the install, so a Mac that goes idle installs within one tick. The
+build-number rule was confirmed sound and is unchanged. `notWritable` already
+retries at every check (the check only skips while downloading, ready or
+installing). `deployParts` now also counts `packages/native-bridge/swift` as
+a Mac app change. Installed Macs (2026-12-06 build) have the self-updater, so
+no manual download is needed; the Portal "app out of date" chip is not built.
+
 ## Earlier failure, for the record
 
 `runner-app-release` run

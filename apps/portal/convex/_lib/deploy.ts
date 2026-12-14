@@ -146,7 +146,11 @@ export type DeployParts = {
   convexSchema: boolean;
   /** The rest of `apps/portal/**`. */
   portalWeb: boolean;
-  /** `apps/mac/**` or `tools/runner/**`: the Mac app bundles the runner. */
+  /**
+   * `apps/mac/**`, `tools/runner/**` or `packages/native-bridge/swift/**`: the
+   * Mac app bundles the runner and compiles the native bridge in. Only these
+   * tick the Mac app by default (ADR-0005); Peter can still force a release.
+   */
   macApp: boolean;
 };
 
@@ -154,6 +158,9 @@ export const NO_DEPLOY_PARTS: DeployParts = { convexFunctions: false, convexSche
 export const ALL_DEPLOY_PARTS: DeployParts = { convexFunctions: true, convexSchema: true, portalWeb: true, macApp: true };
 
 const CONVEX_SCHEMA_PATH = 'apps/portal/convex/schema.ts';
+
+/** What goes into the Mac app: a change under one of these needs a new Mac app release. */
+export const MAC_APP_PATHS: readonly string[] = ['apps/mac/', 'tools/runner/', 'packages/native-bridge/swift/'];
 
 /**
  * Sorts changed paths into parts. Paths under `apps/web`, and any other path
@@ -166,7 +173,7 @@ export function deployParts(files: readonly string[]): DeployParts {
     if (path === CONVEX_SCHEMA_PATH) parts.convexSchema = true;
     else if (path.startsWith('apps/portal/convex/')) parts.convexFunctions = true;
     else if (path.startsWith('apps/portal/')) parts.portalWeb = true;
-    else if (path.startsWith('apps/mac/') || path.startsWith('tools/runner/')) parts.macApp = true;
+    else if (MAC_APP_PATHS.some((prefix) => path.startsWith(prefix))) parts.macApp = true;
   }
   return parts;
 }

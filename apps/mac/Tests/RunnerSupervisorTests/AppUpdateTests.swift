@@ -104,6 +104,18 @@ final class UpdateScheduleTests: XCTestCase {
         XCTAssertEqual(AppUpdateRule.checkInterval, 15 * 60)
         XCTAssertEqual(AppUpdateRule.failuresBeforeAttention, 3)
     }
+
+    func testChecksSoonAfterWakeWellInsideTheFifteenMinutes() {
+        XCTAssertGreaterThan(AppUpdateRule.wakeDelay, 0, "the network needs a moment after wake")
+        XCTAssertLessThan(AppUpdateRule.wakeDelay + AppUpdateRule.wakeRetryDelay, AppUpdateRule.checkInterval)
+    }
+
+    /// Builds are `git rev-list --count HEAD` on main, so each publish is higher.
+    func testEveryHigherBuildIsAnUpdateWhateverTheVersionSays() {
+        let next = AppRelease(version: "1.0", build: 1201, sha256: "", size: 1, url: URL(string: "https://x.convex.cloud/f")!)
+        XCTAssertTrue(AppUpdateRule.needsUpdate(installed: 1200, latest: next), "the version string is never compared")
+        XCTAssertFalse(AppUpdateRule.needsUpdate(installed: 1201, latest: next))
+    }
 }
 
 /// The swap must keep what the runner registration hangs on, so an updated

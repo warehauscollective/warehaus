@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import XCTest
 @testable import RunnerMenu
@@ -5,8 +6,14 @@ import XCTest
 
 private final class FakeSource: ReleaseSource, @unchecked Sendable {
     var release: AppRelease?
+    var unreachable = false
+    var asked = 0
     init(release: AppRelease?) { self.release = release }
-    func latest() async throws -> AppRelease? { release }
+    func latest() async throws -> AppRelease? {
+        asked += 1
+        if unreachable { throw RunnerReleaseSource.Failed(errorDescription: "offline") }
+        return release
+    }
 }
 
 @MainActor
@@ -89,9 +96,13 @@ final class AppUpdaterTests: XCTestCase {
             releaseRunner: { [unowned self] in self.releases += 1; self.calls.append("release") },
             saveWindow: { [unowned self] in self.calls.append("saveWindow") },
             system: OperatingSystemVersion(majorVersion: 15, minorVersion: 0, patchVersion: 0),
-            sleep: { _ in await Task.yield() }
+            sleep: { [unowned self] seconds in self.slept.append(seconds); await Task.yield() }
         )
     }
+
+    var slept: [TimeInterval] = []
+    let ticks = PassthroughSubject<Void, Never>()
+    let wakes = PassthroughSubject<Void, Never>()
 
     private func settle() async {
         for _ in 0..<50 { await Task.yield() }
@@ -228,5 +239,95 @@ final class AppUpdaterTests: XCTestCase {
         source.release = nil
         await subject.check()
         XCTAssertEqual(subject.failuresInARow, 0)
+    }
+
+    // MARK: When it checks
+
+    func testChecksAtStartOnEveryTickAndAfterWake() async {
+        let source = FakeSource(release: nil)
+        let subject = updater(FakeWorkspace(facts: goodFacts, measured: (5000, sha)), FakeSwapper(), source: source)
+        subject.startChecking(ticks: ticks.eraseToAnyPublisher(), wakes: wakes.eraseToAnyPublisher())
+        await settle()
+        XCTAssertEqual(source.asked, 1, "checks once at start")
+        XCTAssertTrue(subject.isScheduled)
+
+        ticks.send()
+        await settle()
+        XCTAssertEqual(source.asked, 2, "checks on the 15-minute tick")
+
+        wakes.send()
+        await settle()
+        XCTAssertEqual(source.asked, 3, "checks after wake, no click")
+        XCTAssertEqual(slept.first, AppUpdateRule.wakeDelay, "waits for the network after wake")
+
+        subject.startChecking(ticks: ticks.eraseToAnyPublisher(), wakes: wakes.eraseToAnyPublisher())
+        await settle()
+        XCTAssertEqual(source.asked, 3, "starting twice does not double the checks")
+    }
+
+    func testAMacThatSleptThroughAPublishUpdatesOnWake() async {
+        let workspace = FakeWorkspace(facts: goodFacts, measured: (5000, sha))
+        let swapper = FakeSwapper()
+        let source = FakeSource(release: nil)
+        let subject = updater(workspace, swapper, source: source)
+        subject.runnerChanged(held)
+        subject.startChecking(ticks: ticks.eraseToAnyPublisher(), wakes: wakes.eraseToAnyPublisher())
+        await settle()
+        XCTAssertEqual(subject.phase, .upToDate)
+
+        source.release = release // published while asleep
+        wakes.send()
+        await settle()
+        XCTAssertEqual(swapper.swapped, 1)
+        XCTAssertEqual(swapper.finished, 1)
+    }
+
+    func testAWakeCheckThatCannotReachThePortalTriesOnceMore() async {
+        let source = FakeSource(release: nil)
+        source.unreachable = true
+        let subject = updater(FakeWorkspace(facts: goodFacts, measured: (5000, sha)), FakeSwapper(), source: source)
+        subject.startChecking(ticks: ticks.eraseToAnyPublisher(), wakes: wakes.eraseToAnyPublisher())
+        await settle()
+        XCTAssertEqual(source.asked, 1)
+        wakes.send()
+        await settle()
+        XCTAssertEqual(source.asked, 3, "after wake, then once more a minute later")
+        XCTAssertEqual(slept, [AppUpdateRule.wakeDelay, AppUpdateRule.wakeRetryDelay])
+    }
+
+    func testTicksAndWakesNeverInstallMidRun() async {
+        let workspace = FakeWorkspace(facts: goodFacts, measured: (5000, sha))
+        let swapper = FakeSwapper()
+        let subject = updater(workspace, swapper, release: release)
+        subject.runnerChanged(RunnerSnapshot(activity: .working(WorkInfo(kind: .task, milestone: "Launch", taskOrder: 1))))
+        subject.startChecking(ticks: ticks.eraseToAnyPublisher(), wakes: wakes.eraseToAnyPublisher())
+        await settle()
+        XCTAssertEqual(subject.phase, .ready(version: "0.1.1"))
+        ticks.send()
+        wakes.send()
+        await settle()
+        XCTAssertEqual(swapper.swapped, 0, "a run in progress always finishes first")
+        XCTAssertEqual(stops, 0)
+        XCTAssertEqual(workspace.unzipped, 1, "a waiting update is not downloaded again")
+    }
+
+    func testAWaitingUpdateInstallsWithinOneTickOfGoingIdle() async {
+        let workspace = FakeWorkspace(facts: goodFacts, measured: (5000, sha))
+        let swapper = FakeSwapper()
+        let subject = updater(workspace, swapper, release: release)
+        subject.runnerChanged(RunnerSnapshot(activity: .working(WorkInfo(kind: .task, milestone: "Launch", taskOrder: 1))))
+        subject.startChecking(ticks: ticks.eraseToAnyPublisher(), wakes: wakes.eraseToAnyPublisher())
+        await settle()
+        XCTAssertEqual(subject.phase, .ready(version: "0.1.1"))
+
+        // The run ends and the runner holds. Even if that change raced the
+        // install, the next tick installs, with no prompt.
+        subject.runnerChanged(held)
+        await settle()
+        ticks.send()
+        await settle()
+        XCTAssertEqual(swapper.swapped, 1)
+        XCTAssertEqual(swapper.finished, 1)
+        XCTAssertEqual(calls, ["hold", "saveWindow", "stop"])
     }
 }

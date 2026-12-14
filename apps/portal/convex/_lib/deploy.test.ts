@@ -157,6 +157,8 @@ describe('deploy parts and targets', () => {
     assert.deepEqual(deployParts(['apps/portal/src/app/page.tsx', 'apps/portal/package.json']), { ...NO_DEPLOY_PARTS, portalWeb: true });
     assert.deepEqual(deployParts(['apps/mac/App/Info.plist']), { ...NO_DEPLOY_PARTS, macApp: true });
     assert.deepEqual(deployParts(['tools/runner/src/repo.mjs']), { ...NO_DEPLOY_PARTS, macApp: true });
+    assert.deepEqual(deployParts(['packages/native-bridge/swift/Sources/Bridge.swift']), { ...NO_DEPLOY_PARTS, macApp: true });
+    assert.deepEqual(deployParts(['packages/native-bridge/src/index.ts', 'docs/deploy-to-main-setup.md']), NO_DEPLOY_PARTS);
     assert.deepEqual(deployParts(['apps/web/src/page.tsx', 'docs/adr/0009.md', 'apps/portal-other/x.ts']), NO_DEPLOY_PARTS);
     assert.deepEqual(
       deployParts(['apps/portal/convex/schema.ts', 'apps/portal/convex/_lib/deploy.ts', 'apps/portal/src/x.tsx', 'tools/runner/a.mjs']),

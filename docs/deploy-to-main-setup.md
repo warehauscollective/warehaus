@@ -80,6 +80,18 @@ The Portal starts `portal-deploy` with four inputs. Each is checked against a fi
 
 The Mac app's build output does not outlive a run, so a retry builds, signs and notarizes the Mac app again unless its publish already succeeded. The Portal keeps those steps as done.
 
+## When paired Macs update
+
+A Mac app release is ticked by default only when `apps/mac`, `tools/runner` or `packages/native-bridge/swift` changed since the last Mac app release (ADR-0005, `deployParts` in `apps/portal/convex/_lib/deploy.ts`). Peter can tick it by hand to force one.
+
+Once a release publishes, every paired Mac updates itself with no click and no terminal (`apps/mac/README.md`, Self-update):
+
+- An idle Mac within 15 minutes of publish.
+- A Mac that slept through the publish within a minute of waking.
+- A Mac in the middle of a run after the run ends, never during it.
+
+Installed Macs on the 2026-12-06 build already self-update, so they need no manual download for the first fixed release. They pick it up on the 15-minute check; checking on wake starts with that release. A Mac that has not updated an hour after publish takes one download from Set up runner in the Portal, replacing the installed app, without pairing again.
+
 ## If a deploy fails
 
 The counter reads Deploy failed and an Ask opens on you when a milestone was in the run. Open the dialog for the workflow log; it names the step that failed. Retry runs the deploy again from the same commit and skips the steps that already succeeded. Every step is safe to repeat.
