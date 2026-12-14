@@ -41,6 +41,10 @@ jobs:
     if: github.event_name == 'pull_request'
     runs-on: macos-15
     timeout-minutes: 30
+    env:
+      # Pin the compiler: a runner-image change must not change it under a deploy.
+      # Xcode 16.4 (Swift 6.1); local Macs run newer Xcode, see apps/mac/README.md.
+      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
     # Reads no secrets: the certificate never reaches pull request code.
     steps:
       - uses: actions/checkout@v4
@@ -64,6 +68,10 @@ jobs:
     if: github.event_name == 'workflow_dispatch'
     runs-on: macos-15
     timeout-minutes: 60
+    env:
+      # Pin the compiler: a runner-image change must not change it under a deploy.
+      # Xcode 16.4 (Swift 6.1); local Macs run newer Xcode, see apps/mac/README.md.
+      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
     steps:
       - name: Refuse any ref but main
         run: |

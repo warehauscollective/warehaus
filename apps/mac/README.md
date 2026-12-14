@@ -190,6 +190,13 @@ not pair again. Every later release arrives on its own.
 cd apps/mac && swift test
 ```
 
+CI builds with Xcode 16.4 (Swift 6.1) on `macos-15`, pinned with
+`DEVELOPER_DIR` in `runner-app-release.yml` and `portal-deploy.yml`. A newer
+local Xcode accepts code that Swift 6.1 rejects (for example a
+`MainActor.assumeIsolated` closure whose last expression returns a value inside
+a `Void` callback), so a green local `swift test` does not prove the deploy
+builds: check the pull request's "Build and check" run.
+
 Or in Xcode: open `apps/mac/App/WarehausRunner.xcodeproj` and run the
 **Warehaus Portal** scheme. The tests run from the package (`xcodebuild
 -scheme WarehausMac-Package test -destination platform=macOS` in `apps/mac`).

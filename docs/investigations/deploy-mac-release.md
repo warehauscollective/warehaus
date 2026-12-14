@@ -55,7 +55,7 @@ which sets both on the whole Mac job. Run 49200705459 got past this check.
 
 Covered by: already shipped. Cause 7 is the general problem behind it.
 
-## Cause 3. `PortalWindowController.swift` does not compile on Xcode 16.4 (fails today)
+## Cause 3. `PortalWindowController.swift` does not compile on Xcode 16.4 (fixed on this branch, task 02)
 
 Evidence: run 49200705459, step "Build (tests and Release build)":
 
@@ -106,6 +106,19 @@ newer Xcode than CI.
 Covered by: task "Fix the failing Mac supervisor tests and the code behind them
 so the build stage passes on macos-15". Pinning Xcode is not named in any task;
 it fits that task.
+
+Fixed (task 02): `loadFresh(_:)` now uses
+`MainActor.assumeIsolated { () -> Void in _ = self?.webView?.load(...) }`. Every
+other `assumeIsolated` call in `apps/mac/Sources` was checked: none returns a
+value into a `Void` callback. Xcode is pinned to 16.4 with `DEVELOPER_DIR` on
+the Mac jobs of `runner-app-release.yml` (dry-run and release) and
+`portal-deploy.yml`, and `apps/mac/README.md` says local builds use a newer
+Xcode than CI. Locally (Xcode 27.2) `swift test` passes (89 tests),
+`build-release.sh --unsigned` builds and `bundle-runtime.test.sh` passes. No
+Xcode 16.4 is installed on this Mac, so the proof on the CI compiler is the
+pull request's "Build and check (unsigned, no notarize, no publish)" run on
+`macos-15`. No test was skipped, disabled or weakened: no test failed, the
+test target did not compile.
 
 ## Cause 4. A red Mac dry-run does not stop a merge
 
@@ -254,7 +267,7 @@ current cause.
 - Cause 6, Retry Mac release rebuilds the old commit. Needs Peter's decision
   on what Retry should build.
 - Cause 7, workflow and script version skew.
-- Pinning Xcode in the Mac workflows (part of cause 3); fits the test-fix task.
+- Pinning Xcode in the Mac workflows (part of cause 3): done in task 02.
 - `packages/native-bridge/swift/**` in the check paths (part of cause 5); fits
   the pull request checks task.
 
