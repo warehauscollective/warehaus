@@ -258,6 +258,11 @@ jobs:
       WEB_RAN: ${{ needs.deploy.result == 'success' }}
       # The release number from the Portal. build-release.sh refuses an empty or bad one.
       MARKETING_VERSION: ${{ inputs.mac_version }}
+      # The notary key id and issuer for every stage, not only notarize:
+      # "Write the App Store Connect API key" puts NOTARY_KEY_PATH in GITHUB_ENV,
+      # and build-release.sh refuses any stage that sees only some of the three.
+      NOTARY_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
+      NOTARY_ISSUER_ID: ${{ secrets.ASC_API_ISSUER_ID }}
       # The Mac app scripts write a failed stage's reason here; the failure report sends it.
       DEPLOY_FAILURE_REASON_FILE: apps/mac/build/failure-reason.txt
     # Each stage sets DEPLOY_STEP before it runs, so a failure names it, and
@@ -350,9 +355,6 @@ jobs:
           node scripts/deploy-report.mjs mac_sign_ok
 
       - name: Notarize, staple and check Gatekeeper
-        env:
-          NOTARY_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
-          NOTARY_ISSUER_ID: ${{ secrets.ASC_API_ISSUER_ID }}
         run: apps/mac/scripts/build-release.sh --stage notarize
 
       - name: Report notarized
