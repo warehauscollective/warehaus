@@ -1,0 +1,5 @@
+Building for debugging...
+/Users/runner/work/warehaus/warehaus/apps/mac/Sources/Supervisor/Updater.swift:118:17: error: cannot find 'loadFresh' in scope
+        let x = loadFresh()
+                ^~~~~~~~~
+error: fatalError

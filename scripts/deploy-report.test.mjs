@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
-import { EVENTS, STEPS, failureReason, reportBody } from './deploy-report.mjs';
+import { EVENTS, REASON_MAX, STEPS, failureReason, reportBody, runUrl } from './deploy-report.mjs';
 
 const sha = 'a'.repeat(40);
 const env = {
@@ -44,7 +44,9 @@ test('a failure carries the Mac app failure reason, one line, and other events n
   assert.equal(body.reason, 'Apple notarization rejected the build');
   assert.equal('reason' in reportBody('failed', { ...env, DEPLOY_STEP: 'mac_build' }, '   '), false);
   assert.equal('reason' in reportBody('mac_build_ok', env, 'x'), false);
-  assert.equal(reportBody('failed', env, 'y'.repeat(400)).reason.length, 300);
+  assert.equal(reportBody('failed', env, 'y'.repeat(400)).reason.length, 400);
+  assert.equal(reportBody('failed', env, 'y'.repeat(900)).reason.length, REASON_MAX);
+  assert.equal(REASON_MAX, 500);
 });
 
 test('the reason comes from the environment, or from the first line of the file it names', () => {
@@ -76,4 +78,31 @@ test('the workflow reports every Mac app stage and allows only known targets and
   const skipList = [...STEPS].filter((step) => step !== 'dispatch').join('|');
   assert.ok(workflow.includes(`case "$step" in ${skipList}) ;;`), 'skip allow-list matches the report steps');
   assert.match(workflow, /group: portal-deploy\n/);
+});
+
+test('a Mac tests reason keeps the first failing test and error line whole', () => {
+  const reason =
+    'Mac tests: SupervisorTests.testRestartsAfterCrash: Tests/SupervisorTests/SupervisorTests.swift:42: error: -[SupervisorTests testRestartsAfterCrash] : XCTAssertEqual failed: ("stopped") is not equal to ("running")';
+  assert.equal(reportBody('failed', { ...env, DEPLOY_STEP: 'mac_build' }, reason).reason, reason);
+});
+
+test('every report sends the run log link, from WORKFLOW_URL or from GitHub Actions', () => {
+  const actions = { GITHUB_SERVER_URL: 'https://github.com', GITHUB_REPOSITORY: 'o/r', GITHUB_RUN_ID: '42' };
+  assert.equal(runUrl(actions), 'https://github.com/o/r/actions/runs/42');
+  assert.equal(runUrl({ ...actions, WORKFLOW_URL: env.WORKFLOW_URL }), env.WORKFLOW_URL);
+  assert.equal(runUrl({}), null);
+  const bare = { DEPLOY_RUN_ID: 'k17run', DEPLOY_SHA: sha, ...actions };
+  for (const event of EVENTS) {
+    assert.equal(reportBody(event, bare).url, 'https://github.com/o/r/actions/runs/42', event);
+    assert.equal(reportBody(event, env).url, env.WORKFLOW_URL, event);
+  }
+  for (const step of STEPS) {
+    assert.equal(reportBody('failed', { ...bare, DEPLOY_STEP: step }, 'boom').url, 'https://github.com/o/r/actions/runs/42', step);
+  }
+});
+
+test('the workflow sends the reason file and the run link to every report', () => {
+  const workflow = readFileSync(new URL('../.github/workflows/portal-deploy.yml', import.meta.url), 'utf8');
+  assert.match(workflow, /DEPLOY_FAILURE_REASON_FILE: apps\/mac\/build\/failure-reason\.txt/);
+  assert.match(workflow, /WORKFLOW_URL: /);
 });

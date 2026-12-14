@@ -1,0 +1,16 @@
+Building for debugging...
+Build complete! (12.48s)
+Test Suite 'All tests' started at 2026-12-12 18:04:11.201.
+Test Suite 'WarehausSupervisorPackageTests.xctest' started at 2026-12-12 18:04:11.202.
+Test Suite 'SupervisorTests' started at 2026-12-12 18:04:11.202.
+Test Case '-[SupervisorTests.SupervisorTests testLaunchesTheRunner]' started.
+Test Case '-[SupervisorTests.SupervisorTests testLaunchesTheRunner]' passed (0.004 seconds).
+Test Case '-[SupervisorTests.SupervisorTests testRestartsAfterCrash]' started.
+/Users/runner/work/warehaus/warehaus/apps/mac/Tests/SupervisorTests/SupervisorTests.swift:42: error: -[SupervisorTests.SupervisorTests testRestartsAfterCrash] : XCTAssertEqual failed: ("stopped") is not equal to ("running")
+Test Case '-[SupervisorTests.SupervisorTests testRestartsAfterCrash]' failed (0.012 seconds).
+Test Case '-[SupervisorTests.UpdateTests testWaitsForIdle]' started.
+/Users/runner/work/warehaus/warehaus/apps/mac/Tests/SupervisorTests/UpdateTests.swift:88: error: -[SupervisorTests.UpdateTests testWaitsForIdle] : XCTAssertTrue failed
+Test Case '-[SupervisorTests.UpdateTests testWaitsForIdle]' failed (0.002 seconds).
+Test Suite 'SupervisorTests' failed at 2026-12-12 18:04:11.220.
+	 Executed 3 tests, with 2 failures (0 unexpected) in 0.018 (0.020) seconds
+error: fatalError

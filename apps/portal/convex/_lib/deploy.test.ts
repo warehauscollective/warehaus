@@ -10,6 +10,8 @@ import {
   DEPLOY_ONLY_PETER,
   DEPLOY_WEB_FIRST,
   cleanFailureReason,
+  deployFailedStepName,
+  FIXTURE_MAC_TESTS_FAILURE,
   compareMacVersions,
   nextMacVersion,
   MAC_VERSION_SOURCE_PATH,
@@ -217,9 +219,45 @@ describe('deploy parts and targets', () => {
 
   it('keeps a failure reason to one short line', () => {
     assert.equal(cleanFailureReason('  Apple notarization\nrejected the build  '), 'Apple notarization rejected the build');
-    assert.equal(cleanFailureReason('x'.repeat(400))?.length, 300);
+    assert.equal(cleanFailureReason('x'.repeat(400))?.length, 400);
+    assert.equal(cleanFailureReason('x'.repeat(900))?.length, 500);
     assert.equal(cleanFailureReason('   '), null);
     assert.equal(cleanFailureReason(7), null);
+  });
+
+  it('names the failed step from the reason: Mac tests for a supervisor test failure', () => {
+    assert.equal(deployFailedStepName('mac_build', 'Mac tests: SupervisorTests.testRestart: error: boom'), 'Mac tests');
+    assert.equal(deployFailedStepName('mac_build', 'Mac build: error: no such module'), 'Mac app build');
+    assert.equal(deployFailedStepName('mac_build', null), 'Mac app build');
+    // Only the build step runs the tests.
+    assert.equal(deployFailedStepName('mac_sign', 'Mac tests: x'), 'Sign');
+    for (const [step, name] of [['convex', 'Convex'], ['vercel', 'Vercel'], ['mac_notarize', 'Notarize'], ['mac_publish', 'Publish']] as const) {
+      assert.equal(deployFailedStepName(step, 'some error'), name);
+    }
+  });
+
+  it('gives every failed step its reason and the run log link in the modal', () => {
+    const base = deployFixture('failed-mac-web-done')!;
+    for (const step of ['convex', 'vercel', 'mac_build', 'mac_sign', 'mac_notarize', 'mac_publish'] as const) {
+      const web = step === 'convex' || step === 'vercel';
+      const run = {
+        ...base.run!,
+        step,
+        convexDone: step !== 'convex',
+        steps: base.run!.steps.map((row) => ({ ...row, state: row.step === step ? ('failed' as const) : row.state })),
+      };
+      const copy = deployDialogCopy({ ...base, failureReason: `${step}: error: first line`, run }, false);
+      assert.equal(copy.state, web ? 'failed' : 'failed-mac', step);
+      assert.equal(copy.run!.reason, `Reason: ${step}: error: first line`, step);
+      assert.deepEqual(copy.run!.link, { label: 'View GitHub run', href: 'https://github.com/warehauscollective/warehaus/actions/runs/1' }, step);
+    }
+    const tests = deployDialogCopy({
+      ...base,
+      failureReason: FIXTURE_MAC_TESTS_FAILURE,
+      run: { ...base.run!, step: 'mac_build', steps: base.run!.steps.map((row) => ({ ...row, state: row.step === 'mac_build' ? ('failed' as const) : row.step.startsWith('mac_') ? ('not-started' as const) : row.state })) },
+    }, false);
+    assert.equal(tests.run!.steps.find((row) => row.step === 'mac_build')?.label, 'MAC TESTS');
+    assert.equal(tests.run!.reason, `Reason: ${FIXTURE_MAC_TESTS_FAILURE}`);
   });
 
   it('plans the steps for each set of targets', () => {
