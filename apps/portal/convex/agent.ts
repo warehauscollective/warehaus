@@ -120,6 +120,7 @@ import { grillHoldsPlanning, milestoneBrief } from './_lib/milestoneGrill';
 import { runnerSources } from './_lib/sourceLinks';
 import { pendingBranchCleanups, reportBranchCleanup } from './_lib/branchCleanupStore';
 import { GRILL_DEFAULT_FAILURE, GRILL_NOT_A_GRILL, readGrillReport, savedCounts } from './_lib/grillRun';
+import { openDeployFix } from './_lib/deployFix';
 import { deployResolvePayload, failResolution, nextDeployResolution, requeueDeployResolution, runResolution } from './_lib/deployResolutionStore';
 import { failLostTarget, grillSessionPayload, grillTargetRows, requeueGrillSession, writeGrillSaves } from './_lib/grillRunStore';
 import { SESSION_NOT_RUNNING, addRoundDecision, failSessionDecision, finishSessionDecision } from './_lib/grillSession';
@@ -1451,9 +1452,9 @@ const RESOLVE_DEFAULT_FAILURE = 'The diagnosis failed';
 
 /**
  * Ends a deploy diagnosis (Resolve with Claude): its category, summary and
- * next action, or the reason there is none. Credentials are masked. It writes
- * the resolution and the runner's run, nothing else: the deploy run is not
- * touched, and nothing is dispatched. A repeat for a run that already ended
+ * next action, or the reason there is none. Credentials are masked. A code fix
+ * also opens the fix milestone (`openDeployFix`) and links it on the
+ * resolution. The deploy run is not touched, and nothing is dispatched. A repeat for a run that already ended
  * writes nothing.
  */
 export const reportDeployResolve = internalMutation({
@@ -1484,16 +1485,19 @@ export const reportDeployResolve = internalMutation({
       return failure(409, RESOLVE_NOT_OPEN);
     }
     if (read) {
-      const { category, summary, nextAction } = read.diagnosis;
+      const { category, nextAction } = read.diagnosis;
+      const summary = redactSecrets(read.diagnosis.summary);
+      const fixMilestoneId = category === 'code_fix' ? await openDeployFix(ctx, resolution, { summary }, now) : null;
       await ctx.db.patch(resolution._id, {
         status: 'done',
         category,
-        summary: redactSecrets(summary),
+        summary,
         nextAction: redactSecrets(nextAction),
+        ...(fixMilestoneId ? { fixMilestoneId } : {}),
         updatedAt: now,
       });
       await ctx.db.patch(run._id, { status: 'succeeded', endedAt: now, settledAt: now, ...agent.patch });
-      return { ok: true as const, duplicate: false, status: 'done' as const };
+      return { ok: true as const, duplicate: false, status: 'done' as const, fixMilestoneId };
     }
     const reason = eventSummary(args.reason);
     const why = reason.ok ? reason.summary : RESOLVE_DEFAULT_FAILURE;

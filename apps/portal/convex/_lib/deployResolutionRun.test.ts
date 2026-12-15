@@ -6,7 +6,7 @@
 
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { claimNext, releaseRun, releaseStuckRuns, reportDeployResolve, RESOLVE_NOT_A_RESOLVE, RESOLVE_NOT_OPEN } from '../agent';
+import { claimNext, completeTask, releaseRun, releaseStuckRuns, reportDeployResolve, RESOLVE_NOT_A_RESOLVE, RESOLVE_NOT_OPEN } from '../agent';
 import { request } from '../deployResolutions';
 import { RUN_SILENT_BLOCK_AFTER_MS } from './buildRun';
 import { RESOLUTION_RUN_MOVED_ON } from './deployResolutionStore';
@@ -175,5 +175,69 @@ describe('a diagnosis that is lost goes back to the queue', () => {
     await t.call(releaseStuckRuns, {});
     assert.equal(t.row(second.runId!)?.status, 'cancelled');
     assert.equal(t.row(resolutionId)?.status, 'queued');
+  });
+});
+
+describe('a code fix opens a fix milestone', () => {
+  const codeFix = { category: 'code_fix', summary: 'deploys.ts sends no mac_version.', nextAction: 'Ship the fix, then press Deploy to main.' };
+  const fixes = (t: Awaited<ReturnType<typeof world>>['t']) => t.rows('milestones').filter((row) => row.createdVia === 'claude');
+
+  it('links it, and the next claim works it to a pull request without merging or deploying', async () => {
+    const { t, deployId, resolutionId, claim, report } = await world();
+    const before = { ...t.row(deployId) };
+    const token = `ghp_${'a'.repeat(36)}`;
+    t.reads.reset();
+    assert.equal((await report((await claim()).runId!, { diagnosis: { ...codeFix, summary: `${codeFix.summary} ${token}` } })).ok, true);
+    assert.deepEqual(t.reads.unindexed(), []);
+    assert.deepEqual(t.reads.unbounded(), []);
+    const [fix] = fixes(t);
+    assert.equal(t.row(resolutionId)?.fixMilestoneId, fix?._id);
+    assert.equal(fix?.status, 'Building');
+    assert.equal(fix?.approval, 'unreviewed');
+    assert.equal(fix?.publishToWarehaus, false);
+    assert.equal(fix?.branch, 'milestone/fix-the-failed-deploy-of-bbbbbbb');
+    assert.ok(!JSON.stringify([fix, t.rows('tasks')]).includes(token));
+
+    const work = (await claim()) as Claim & { milestone?: { id: string; branch: string }; task?: { detail: string } };
+    assert.equal(work.kind, 'task');
+    assert.equal(work.milestone?.id, fix?._id);
+    assert.match(work.task!.detail, /sends no mac_version/);
+    assert.ok(work.task!.detail.includes(URL));
+    const prUrl = `https://github.com/${REPO}/pull/300`;
+    await t.call(completeTask, { runnerId: RUNNER, runId: work.runId, status: 'done', commitSha: 'c'.repeat(40), prUrl });
+    assert.equal(t.row(String(fix?._id))?.prUrl, prUrl);
+    assert.equal(t.row(String(fix?._id))?.status, 'Ready to Ship');
+    assert.equal(t.row(String(fix?._id))?.mergedAt, undefined);
+    assert.deepEqual({ ...t.row(deployId) }, before);
+    assert.deepEqual(t.scheduled, []);
+  });
+
+  it('opens none for the other categories, or once a retry has succeeded', async () => {
+    const other = await world();
+    await other.report((await other.claim()).runId!, { diagnosis });
+    assert.equal(fixes(other.t).length, 0);
+
+    const late = await world();
+    const { runId } = await late.claim();
+    await late.t.db.patch(late.deployId, { status: 'done' });
+    await late.report(runId!, { diagnosis: codeFix });
+    assert.equal(late.t.row(late.resolutionId)?.status, 'done');
+    assert.equal(fixes(late.t).length, 0);
+  });
+
+  it('links the open one when asked again, and opens a new one after it shipped', async () => {
+    const { t, ask, claim, report } = await world();
+    await report((await claim()).runId!, { diagnosis: codeFix });
+    const first = fixes(t)[0]!;
+    const again = await ask();
+    await report((await claim()).runId!, { diagnosis: codeFix });
+    assert.equal(fixes(t).length, 1);
+    assert.equal(t.row(again)?.fixMilestoneId, first._id);
+    await t.db.patch(first._id as string, { status: 'Shipped' });
+    const third = await ask();
+    await report((await claim()).runId!, { diagnosis: codeFix });
+    assert.equal(fixes(t).length, 2);
+    assert.notEqual(t.row(third)?.fixMilestoneId, first._id);
+    assert.equal(t.row(String(t.row(third)?.fixMilestoneId))?.branch, `${first.branch}-2`);
   });
 });

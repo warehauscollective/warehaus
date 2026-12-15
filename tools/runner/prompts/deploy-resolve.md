@@ -43,7 +43,7 @@ The same change as a diff:
 
 - `transient`: nothing is wrong with the code or the setup. A network error, a registry or Apple outage, a runner that died, a timeout. Pressing Retry as it is should work. Name the evidence: do not pick this only because you found no cause.
 - `operator`: no code has to change, but Peter has to do something other than press Retry on the same run. An expired or missing secret, an agreement to accept, a fix that is already on `main` and needs a new deploy, or an order of steps, such as deploying the web only and then pressing Retry Mac release.
-- `code_fix`: code, a script or the workflow on `main` has to change before this can deploy.
+- `code_fix`: code, a script or the workflow on `main` has to change before this can deploy. The Portal then opens a fix milestone from your summary, and another run writes the fix and its pull request. So the `summary` names the file and the change, and the `nextAction` is what Peter does with that pull request: review and ship it, then press Retry (only the workflow file changed) or Deploy to main (anything else).
 
 If a piece of evidence could not be read, say so in the summary. If you are not sure of the cause, say what you are sure of and what you are not.
 

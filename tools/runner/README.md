@@ -234,7 +234,7 @@ No setup file, no Chrome, a failed install, the port already in use, a build tha
 
 ## The deploy diagnosis
 
-Resolve with Claude on a failed Deploy to main run queues a `deploy_resolve` job. The runner finds out why the deploy failed and reports a category, a summary and the next action. It changes nothing.
+Resolve with Claude on a failed Deploy to main run queues a `deploy_resolve` job. The runner finds out why the deploy failed and reports a category, a summary and the next action. The diagnosis changes no code.
 
 1. The claim carries the failed step, the reason, the workflow run link and the commit the production web runs.
 2. The runner makes a throwaway checkout of `main` and reads the evidence itself: `gh run view` (the run, then `--log-failed`), and `git log` and `git diff` from the deployed commit to `main` for `.github/workflows/portal-deploy.yml`, `apps/portal/convex/deploys.ts` and `scripts/deploy-report.mjs`. A piece it cannot read is named as missing in the prompt.
@@ -243,8 +243,9 @@ Resolve with Claude on a failed Deploy to main run queues a `deploy_resolve` job
    - `operator`: Peter does something first, for example deploy the web only, then Retry Mac release
    - `code_fix`: the code, a script or the workflow on `main` has to change
 4. The runner sends it to `POST /agent/complete` with `kind: "deploy_resolve"`. The Portal stores it on the `deployResolutions` row. With no usable answer the row is `failed` with the reason, and Peter can ask again.
+5. On `code_fix` the Portal opens a fix milestone at Building with one task (`apps/portal/convex/_lib/deployFix.ts`) and links it on the resolution as `fixMilestoneId`. The next claim hands that task out as an ordinary one: the runner works on the milestone's branch, pushes it and opens the pull request, which is stored on the milestone. Asking again on the same deploy run links the fix milestone that is still open, and opens no second one. Peter ships it and deploys.
 
-The guard is in `src/deployResolve.mjs`, not only in the prompt. Claude gets Read, Grep and Glob: no shell, no edits and no MCP server. The runner's own commands go through `allowedCommand()`, a short list of exact read commands, so `gh workflow run`, `gh run rerun`, `convex deploy`, `vercel`, `git push` and any merge are refused before they start. The Portal's side writes only the resolution and the runner's run, never the deploy run.
+The guard is in `src/deployResolve.mjs`, not only in the prompt. Claude gets Read, Grep and Glob: no shell, no edits and no MCP server. The runner's own commands go through `allowedCommand()`, a short list of exact read commands, so `gh workflow run`, `gh run rerun`, `convex deploy`, `vercel`, `git push` and any merge are refused before they start. The Portal's side writes the resolution, the runner's run and, for a code fix, the fix milestone and its task, never the deploy run.
 
 A run that is handed back, goes silent, or loses its runner puts the job back in the queue. A deploy that was retried in the meantime closes it.
 

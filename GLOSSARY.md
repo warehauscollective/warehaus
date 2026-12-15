@@ -83,7 +83,7 @@ One run of the GitHub workflow that Deploy to main starts: deploy Convex, then V
 _Avoid_: deploy job, ship run
 
 **Deploy resolution**:
-Peter's request, made with Resolve with Claude on a failed deploy run, for a runner to diagnose the failure. It ends with a category (transient, operator or code fix), a summary and the next action. A deploy run has at most one open at a time. It never deploys, retries or merges: Peter still presses Retry or Deploy to main.
+Peter's request, made with Resolve with Claude on a failed deploy run, for a runner to diagnose the failure. It ends with a category (transient, operator or code fix), a summary and the next action. A code fix also opens a fix milestone, whose pull request a runner writes. A deploy run has at most one open resolution at a time. It never deploys, retries or merges: Peter still presses Retry or Deploy to main.
 _Avoid_: auto-fix, deploy repair
 
 **Deploy notes**:

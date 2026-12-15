@@ -539,8 +539,10 @@ async function doDeployResolve(config, work) {
     await api.failDeployResolve({ runId: work.runId, reason: read.error, agent });
     return 'failed';
   }
-  await api.reportDeployDiagnosis({ runId: work.runId, ...read.diagnosis, agent });
+  const sent = await api.reportDeployDiagnosis({ runId: work.runId, ...read.diagnosis, agent });
   say(`Diagnosis sent · ${read.diagnosis.category} · ${read.diagnosis.nextAction}`);
+  // The fix itself is an ordinary task: the next claim hands it out, with its branch and pull request.
+  if (sent.fixMilestoneId) say('The Portal opened a fix milestone. Its task is claimed like any other.');
   return 'done';
 }
 

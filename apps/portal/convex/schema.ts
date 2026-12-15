@@ -617,6 +617,11 @@ export default defineSchema({
     category: v.optional(v.union(v.literal('transient'), v.literal('operator'), v.literal('code_fix'))),
     summary: v.optional(v.string()),
     nextAction: v.optional(v.string()),
+    /**
+     * The fix milestone, on a `code_fix` row. Its `prUrl` is the pull request,
+     * set when the runner opens it, so the link is read from there.
+     */
+    fixMilestoneId: v.optional(v.id('milestones')),
     /** Why there is no diagnosis, on a `failed` row. */
     failure: v.optional(v.string()),
     requestedBy: v.id('contacts'),
