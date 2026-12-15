@@ -611,6 +611,14 @@ export default defineSchema({
     /** The runner job this row queues. */
     kind: v.literal('deploy_resolve'),
     status: v.union(v.literal('queued'), v.literal('running'), v.literal('done'), v.literal('failed')),
+    /** The runner run working it. Set while `running`, and kept once it ends. */
+    agentRunId: v.optional(v.id('agentRuns')),
+    /** The diagnosis, on a `done` row: press Retry, do something first, or change the code. */
+    category: v.optional(v.union(v.literal('transient'), v.literal('operator'), v.literal('code_fix'))),
+    summary: v.optional(v.string()),
+    nextAction: v.optional(v.string()),
+    /** Why there is no diagnosis, on a `failed` row. */
+    failure: v.optional(v.string()),
     requestedBy: v.id('contacts'),
     requestedAt: v.number(),
     updatedAt: v.number(),
@@ -737,17 +745,20 @@ export default defineSchema({
    */
   agentRuns: defineTable({
     orgId: v.id('clients'),
-    /** Absent only on a grilling run for a project grilling session, which has no milestone. */
+    /** Absent on a grilling run for a project grilling session and on a deploy diagnosis, which have no milestone. */
     milestoneId: v.optional(v.id('milestones')),
     /** Set on a grilling run: the session it writes the next round of. */
     grillSessionId: v.optional(v.id('grillSessions')),
+    /** Set on a deploy diagnosis: the resolution it works. */
+    deployResolutionId: v.optional(v.id('deployResolutions')),
     /** Absent on a planning run and on a design check. */
     taskId: v.optional(v.id('tasks')),
     /**
      * `design_check` is the Product Design Lead check on a visual milestone at Ready to Ship (decision 0021).
      * `grilling` is a runner turn that writes the next round of a grilling session.
+     * `deploy_resolve` diagnoses a failed Deploy to main run. It deploys nothing.
      */
-    kind: v.union(v.literal('planning'), v.literal('task'), v.literal('build'), v.literal('design_check'), v.literal('grilling')),
+    kind: v.union(v.literal('planning'), v.literal('task'), v.literal('build'), v.literal('design_check'), v.literal('grilling'), v.literal('deploy_resolve')),
     runnerId: v.string(),
     tool: v.union(v.literal('claude_code'), v.literal('cursor')),
     mode: v.union(v.literal('interactive'), v.literal('headless')),

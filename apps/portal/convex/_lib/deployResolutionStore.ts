@@ -1,0 +1,113 @@
+/**
+ * Reads and writes for a deploy diagnosis on the runner (Resolve with Claude):
+ * which resolution a claim takes, what the runner is told, and putting one
+ * back in the queue when its run is lost. The runner routes in `agent.ts` call
+ * these. Nothing here writes a deploy run or starts a deploy.
+ */
+
+import type { Doc, Id } from '../_generated/dataModel';
+import type { MutationCtx } from '../_generated/server';
+import { agentRepo } from './agentRun';
+import { deployFailureLine, deployTargetFor, deployedCommitOf, runTargets, stepsDoneOf } from './deploy';
+
+/** Queued resolutions one claim looks at. A deploy run has at most one open. */
+const RESOLUTION_SCAN = 5;
+
+export const RESOLUTION_RUN_MOVED_ON = 'The deploy run is no longer failed, so there is nothing to diagnose';
+export const RESOLUTION_RUN_GONE = 'The deploy run or its project is gone';
+
+/** Closes a resolution with no diagnosis, so no claim takes it again. Peter can ask again. */
+export async function failResolution(ctx: MutationCtx, resolution: Doc<'deployResolutions'>, reason: string, now: number): Promise<void> {
+  await ctx.db.patch(resolution._id, { status: 'failed', failure: reason, updatedAt: now });
+}
+
+/** The deploy run and project behind a resolution. One that can no longer be diagnosed is failed here and null comes back. */
+async function resolutionRows(ctx: MutationCtx, resolution: Doc<'deployResolutions'>, now: number) {
+  const deploy = await ctx.db.get(resolution.runId);
+  const project = await ctx.db.get(resolution.projectId);
+  const target = project ? deployTargetFor(project.agentRepo) : null;
+  if (!deploy || !project || !target) {
+    await failResolution(ctx, resolution, RESOLUTION_RUN_GONE, now);
+    return null;
+  }
+  if (deploy.status !== 'failed') {
+    await failResolution(ctx, resolution, RESOLUTION_RUN_MOVED_ON, now);
+    return null;
+  }
+  return { deploy, project, target };
+}
+
+/** The oldest queued resolution this runner can take, or null. */
+export async function nextDeployResolution(
+  ctx: MutationCtx,
+  served: (projectId: Id<'projects'>) => Promise<boolean>,
+  now: number,
+): Promise<Doc<'deployResolutions'> | null> {
+  const queued = await ctx.db
+    .query('deployResolutions')
+    .withIndex('by_status', (q) => q.eq('status', 'queued'))
+    .take(RESOLUTION_SCAN);
+  for (const resolution of queued) {
+    if (!(await resolutionRows(ctx, resolution, now))) continue;
+    if (await served(resolution.projectId)) return resolution;
+  }
+  return null;
+}
+
+/** The resolution this run is working, or null when it is no longer this run's. */
+export async function runResolution(ctx: MutationCtx, run: Doc<'agentRuns'>): Promise<Doc<'deployResolutions'> | null> {
+  const resolution = run.deployResolutionId ? await ctx.db.get(run.deployResolutionId) : null;
+  return resolution && resolution.status === 'running' && resolution.agentRunId === run._id ? resolution : null;
+}
+
+/**
+ * What the runner is told: the failed run's step, reason and workflow run, and
+ * the commit production runs, to compare with `main`. Null when the resolution
+ * is no longer this run's to work.
+ */
+export async function deployResolvePayload(ctx: MutationCtx, run: Doc<'agentRuns'>) {
+  const resolution = await runResolution(ctx, run);
+  if (!resolution) return null;
+  const now = Date.now();
+  const rows = await resolutionRows(ctx, resolution, now);
+  if (!rows) return null;
+  const { deploy, project, target } = rows;
+  // Retried and failed again since Peter asked: the newest failure is the one diagnosed.
+  if (resolution.attempt !== deploy.attempt) await ctx.db.patch(resolution._id, { attempt: deploy.attempt, updatedAt: now });
+  const stepsDone = stepsDoneOf(deploy);
+  return {
+    kind: 'deploy_resolve' as const,
+    driver: 'claude_code' as const,
+    runId: run._id,
+    resolve: {
+      id: resolution._id,
+      project: { id: project._id, name: project.name, repo: agentRepo(project.agentRepo) },
+      workflow: target.workflow,
+      deploy: {
+        sha: deploy.sha,
+        attempt: deploy.attempt,
+        step: deploy.step ?? 'dispatch',
+        stepsDone,
+        targets: runTargets(deploy.targets),
+        macVersion: deploy.macVersion ?? null,
+        failure: deployFailureLine(deploy.step, stepsDone.includes('convex'), deploy.targets),
+        /** The workflow's own reason. Only a Mac app step sends one. */
+        reason: deploy.macFailure ?? null,
+        workflowUrl: deploy.workflowUrl ?? null,
+      },
+      /** The commit production web runs. */
+      deployedSha: deployedCommitOf(project, target),
+    },
+  };
+}
+
+/**
+ * A diagnosis ended without a result (handed back, stuck, or its runner
+ * revoked): its resolution goes back to the queue for the next claim.
+ */
+export async function requeueDeployResolution(ctx: MutationCtx, run: Doc<'agentRuns'>, now: number): Promise<boolean> {
+  const resolution = await runResolution(ctx, run);
+  if (!resolution) return false;
+  await ctx.db.patch(resolution._id, { status: 'queued', agentRunId: undefined, updatedAt: now });
+  return true;
+}

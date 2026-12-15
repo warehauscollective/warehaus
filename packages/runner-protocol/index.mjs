@@ -126,7 +126,7 @@ function withAgent(body, agent) {
  * build of a visual milestone at Ready to Ship, compared with its Figma
  * screens. `none` is the answer when there is nothing to do.
  */
-export const RUN_KINDS = Object.freeze(['planning', 'task', 'build', 'design_check', 'grilling']);
+export const RUN_KINDS = Object.freeze(['planning', 'task', 'build', 'design_check', 'grilling', 'deploy_resolve']);
 export const DESIGN_CHECK_KIND = 'design_check';
 /**
  * A grilling turn: the runner reads a grilling session's target, the project
@@ -135,6 +135,43 @@ export const DESIGN_CHECK_KIND = 'design_check';
  * `grilling: true` with its claim is handed one; an older runner never is.
  */
 export const GRILLING_KIND = 'grilling';
+/**
+ * Resolve with Claude on a failed Deploy to main run: the runner reads the
+ * failure and reports a diagnosis. It never deploys, retries or merges. Only a
+ * runner that sends `deployResolve: true` with its claim is handed one.
+ */
+export const DEPLOY_RESOLVE_KIND = 'deploy_resolve';
+
+/**
+ * What a diagnosis says went wrong: `transient` (press Retry as it is),
+ * `operator` (Peter has to do something first), or `code_fix` (the code on
+ * `main` has to change).
+ */
+export const DEPLOY_DIAGNOSIS_CATEGORIES = Object.freeze(['transient', 'operator', 'code_fix']);
+/** The most characters in a diagnosis's summary and next action. Longer text is cut. */
+export const DEPLOY_DIAGNOSIS_SUMMARY_MAX = 1000;
+export const DEPLOY_DIAGNOSIS_ACTION_MAX = 400;
+
+/**
+ * Checks and tidies a deploy diagnosis: `{ category, summary, nextAction }`.
+ * Both sides use it: the runner before it sends, the Portal before it stores.
+ * Returns `{ ok: true, diagnosis }` or `{ ok: false, error }`.
+ */
+export function deployDiagnosis(input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return { ok: false, error: 'A diagnosis is an object' };
+  if (!DEPLOY_DIAGNOSIS_CATEGORIES.includes(input.category)) {
+    return { ok: false, error: `The category is one of ${DEPLOY_DIAGNOSIS_CATEGORIES.join(', ')}` };
+  }
+  const cut = (value, max) => {
+    const line = oneLine(value);
+    return line.length > max ? `${line.slice(0, max - 1)}…` : line;
+  };
+  const summary = cut(input.summary, DEPLOY_DIAGNOSIS_SUMMARY_MAX);
+  if (!summary) return { ok: false, error: 'A diagnosis says what went wrong' };
+  const nextAction = cut(input.nextAction, DEPLOY_DIAGNOSIS_ACTION_MAX);
+  if (!nextAction) return { ok: false, error: 'A diagnosis says what to do next' };
+  return { ok: true, diagnosis: { category: input.category, summary, nextAction } };
+}
 
 /** Whether a claim's answer is a job this protocol knows, and not `none` or a kind from a newer Portal. */
 export function isRunKind(value) {
@@ -388,7 +425,8 @@ export function runnerClient({ url, token, runnerId, fetch: fetchImpl = globalTh
   return {
     post,
     // `grilling: true` says this runner can work a grilling turn. Without it the Portal never hands one out.
-    claim: ({ mode, repos, paused, slots, held, grilling }) =>
+    // `deployResolve: true` says the same for the diagnosis of a failed deploy.
+    claim: ({ mode, repos, paused, slots, held, grilling, deployResolve }) =>
       post(RUNNER_PATHS.claim, {
         mode,
         repos,
@@ -396,6 +434,7 @@ export function runnerClient({ url, token, runnerId, fetch: fetchImpl = globalTh
         ...(slots != null ? { slots } : {}),
         ...(held != null ? { held } : {}),
         ...(grilling === true ? { grilling: true } : {}),
+        ...(deployResolve === true ? { deployResolve: true } : {}),
       }),
     // The runner app sends `paused` on every call so the Portal can show Paused.
     // `held` is every run in progress: each one gets a sign of life (protocol 4).
@@ -449,6 +488,14 @@ export function runnerClient({ url, token, runnerId, fetch: fetchImpl = globalTh
       }, agent)),
     // The grilling turn could not finish. The session is failed with the reason.
     failGrilling: ({ runId, reason, agent }) => post(RUNNER_PATHS.complete, withAgent({ runId, kind: GRILLING_KIND, reason }, agent)),
+    // The diagnosis of a failed deploy. Throws when it is not well formed: see deployDiagnosis.
+    reportDeployDiagnosis: ({ runId, agent, ...input }) => {
+      const checked = deployDiagnosis(input);
+      if (!checked.ok) throw new Error(checked.error);
+      return post(RUNNER_PATHS.complete, withAgent({ runId, kind: DEPLOY_RESOLVE_KIND, ...checked.diagnosis }, agent));
+    },
+    // The diagnosis could not be made. Peter can ask again.
+    failDeployResolve: ({ runId, reason, agent }) => post(RUNNER_PATHS.complete, withAgent({ runId, kind: DEPLOY_RESOLVE_KIND, reason }, agent)),
     // The task goes back to To do (a plan or a design check back to the queue) with no Ask.
     // A Portal that predates it answers 404, and the run stays open until the next claim hands it back.
     release: ({ runId, reason, until, agent }) =>

@@ -25,6 +25,7 @@ Staff never run any command on this page. These are for working on the runner it
 1. Calls `POST /agent/claim`. The Portal hands back one of:
    - a **planning job**: a milestone in Planning with no tasks, or one a staff member asked to regenerate
    - a **design check** (protocol 6): the Product Design Lead check on a visual milestone at Ready to Ship whose check is still pending. It comes with the iteration, the four frames to screenshot (1440 Dark, 1440 Light, 390 Dark, 390 Light), the milestone's Figma section links, and the Vercel preview when one is attached
+   - a **deploy diagnosis**: a failed Deploy to main run Peter pressed Resolve with Claude on. It goes before everything else, and only to a runner that sends `deployResolve: true` with its claim. See [The deploy diagnosis](#the-deploy-diagnosis)
    - a **build job**: one Cursor cloud agent for a whole milestone whose project uses Cursor
    - a **task**: the lowest-order To do task on the oldest Claude Code milestone whose status is Building
    - nothing
@@ -231,6 +232,22 @@ Staff read the newest result, with a link to each screenshot, through `milestone
 
 No setup file, no Chrome, a failed install, the port already in use, a build that did not start, a refused sign-in, or a result Claude did not return or that does not hold together. The reason goes to the feed. Claude's usage limit hands the check back instead: see [Claude's usage limit](#claudes-usage-limit).
 
+## The deploy diagnosis
+
+Resolve with Claude on a failed Deploy to main run queues a `deploy_resolve` job. The runner finds out why the deploy failed and reports a category, a summary and the next action. It changes nothing.
+
+1. The claim carries the failed step, the reason, the workflow run link and the commit the production web runs.
+2. The runner makes a throwaway checkout of `main` and reads the evidence itself: `gh run view` (the run, then `--log-failed`), and `git log` and `git diff` from the deployed commit to `main` for `.github/workflows/portal-deploy.yml`, `apps/portal/convex/deploys.ts` and `scripts/deploy-report.mjs`. A piece it cannot read is named as missing in the prompt.
+3. Claude reads that and the files on `main`, and answers with one of:
+   - `transient`: press Retry as it is
+   - `operator`: Peter does something first, for example deploy the web only, then Retry Mac release
+   - `code_fix`: the code, a script or the workflow on `main` has to change
+4. The runner sends it to `POST /agent/complete` with `kind: "deploy_resolve"`. The Portal stores it on the `deployResolutions` row. With no usable answer the row is `failed` with the reason, and Peter can ask again.
+
+The guard is in `src/deployResolve.mjs`, not only in the prompt. Claude gets Read, Grep and Glob: no shell, no edits and no MCP server. The runner's own commands go through `allowedCommand()`, a short list of exact read commands, so `gh workflow run`, `gh run rerun`, `convex deploy`, `vercel`, `git push` and any merge are refused before they start. The Portal's side writes only the resolution and the runner's run, never the deploy run.
+
+A run that is handed back, goes silent, or loses its runner puts the job back in the queue. A deploy that was retried in the meantime closes it.
+
 ## Retry and the run it replaces
 
 Retry never starts a second run on top of one that may still be working.
@@ -301,4 +318,4 @@ This section records each dry run of the runner on shared dev. To add a later ru
 npm run test:runner
 ```
 
-Four files: `src/lib.test.mjs` for the pure helpers, `src/designCheck.test.mjs` for the design check's rules, `src/cursorFlow.test.mjs` for the Cursor branch flow and the manual check script against a throwaway repository, and `src/clone.test.mjs` for the runner's own clones and the fast-forward of an existing worktree before a run. Portal CI runs them.
+The main files: `src/lib.test.mjs` for the pure helpers, `src/designCheck.test.mjs` for the design check's rules, `src/deployResolve.test.mjs` for the deploy diagnosis and its guard, `src/cursorFlow.test.mjs` for the Cursor branch flow and the manual check script against a throwaway repository, and `src/clone.test.mjs` for the runner's own clones and the fast-forward of an existing worktree before a run. Portal CI runs them.

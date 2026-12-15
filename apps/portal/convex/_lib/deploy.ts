@@ -63,6 +63,11 @@ export function deployTargetFor(agentRepo: string | null | undefined): DeployTar
   return DEPLOY_TARGETS.find((target) => target.repo === repo) ?? null;
 }
 
+/** The `main` commit the production web runs: the last recorded deploy, else the baseline. */
+export function deployedCommitOf(project: { deployedCommit?: string }, target: DeployTarget): string {
+  return project.deployedCommit ?? target.baselineCommit;
+}
+
 const SHA = /^[0-9a-f]{40}$/;
 
 export function cleanCommitSha(value: unknown): string | null {

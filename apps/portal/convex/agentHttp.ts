@@ -7,7 +7,8 @@
  *   POST /agent/events    one short line for the run feed
  *   POST /agent/tasks     the task list from a planning run
  *   POST /agent/complete  end a task run, a planning run that failed, a design check (its result, or that it could not run),
- *                         or a grilling turn that could not finish (`kind: 'grilling'`)
+ *                         a grilling turn that could not finish (`kind: 'grilling'`), or the diagnosis of a
+ *                         failed deploy (`kind: 'deploy_resolve'`: category, summary and nextAction, or a reason)
  *   POST /agent/grill-round  a grilling turn's result: the next round of questions, or done with its summary, with any saves
  *   POST /agent/design-check/screenshot  one screenshot of a running design check, as the raw PNG (protocol 6)
  *   POST /agent/release   hand a task, planning, design check or grilling run back untouched (Claude hit its usage limit)
@@ -29,6 +30,7 @@
  */
 
 import {
+  DEPLOY_RESOLVE_KIND,
   DESIGN_CHECK_FRAMES,
   DESIGN_CHECK_KIND,
   DESIGN_CHECK_SCREEN,
@@ -210,6 +212,7 @@ export const agentHttp = httpAction(async (ctx, request) => {
       ...(runnerTakesDesignChecks(protocolVersion) ? { designChecks: true } : {}),
       // A grilling turn is a new kind of answer too. Only a runner that asks for it is handed one.
       ...(body.grilling === true ? { grilling: true } : {}),
+      ...(body.deployResolve === true ? { deployResolve: true } : {}),
     });
     return json({ ...result, ...stop, ...cleanup }, 200);
   }
@@ -262,6 +265,20 @@ export const agentHttp = httpAction(async (ctx, request) => {
         runnerId,
         runId: field(body, 'runId'),
         ...(body.reason !== undefined ? { reason: body.reason } : {}),
+        ...(body.agent !== undefined ? { agent: body.agent } : {}),
+      });
+      return result.ok ? json(result, 200) : json({ error: result.error }, result.status);
+    }
+    if (body.kind === DEPLOY_RESOLVE_KIND) {
+      const result = await ctx.runMutation(internal.agent.reportDeployResolve, {
+        runnerId,
+        runId: field(body, 'runId'),
+        // With a category it is the diagnosis, checked by deployDiagnosis. Without one, why there is none.
+        ...(body.category !== undefined
+          ? { diagnosis: { category: body.category, summary: body.summary, nextAction: body.nextAction } }
+          : body.reason !== undefined
+            ? { reason: body.reason }
+            : {}),
         ...(body.agent !== undefined ? { agent: body.agent } : {}),
       });
       return result.ok ? json(result, 200) : json({ error: result.error }, result.status);

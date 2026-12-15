@@ -34,6 +34,7 @@ import { RUNNER_USAGE_RUNS, addUsage, emptyUsageTotals, usageAverages } from './
 import type { Doc } from './_generated/dataModel';
 import { runRows } from './_lib/runRows';
 import { requeueGrillSession } from './_lib/grillRunStore';
+import { requeueDeployResolution } from './_lib/deployResolutionStore';
 
 /** Runs one revoke releases. A runner holds one run at a time; this is a cap, not a page. */
 const REVOKE_RUN_SCAN = 5;
@@ -169,6 +170,8 @@ async function revokeRegistration(ctx: MutationCtx, runnerId: string | null, sum
     await ctx.db.patch(run._id, { status: 'cancelled', endedAt: now, settledAt: now, blockedReason: 'Runner revoked' });
     if (run.kind === 'grilling') {
       await requeueGrillSession(ctx, run, now);
+    } else if (run.kind === 'deploy_resolve') {
+      await requeueDeployResolution(ctx, run, now);
     } else if (run.kind === 'task' && run.taskId) {
       const task = await ctx.db.get(run.taskId);
       if (task && !task.isDone && task.claimedBy === runnerId) {

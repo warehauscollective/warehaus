@@ -41,6 +41,7 @@ import {
   deploySkipSteps,
   deployStepStates,
   deployTargetFor,
+  deployedCommitOf,
   deployTargetsAllowed,
   isDeployReportEvent,
   isDeployStep,
@@ -56,7 +57,6 @@ import {
   type DeployParts,
   type DeployStep,
   type DeploySummary,
-  type DeployTarget,
   type DeployWorkStep,
 } from './_lib/deploy';
 import { isPeterEmail } from './_lib/milestoneReview';
@@ -104,10 +104,6 @@ function deploySetUp(): boolean {
 
 function isPeter(identity: { role: string; email: string }): boolean {
   return identity.role === 'Warehaus Staff' && isPeterEmail(identity.email);
-}
-
-function deployedCommitOf(project: Doc<'projects'>, target: DeployTarget): string {
-  return project.deployedCommit ?? target.baselineCommit;
 }
 
 async function latestRun(ctx: QueryCtx, projectId: Id<'projects'>): Promise<Doc<'deployRuns'> | null> {

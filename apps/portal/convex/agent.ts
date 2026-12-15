@@ -28,6 +28,7 @@ import {
   CURSOR_BUILD_TOO_LONG,
   cursorAgentUrl,
   eventSummary,
+  redactSecrets,
   eventType,
   feedLimit,
   milestoneBranch,
@@ -110,7 +111,7 @@ import {
   runnerPausePatch,
 } from './_lib/runnerRegistry';
 import { recordRunnerGrilling, registeredRunners, sweepExpiredPairings } from './_lib/runnerRegistryStore';
-import { RUNNER_PROTOCOL_MIN, STOP_RUN_PROTOCOL, designCheckReport, isCursorKeyBlock } from '@warehaus/runner-protocol';
+import { RUNNER_PROTOCOL_MIN, STOP_RUN_PROTOCOL, deployDiagnosis, designCheckReport, isCursorKeyBlock } from '@warehaus/runner-protocol';
 import { aliveWriteDue } from './_lib/buildRun';
 import { PRODUCTION_DEPLOYMENT } from './_lib/reviewPreview';
 import { uniqueMilestoneBranch } from './_lib/milestoneBranchStore';
@@ -119,6 +120,7 @@ import { grillHoldsPlanning, milestoneBrief } from './_lib/milestoneGrill';
 import { runnerSources } from './_lib/sourceLinks';
 import { pendingBranchCleanups, reportBranchCleanup } from './_lib/branchCleanupStore';
 import { GRILL_DEFAULT_FAILURE, GRILL_NOT_A_GRILL, readGrillReport, savedCounts } from './_lib/grillRun';
+import { deployResolvePayload, failResolution, nextDeployResolution, requeueDeployResolution, runResolution } from './_lib/deployResolutionStore';
 import { failLostTarget, grillSessionPayload, grillTargetRows, requeueGrillSession, writeGrillSaves } from './_lib/grillRunStore';
 import { SESSION_NOT_RUNNING, addRoundDecision, failSessionDecision, finishSessionDecision } from './_lib/grillSession';
 
@@ -416,6 +418,7 @@ async function grillRunPayload(ctx: MutationCtx, run: Doc<'agentRuns'>) {
 
 async function runPayload(ctx: MutationCtx, run: Doc<'agentRuns'>) {
   if (run.kind === 'grilling') return grillRunPayload(ctx, run);
+  if (run.kind === 'deploy_resolve') return deployResolvePayload(ctx, run);
   const milestone = await runMilestone(ctx, run);
   if (!milestone) return null;
   const branch = await branchFor(ctx, milestone);
@@ -485,8 +488,8 @@ function buildTaskPayload({ doc: task }: LoadedTask) {
 }
 
 /**
- * Hands the runner its next piece of work in one transaction: a planning job
- * first, then a design check on a visual milestone at Ready to Ship (protocol
+ * Hands the runner its next piece of work in one transaction: the diagnosis of
+ * a failed deploy or a grilling turn first (runners that ask for them), then a planning job, then a design check on a visual milestone at Ready to Ship (protocol
  * 6 runners only), else the lowest-order To do task on the oldest Building
  * milestone. The check comes before build work because it is short and Peter's
  * approval waits on it.
@@ -516,6 +519,8 @@ export const claimNext = internalMutation({
     designChecks: v.optional(v.boolean()),
     /** The runner can work a grilling turn. Absent for an older runner, which is never handed one. */
     grilling: v.optional(v.boolean()),
+    /** The runner can diagnose a failed deploy. Absent for an older runner, which is never handed one. */
+    deployResolve: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     // The grilling modal reads this to tell staff when no online runner can grill.
@@ -548,6 +553,27 @@ export const claimNext = internalMutation({
     const inspected = new Map<string, number>();
     const roomFor = (projectId: string) => (inspected.get(projectId) ?? 0) < CLAIM_PER_PROJECT;
     const noteProject = (projectId: string) => inspected.set(projectId, (inspected.get(projectId) ?? 0) + 1);
+
+    if (args.deployResolve === true) {
+      // Production is waiting on a failed deploy, and the diagnosis is short, so it goes first.
+      const resolution = await nextDeployResolution(ctx, served, now);
+      if (resolution) {
+        const runId = await ctx.db.insert('agentRuns', {
+          orgId: resolution.orgId,
+          deployResolutionId: resolution._id,
+          kind: 'deploy_resolve',
+          runnerId: args.runnerId,
+          tool: 'claude_code',
+          mode,
+          status: 'running',
+          startedAt: now,
+          ...(args.signsOfLife ? { aliveAt: now } : {}),
+        });
+        await ctx.db.patch(resolution._id, { status: 'running', agentRunId: runId, updatedAt: now });
+        const payload = await runPayload(ctx, (await ctx.db.get(runId)) as Doc<'agentRuns'>);
+        if (payload) return { ok: true as const, resumed: false, ...payload };
+      }
+    }
 
     if (args.grilling === true) {
       // Staff wait in the grilling modal for each round, so a queued session goes first. Oldest first.
@@ -1419,6 +1445,64 @@ export const failGrilling = internalMutation({
   },
 });
 
+export const RESOLVE_NOT_A_RESOLVE = 'That run is not a deploy diagnosis';
+export const RESOLVE_NOT_OPEN = 'That deploy resolution is no longer open';
+const RESOLVE_DEFAULT_FAILURE = 'The diagnosis failed';
+
+/**
+ * Ends a deploy diagnosis (Resolve with Claude): its category, summary and
+ * next action, or the reason there is none. Credentials are masked. It writes
+ * the resolution and the runner's run, nothing else: the deploy run is not
+ * touched, and nothing is dispatched. A repeat for a run that already ended
+ * writes nothing.
+ */
+export const reportDeployResolve = internalMutation({
+  args: {
+    runnerId: v.string(),
+    runId: v.string(),
+    diagnosis: v.optional(v.any()),
+    reason: v.optional(v.any()),
+    agent: v.optional(v.any()),
+  },
+  handler: async (ctx, args) => {
+    const owned = await ownedRun(ctx, args.runnerId, args.runId);
+    if (!owned.ok) return owned;
+    const { run } = owned;
+    if (run.kind !== 'deploy_resolve') return failure(400, RESOLVE_NOT_A_RESOLVE);
+    if (run.status !== 'running') {
+      await settleRun(ctx, run, Date.now());
+      return { ok: true as const, duplicate: true };
+    }
+    const agent = runAgentPatch(args.agent);
+    if (!agent.ok) return failure(400, agent.reason);
+    const read = args.diagnosis !== undefined ? deployDiagnosis(args.diagnosis) : null;
+    if (read && !read.ok) return failure(400, read.error);
+    const now = Date.now();
+    const resolution = await runResolution(ctx, run);
+    if (!resolution) {
+      await ctx.db.patch(run._id, { status: 'cancelled', endedAt: now, settledAt: now, blockedReason: RESOLVE_NOT_OPEN, ...agent.patch });
+      return failure(409, RESOLVE_NOT_OPEN);
+    }
+    if (read) {
+      const { category, summary, nextAction } = read.diagnosis;
+      await ctx.db.patch(resolution._id, {
+        status: 'done',
+        category,
+        summary: redactSecrets(summary),
+        nextAction: redactSecrets(nextAction),
+        updatedAt: now,
+      });
+      await ctx.db.patch(run._id, { status: 'succeeded', endedAt: now, settledAt: now, ...agent.patch });
+      return { ok: true as const, duplicate: false, status: 'done' as const };
+    }
+    const reason = eventSummary(args.reason);
+    const why = reason.ok ? reason.summary : RESOLVE_DEFAULT_FAILURE;
+    await failResolution(ctx, resolution, why, now);
+    await ctx.db.patch(run._id, { status: 'failed', endedAt: now, settledAt: now, blockedReason: why, ...agent.patch });
+    return { ok: true as const, duplicate: false, status: 'failed' as const };
+  },
+});
+
 /**
  * The runner hands a run back untouched, because Claude hit the account usage
  * limit. The run is cancelled and settled, so it holds nothing. A task goes
@@ -1432,7 +1516,8 @@ export const releaseRun = internalMutation({
     const owned = await ownedRun(ctx, args.runnerId, args.runId);
     if (!owned.ok) return owned;
     const { run } = owned;
-    if (run.kind !== 'task' && run.kind !== 'planning' && run.kind !== 'design_check' && run.kind !== 'grilling') {
+    // Every kind but a Cursor build, whose agent keeps going in the cloud.
+    if (run.kind === 'build') {
       return failure(400, RELEASE_KIND_INVALID);
     }
     if (run.status !== 'running') {
@@ -1469,6 +1554,9 @@ export const releaseRun = internalMutation({
     } else if (run.kind === 'grilling') {
       await requeueGrillSession(ctx, run, now);
       summary = `Grilling went back to the queue · ${why}`;
+    } else if (run.kind === 'deploy_resolve') {
+      await requeueDeployResolution(ctx, run, now);
+      summary = `Deploy diagnosis went back to the queue · ${why}`;
     }
     await writeEvent(ctx, {
       orgId: run.orgId,
@@ -1526,6 +1614,8 @@ export const releaseStuckRuns = internalMutation({
       if (run.kind === 'grilling') {
         // Staff are waiting on the round: the next claim takes the session again. No Ask.
         await requeueGrillSession(ctx, run, now);
+      } else if (run.kind === 'deploy_resolve') {
+        await requeueDeployResolution(ctx, run, now);
       } else if (run.kind === 'task' && run.taskId) {
         const task = await ctx.db.get(run.taskId);
         if (task && !task.isDone && task.claimedBy === run.runnerId) {

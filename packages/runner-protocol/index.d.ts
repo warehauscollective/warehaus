@@ -47,10 +47,18 @@ export type RunUsage = {
 export type RunAgent = { model?: string; effort?: string; usage?: RunUsage };
 export declare function runAgent(input: unknown): RunAgent | null;
 export declare const RUNNER_PROTOCOL_HEADER: 'x-runner-protocol';
-export declare const RUN_KINDS: readonly ['planning', 'task', 'build', 'design_check', 'grilling'];
+export declare const RUN_KINDS: readonly ['planning', 'task', 'build', 'design_check', 'grilling', 'deploy_resolve'];
 export type RunKind = (typeof RUN_KINDS)[number];
 export declare const DESIGN_CHECK_KIND: 'design_check';
 export declare const GRILLING_KIND: 'grilling';
+export declare const DEPLOY_RESOLVE_KIND: 'deploy_resolve';
+export declare const DEPLOY_DIAGNOSIS_CATEGORIES: readonly ['transient', 'operator', 'code_fix'];
+export type DeployDiagnosisCategory = (typeof DEPLOY_DIAGNOSIS_CATEGORIES)[number];
+export declare const DEPLOY_DIAGNOSIS_SUMMARY_MAX: number;
+export declare const DEPLOY_DIAGNOSIS_ACTION_MAX: number;
+/** Why a deploy failed and what Peter does next. */
+export type DeployDiagnosis = { category: DeployDiagnosisCategory; summary: string; nextAction: string };
+export declare function deployDiagnosis(input: unknown): { ok: true; diagnosis: DeployDiagnosis } | { ok: false; error: string };
 /** One question in a grilling round. `recommended` is worded so that yes accepts it. */
 export type GrillQuestion = { id: string; title: string; question: string; choices?: string[]; recommended: string };
 /** What a grilling turn saves: the brief on a milestone, or brief fields, terms and decisions on a project. */
@@ -115,6 +123,8 @@ export type RunnerClient = {
     held?: string[];
     /** This runner can work a grilling turn. Without it none is handed out. */
     grilling?: boolean;
+    /** This runner can diagnose a failed deploy. Without it none is handed out. */
+    deployResolve?: boolean;
   }): Promise<Record<string, unknown>>;
   ping(input?: { paused?: boolean; held?: string[]; appVersion?: string }): Promise<Record<string, unknown>>;
   appRelease(): Promise<Record<string, unknown>>;
@@ -153,6 +163,10 @@ export type RunnerClient = {
   ): Promise<Record<string, unknown>>;
   /** Ends a grilling turn that could not finish. The session is failed with the reason. */
   failGrilling(input: { runId: string; reason: string; agent?: RunAgent }): Promise<Record<string, unknown>>;
+  /** Ends a deploy diagnosis with its result. Throws when it is not well formed. */
+  reportDeployDiagnosis(input: { runId: string; agent?: RunAgent } & DeployDiagnosis): Promise<Record<string, unknown>>;
+  /** Ends a deploy diagnosis that could not be made. */
+  failDeployResolve(input: { runId: string; reason: string; agent?: RunAgent }): Promise<Record<string, unknown>>;
   release(input: { runId: string; reason?: string; until?: number; agent?: RunAgent }): Promise<Record<string, unknown>>;
   reportBuild(body: Record<string, unknown>): Promise<Record<string, unknown>>;
   branchCleanup(input: { milestoneId: string; status: 'cleaned' | 'kept'; removed?: boolean; reason?: string }): Promise<Record<string, unknown>>;
