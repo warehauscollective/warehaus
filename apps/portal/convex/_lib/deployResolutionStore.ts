@@ -6,8 +6,9 @@
  */
 
 import type { Doc, Id } from '../_generated/dataModel';
-import type { MutationCtx } from '../_generated/server';
+import type { MutationCtx, QueryCtx } from '../_generated/server';
 import { agentRepo } from './agentRun';
+import { pullNumberFromUrl, type DeployResolutionView } from './deployClaude';
 import { deployFailureLine, deployTargetFor, deployedCommitOf, runTargets, stepsDoneOf } from './deploy';
 
 /** Queued resolutions one claim looks at. A deploy run has at most one open. */
@@ -15,6 +16,37 @@ const RESOLUTION_SCAN = 5;
 
 export const RESOLUTION_RUN_MOVED_ON = 'The deploy run is no longer failed, so there is nothing to diagnose';
 export const RESOLUTION_RUN_GONE = 'The deploy run or its project is gone';
+
+/**
+ * What staff read about a failed run's newest resolution, or null. One that
+ * ended on an earlier attempt explains an older failure, so it is left out.
+ */
+export async function deployResolutionView(ctx: QueryCtx, deploy: Doc<'deployRuns'>): Promise<DeployResolutionView | null> {
+  const last = await ctx.db
+    .query('deployResolutions')
+    .withIndex('by_runId', (q) => q.eq('runId', deploy._id))
+    .order('desc')
+    .first();
+  if (!last) return null;
+  const open = last.status === 'queued' || last.status === 'running';
+  if (!open && last.attempt !== deploy.attempt) return null;
+  const run = last.agentRunId ? await ctx.db.get(last.agentRunId) : null;
+  const fix = last.fixMilestoneId ? await ctx.db.get(last.fixMilestoneId) : null;
+  return {
+    status: last.status,
+    requestedAt: last.requestedAt,
+    runner: run ? { id: run.runnerId, startedAt: run.startedAt } : null,
+    tookMs: run?.endedAt != null ? run.endedAt - run.startedAt : null,
+    category: last.category ?? null,
+    summary: last.summary ?? null,
+    nextAction: last.nextAction ?? null,
+    failure: last.failure ?? null,
+    fix:
+      fix && fix.archivedAt == null
+        ? { id: fix._id, name: fix.name, status: fix.status, pr: pullNumberFromUrl(fix.prUrl), merged: fix.mergedAt != null }
+        : null,
+  };
+}
 
 /** Closes a resolution with no diagnosis, so no claim takes it again. Peter can ask again. */
 export async function failResolution(ctx: MutationCtx, resolution: Doc<'deployResolutions'>, reason: string, now: number): Promise<void> {

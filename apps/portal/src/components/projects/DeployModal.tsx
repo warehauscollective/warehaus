@@ -11,6 +11,7 @@ import {
 } from '@convex/_lib/deploy';
 import { Icon } from '@/components/ui/Icon';
 import { PortalModal } from '@/components/ui/PortalModal';
+import { DeployClaudeCard } from './DeployClaudeCard';
 import { ButtonSpinner, OutlineButton, PortalCheckbox, PrimaryButton } from '@/components/ui/primitives';
 
 /*
@@ -90,18 +91,25 @@ export function DeployModalContent({
   copy,
   narrow,
   busy,
+  resolving = false,
   error,
   onClose,
   onPrimary,
   onToggle,
+  onResolve,
+  onOpenMilestone,
 }: {
   copy: DeployDialogCopy;
   narrow: boolean;
   busy: boolean;
+  /** The pending action is Resolve with Claude, so its button shows the spinner and not the footer's. */
+  resolving?: boolean;
   error: string | null;
   onClose: () => void;
   onPrimary: () => void;
   onToggle: (on: boolean) => void;
+  onResolve: () => void;
+  onOpenMilestone: (id: string) => void;
 }) {
   const confirm = copy.confirm;
   const run = copy.run;
@@ -219,6 +227,9 @@ export function DeployModalContent({
           </>
         ) : null}
         {copy.note ? <Note note={copy.note} /> : null}
+        {copy.claude ? (
+          <DeployClaudeCard copy={copy.claude} narrow={narrow} busy={busy} resolving={resolving} onResolve={onResolve} onOpenMilestone={onOpenMilestone} />
+        ) : null}
       </div>
       {error ? (
         <p role="alert" data-testid="deploy-error" className="mx-6 mb-2" style={{ color: 'var(--danger-text)', fontSize: 14, lineHeight: '21px' }}>
@@ -235,7 +246,7 @@ export function DeployModalContent({
             className="shrink-0"
             height={42}
             paddingInline={16}
-            loading={copy.primary.loading || busy}
+            loading={copy.primary.loading || (busy && !resolving)}
             disabled={busy || copy.primary.disabled}
             onClick={onPrimary}
           >
@@ -252,25 +263,35 @@ export function DeployModalContent({
  * holds, keeps the ticked targets, and hands Deploy to main and Retry back to
  * DeployToMain, which calls `deploys.start`, `deploys.retry` and, for a
  * failed Mac app release, `deploys.retryMac` (Retry Mac release, Peter only).
+ * On a failed run the CLAUDE card asks for a diagnosis. While a code fix it
+ * found has not shipped, the primary button opens the fix milestone.
  */
 export function DeployModal({
   view,
   narrow,
   busy,
+  resolving,
   error,
   onClose,
   onStart,
   onRetry,
   onRetryMac,
+  onResolve,
+  onOpenMilestone,
 }: {
   view: DeploySummary;
   narrow: boolean;
   busy: boolean;
+  /** The pending action is Resolve with Claude, so its button shows the spinner and not the footer's. */
+  resolving?: boolean;
   error: string | null;
   onClose: () => void;
   onStart: (targets: DeployTargetKey[]) => void;
   onRetry: () => void;
   onRetryMac: () => void;
+  /** Asks for a diagnosis of the failed run (`deployResolutions.request`). */
+  onResolve: () => void;
+  onOpenMilestone: (id: string) => void;
 }) {
   const [ticked, setTicked] = useState<boolean>(view.defaultTargets.includes('mac'));
   const copy = deployDialogCopy(view, narrow, ticked);
@@ -280,7 +301,8 @@ export function DeployModal({
   };
   const primary = () => {
     if (copy.readOnly || !copy.primary || copy.primary.disabled) return;
-    if (copy.confirm) onStart(copy.confirm.targets);
+    if (copy.fixMilestoneId) onOpenMilestone(copy.fixMilestoneId);
+    else if (copy.confirm) onStart(copy.confirm.targets);
     else if (copy.state === 'failed') onRetry();
     else if (copy.state === 'failed-mac') onRetryMac();
   };
@@ -300,7 +322,18 @@ export function DeployModal({
       locked={busy}
       onClose={onClose}
     >
-      <DeployModalContent copy={copy} narrow={narrow} busy={busy} error={error} onClose={onClose} onPrimary={primary} onToggle={toggle} />
+      <DeployModalContent
+        copy={copy}
+        narrow={narrow}
+        busy={busy}
+        resolving={resolving}
+        error={error}
+        onClose={onClose}
+        onPrimary={primary}
+        onToggle={toggle}
+        onResolve={onResolve}
+        onOpenMilestone={onOpenMilestone}
+      />
     </PortalModal>
   );
 }

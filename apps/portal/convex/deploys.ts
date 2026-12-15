@@ -59,6 +59,7 @@ import {
   type DeploySummary,
   type DeployWorkStep,
 } from './_lib/deploy';
+import { deployResolutionView } from './_lib/deployResolutionStore';
 import { isPeterEmail } from './_lib/milestoneReview';
 import { authorizeReviewPreview } from './_lib/reviewPreview';
 import { adminMutation, adminQuery } from './_lib/wrappers';
@@ -242,6 +243,7 @@ export const summary = adminQuery({
             steps: deployStepStates(shown),
           }
         : null,
+      resolution: shown?.status === 'failed' ? await deployResolutionView(ctx, shown) : null,
     };
   },
 });

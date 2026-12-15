@@ -599,7 +599,7 @@ export default defineSchema({
    * One Resolve with Claude request on a failed Deploy to main run. A queued
    * row is the runner job: a runner takes it, diagnoses the failure and
    * deploys nothing. A run has at most one that is queued or running. Staff
-   * only. No client query reads this table.
+   * only: `deploys.summary` reads the newest one. No client query reads this table.
    */
   deployResolutions: defineTable({
     orgId: v.id('clients'),

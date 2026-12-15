@@ -89,6 +89,8 @@ describe('DeployModalContent', () => {
         onClose: () => undefined,
         onPrimary: () => undefined,
         onToggle: () => undefined,
+        onResolve: () => undefined,
+        onOpenMilestone: () => undefined,
       }),
     );
 
@@ -163,6 +165,46 @@ describe('DeployModalContent', () => {
     assert.match(html, /Mac app 1.5 was not released./);
     assert.match(html, /data-testid="deploy-mac-reason"[^>]*>Reason: Apple notarization rejected the build/);
     assert.match(html, />Retry Mac release</);
+  });
+
+  it('a failed run offers Resolve with Claude beside its retry', () => {
+    for (const [state, retry] of [['failed', 'Retry'], ['failed-mac-web-done', 'Retry Mac release']] as const) {
+      const html = render(state);
+      assert.match(html, /data-claude-state="offer"/);
+      assert.match(html, /data-testid="deploy-resolve"/);
+      assert.match(html, new RegExp(`>${retry}<`));
+    }
+    for (const state of ['ready', 'running', 'mac-only-zero'] as const) assert.doesNotMatch(render(state), /deploy-claude/);
+  });
+
+  it('a diagnosis shows its category and next action, and keeps the retry', () => {
+    const operator = render('diagnosed');
+    assert.match(operator, /Operator action/);
+    assert.match(operator, /data-testid="deploy-claude-next"/);
+    assert.match(operator, /Diagnosed in 1m 48s · Claude only reads and reports/);
+    assert.match(operator, />Retry Mac release</);
+    assert.doesNotMatch(operator, /data-testid="deploy-resolve"/);
+    const transient = render('diagnosed-transient', true);
+    assert.match(transient, /Transient/);
+    assert.match(transient, />Retry</);
+  });
+
+  it('a code fix links its milestone and puts Open fix milestone in place of the retry', () => {
+    const html = render('fix-pr');
+    assert.match(html, /href="\?milestone=fixture-fix"/);
+    assert.match(html, /PR #268 open · Building/);
+    assert.match(html, />Open fix milestone</);
+    assert.doesNotMatch(html, />Retry Mac release</);
+    assert.doesNotMatch(html, /data-testid="deploy-note"/);
+  });
+
+  it('shows a diagnosis in progress, and one that did not finish can be asked for again', () => {
+    assert.match(render('resolving'), /Runner peteroqs-laptop-prod started the diagnosis/);
+    assert.match(render('resolving'), /3:42 PM/);
+    assert.match(render('resolve-queued'), /Waiting for a runner/);
+    const failed = render('resolve-failed');
+    assert.match(failed, /data-testid="deploy-claude-failure"/);
+    assert.match(failed, /data-testid="deploy-resolve"/);
   });
 
   it('read-only shows the notice and only Close', () => {
