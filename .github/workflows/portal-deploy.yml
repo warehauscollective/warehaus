@@ -19,6 +19,8 @@ name: portal-deploy
 # needs it, not in the plan job. Example: a Portal from before mac_version sends
 # none, so the web still deploys and only the Mac app job fails, and Retry Mac
 # release on the new Portal numbers it.
+# Portal CI holds this: apps/portal/convex/_lib/portalDeploySkew.test.ts runs
+# the plan step on the inputs the previous main's Portal sends.
 #
 # Secrets come from the protected `production` environment, which is limited
 # to this workflow on main (repository secrets are read there too):

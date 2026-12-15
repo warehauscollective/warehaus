@@ -80,6 +80,8 @@ The Portal starts `portal-deploy` with four inputs. Each is checked against a fi
 
 The Mac app's build output does not outlive a run, so a retry builds, signs and notarizes the Mac app again unless its publish already succeeded. The Portal keeps those steps as done.
 
+The Portal that starts a run is the one in production, built from an earlier `main` than the workflow file. So a new input is optional, and the job that needs it checks it, never the plan job. Portal CI fails a change that breaks this: `apps/portal/convex/_lib/portalDeploySkew.test.ts` runs the previous `main`'s dispatch code and puts its inputs through the plan job's check.
+
 ## If a deploy fails
 
 The counter reads Deploy failed and an Ask opens on you when a milestone was in the run. Open the dialog for the workflow log; it names the step that failed. Retry runs the deploy again from the same commit and skips the steps that already succeeded. Every step is safe to repeat.
