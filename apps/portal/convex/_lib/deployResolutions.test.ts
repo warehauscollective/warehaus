@@ -2,7 +2,7 @@
 
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { RESOLVE_NOT_FAILED, RESOLVE_ONLY_PETER, request } from '../deployResolutions';
+import { RESOLVE_NO_RUN, RESOLVE_NOT_FAILED, RESOLVE_ONLY_PETER, request } from '../deployResolutions';
 import { DEPLOY_NO_TARGET } from './deploy';
 import { PortalAuthError } from './identity';
 import { memoryCtx } from './memoryCtx.testkit';
@@ -48,8 +48,9 @@ describe('resolve a failed deploy with Claude', () => {
     assert.deepEqual(t.reads.unbounded(), []);
   });
 
-  it('refuses other staff and clients', async () => {
-    const { t, ask } = world();
+  it('refuses other staff, clients and anyone signed out', async () => {
+    const { t, runId, ask } = world();
+    await assert.rejects(t.call(request, { runId }), PortalAuthError);
     assert.deepEqual(await ask('staff'), { ok: false, error: RESOLVE_ONLY_PETER });
     await assert.rejects(ask('client'), PortalAuthError);
     assert.equal(t.rows('deployResolutions').length, 0);
@@ -61,6 +62,13 @@ describe('resolve a failed deploy with Claude', () => {
       assert.deepEqual(await ask(), { ok: false, error: RESOLVE_NOT_FAILED });
       assert.equal(t.rows('deployResolutions').length, 0);
     }
+  });
+
+  it('refuses a run that is gone', async () => {
+    const { t, runId, ask } = world();
+    await t.db.delete(runId);
+    assert.deepEqual(await ask(), { ok: false, error: RESOLVE_NO_RUN });
+    assert.equal(t.rows('deployResolutions').length, 0);
   });
 
   it('refuses a project with no deploy set up', async () => {
@@ -88,5 +96,16 @@ describe('resolve a failed deploy with Claude', () => {
     const second = await ask();
     assert.ok(second.ok && second.created);
     assert.equal(t.rows('deployResolutions').length, 2);
+  });
+
+  it('does not count an open resolution of another run', async () => {
+    const { t, runId, ask } = world();
+    const first = await ask();
+    const fields = Object.fromEntries(Object.entries(t.row(runId)!).filter(([key]) => !key.startsWith('_')));
+    const other = t.seed('deployRuns', fields);
+    const second = await t.call<Result>(request, { runId: other }, { as: 'peter' });
+    assert.ok(first.ok && second.ok && second.created);
+    assert.notEqual(second.resolutionId, first.resolutionId);
+    assert.equal(t.row(second.resolutionId)?.runId, other);
   });
 });
