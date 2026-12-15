@@ -596,6 +596,29 @@ export default defineSchema({
   }).index('by_projectId', ['projectId']),
 
   /**
+   * One Resolve with Claude request on a failed Deploy to main run. A queued
+   * row is the runner job: a runner takes it, diagnoses the failure and
+   * deploys nothing. A run has at most one that is queued or running. Staff
+   * only. No client query reads this table.
+   */
+  deployResolutions: defineTable({
+    orgId: v.id('clients'),
+    projectId: v.id('projects'),
+    /** The failed deploy run being diagnosed. */
+    runId: v.id('deployRuns'),
+    /** The run's attempt that failed. A retry that fails again is a new failure. */
+    attempt: v.number(),
+    /** The runner job this row queues. */
+    kind: v.literal('deploy_resolve'),
+    status: v.union(v.literal('queued'), v.literal('running'), v.literal('done'), v.literal('failed')),
+    requestedBy: v.id('contacts'),
+    requestedAt: v.number(),
+    updatedAt: v.number(),
+  })
+    .index('by_runId', ['runId'])
+    .index('by_status', ['status']),
+
+  /**
    * One human review of one iteration. Idempotent on milestone + iteration.
    * Staff-only. No Notion write. Clients never query this table.
    */

@@ -90,6 +90,7 @@ import type * as clientUploads from "../clientUploads.js";
 import type * as clients from "../clients.js";
 import type * as contacts from "../contacts.js";
 import type * as crons from "../crons.js";
+import type * as deployResolutions from "../deployResolutions.js";
 import type * as deploys from "../deploys.js";
 import type * as devMailbox from "../devMailbox.js";
 import type * as grillSessions from "../grillSessions.js";
@@ -237,6 +238,7 @@ declare const fullApi: ApiFromModules<{
   clients: typeof clients;
   contacts: typeof contacts;
   crons: typeof crons;
+  deployResolutions: typeof deployResolutions;
   deploys: typeof deploys;
   devMailbox: typeof devMailbox;
   grillSessions: typeof grillSessions;

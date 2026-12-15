@@ -82,6 +82,10 @@ _Avoid_: deploy button, release button, "deploy main" in chat (retired 2026-11-2
 One run of the GitHub workflow that Deploy to main starts: deploy Convex, then Vercel, from one `main` commit. A project has at most one at a time. A failed deploy run opens an Ask on Peter, and Retry runs it again from the same commit.
 _Avoid_: deploy job, ship run
 
+**Deploy resolution**:
+Peter's request, made with Resolve with Claude on a failed deploy run, for a runner to diagnose the failure. A deploy run has at most one open at a time. It never deploys, retries or merges: Peter still presses Retry or Deploy to main.
+_Avoid_: auto-fix, deploy repair
+
 **Deploy notes**:
 What a milestone's release needs beyond its code, such as a new table, a new secret or a one-off migration. The runner writes them at Ready to Ship and staff can edit them. A note can mark a manual step, which Peter must tick in the Deploy to main confirm step before the button works.
 _Avoid_: release notes, changelog
