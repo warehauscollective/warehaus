@@ -6,6 +6,17 @@
  * workflow reports back. Only Peter starts a deploy run.
  */
 
+import {
+  deployClaudeCopy,
+  fixStillOpen,
+  isResolutionFixture,
+  OPEN_FIX_MILESTONE,
+  RESOLUTION_FIXTURE_STATES,
+  resolutionFixture,
+  type DeployClaudeCopy,
+  type DeployResolutionView,
+} from './deployClaude';
+
 export type DeployTarget = {
   /** `owner/name`, matched against the project's `agentRepo`. */
   repo: string;
@@ -61,6 +72,11 @@ export function deployTargetFor(agentRepo: string | null | undefined): DeployTar
   const repo = agentRepo?.trim().toLowerCase() ?? '';
   if (!repo) return null;
   return DEPLOY_TARGETS.find((target) => target.repo === repo) ?? null;
+}
+
+/** The `main` commit the production web runs: the last recorded deploy, else the baseline. */
+export function deployedCommitOf(project: { deployedCommit?: string }, target: DeployTarget): string {
+  return project.deployedCommit ?? target.baselineCommit;
 }
 
 const SHA = /^[0-9a-f]{40}$/;
@@ -389,6 +405,18 @@ export function stepsDoneOf(run: { stepsDone?: readonly DeployStep[] | null; con
   return DEPLOY_WORK_STEPS.filter((step) => done.has(step));
 }
 
+export function isMacStep(step: DeployStep | null | undefined): boolean {
+  return step != null && step.startsWith('mac_');
+}
+
+/**
+ * Why a stored failed run failed, from the workflow. Runs from before every
+ * step kept its reason hold only a Mac app step's, in `macFailure`.
+ */
+export function storedFailureReason(run: { step?: DeployStep; failureReason?: string; macFailure?: string }): string | null {
+  return run.failureReason ?? (isMacStep(run.step) ? (run.macFailure ?? null) : null);
+}
+
 /** The steps a retry skips because they already succeeded on this commit. */
 export function deploySkipSteps(run: { stepsDone?: readonly DeployStep[] | null; convexDone?: boolean | null; targets?: readonly DeployTargetKey[] | null }): DeployWorkStep[] {
   const plan = deployStepPlan(run.targets);
@@ -577,6 +605,8 @@ export type DeploySummary = {
     /** Every step in order, with its state. */
     steps: Array<{ step: DeployWorkStep; state: DeployStepState }>;
   } | null;
+  /** Resolve with Claude on the shown failed run, for the attempt that failed. Null when nobody asked. */
+  resolution: DeployResolutionView | null;
 };
 
 export type DeployChipState = 'idle' | 'ready' | 'deploying' | 'failed';
@@ -684,6 +714,10 @@ export type DeployDialogCopy = {
     link: { label: string; href: string } | null;
   } | null;
   note: { icon: 'InfoCircle' | 'Refresh'; text: string } | null;
+  /** The CLAUDE card, on a failed run only. */
+  claude: DeployClaudeCopy | null;
+  /** Set when the primary button opens the fix milestone instead of retrying. */
+  fixMilestoneId: string | null;
   cancel: string;
   /** Null in read-only. */
   primary: { label: string; disabled: boolean; loading: boolean } | null;
@@ -812,6 +846,25 @@ function failedMacLead(view: DeploySummary, run: NonNullable<DeploySummary['run'
  * "Also release the Mac app"; it defaults to the summary's default targets.
  */
 export function deployDialogCopy(view: DeploySummary, narrow: boolean, ticked: boolean = view.defaultTargets.includes('mac')): DeployDialogCopy {
+  const copy = deployStateCopy(view, narrow, ticked);
+  if (view.run?.status !== 'failed') return { ...copy, claude: null, fixMilestoneId: null };
+  const { resolution } = view;
+  const took = resolution?.tookMs != null ? deployDurationLabel(resolution.tookMs) : null;
+  const claude = deployClaudeCopy(resolution, { narrow, isPeter: view.isPeter, took });
+  const fix = resolution?.fix;
+  // Until the fix ships a retry fails the same way, so the fix milestone takes the place of Retry.
+  if (!fix || !fixStillOpen(resolution)) return { ...copy, claude, fixMilestoneId: null };
+  return {
+    ...copy,
+    claude,
+    note: null,
+    fixMilestoneId: fix.id,
+    primary: copy.primary ? { label: OPEN_FIX_MILESTONE, disabled: false, loading: false } : null,
+  };
+}
+
+/** The modal for the state the deploy is in, before what Claude found. */
+function deployStateCopy(view: DeploySummary, narrow: boolean, ticked: boolean): Omit<DeployDialogCopy, 'claude' | 'fixMilestoneId'> {
   const readOnly = !view.isPeter;
   const notice = readOnly ? DEPLOY_ONLY_PETER : null;
   const run = view.run;
@@ -968,7 +1021,8 @@ export function deployDialogCopy(view: DeploySummary, narrow: boolean, ticked: b
  * mac-forced (Mac app ticked by hand with no changes), mac-only,
  * mac-only-zero (0 to deploy, Mac app only), running, running-mac, failed,
  * failed-mac, failed-mac-web-done (with the workflow's reason) and
- * read-only; idle, loose and none cover the counter, and ready-staff and
+ * read-only. resolve-queued, resolving, diagnosed, diagnosed-transient, fix-pr
+ * and resolve-failed are a failed run with Resolve with Claude; idle, loose and none cover the counter, and ready-staff and
  * deploying are older names kept for links already in use.
  */
 export const DEPLOY_FIXTURE_STATES = [
@@ -987,6 +1041,7 @@ export const DEPLOY_FIXTURE_STATES = [
   'failed',
   'failed-mac',
   'failed-mac-web-done',
+  ...RESOLUTION_FIXTURE_STATES,
   'none',
 ] as const;
 export type DeployFixtureState = (typeof DEPLOY_FIXTURE_STATES)[number];
@@ -1050,7 +1105,12 @@ export function deployFixture(state: DeployFixtureState): DeploySummary | null {
     macDisabledReason: macDisabledReason(state !== 'ready-staff' && state !== 'read-only'),
     failureReason: null,
     run: null,
+    resolution: null,
   };
+  if (isResolutionFixture(state)) {
+    const failed = deployFixture(state === 'diagnosed-transient' ? 'failed' : 'failed-mac-web-done');
+    return failed && { ...failed, resolution: resolutionFixture(state) };
+  }
   const webOnly: DeployParts = { ...parts, macApp: false };
   if (state === 'idle') {
     return {

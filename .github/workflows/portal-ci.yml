@@ -22,6 +22,7 @@ on:
       - "scripts/**"
       - "tools/runner/**"
       - ".github/workflows/portal-ci.yml"
+      - ".github/workflows/portal-deploy.yml"
       - ".github/workflows/portal-merge.yml"
   pull_request:
     paths:
@@ -39,6 +40,7 @@ on:
       - "scripts/**"
       - "tools/runner/**"
       - ".github/workflows/portal-ci.yml"
+      - ".github/workflows/portal-deploy.yml"
       - ".github/workflows/portal-merge.yml"
 
 concurrency:
@@ -53,6 +55,10 @@ jobs:
       NEXT_TELEMETRY_DISABLED: "1"
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The previous main too: the version skew test runs its dispatch code
+          # against this commit's portal-deploy.yml (portalDeploySkew.test.ts).
+          fetch-depth: 2
 
       - uses: actions/setup-node@v4
         with:

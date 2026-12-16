@@ -724,7 +724,7 @@ export function ProjectRoadmap({
                       hostSlug={hostSlug}
                       onAddRepo={page && details ? openRepoSetting : undefined}
                     />
-                    <DeployToMain projectId={project.id} staff={staff} fixtures={fixtures} live={live} hostSlug={hostSlug} />
+                    <DeployToMain projectId={project.id} staff={staff} fixtures={fixtures} live={live} hostSlug={hostSlug} onOpenMilestone={setOpenMilestoneId} />
                     <MilestoneListButton onClick={() => setCreateOpen(true)}>New milestone</MilestoneListButton>
                   </div>
                 )

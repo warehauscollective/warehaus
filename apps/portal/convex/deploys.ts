@@ -41,9 +41,11 @@ import {
   deploySkipSteps,
   deployStepStates,
   deployTargetFor,
+  deployedCommitOf,
   deployTargetsAllowed,
   isDeployReportEvent,
   isDeployStep,
+  isMacStep,
   macDisabledReason,
   mainIsAhead,
   nextMacVersion,
@@ -51,14 +53,15 @@ import {
   runTargets,
   shortSha,
   stepsDoneOf,
+  storedFailureReason,
   type DeployCommit,
   type DeployLogRow,
   type DeployParts,
   type DeployStep,
   type DeploySummary,
-  type DeployTarget,
   type DeployWorkStep,
 } from './_lib/deploy';
+import { deployResolutionView } from './_lib/deployResolutionStore';
 import { isPeterEmail } from './_lib/milestoneReview';
 import { authorizeReviewPreview } from './_lib/reviewPreview';
 import { adminMutation, adminQuery } from './_lib/wrappers';
@@ -106,10 +109,6 @@ function isPeter(identity: { role: string; email: string }): boolean {
   return identity.role === 'Warehaus Staff' && isPeterEmail(identity.email);
 }
 
-function deployedCommitOf(project: Doc<'projects'>, target: DeployTarget): string {
-  return project.deployedCommit ?? target.baselineCommit;
-}
-
 async function latestRun(ctx: QueryCtx, projectId: Id<'projects'>): Promise<Doc<'deployRuns'> | null> {
   return ctx.db
     .query('deployRuns')
@@ -122,10 +121,6 @@ export const DEPLOY_NO_MAC_FAILURE = 'Only a failed Mac app release can be retri
 
 const WEB_STEPS: readonly DeployWorkStep[] = ['convex', 'vercel'];
 
-function isMacStep(step: DeployStep | undefined): boolean {
-  return step != null && step.startsWith('mac_');
-}
-
 /**
  * Mac app or runner code changed between the last Mac app release and `main`.
  * A list from before Mac changes were measured from the release falls back:
@@ -136,14 +131,6 @@ function macChangedOf(pending: Doc<'projects'>['deployPending'] | null, ahead: b
   if (pending?.macChanged != null) return pending.macChanged;
   if (!releaseSha) return true;
   return Boolean(ahead && pending?.parts?.macApp);
-}
-
-/**
- * Why a stored failed run failed, from the workflow. Runs from before every
- * step kept its reason hold only a Mac app step's, in `macFailure`.
- */
-function storedFailureReason(run: Doc<'deployRuns'>): string | null {
-  return run.failureReason ?? (isMacStep(run.step) ? (run.macFailure ?? null) : null);
 }
 
 /** The failure line for a stored run. */
@@ -254,6 +241,7 @@ export const summary = adminQuery({
             steps: deployStepStates(shown),
           }
         : null,
+      resolution: shown?.status === 'failed' ? await deployResolutionView(ctx, shown) : null,
     };
   },
 });

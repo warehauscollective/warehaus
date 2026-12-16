@@ -601,6 +601,42 @@ export default defineSchema({
   }).index('by_projectId', ['projectId']),
 
   /**
+   * One Resolve with Claude request on a failed Deploy to main run. A queued
+   * row is the runner job: a runner takes it, diagnoses the failure and
+   * deploys nothing. A run has at most one that is queued or running. Staff
+   * only: `deploys.summary` reads the newest one. No client query reads this table.
+   */
+  deployResolutions: defineTable({
+    orgId: v.id('clients'),
+    projectId: v.id('projects'),
+    /** The failed deploy run being diagnosed. */
+    runId: v.id('deployRuns'),
+    /** The run's attempt that failed. A retry that fails again is a new failure. */
+    attempt: v.number(),
+    /** The runner job this row queues. */
+    kind: v.literal('deploy_resolve'),
+    status: v.union(v.literal('queued'), v.literal('running'), v.literal('done'), v.literal('failed')),
+    /** The runner run working it. Set while `running`, and kept once it ends. */
+    agentRunId: v.optional(v.id('agentRuns')),
+    /** The diagnosis, on a `done` row: press Retry, do something first, or change the code. */
+    category: v.optional(v.union(v.literal('transient'), v.literal('operator'), v.literal('code_fix'))),
+    summary: v.optional(v.string()),
+    nextAction: v.optional(v.string()),
+    /**
+     * The fix milestone, on a `code_fix` row. Its `prUrl` is the pull request,
+     * set when the runner opens it, so the link is read from there.
+     */
+    fixMilestoneId: v.optional(v.id('milestones')),
+    /** Why there is no diagnosis, on a `failed` row. */
+    failure: v.optional(v.string()),
+    requestedBy: v.id('contacts'),
+    requestedAt: v.number(),
+    updatedAt: v.number(),
+  })
+    .index('by_runId', ['runId'])
+    .index('by_status', ['status']),
+
+  /**
    * One human review of one iteration. Idempotent on milestone + iteration.
    * Staff-only. No Notion write. Clients never query this table.
    */
@@ -719,17 +755,20 @@ export default defineSchema({
    */
   agentRuns: defineTable({
     orgId: v.id('clients'),
-    /** Absent only on a grilling run for a project grilling session, which has no milestone. */
+    /** Absent on a grilling run for a project grilling session and on a deploy diagnosis, which have no milestone. */
     milestoneId: v.optional(v.id('milestones')),
     /** Set on a grilling run: the session it writes the next round of. */
     grillSessionId: v.optional(v.id('grillSessions')),
+    /** Set on a deploy diagnosis: the resolution it works. */
+    deployResolutionId: v.optional(v.id('deployResolutions')),
     /** Absent on a planning run and on a design check. */
     taskId: v.optional(v.id('tasks')),
     /**
      * `design_check` is the Product Design Lead check on a visual milestone at Ready to Ship (decision 0021).
      * `grilling` is a runner turn that writes the next round of a grilling session.
+     * `deploy_resolve` diagnoses a failed Deploy to main run. It deploys nothing.
      */
-    kind: v.union(v.literal('planning'), v.literal('task'), v.literal('build'), v.literal('design_check'), v.literal('grilling')),
+    kind: v.union(v.literal('planning'), v.literal('task'), v.literal('build'), v.literal('design_check'), v.literal('grilling'), v.literal('deploy_resolve')),
     runnerId: v.string(),
     tool: v.union(v.literal('claude_code'), v.literal('cursor')),
     mode: v.union(v.literal('interactive'), v.literal('headless')),

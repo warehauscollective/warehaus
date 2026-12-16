@@ -13,6 +13,9 @@ import {
   designCheckReport,
   FAILURE_OUTPUT_BYTES,
   GRILLING_KIND,
+  DEPLOY_DIAGNOSIS_ACTION_MAX,
+  DEPLOY_DIAGNOSIS_SUMMARY_MAX,
+  deployDiagnosis,
   RUN_KINDS,
   RUNNER_PATHS,
   RUNNER_PROTOCOL_HEADER,
@@ -275,7 +278,7 @@ describe('design check contract', () => {
   });
 
   it('names the job kinds, and tells a job from nothing to do', () => {
-    assert.deepEqual([...RUN_KINDS], ['planning', 'task', 'build', 'design_check', 'grilling']);
+    assert.deepEqual([...RUN_KINDS], ['planning', 'task', 'build', 'design_check', 'grilling', 'deploy_resolve']);
     assert.equal(DESIGN_CHECK_KIND, 'design_check');
     for (const kind of RUN_KINDS) assert.equal(isRunKind(kind), true);
     for (const kind of ['none', 'deploy', '', null, undefined, 7]) assert.equal(isRunKind(kind), false);
@@ -398,6 +401,23 @@ describe('design check contract', () => {
     // A report that is not well formed never leaves the runner.
     assert.throws(() => api(fetch).reportDesignCheck({ runId: 'r2', result: 'pass', screens: [], findings: [], screenshots: [] }));
     assert.equal(seen.length, 1);
+  });
+});
+
+describe('deploy diagnosis contract', () => {
+  const diagnosis = { category: 'transient', summary: 'npm timed out.', nextAction: 'Press Retry.' };
+
+  it('keeps the three fields on one line each, within their limits', () => {
+    assert.deepEqual(deployDiagnosis({ ...diagnosis, summary: ' npm\n timed out. ', extra: 1 }), { ok: true, diagnosis });
+    const long = deployDiagnosis({ ...diagnosis, summary: 'x'.repeat(5000), nextAction: 'y'.repeat(5000) });
+    assert.equal(long.diagnosis.summary.length, DEPLOY_DIAGNOSIS_SUMMARY_MAX);
+    assert.equal(long.diagnosis.nextAction.length, DEPLOY_DIAGNOSIS_ACTION_MAX);
+  });
+
+  it('refuses an unknown category and a missing summary or next action', () => {
+    for (const bad of [null, [], 'x', {}, { ...diagnosis, category: 'deploy' }, { ...diagnosis, summary: '' }, { ...diagnosis, nextAction: 3 }]) {
+      assert.equal(deployDiagnosis(bad).ok, false);
+    }
   });
 });
 

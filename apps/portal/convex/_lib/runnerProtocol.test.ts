@@ -93,6 +93,22 @@ describe('runner protocol', () => {
     assert.deepEqual(landed()[4]![1], { runnerId: 'mac-mini', runId: 'g3', reason: 'No JSON', agent });
   });
 
+  it('lands the deploy diagnosis flag, a diagnosis and a failed one on the mutations the portal expects', async () => {
+    const { client, landed } = wired();
+    const agent = { model: 'claude-opus-5-5', effort: 'high' };
+    const diagnosis = { category: 'transient' as const, summary: 'npm timed out.', nextAction: 'Press Retry.' };
+    await client.claim({ mode: 'headless', repos: ['warehauscollective/warehaus'], deployResolve: true });
+    await client.claim({ mode: 'headless', repos: ['warehauscollective/warehaus'] });
+    await client.reportDeployDiagnosis({ runId: 'd1', ...diagnosis, agent });
+    await client.failDeployResolve({ runId: 'd2', reason: 'No JSON' });
+    const names = landed().map(([name]) => String(name).split(/[:.]/).pop());
+    assert.deepEqual(names, ['claimNext', 'claimNext', 'reportDeployResolve', 'reportDeployResolve']);
+    assert.equal((landed()[0]![1] as { deployResolve?: boolean }).deployResolve, true);
+    assert.equal('deployResolve' in (landed()[1]![1] as Record<string, unknown>), false);
+    assert.deepEqual(landed()[2]![1], { runnerId: 'mac-mini', runId: 'd1', diagnosis, agent });
+    assert.deepEqual(landed()[3]![1], { runnerId: 'mac-mini', runId: 'd2', reason: 'No JSON' });
+  });
+
   it('throws the portal error text on a refused call', async () => {
     const client = runnerClient({
       url: 'https://portal.test',

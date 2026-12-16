@@ -258,6 +258,29 @@ A run whose web deploy passed and whose Mac app release failed.
 
 A run with the Mac app released reads Done like any other run, and its STEPS list the Mac app step with "Released `<version>` `<time>`" (not drawn: the same layout as the other steps).
 
+## Resolve with Claude
+
+Drawn on 2026-12-14 for the milestone "Resolve deployment issue with Claude", task 01, and approved by Peter in the Portal on 2026-12-15. A failed run (`failed`, `failed-mac`) gains a CLAUDE card under the note. Code: `DeployClaudeCard.tsx`, with the words in `apps/portal/convex/_lib/deployClaude.ts`.
+
+| State | 1440 Dark | 390 Dark | Pill | Footer primary |
+|---|---|---|---|---|
+| Offer, with Resolve with Claude (Peter only) | in `failed` and `failed-mac` | same | none | Retry or Retry Mac release |
+| `resolving` | `1500:64852` | `1500:65161` | Investigating | Retry or Retry Mac release |
+| `diagnosed` | `1500:65476` | `1500:65761` | Operator action | Retry or Retry Mac release |
+| `diagnosed-transient` | `1500:66052` | `1500:66317` | Transient | Retry or Retry Mac release |
+| `fix-pr` | `1500:66588` | `1500:66880` | Code fix | Open fix milestone |
+
+Only Retry (`deploys.retry`) and Retry Mac release (`deploys.retryMac`) act on a deploy. The card asks for a diagnosis (`deployResolutions.request`) and opens the fix milestone.
+
+Where the build differs from the frames, or fills a state they do not draw:
+
+- `resolving` shows only the line for the runner starting. The frame also draws "Read the NOTARIZE job log" and "Comparing the workflow and deploy code"; the runner does not report those steps.
+- Waiting for a runner: pill "Queued", line "Waiting for a runner".
+- A diagnosis that ended without a result: the offer again, with "The last diagnosis did not finish: `<reason>`" in danger.
+- A code fix with no pull request yet: "No pull request yet · `<status>`".
+- Once the fix milestone is Shipped or Parked, the footer goes back to Retry or Retry Mac release.
+- A diagnosis of an earlier attempt is not shown after a retry fails again.
+
 ## Every string
 
 Cancel · Close · Deploy to main · Deploy to main? · Deploying to main · Deploying… · Deploy failed · Retry · TARGETS · Web · Convex and Vercel · Mac app · Build, sign, notarize, publish · No Mac app changes · MILESTONES · PR #`<n>` · No milestone is waiting. · COMMITS · `<sha>` → `<sha>` · `<n>` commits · WHAT CHANGES · Convex functions · Convex schema · Portal web · Runner / Mac app · Changes · No change · MAC APP · Mac app `<current>` → `<new>` · Mac app `<current>` · stays as it is · `<n>` Shipped milestones and `<n>` commits go to production from one main commit. · `<n>` milestones and `<n>` commits go to production. · Deploys main as it is now. Anything merged during the run waits for the next deploy. · Deploys main as it is now. Later merges wait for the next deploy. · Deploying `<n>` milestones to production. You can close this and the deploy keeps running. · Deploying `<n>` milestones. You can close this. · Web only · Web and Mac app · Mac app only · CONVEX · VERCEL · MAC APP BUILD · SIGN · NOTARIZE · PUBLISH · Done · Deploying… · Building… · Signing… · Notarizing… · Publishing… · Waiting · Skipped · Failed · Not started · View GitHub run · Another deploy cannot start until this one finishes. · Retry runs again from the same commit, `<sha>`. Steps that passed stay done and are skipped. · Retry runs again from `<sha>`. Steps that passed stay done. · Convex did not deploy. Nothing changed in production. · Convex deployed, then Vercel failed. The site is still on the last Vercel build. · `<Step>` failed. Convex and Vercel deployed, so the site is live. The Mac app was not published. · `<Step>` failed. The site is live. The Mac app was not published. · `<Step>` failed. The Mac app was not published. · The deploy did not start. Nothing changed in production. · Only Peter can deploy to main
