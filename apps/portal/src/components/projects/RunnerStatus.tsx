@@ -41,6 +41,7 @@ import { Icon } from '@/components/ui/Icon';
 import { PortalModal } from '@/components/ui/PortalModal';
 import { OutlineButton, PrimaryButton } from '@/components/ui/primitives';
 import { useSafeQuery } from '@/hooks/useSafeQuery';
+import { MAC_APP_DOWNLOAD_PATH } from '@/lib/data/appDownloads';
 import { useMaxWidth } from '@/lib/design/useMaxWidth';
 import { RunUsageRow } from './RunUsageRow';
 import { lastRunsLine, modelLine } from './runUsageFormat';
@@ -468,8 +469,11 @@ export function runnerModalStep(value: string | null | undefined): RunnerModalSt
   return RUNNER_MODAL_STEPS.find((step) => step === value) ?? null;
 }
 
-/** The latest runner app build staff can download. Undefined while loading, null when none is published. */
-export type RunnerDownload = { url: string; version: string } | null | undefined;
+/**
+ * The latest runner app build staff can download. Undefined while loading, null when none is published.
+ * The file itself always comes from MAC_APP_DOWNLOAD_PATH, never from a URL held here.
+ */
+export type RunnerDownload = { version: string } | null | undefined;
 
 /**
  * Not set up with a repository: download the runner app, then the code it
@@ -507,9 +511,7 @@ export function RunnerSetupBody({
           <PrimaryButton
             testId="runner-download"
             disabled={!download}
-            onClick={() => {
-              if (download) window.location.assign(download.url);
-            }}
+            onClick={() => window.location.assign(MAC_APP_DOWNLOAD_PATH)}
           >
             {RUNNER_DOWNLOAD}
           </PrimaryButton>
@@ -717,7 +719,7 @@ export function RunnerBehindBody({ copy, now, download }: { copy: RunnerHealthCo
       {download ? (
         <a
           data-testid="runner-download-mac-app"
-          href={download.url}
+          href={MAC_APP_DOWNLOAD_PATH}
           className={FOCUS}
           style={{ display: 'inline-flex', alignItems: 'center', gap: 6, alignSelf: 'flex-start', fontSize: 14, color: 'var(--fg)', textDecoration: 'underline', textUnderlineOffset: 3 }}
         >
@@ -832,7 +834,7 @@ function useClock(intervalMs: number): number | null {
 type PairingFound = { code: string; proposedRunnerId: string; expiresAt: number; production: boolean };
 type Outcome = { ok: true; runnerId?: string } | { ok: false; error: string };
 
-const FIXTURE_DOWNLOAD: RunnerDownload = { url: '#runner-app', version: '1.0.0' };
+const FIXTURE_DOWNLOAD: RunnerDownload = { version: '1.0.0' };
 const FIXTURE_PAIRING: PairingFound = { code: 'K7QM-4XPA', proposedRunnerId: 'peter-mbp-prod', expiresAt: 0, production: true };
 
 /**

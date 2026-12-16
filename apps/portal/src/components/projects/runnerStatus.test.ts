@@ -14,6 +14,7 @@ import {
   runnerVersionState,
   type RunnerHealthView,
 } from '@convex/_lib/runnerHealth';
+import { MAC_APP_DOWNLOAD_PATH } from '@/lib/data/appDownloads';
 import {
   RunnerBehindBody,
   RunnerConfirmBody,
@@ -183,7 +184,7 @@ describe('runner set-up states', () => {
   const html = (element: Parameters<typeof renderToStaticMarkup>[0]) => text(renderToStaticMarkup(element));
 
   it('sets up from the runner app, with no terminal', () => {
-    const download = { url: 'https://example.convex.cloud/app.zip', version: '1.0.0' };
+    const download = { version: '1.0.0' };
     assert.equal(
       html(createElement(RunnerSetupBody, { download, code: '', onCode: noop, onPair: noop })),
       'No runner set up RUNNER APP FOR MAC Apple silicon · macOS 14 or later · 1.0.0 Pairing code Download the app and open it. It asks you to sign in to GitHub and Claude Code, then sends you back here to confirm this Mac. No terminal needed. Download runner app',
@@ -218,7 +219,7 @@ describe('runner set-up states', () => {
   });
 
   it('draws the pairing inputs as the Figma Input: surface-2, a 2px ring border, 16 radius, 14/21', () => {
-    const download = { url: 'https://example.convex.cloud/app.zip', version: '1.0.0' };
+    const download = { version: '1.0.0' };
     const input = renderToStaticMarkup(createElement(RunnerSetupBody, { download, code: '', onCode: noop, onPair: noop })).match(/<input[^>]*>/)?.[0] ?? '';
     for (const rule of ['padding:10px 12px', 'border-radius:16px', 'border:2px solid var(--ring)', 'background:var(--surface-2)', 'font-size:14px', 'line-height:21px']) {
       assert.ok(input.includes(rule), rule);
@@ -467,12 +468,12 @@ describe('Mac app version on the runner chip', () => {
 
   it('the Behind body names the runner and links the download, with no runs or Manage runners', () => {
     const copy = runnerHealthCopy(runnerVersionFixture('version-behind', NOW), NOW);
-    const html = renderToStaticMarkup(createElement(RunnerBehindBody, { copy, now: NOW, download: { url: 'https://storage.test/app.zip', version: '1.5' } }));
+    const html = renderToStaticMarkup(createElement(RunnerBehindBody, { copy, now: NOW, download: { version: '1.5' } }));
     assert.match(
       text(html),
       /^Behind RUNNER studio-mini-prod VERSION Mac app 1.3 on this Mac · latest 1.5 LAST SEEN 3d ago MILESTONE — studio-mini-prod updates itself at its next check, within 15 minutes of coming online. Download the Mac app$/,
     );
-    assert.match(html, /href="https:\/\/storage.test\/app.zip"/);
+    assert.ok(html.includes(`href="${MAC_APP_DOWNLOAD_PATH}"`));
     assert.doesNotMatch(html, /runner-manage|runner-last-runs/);
     const none = renderToStaticMarkup(createElement(RunnerBehindBody, { copy, now: NOW, download: null }));
     assert.doesNotMatch(none, /runner-download-mac-app/);
