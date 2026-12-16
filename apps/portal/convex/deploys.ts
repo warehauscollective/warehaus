@@ -45,6 +45,7 @@ import {
   deployTargetsAllowed,
   isDeployReportEvent,
   isDeployStep,
+  isMacStep,
   macDisabledReason,
   mainIsAhead,
   nextMacVersion,
@@ -52,6 +53,7 @@ import {
   runTargets,
   shortSha,
   stepsDoneOf,
+  storedFailureReason,
   type DeployCommit,
   type DeployLogRow,
   type DeployParts,
@@ -118,10 +120,6 @@ async function latestRun(ctx: QueryCtx, projectId: Id<'projects'>): Promise<Doc<
 export const DEPLOY_NO_MAC_FAILURE = 'Only a failed Mac app release can be retried';
 
 const WEB_STEPS: readonly DeployWorkStep[] = ['convex', 'vercel'];
-
-function isMacStep(step: DeployStep | undefined): boolean {
-  return step != null && step.startsWith('mac_');
-}
 
 /**
  * Mac app or runner code changed between the last Mac app release and `main`.
@@ -227,7 +225,7 @@ export const summary = adminQuery({
       macVersion: { current, next: nextMacVersion(current) },
       defaultTargets: defaultDeployTargets(parts, ahead),
       macDisabledReason: macDisabledReason(viewerIsPeter),
-      macFailure: shown && shown.status === 'failed' && isMacStep(shown.step) ? (shown.macFailure ?? null) : null,
+      failureReason: shown && shown.status === 'failed' ? storedFailureReason(shown) : null,
       run: shown
         ? {
             id: shown._id,
@@ -306,7 +304,7 @@ export const history = adminQuery({
         milestones,
         targets: runTargets(run.targets),
         stepsDone: stepsDoneOf(run),
-        macFailure: run.status === 'failed' && isMacStep(run.step) ? (run.macFailure ?? null) : null,
+        failureReason: run.status === 'failed' ? storedFailureReason(run) : null,
         macVersion: runTargets(run.targets).includes('mac') ? (run.macVersion ?? null) : null,
       });
     }
@@ -545,6 +543,7 @@ export const retry = adminMutation({
       finishedAt: undefined,
       workflowUrl: undefined,
       macFailure: undefined,
+      failureReason: undefined,
       attempt,
     });
     await ctx.scheduler.runAfter(0, internal.deploys.dispatch, { runId: run._id });
@@ -578,6 +577,7 @@ export const retryMac = adminMutation({
       finishedAt: undefined,
       workflowUrl: undefined,
       macFailure: undefined,
+      failureReason: undefined,
       stepsDone,
       macVersion: nextMacVersion(await latestVersion(ctx)),
       attempt,
@@ -712,14 +712,15 @@ async function failRunNow(ctx: MutationCtx, run: Doc<'deployRuns'>, step: Deploy
     if (first) {
       askId = await openAsk(ctx, first, {
         reason: 'blocked',
-        body: `Deploy to main failed · ${shortSha(run.sha)}. ${line} Retry from the project page.${run.workflowUrl ? `\nWorkflow log: ${run.workflowUrl}` : ''}`,
+        body: `Deploy to main failed · ${shortSha(run.sha)}. ${line}${reason ? ` Reason: ${reason}` : ''} Retry from the project page.${run.workflowUrl ? `\nWorkflow log: ${run.workflowUrl}` : ''}`,
         addedBy: 'Deploy to main',
         at: now,
       });
     }
   }
-  const macFailure = isMacStep(step) ? (reason ?? note ?? null) : null;
-  await ctx.db.patch(run._id, { status: 'failed', step, finishedAt: now, ...(askId ? { askId } : {}), ...(macFailure ? { macFailure } : {}) });
+  // The workflow's reason (first failing test or error line), else the Portal's own note.
+  const failureReason = reason ?? note ?? null;
+  await ctx.db.patch(run._id, { status: 'failed', step, finishedAt: now, ...(askId ? { askId } : {}), ...(failureReason ? { failureReason } : {}) });
 }
 
 export const failRun = internalMutation({
@@ -756,7 +757,7 @@ export const report = internalMutation({
     event: eventValidator,
     step: v.optional(stepValidator),
     url: v.optional(v.string()),
-    /** Why a step failed, from the workflow. Kept for a Mac app step. */
+    /** Why a step failed, from the workflow. Kept for every step. */
     reason: v.optional(v.string()),
   },
   handler: async (ctx, args): Promise<{ ok: boolean; wrote: boolean }> => {

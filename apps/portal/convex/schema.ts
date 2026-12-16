@@ -589,8 +589,13 @@ export default defineSchema({
     workflowUrl: v.optional(v.string()),
     /** The version this run's Mac app release takes (`nextMacVersion`). Passed to the workflow. */
     macVersion: v.optional(v.string()),
-    /** Why the Mac app release failed, from the workflow. The web deploy stands. */
+    /** Why the Mac app release failed, on runs from before `failureReason`. No longer written. */
     macFailure: v.optional(v.string()),
+    /**
+     * Why the run failed, one line from the workflow (the first failing test
+     * or error line) or the Portal's note, for any step. Cleared on a retry.
+     */
+    failureReason: v.optional(v.string()),
     /** The open Ask on Peter after a failure. Cleared when a retry succeeds. */
     askId: v.optional(v.id('milestoneNotes')),
   }).index('by_projectId', ['projectId']),

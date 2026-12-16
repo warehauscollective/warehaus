@@ -257,6 +257,9 @@ jobs:
     env:
       DEPLOY_REPORT_SECRET: ${{ secrets.DEPLOY_REPORT_SECRET }}
       DEPLOY_STEP: mac_build
+      # Pin the compiler: a runner-image change must not change it under a deploy.
+      # Xcode 16.4 (Swift 6.1); local Macs run newer Xcode, see apps/mac/README.md.
+      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
       WEB_RAN: ${{ needs.deploy.result == 'success' }}
       # The release number from the Portal. build-release.sh refuses an empty or bad one.
       MARKETING_VERSION: ${{ inputs.mac_version }}

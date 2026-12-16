@@ -389,6 +389,23 @@ describe('The merge run after Ship', () => {
     });
   }
 
+  it('Mac supervisor tests failing on the merged branch: a failed check, back to Building with the first failing line', async () => {
+    const world = seed();
+    await world.pressShip();
+    await world.send({ event: 'started', url: LOG });
+    const reason =
+      'Mac supervisor tests failed on the branch merged with main. apps/mac/Tests/RunnerSupervisorTests/AppUpdateTests.swift:42: error: -[RunnerSupervisorTests.AppUpdateTests testIdle] : XCTAssertTrue failed';
+    assert.deepEqual(await world.send({ event: 'failed', kind: 'checks', reason, url: LOG }), { ok: true, wrote: true });
+    assert.equal(world.row().status, 'Building');
+    assert.equal(world.row().mergeRunFailureKind, 'checks');
+    assert.equal(world.row().mergeRunFailureReason, MERGE_CHECKS_FAILED);
+    const added = world.tasks().filter((task) => task.name === MERGE_FIX_TASK);
+    assert.equal(added.length, 1);
+    assert.match(String(added[0]!.description), /Mac supervisor tests failed on the branch merged with main\.[\s\S]*AppUpdateTests\.swift:42: error:/);
+    assert.equal(world.asks().length, 0);
+    world.bounded();
+  });
+
   it('a workflow failure, or a kind the Portal does not know, is not blamed on the branch', async () => {
     for (const kind of ['workflow', 'something-new', undefined]) {
       const world = seed();

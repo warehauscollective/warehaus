@@ -18,22 +18,37 @@
 # .github/workflows/runner-app-release.yml runs it, from main, by hand.
 set -euo pipefail
 
-: "${RUNNER_APP_PUBLISH_TOKEN:?RUNNER_APP_PUBLISH_TOKEN is not set}"
-SITE="${CONVEX_SITE_URL:-https://unique-turtle-383.convex.site}"
-[[ "$SITE" == "https://unique-turtle-383.convex.site" ]] \
-  || { echo "Refusing to publish to $SITE: runner app releases go to production only." >&2; exit 1; }
-
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
-ZIP="$HERE/build/Warehaus-Portal.zip"
-META="$HERE/build/release.json"
-REASON_FILE="$HERE/build/failure-reason.txt"
-# The reason goes to the log and, one line, to REASON_FILE for the Portal.
+# shellcheck source=failure-reason.sh
+source "$HERE/scripts/failure-reason.sh"
+OUT="${MAC_BUILD_DIR:-$HERE/build}"
+ZIP="$OUT/Warehaus-Portal.zip"
+META="$OUT/release.json"
+REASON_FILE="$OUT/failure-reason.txt"
+# What curl and the Portal answered, for the reason. Never holds the token.
+PUBLISH_LOG="$OUT/publish.log"
+# fail <reason> [log]: the reason goes to the log and, one line, to
+# REASON_FILE for the Portal. With a log, it ends with what the Portal
+# answered, or else the log's first error line (curl's message).
 fail() {
-  echo "$1" >&2
-  mkdir -p "$HERE/build"
-  printf '%s\n' "$1" >"$REASON_FILE"
+  local reason="$1" line=""
+  if [[ -n "${2:-}" ]]; then
+    line="$(grep -m1 '^Portal: ' "$2" 2>/dev/null || true)"
+    if [[ -n "$line" ]]; then line="$(reason_line "$line")"; else line="$(first_error_line "$2")"; fi
+  fi
+  [[ -n "$line" ]] && reason="${reason%.}: $line"
+  echo "$reason" >&2
+  mkdir -p "$OUT"
+  printf '%s\n' "$(reason_line "Publish: $reason" 480)" >"$REASON_FILE"
   exit 1
 }
+mkdir -p "$OUT"
+: >"$PUBLISH_LOG"
+
+[[ -n "${RUNNER_APP_PUBLISH_TOKEN:-}" ]] || fail "RUNNER_APP_PUBLISH_TOKEN is not set."
+SITE="${CONVEX_SITE_URL:-https://unique-turtle-383.convex.site}"
+[[ "$SITE" == "https://unique-turtle-383.convex.site" ]] \
+  || fail "Refusing to publish to $SITE: runner app releases go to production only."
 [[ -f "$ZIP" && -f "$META" ]] || fail "Run scripts/build-release.sh (with notarization) first."
 
 SHA256="$(shasum -a 256 "$ZIP" | awk '{print $1}')"
@@ -54,15 +69,30 @@ authed() {
 
 echo "Publishing $(jq -r '"version \(.version), build \(.build), \(.size) bytes"' "$META")"
 
-UPLOAD_URL="$(authed -X POST "$SITE/runner-app/upload-url" | jq -er .uploadUrl)" \
-  || fail "The Portal did not give an upload URL for the release."
-STORAGE_ID="$(curl --fail-with-body --silent --show-error -X POST \
-  -H "Content-Type: application/zip" --data-binary "@$ZIP" "$UPLOAD_URL" | jq -er .storageId)" \
-  || fail "Uploading the release zip to the Portal failed."
+# answer <response>: what the Portal said, for the reason: its "error", or the
+# body's first line. Logged in PUBLISH_LOG after curl's own message.
+answer() {
+  local said
+  said="$(jq -r '.error // empty' <<<"$1" 2>/dev/null || true)"
+  [[ -n "$said" ]] || said="$(head -n 1 <<<"$1")"
+  [[ -n "$said" ]] && printf 'Portal: %s\n' "$said" >>"$PUBLISH_LOG"
+  return 0
+}
+
+# Each call keeps curl's message (stderr) in PUBLISH_LOG; it never holds the
+# token or the one-time upload URL.
+RESPONSE="$(authed -X POST "$SITE/runner-app/upload-url" 2>>"$PUBLISH_LOG")" || { answer "${RESPONSE:-}"; fail "The Portal did not give an upload URL for the release." "$PUBLISH_LOG"; }
+UPLOAD_URL="$(jq -er .uploadUrl <<<"$RESPONSE")" \
+  || { answer "$RESPONSE"; fail "The Portal did not give an upload URL for the release." "$PUBLISH_LOG"; }
+RESPONSE="$(curl --fail-with-body --silent --show-error -X POST \
+  -H "Content-Type: application/zip" --data-binary "@$ZIP" "$UPLOAD_URL" 2>>"$PUBLISH_LOG")" \
+  || { answer "${RESPONSE:-}"; fail "Uploading the release zip to the Portal failed." "$PUBLISH_LOG"; }
+STORAGE_ID="$(jq -er .storageId <<<"$RESPONSE")" \
+  || { answer "$RESPONSE"; fail "Uploading the release zip to the Portal failed." "$PUBLISH_LOG"; }
 BODY="$(jq -c --arg storageId "$STORAGE_ID" --arg sha "$COMMIT" \
   '. + {storageId: $storageId} + (if $sha == "" then {} else {sha: $sha} end)' "$META")"
-RESULT="$(authed -X POST -H "Content-Type: application/json" --data "$BODY" "$SITE/runner-app/release")" \
-  || fail "The Portal refused the release: $(jq -r '.error // empty' <<<"${RESULT:-}" 2>/dev/null)"
+RESULT="$(authed -X POST -H "Content-Type: application/json" --data "$BODY" "$SITE/runner-app/release" 2>>"$PUBLISH_LOG")" \
+  || { answer "${RESULT:-}"; fail "The Portal refused the release." "$PUBLISH_LOG"; }
 echo "$RESULT" | jq .
-[[ "$(jq -r .ok <<<"$RESULT")" == "true" ]] || fail "The release was not recorded."
+[[ "$(jq -r .ok <<<"$RESULT")" == "true" ]] || { answer "$RESULT"; fail "The release was not recorded." "$PUBLISH_LOG"; }
 echo "Published. Staff see it in Set up runner; runners pick it up between runs."

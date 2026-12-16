@@ -1,11 +1,12 @@
 import AppKit
+import Combine
 import CryptoKit
 import Foundation
 import RunnerSupervisor
 import os
 
 // Self-update between runs, never during one. AppUpdater holds the order:
-// check (on launch and every 15 minutes), download, verify, hold the runner
+// check (on launch, every 15 minutes and after wake), download, verify, hold the runner
 // so it claims nothing new, wait for its runs to end, save the window, swap,
 // relaunch, and roll back if the new app doesn't check in. Silent: no prompt. The work behind it is in
 // three small protocols so the tests use fakes.
@@ -70,6 +71,10 @@ public final class AppUpdater: ObservableObject {
     private var readyApp: URL?
     private var snapshot = RunnerSnapshot()
     private var checking = false
+    private var schedule = Set<AnyCancellable>()
+    private var wakeCheck: Task<Void, Never>?
+
+    static let unreachable = "couldn't reach the Portal"
 
     public init(
         current: AppBuild,
@@ -102,13 +107,70 @@ public final class AppUpdater: ObservableObject {
         MenuState.versionLine(phase, current: current)
     }
 
+    // MARK: When to check
+
+    /// Every 15 minutes (AppUpdateRule.checkInterval), on the main run loop.
+    public static var liveTicks: AnyPublisher<Void, Never> {
+        Timer.publish(every: AppUpdateRule.checkInterval, on: .main, in: .common).autoconnect()
+            .map { _ in () }.eraseToAnyPublisher()
+    }
+
+    /// Each time the Mac wakes from sleep. Posted on the main thread.
+    public static var liveWakes: AnyPublisher<Void, Never> {
+        NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)
+            .map { _ in () }.eraseToAnyPublisher()
+    }
+
+    /// True once `startChecking` ran.
+    public var isScheduled: Bool { !schedule.isEmpty }
+
+    /// Checks now, on every tick and after every wake. A Mac that slept
+    /// through a publish updates on wake; an idle one within one tick of the
+    /// publish. Both publishers deliver on the main thread. Calling it again
+    /// does nothing.
+    public func startChecking(ticks: AnyPublisher<Void, Never>? = nil,
+                              wakes: AnyPublisher<Void, Never>? = nil) {
+        guard schedule.isEmpty else { return }
+        let ticks = ticks ?? Self.liveTicks
+        let wakes = wakes ?? Self.liveWakes
+        ticks.sink { [weak self] in MainActor.assumeIsolated { self?.checkSoon() } }.store(in: &schedule)
+        wakes.sink { [weak self] in MainActor.assumeIsolated { self?.checkAfterWake() } }.store(in: &schedule)
+        checkSoon()
+    }
+
+    private func checkSoon() {
+        Task { await check() }
+    }
+
+    /// Waits for the network, checks, and if the Portal was out of reach
+    /// tries once more a minute later. A second wake replaces the first.
+    private func checkAfterWake() {
+        log.info("Woke from sleep: checking for an update.")
+        wakeCheck?.cancel()
+        wakeCheck = Task { [weak self] in
+            guard let self else { return }
+            await self.sleep(AppUpdateRule.wakeDelay)
+            guard !Task.isCancelled else { return }
+            await self.check()
+            guard !Task.isCancelled, self.phase == .failed(reason: Self.unreachable) else { return }
+            await self.sleep(AppUpdateRule.wakeRetryDelay)
+            guard !Task.isCancelled else { return }
+            await self.check()
+        }
+    }
+
     // MARK: Check and download
 
-    /// On launch and every 15 minutes. A failed check retries at the next one.
+    /// On launch, every 15 minutes and after wake. A failed check retries at
+    /// the next one. With an update already waiting, it tries the install
+    /// again, so a missed runner update can't hold it past one tick.
     public func check() async {
         guard !checking else { return }
         switch phase {
-        case .downloading, .ready, .installing: return
+        case .ready:
+            await installIfSafe()
+            return
+        case .downloading, .installing: return
         default: break
         }
         checking = true
@@ -119,7 +181,7 @@ public final class AppUpdater: ObservableObject {
             release = try await source.latest()
         } catch {
             log.error("Update check failed: \(error.localizedDescription, privacy: .public)")
-            return fail("couldn't reach the Portal")
+            return fail(Self.unreachable)
         }
         guard let release, AppUpdateRule.needsUpdate(installed: current.build, latest: release) else {
             failuresInARow = 0

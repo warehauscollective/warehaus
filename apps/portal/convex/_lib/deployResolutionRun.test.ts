@@ -40,7 +40,7 @@ async function world() {
     step: 'mac_build',
     stepsDone: ['convex', 'vercel'],
     targets: ['web', 'mac'],
-    macFailure: 'The Portal sent no Mac app version.',
+    failureReason: 'The Portal sent no Mac app version.',
     workflowUrl: URL,
     startedBy: seedContact(t, orgId),
     startedAt: 1000,
@@ -83,6 +83,16 @@ describe('claiming a deploy diagnosis', () => {
     const again = await claim();
     assert.equal(again.resumed, true);
     assert.equal(again.runId, work.runId);
+  });
+
+  it('hands the reason of a web step, and of a run stored before every step kept one', async () => {
+    const web = await world();
+    await web.t.db.patch(web.deployId, { step: 'vercel', stepsDone: ['convex'], failureReason: 'Vercel build failed.' });
+    assert.equal((await web.claim()).resolve?.deploy.reason, 'Vercel build failed.');
+
+    const older = await world();
+    await older.t.db.patch(older.deployId, { failureReason: undefined, macFailure: 'Signing failed.' });
+    assert.equal((await older.claim()).resolve?.deploy.reason, 'Signing failed.');
   });
 
   it('hands nothing to an older runner, or one that does not serve the project', async () => {

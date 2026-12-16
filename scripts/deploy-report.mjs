@@ -7,6 +7,8 @@
  *
  * Reads DEPLOY_REPORT_URL, DEPLOY_REPORT_SECRET, DEPLOY_RUN_ID, DEPLOY_SHA,
  * DEPLOY_STEP and WORKFLOW_URL from the environment. It deploys nothing.
+ * Every report carries the run log link: WORKFLOW_URL, or the one GitHub
+ * Actions' own GITHUB_SERVER_URL, GITHUB_REPOSITORY and GITHUB_RUN_ID make.
  * A failure also sends its reason, one line: DEPLOY_FAILURE_REASON, or the
  * first line of the file DEPLOY_FAILURE_REASON_FILE names (the Mac app
  * scripts write apps/mac/build/failure-reason.txt). The Portal shows it on a
@@ -24,11 +26,24 @@ export const EVENTS = new Set([
 
 import { readFileSync } from 'node:fs';
 
-/** One line, at most 300 characters, or null. */
+/** The longest reason sent. The Portal keeps the same (DEPLOY_REASON_MAX). */
+export const REASON_MAX = 500;
+
+/** One line, at most REASON_MAX characters, or null. */
 export function cleanReason(value) {
   if (typeof value !== 'string') return null;
-  const line = value.replace(/\s+/g, ' ').trim().slice(0, 300);
+  const line = value.replace(/\s+/g, ' ').trim().slice(0, REASON_MAX);
   return line || null;
+}
+
+/** The workflow run's log link, or null outside GitHub Actions. */
+export function runUrl(env) {
+  const direct = env.WORKFLOW_URL?.trim();
+  if (direct) return direct;
+  const server = env.GITHUB_SERVER_URL?.trim() || 'https://github.com';
+  const repo = env.GITHUB_REPOSITORY?.trim();
+  const run = env.GITHUB_RUN_ID?.trim();
+  return repo && run ? `${server}/${repo}/actions/runs/${run}` : null;
 }
 
 /** The failure reason from the environment or the file it names, or null. */
@@ -50,12 +65,13 @@ export function reportBody(event, env, reason = null) {
   const sha = env.DEPLOY_SHA?.trim();
   if (!runId || !sha) throw new Error('DEPLOY_RUN_ID and DEPLOY_SHA are required');
   const step = env.DEPLOY_STEP?.trim();
+  const url = runUrl(env);
   return {
     runId,
     sha,
     event,
     ...(event === 'failed' && step && STEPS.has(step) ? { step } : {}),
-    ...(env.WORKFLOW_URL ? { url: env.WORKFLOW_URL } : {}),
+    ...(url ? { url } : {}),
     ...(event === 'failed' && cleanReason(reason) ? { reason: cleanReason(reason) } : {}),
   };
 }

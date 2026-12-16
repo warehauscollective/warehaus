@@ -9,7 +9,7 @@ import type { Doc, Id } from '../_generated/dataModel';
 import type { MutationCtx, QueryCtx } from '../_generated/server';
 import { agentRepo } from './agentRun';
 import { pullNumberFromUrl, type DeployResolutionView } from './deployClaude';
-import { deployFailureLine, deployTargetFor, deployedCommitOf, runTargets, stepsDoneOf } from './deploy';
+import { deployFailureLine, deployTargetFor, deployedCommitOf, runTargets, stepsDoneOf, storedFailureReason } from './deploy';
 
 /** Queued resolutions one claim looks at. A deploy run has at most one open. */
 const RESOLUTION_SCAN = 5;
@@ -123,8 +123,8 @@ export async function deployResolvePayload(ctx: MutationCtx, run: Doc<'agentRuns
         targets: runTargets(deploy.targets),
         macVersion: deploy.macVersion ?? null,
         failure: deployFailureLine(deploy.step, stepsDone.includes('convex'), deploy.targets),
-        /** The workflow's own reason. Only a Mac app step sends one. */
-        reason: deploy.macFailure ?? null,
+        /** The workflow's own reason, for any step, or the Portal's note. */
+        reason: storedFailureReason(deploy),
         workflowUrl: deploy.workflowUrl ?? null,
       },
       /** The commit production web runs. */
