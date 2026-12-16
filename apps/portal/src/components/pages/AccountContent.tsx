@@ -36,6 +36,7 @@ import { NewProjectControl } from '@/components/projects/NewProjectControl';
 import { requestProjectCreate } from '@/lib/data/projectList';
 import { useFixtureCreatePreview, useWritebackEnabled } from '@/hooks/useWritebackEnabled';
 import { ApiTokensPanel } from '@/components/account/ApiTokensPanel';
+import { GetTheApps } from '@/components/account/GetTheApps';
 import { useClientTaskPlatform } from '@/components/clients/useClientTaskPlatform';
 import { NavBreadcrumb } from '@/components/nav/NavBreadcrumb';
 import { useRetryPortalData } from '@/components/providers/PortalDataRetry';
@@ -98,6 +99,7 @@ const SECTION_TITLE: Record<string, string> = {
   notifications: 'Notifications',
   team: 'Team & invites',
   tokens: 'API tokens',
+  apps: 'Get the apps',
 };
 
 export function AccountContent() {
@@ -157,7 +159,7 @@ export function AccountContent() {
   }, [linkedClientId, setSectionFor, clearLinkedClient]);
 
   useEffect(() => {
-    if (isClient && (activeSection === 'team' || activeSection === 'tokens')) {
+    if (isClient && (activeSection === 'team' || activeSection === 'tokens' || activeSection === 'apps')) {
       setSectionFor('account', 'profile');
     }
   }, [isClient, activeSection, setSectionFor]);
@@ -322,6 +324,13 @@ export function AccountContent() {
       onBack={goAccountRoot}
       parent={{ label: 'Account', onClick: goAccountRoot }}
       current="Team & invites"
+    />
+  ) : isStaff && activeSection === 'apps' ? (
+    <NavBreadcrumb
+      back="mobile"
+      onBack={goAccountRoot}
+      parent={{ label: 'Account', onClick: goAccountRoot }}
+      current="Get the apps"
     />
   ) : null;
   return (
@@ -545,6 +554,12 @@ export function AccountContent() {
       {isStaff && activeSection === 'tokens' && (
         <PortalTilePane>
           <ApiTokensPanel live={page.live} hostSlug={hostSlug} />
+        </PortalTilePane>
+      )}
+
+      {isStaff && activeSection === 'apps' && (
+        <PortalTilePane>
+          <GetTheApps live={page.live} preview={preview} hostSlug={hostSlug} />
         </PortalTilePane>
       )}
 
