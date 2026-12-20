@@ -35,7 +35,9 @@ import { usePortalAuth } from '@/hooks/usePortalAuth';
 import { api } from '@convex/_generated/api';
 import type { Id } from '@convex/_generated/dataModel';
 import type { MilestoneRoadmapView, RoadmapChild } from '@convex/_lib/milestones';
-import { ProjectBreadcrumb } from '@/components/nav/ProjectBreadcrumb';
+import { CompactPageLead, ProjectBreadcrumb } from '@/components/nav/ProjectBreadcrumb';
+import { PageHeader, type PageHeaderAction } from '@/components/layout/PageHeader';
+import { usePublishPhoneTopBarBack } from '@/components/layout/phoneTopBar';
 import { PrimaryButton } from '@/components/ui/primitives';
 import { useSafeQuery } from '@/hooks/useSafeQuery';
 import { useFixtureMilestonePreview } from '@/lib/data/fixtureMilestonePreview';
@@ -84,6 +86,7 @@ import {
 } from '@/lib/data/milestoneFilterAddress';
 import { CreateMilestone } from './MilestoneForms';
 import { MilestoneDetail } from './MilestoneDetailView';
+import { projectPageSearchKey } from './milestoneHeader';
 import { RunnerHealth } from './RunnerStatus';
 import { DeployLog, useDeploysTab } from './DeployLog';
 import { DeployToMain } from './DeployToMain';
@@ -365,15 +368,16 @@ export function ProjectRoadmap({
     if (opening.from !== 'none') setOpenedFiltered(true);
     if (opening.from === 'address') writeStoredMilestoneView(store, project.id, opening.view);
     if (opening.from === 'stored') replaceSearch(searchWithMilestoneView(window.location.search, opening.view, staff));
-    // The rest is read again only when something other than the filters changed.
-    const pageSearch = `${fixtures}|${project.id}|${searchWithoutMilestoneFilters(searchKey)}`;
+    // `?milestone=<id>` (a warehaus://milestone link from the Mac app) opens that milestone.
+    const linked = milestoneFromSearch(searchKey);
+    if (linked) setOpenMilestoneId(linked);
+    // The rest is read again only when something other than the filters or the open milestone changed,
+    // so closing a milestone (which clears `?milestone=`) keeps the project tab you came from.
+    const pageSearch = `${fixtures}|${project.id}|${projectPageSearchKey(searchWithoutMilestoneFilters(searchKey), MILESTONE_PARAM)}`;
     if (pageSearchRead.current === pageSearch) return;
     pageSearchRead.current = pageSearch;
     setMilestoneLayout(params.get('layout') === 'board' ? 'board' : 'list');
     setDoneExpanded(params.get('done') === 'open');
-    // `?milestone=<id>` (a warehaus://milestone link from the Mac app) opens that milestone.
-    const linked = milestoneFromSearch(searchKey);
-    if (linked) setOpenMilestoneId(linked);
     if (!fixtures) return;
     setNeedDismissed(params.get('banner') === 'dismissed' || readNeedBannerDismissed(project.id));
     setHideNeedBanner(params.get('banner') === 'hidden');
@@ -398,6 +402,15 @@ export function ProjectRoadmap({
     if ((!detailsPreview && !loopPreview) || !previewMilestoneId) return;
     setOpenMilestoneId((current) => current ?? previewMilestoneId);
   }, [detailsPreview, loopPreview, previewMilestoneId]);
+
+  // Page header compact state; the phone top bar shows the project name once compact.
+  const [headerCompact, setHeaderCompact] = useState(false);
+  usePublishPhoneTopBarBack(
+    'projects',
+    onBackToProjects && openMilestoneId == null
+      ? { parent: 'Projects', title: project.name, compact: headerCompact, onBack: onBackToProjects }
+      : null,
+  );
 
   const deploysTab = useDeploysTab({ projectId: project.id, staff, fixtures, live, hostSlug, page: Boolean(onBackToProjects) });
   const milestoneApi = milestoneQueryAvailability({ fixtures, error: query.error });
@@ -669,16 +682,123 @@ export function ProjectRoadmap({
     }, 50);
   };
 
+  const backToProjects = () => onBackToProjects?.();
+  // Deploy to main from the compact row's More menu: back to the full header, then its own button.
+  const deployButton = () =>
+    typeof document === 'undefined'
+      ? null
+      : document.querySelector<HTMLButtonElement>('[data-testid="deploy-to-main"] span > button:not([aria-disabled="true"])');
+  const openDeployFromCompact = () => {
+    const scroller = document.querySelector<HTMLElement>('[data-testid="project-roadmap"]')?.closest<HTMLElement>('[data-page-scroll]');
+    scroller?.scrollTo({ top: 0 });
+    window.requestAnimationFrame(() => {
+      const button = deployButton();
+      button?.focus({ preventScroll: true });
+      button?.click();
+    });
+  };
+  const headerSubtitle =
+    page && projectTab === 'resources'
+      ? staff
+        ? 'Brief, glossary, decisions and resources for this project'
+        : 'Resources for this project'
+      : 'Project details · Every task belongs to a milestone';
+  const headerAction = staff ? (
+    page && projectTab === 'resources' ? (
+      <MilestoneListButton onClick={() => void startGrilling()} disabled={grillingBusy}>Start grilling</MilestoneListButton>
+    ) : (
+      <div data-testid="project-heading-actions" className="flex min-w-0 flex-col items-start gap-6 lg:flex-row lg:items-center lg:gap-4">
+        <RunnerHealth
+          projectId={project.id}
+          staff={staff}
+          fixtures={fixtures}
+          live={live}
+          hostSlug={hostSlug}
+          onAddRepo={page && details ? openRepoSetting : undefined}
+        />
+        <DeployToMain projectId={project.id} staff={staff} fixtures={fixtures} live={live} hostSlug={hostSlug} onOpenMilestone={setOpenMilestoneId} />
+        <MilestoneListButton onClick={() => setCreateOpen(true)}>New milestone</MilestoneListButton>
+      </div>
+    )
+  ) : null;
+  const heading = <PageHeading measure title={project.name} subtitle={headerSubtitle} action={headerAction} />;
+  const contextNotes = (
+    <>
+      {page && staff && projectTab === 'resources' && projectContext.view?.summary.incomplete ? (
+        <ContextIncompleteChip />
+      ) : null}
+      {page && staff && projectTab === 'resources' && grillingError ? (
+        <p role="alert" data-testid="project-grilling-error" style={{ margin: 0, fontSize: 12, lineHeight: '18px', color: 'var(--danger-text)' }}>
+          {grillingError}
+        </p>
+      ) : null}
+    </>
+  );
+  const projectTabs = page ? (
+    <TabRow
+      label="Project"
+      idPrefix="project"
+      active={projectTab}
+      onChange={(id) => setProjectTab(id as ProjectTab)}
+      tabs={[
+        { id: 'milestones', label: 'Milestones' },
+        { id: 'resources', label: 'Context' },
+        { id: 'activity', label: 'Activity' },
+        { id: 'details', label: 'Project details' },
+        ...(deploysTab ? [{ id: 'deploys', label: 'Deploys' }] : []),
+      ]}
+    />
+  ) : null;
+  // Desktop compact row actions, in full-header order (docs/design/page-width-and-header.md).
+  const compactActions: PageHeaderAction[] = !staff
+    ? []
+    : projectTab === 'resources'
+      ? [{ id: 'start-grilling', label: 'Start grilling', onSelect: () => void startGrilling() }]
+      : [
+          { id: 'new-milestone', label: 'New milestone', onSelect: () => setCreateOpen(true) },
+          {
+            id: 'deploy-to-main',
+            label: 'Deploy to main',
+            available: () => deployButton() != null,
+            onSelect: openDeployFromCompact,
+          },
+        ];
+  // Runner chip, Deploy to main and New milestone: three things, so the compact row uses More.
+  const compactActionCount = projectTab === 'resources' ? compactActions.length : compactActions.length + 1;
+
   return (
     <section data-testid="project-roadmap" className="flex flex-col gap-6">
       {openTaskLive}
       {page && !selected ? (
-        <ProjectBreadcrumb
-          back={{ label: 'Projects', onClick: () => onBackToProjects?.() }}
-          trail={[
-            { label: 'Projects', onClick: () => onBackToProjects?.(), testId: 'nav-breadcrumb-parent' },
-            { label: project.name, testId: 'nav-breadcrumb-current' },
-          ]}
+        <PageHeader
+          testId="project-page-header"
+          breadcrumb={
+            <ProjectBreadcrumb
+              phoneBack={false}
+              back={{ label: 'Projects', onClick: backToProjects }}
+              trail={[
+                { label: 'Projects', onClick: backToProjects, testId: 'nav-breadcrumb-parent' },
+                { label: project.name, testId: 'nav-breadcrumb-current' },
+              ]}
+            />
+          }
+          full={
+            <>
+              {heading}
+              {contextNotes}
+            </>
+          }
+          compact={
+            <CompactPageLead
+              back={{ label: 'Projects', onClick: backToProjects }}
+              trail={[{ label: 'Projects', onClick: backToProjects, testId: 'nav-compact-parent' }]}
+              title={project.name}
+            />
+          }
+          tabs={projectTabs}
+          compactActions={compactActions}
+          actionCount={compactActionCount}
+          onCompactChange={setHeaderCompact}
         />
       ) : null}
 
@@ -710,45 +830,7 @@ export function ProjectRoadmap({
         />
       ) : (
         <>
-          <PageHeading
-            measure
-            title={project.name}
-            subtitle={
-              page && projectTab === 'resources'
-                ? staff
-                  ? 'Brief, glossary, decisions and resources for this project'
-                  : 'Resources for this project'
-                : 'Project details · Every task belongs to a milestone'
-            }
-            action={
-              staff ? (
-                page && projectTab === 'resources' ? (
-                  <MilestoneListButton onClick={() => void startGrilling()} disabled={grillingBusy}>Start grilling</MilestoneListButton>
-                ) : (
-                  <div data-testid="project-heading-actions" className="flex min-w-0 flex-col items-start gap-6 lg:flex-row lg:items-center lg:gap-4">
-                    <RunnerHealth
-                      projectId={project.id}
-                      staff={staff}
-                      fixtures={fixtures}
-                      live={live}
-                      hostSlug={hostSlug}
-                      onAddRepo={page && details ? openRepoSetting : undefined}
-                    />
-                    <DeployToMain projectId={project.id} staff={staff} fixtures={fixtures} live={live} hostSlug={hostSlug} onOpenMilestone={setOpenMilestoneId} />
-                    <MilestoneListButton onClick={() => setCreateOpen(true)}>New milestone</MilestoneListButton>
-                  </div>
-                )
-              ) : null
-            }
-          />
-          {page && staff && projectTab === 'resources' && projectContext.view?.summary.incomplete ? (
-            <ContextIncompleteChip />
-          ) : null}
-          {page && staff && projectTab === 'resources' && grillingError ? (
-            <p role="alert" data-testid="project-grilling-error" style={{ margin: 0, fontSize: 12, lineHeight: '18px', color: 'var(--danger-text)' }}>
-              {grillingError}
-            </p>
-          ) : null}
+          {page ? null : heading}
           {grillingOpen && staff ? (
             <GrillSessionModal
               target={{ kind: 'project', projectId: project.id, name: project.name }}
@@ -768,21 +850,6 @@ export function ProjectRoadmap({
                 if (fixtures) return;
                 await finishMilestoneGrilling({ hostSlug, milestoneId: milestoneGrill.id as Id<'milestones'> });
               }}
-            />
-          ) : null}
-          {page ? (
-            <TabRow
-              label="Project"
-              idPrefix="project"
-              active={projectTab}
-              onChange={(id) => setProjectTab(id as ProjectTab)}
-              tabs={[
-                { id: 'milestones', label: 'Milestones' },
-                { id: 'resources', label: 'Context' },
-                { id: 'activity', label: 'Activity' },
-                { id: 'details', label: 'Project details' },
-                ...(deploysTab ? [{ id: 'deploys', label: 'Deploys' }] : []),
-              ]}
             />
           ) : null}
           <TabPanelFade

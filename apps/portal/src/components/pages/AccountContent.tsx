@@ -50,6 +50,7 @@ import { openPortalHref } from '@/lib/nav/openPortalHref';
 import { useMaxWidth } from '@/lib/design/useMaxWidth';
 import { type ClientListFilter } from '@/lib/data/clientList';
 import { clearSearchParam } from '@/lib/nav/clearSearchParam';
+import { ReadingWidth } from '@/components/layout/PageWidth';
 
 const LONG_CLIENT = 'Northwind Foods and Northwind Kitchen Holdings International';
 const LONG_PROJECT = 'Spring menu launch for all Northwind Foods locations';
@@ -472,6 +473,7 @@ export function AccountContent() {
 
       {activeSection === 'profile' && (
         <PortalTilePane>
+          <ReadingWidth>
           <AccountProfile
             name={portalSession?.name ?? ''}
             email={portalSession?.email ?? ''}
@@ -485,12 +487,15 @@ export function AccountContent() {
               })();
             }}
           />
+          </ReadingWidth>
         </PortalTilePane>
       )}
 
       {activeSection === 'notifications' && (
         <PortalTilePane>
-          <NotificationSettings staff={isStaff} live={page.live} hostSlug={hostSlug} />
+          <ReadingWidth>
+            <NotificationSettings staff={isStaff} live={page.live} hostSlug={hostSlug} />
+          </ReadingWidth>
         </PortalTilePane>
       )}
 

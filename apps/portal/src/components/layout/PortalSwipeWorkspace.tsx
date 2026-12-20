@@ -10,6 +10,7 @@ import { ResourcesContent } from '@/components/pages/ResourcesContent';
 import { ActivityContent } from '@/components/pages/ActivityContent';
 import { AccountContent } from '@/components/pages/AccountContent';
 import { tabPanelShellLayout } from './tabPanelShellLayout';
+import { PageWidth } from './PageWidth';
 import { PortalPanelBoundary } from './PortalPanelBoundary';
 import { PortalRouteSurface } from './PortalRouteSurface';
 import { PortalTabSidebar } from './PortalSidebar';
@@ -38,10 +39,10 @@ function TabPanelShell({
 }) {
   const layout = tabPanelShellLayout();
   return (
-    <div className={layout.shellClassName} style={{ touchAction: 'pan-x pan-y' }}>
+    <PageWidth className={layout.shellClassName} style={{ touchAction: 'pan-x pan-y' }}>
       <PortalTabSidebar tab={tab} />
       <div className={layout.contentClassName}>{children}</div>
-    </div>
+    </PageWidth>
   );
 }
 

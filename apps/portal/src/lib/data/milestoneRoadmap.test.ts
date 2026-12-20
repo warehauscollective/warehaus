@@ -773,11 +773,15 @@ describe('MilestoneDetailView', () => {
     assert.equal(field(changes, 'milestone-approval'), 'Changes requested');
   });
 
-  it('ends the detail trail at Milestones', () => {
+  it('ends the detail trail at the milestone, in the pinned Page header', () => {
     const html = renderDetail(tileMilestone({ name: 'Brand system' }), true);
-    assert.match(html, /data-testid="nav-breadcrumb-current"[^>]*>Milestones</);
-    assert.equal(html.includes('>Brand system</span>'), false);
+    assert.match(html, /data-testid="nav-breadcrumb-parent"[^>]*>Projects</);
+    assert.match(html, /data-testid="nav-breadcrumb-current"[^>]*>Brand system</);
+    assert.equal(html.includes('>Milestones<'), false);
     assert.match(html, /class="portal-crumb"/);
+    assert.match(html, /data-testid="milestone-page-header-pinned"/);
+    assert.match(html, /data-testid="milestone-header-status"[^>]*>[\s\S]*?Building</);
+    assert.match(html, /data-testid="page-header-compact-title"[^>]*>Brand system</);
   });
 
   it('does not offer the old Review milestone control', () => {

@@ -144,8 +144,8 @@ describe('runner status is staff only', () => {
     assert.match(source, /querying \? \{ projectId: projectId as Id<'projects'>, hostSlug \} : 'skip'/);
     assert.match(source, /querying && open && step === 'confirm' \? \{ code, hostSlug \} : 'skip'/);
     assert.match(source, /if \(!staff \|\| now == null\) return null;/);
-    // The chip sits inside the staff branch of the heading action.
-    const action = roadmap.slice(roadmap.indexOf('action={'), roadmap.indexOf('<RunnerHealth') + 1);
+    // The chip sits inside the staff branch of the heading action (the Page header's full slot).
+    const action = roadmap.slice(roadmap.indexOf('const headerAction ='), roadmap.indexOf('<RunnerHealth') + 1);
     assert.match(action, /staff \? \(/);
     assert.equal((roadmap.match(/<RunnerHealth/g) ?? []).length, 1);
   });

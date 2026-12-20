@@ -6,7 +6,9 @@
 export const PHONE_SCROLL_INSET = 'max-lg:pt-6';
 
 /**
- * One shell for every tab: the Projects layout.
+ * One shell for every tab: the Projects layout. It renders as the Page width
+ * (PageWidth.tsx): capped at 1920px and centred, with the side margins.
+ * Pages inside it do not set their own max width.
  * Phone is pt-4 (wordmark at y≈31) and pb-0 so the scroller reaches the
  * bottom of the viewport and content can move under the dock.
  * Desktop is 24px top (lg:pt-6) with the dock clearance below the fold.

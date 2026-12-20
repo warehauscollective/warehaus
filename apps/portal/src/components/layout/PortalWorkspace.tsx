@@ -3,12 +3,14 @@
 import type { ReactNode } from 'react';
 import { Bevel } from '@warehaus/ui';
 import { PORTAL_PANEL_GAP_VAR, PORTAL_SURFACE_RADIUS } from '@/lib/design/portal-chrome';
+import { PageHeader, type PageHeaderProps } from '@/components/layout/PageHeader';
 import { PHONE_SCROLL_INSET } from '@/components/layout/tabPanelShellLayout';
 
 /**
  * Desktop portal chrome for a single tab: fixed above-the-fold workspace.
  * Rows navigate or open an existing modal. There is no right-side inspector.
  * Mobile keeps a simpler stacked scroll (lg: and below).
+ * The title block is the shared Page header (PageHeader.tsx).
  */
 export function PortalWorkspace({
   eyebrow,
@@ -24,62 +26,24 @@ export function PortalWorkspace({
   actions?: ReactNode;
   /** 2 clamps a long title to two lines. The default stays one line. */
   titleLines?: 1 | 2;
-  /** When true, skip the eyebrow/title/actions header bar. */
+  /** When true, skip the shared Page header (the page draws its own). */
   hideHeader?: boolean;
   /** Nested-route trail. Replaces the eyebrow when set. */
   breadcrumb?: ReactNode;
   children: ReactNode;
 }) {
   return (
-    <PortalWorkspaceFrame hideHeader={hideHeader} header={
-      <>
-          <div className="min-w-0">
-            {breadcrumb ? (
-              breadcrumb
-            ) : (
-              <p
-                className="ds-mono"
-                style={{
-                  fontSize: 'var(--t-xs)',
-                  textTransform: 'uppercase',
-                  letterSpacing: '0.16em',
-                  color: 'var(--muted)',
-                }}
-              >
-                {eyebrow}
-              </p>
-            )}
-            <h1
-              className={titleLines === 2 ? 'portal-page-title type-display normal-case' : 'portal-page-title type-display truncate normal-case'}
-              style={{
-                fontSize: 'clamp(1.5rem, 1.2rem + 1vw, 2rem)',
-                marginTop: breadcrumb ? 10 : '0.35rem',
-                lineHeight: 1.15,
-                minWidth: 0,
-                maxWidth: '100%',
-                ...(titleLines === 2
-                  ? {
-                      display: '-webkit-box',
-                      WebkitLineClamp: 2,
-                      WebkitBoxOrient: 'vertical' as const,
-                      overflow: 'hidden',
-                    }
-                  : {}),
-              }}
-            >
-              {title}
-            </h1>
-          </div>
-          {actions ? <div className="flex flex-wrap items-center gap-2">{actions}</div> : null}
-      </>
-    }>
-        <div className="min-h-0 min-w-0 flex-1 lg:overflow-hidden">{children}</div>
+    <PortalWorkspaceFrame
+      hideHeader={hideHeader}
+      header={{ eyebrow, title, actions, breadcrumb, titleLines }}
+    >
+      <div className="min-h-0 min-w-0 flex-1 lg:overflow-hidden">{children}</div>
     </PortalWorkspaceFrame>
   );
 }
 
 /**
- * Phone inset sits on this header, directly under the phone header.
+ * Phone inset sits on the Page header, directly under the phone top bar.
  * A hidden header has no titled block, so the page scroller carries the 24px instead.
  */
 export function PortalWorkspaceFrame({
@@ -88,27 +52,12 @@ export function PortalWorkspaceFrame({
   children,
 }: {
   hideHeader?: boolean;
-  header?: ReactNode;
+  header?: PageHeaderProps;
   children?: ReactNode;
 }) {
   return (
     <div className="flex h-full min-h-0 flex-col lg:overflow-hidden">
-      {!hideHeader ? (
-        <header
-          className="flex max-lg:pt-6 shrink-0 flex-wrap items-end justify-between gap-3 lg:pt-[var(--s-5)]"
-          data-testid="workspace-title"
-          style={{
-            position: 'relative',
-            zIndex: 2,
-            background: 'var(--bg)',
-            boxShadow: 'none',
-            paddingBottom: 'var(--s-4)',
-            borderBottom: '1px solid var(--border)',
-          }}
-        >
-          {header}
-        </header>
-      ) : null}
+      {!hideHeader ? <PageHeader {...header} testId="workspace-title" /> : null}
       <div
         className={`flex min-h-0 flex-1 flex-col lg:flex-row lg:overflow-hidden${hideHeader ? '' : ' pt-4'}`}
         data-testid="workspace-body"
