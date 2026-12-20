@@ -18,7 +18,10 @@ import {
   NO_DEPLOY_PARTS,
   defaultDeployTargets,
   deployParts,
+  cleanFailureLog,
+  deployPartlyDeployed,
   deploySkipSteps,
+  DEPLOY_LOG_MAX_BYTES,
   deployStepPlan,
   deployStepStates,
   deployTargetsAllowed,
@@ -318,9 +321,51 @@ describe('deploy reports', () => {
       changed: true,
       next: { status: 'running', step: 'vercel', convexDone: true, stepsDone: ['convex'] },
     });
-    assert.deepEqual(deploySkipSteps(retried), ['convex']);
-    assert.deepEqual(deploySkipSteps({ convexDone: true }), ['convex']);
+    // Convex and Vercel redeploy from one commit: a web retry never skips Convex.
+    assert.deepEqual(deploySkipSteps(retried), []);
+    assert.deepEqual(deploySkipSteps({ convexDone: true }), []);
+    // With the web deployed (a Mac app retry), both web steps and the done Mac steps are skipped.
     assert.deepEqual(deploySkipSteps({ stepsDone: ['convex', 'vercel', 'mac_build'], targets: ['web', 'mac'] }), ['convex', 'vercel', 'mac_build']);
+    assert.deepEqual(deploySkipSteps({ stepsDone: ['convex', 'mac_build'], targets: ['web', 'mac'] }), ['mac_build']);
+  });
+
+  it('a run is Partly deployed only when Convex deployed and Vercel failed', () => {
+    assert.equal(deployPartlyDeployed({ status: 'failed', step: 'vercel', stepsDone: ['convex'], targets: ['web'] }), true);
+    assert.equal(deployPartlyDeployed({ status: 'failed', step: 'vercel', convexDone: true }), true);
+    assert.equal(deployPartlyDeployed({ status: 'failed', step: 'convex', stepsDone: [] }), false);
+    assert.equal(deployPartlyDeployed({ status: 'failed', step: 'vercel', stepsDone: [] }), false);
+    assert.equal(deployPartlyDeployed({ status: 'running', step: 'vercel', stepsDone: ['convex'] }), false);
+    assert.equal(deployPartlyDeployed({ status: 'failed', step: 'mac_build', stepsDone: ['convex', 'vercel'], targets: ['web', 'mac'] }), false);
+  });
+
+  it('cleans a failed step log: tail of 4096 bytes, tokens masked, colours gone', () => {
+    const long = `${'x'.repeat(5000)}\nError: build failed`;
+    const kept = cleanFailureLog(long)!;
+    assert.ok(Buffer.byteLength(kept, 'utf8') <= DEPLOY_LOG_MAX_BYTES);
+    assert.match(kept, /Error: build failed$/);
+    // A cut never leaves half a character behind.
+    const wide = cleanFailureLog('é'.repeat(3000))!;
+    assert.ok(Buffer.byteLength(wide, 'utf8') <= DEPLOY_LOG_MAX_BYTES);
+    assert.ok(!wide.includes('\ufffd'));
+    const masked = cleanFailureLog(
+      [
+        '\u001b[31mError\u001b[0m: request failed',
+        'Authorization: Bearer abcdefghijklmnop1234',
+        'CONVEX_DEPLOY_KEY=prod:unique-turtle-383|eyJ2MiI6ImFiY2RlZmdoaWprbG1ub3AifQ==',
+        'token ghp_abcdefghijklmnopqrstuvwxyz0123456789',
+        'commit ' + 'a'.repeat(40),
+      ].join('\r\n'),
+    )!;
+    assert.ok(!masked.includes('abcdefghijklmnop1234'));
+    assert.ok(!masked.includes('eyJ2MiI6'));
+    assert.ok(!masked.includes('ghp_'));
+    assert.ok(!masked.includes('\u001b'));
+    assert.ok(!masked.includes('\r'));
+    assert.match(masked, /^Error: request failed/);
+    assert.match(masked, /CONVEX_DEPLOY_KEY=\[masked\]/);
+    assert.ok(masked.includes('a'.repeat(40)), 'a commit sha is kept');
+    assert.equal(cleanFailureLog('  \n '), null);
+    assert.equal(cleanFailureLog(42), null);
   });
 
   it('gives every step its state', () => {
@@ -484,7 +529,14 @@ describe('counter and button', () => {
       label: 'Deploying…',
       button: { label: 'Deploying…', disabled: true },
     });
+    // The failed fixture is Convex deployed, then Vercel failed: Partly deployed.
     assert.deepEqual(deployChipCopy(deployFixture('failed')), {
+      state: 'partly',
+      label: 'Partly deployed',
+      button: { label: 'Retry', disabled: false },
+    });
+    const failedAtConvex = deployFixture('failed')!;
+    assert.deepEqual(deployChipCopy({ ...failedAtConvex, run: { ...failedAtConvex.run!, step: 'convex', convexDone: false, partlyDeployed: false } }), {
       state: 'failed',
       label: 'Deploy failed',
       button: { label: 'Retry', disabled: false },

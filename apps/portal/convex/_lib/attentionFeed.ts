@@ -17,6 +17,8 @@
  *   the task is Blocked with a Blocked cause (Needs input, Failed, Stalled),
  *   the alert carries the cause.
  * - The viewer's own actions are left out: an Ask they raised themselves.
+ * - An urgent Ask (a Partly deployed Deploy to main) carries `urgent` and
+ *   comes first.
  * - Each kind follows a notification preference (`ATTENTION_PREF`).
  * - Archived milestones and clients staff may not read are left out.
  *
@@ -48,6 +50,8 @@ export type AttentionAlert = {
   createdAt: number;
   /** The Blocked cause of a blocked Ask's task. Absent on every other alert. */
   cause?: BlockedCause;
+  /** An urgent Ask, such as a Partly deployed Deploy to main. Shown first. Absent otherwise. */
+  urgent?: true;
 };
 
 export type AttentionFeed = { count: number; alerts: AttentionAlert[] };
@@ -149,7 +153,17 @@ export async function loadAttentionFeed(ctx: QueryCtx, identity: PortalIdentity)
     const blockedTask = ask.reason === 'blocked' && ask.taskId ? ask.taskId : null;
     const cause = kind === 'ask' && blockedTask ? askCause(ask, await ctx.db.get(blockedTask)) : null;
     const url = blockedTask ? troubleshootLink(blockedTask) : ask.taskId ? taskLink(ask.taskId) : milestoneLink(milestone);
-    alerts.push({ id: ask._id, kind, title, url, createdAt: ask.createdAt, ...(cause ? { cause } : {}) });
+    alerts.push({
+      id: ask._id,
+      kind,
+      title,
+      url,
+      createdAt: ask.createdAt,
+      ...(cause ? { cause } : {}),
+      ...(ask.urgent === true ? { urgent: true as const } : {}),
+    });
   }
+  // Urgent alerts first; the sort is stable, so each group stays newest first.
+  alerts.sort((a, b) => Number(b.urgent === true) - Number(a.urgent === true));
   return { count: alerts.length, alerts };
 }

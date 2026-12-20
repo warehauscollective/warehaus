@@ -596,6 +596,14 @@ export default defineSchema({
      * or error line) or the Portal's note, for any step. Cleared on a retry.
      */
     failureReason: v.optional(v.string()),
+    /**
+     * The failure record's log: about the last 4 KB (`DEPLOY_LOG_MAX_BYTES`) of
+     * the failed step's output, tokens masked, from the workflow. Staff only:
+     * `deploys.summary` returns it and no client query reads it. Cleared on a retry.
+     */
+    failureLog: v.optional(v.string()),
+    /** When `failureLog` was stored. */
+    failureLogAt: v.optional(v.number()),
     /** The open Ask on Peter after a failure. Cleared when a retry succeeds. */
     askId: v.optional(v.id('milestoneNotes')),
   }).index('by_projectId', ['projectId']),
@@ -985,6 +993,8 @@ export default defineSchema({
     reason: v.optional(v.union(v.literal('approval'), v.literal('blocked'), v.literal('design'))),
     /** The blocked task. Absent on an approval request. */
     taskId: v.optional(v.id('tasks')),
+    /** An urgent Ask, such as a Partly deployed Deploy to main. Absent otherwise. */
+    urgent: v.optional(v.literal(true)),
   })
     .index('by_milestone_createdAt', ['milestoneId', 'createdAt'])
     .index('by_open', ['open', 'createdAt'])

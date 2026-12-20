@@ -53,7 +53,7 @@ export function DeployCounter({ copy, onOpen }: { copy: DeployChipCopy; onOpen?:
         whiteSpace: 'nowrap',
       }}
     >
-      {copy.state === 'failed' ? (
+      {copy.state === 'failed' || copy.state === 'partly' ? (
         <span aria-hidden="true" style={{ width: 8, height: 8, borderRadius: 999, background: 'var(--danger)' }} />
       ) : null}
       {copy.label}

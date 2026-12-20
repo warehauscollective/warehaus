@@ -296,6 +296,65 @@ export function cleanFailureReason(value: unknown): string | null {
   return line || null;
 }
 
+/** The longest failed-step log kept, in UTF-8 bytes: about the last 4 KB. scripts/deploy-report.mjs keeps the same. */
+export const DEPLOY_LOG_MAX_BYTES = 4096;
+
+/** What a masked token reads as in a stored log. */
+export const DEPLOY_LOG_MASK = '[masked]';
+
+/**
+ * Anything in a log that looks like a token, key or secret. scripts/deploy-report.mjs
+ * masks with the same patterns before it sends, and the Portal masks again on store.
+ * A commit sha (40 lower-case hex) is not masked.
+ */
+const TOKEN_PATTERNS: readonly RegExp[] = [
+  /\b(Bearer|Basic|token)\s+[A-Za-z0-9._~+/=-]{8,}/gi,
+  /\b(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})/g,
+  /\b(prod|preview|dev|project):[A-Za-z0-9_-]+\|[A-Za-z0-9+/=_-]{16,}/g,
+  /\b(sk|pk|rk)_(live|test)_[A-Za-z0-9]{8,}/g,
+  /\b(sk-[A-Za-z0-9_-]{16,})/g,
+  /\b([A-Z0-9_]*(TOKEN|SECRET|KEY|PASSWORD|PASSWD)[A-Z0-9_]*)\s*[=:]\s*("[^"\n]*"|'[^'\n]*'|\S+)/gi,
+  /\b(?=[A-Za-z0-9+/_-]*[A-Z])(?=[A-Za-z0-9+/_-]*[a-z])(?=[A-Za-z0-9+/_-]*[0-9])[A-Za-z0-9+/_-]{32,}={0,2}/g,
+];
+
+/** The log with every token-like value replaced by `DEPLOY_LOG_MASK`. */
+export function maskDeployLog(text: string): string {
+  let out = text;
+  for (const pattern of TOKEN_PATTERNS) {
+    out = out.replace(pattern, (match, ...groups) => {
+      // A `NAME=value` match keeps the name, so the log still says what was set.
+      const name = typeof groups[0] === 'string' && /(TOKEN|SECRET|KEY|PASSWORD|PASSWD)/i.test(groups[0]) && /[=:]/.test(match) ? groups[0] : null;
+      return name ? `${name}=${DEPLOY_LOG_MASK}` : DEPLOY_LOG_MASK;
+    });
+  }
+  return out;
+}
+
+/** The last `max` UTF-8 bytes of `text`, never starting inside a character. */
+export function tailBytes(text: string, max: number = DEPLOY_LOG_MAX_BYTES): string {
+  const bytes = new TextEncoder().encode(text);
+  if (bytes.length <= max) return text;
+  let start = bytes.length - max;
+  // Skip UTF-8 continuation bytes so the tail starts on a whole character.
+  while (start < bytes.length && (bytes[start]! & 0xc0) === 0x80) start += 1;
+  return new TextDecoder().decode(bytes.subarray(start));
+}
+
+/**
+ * The failed step's log from the workflow: line endings made plain, control
+ * characters and ANSI colours removed, tokens masked, at most the last
+ * `DEPLOY_LOG_MAX_BYTES` bytes. Null when nothing is left.
+ */
+export function cleanFailureLog(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const plain = value
+    .replace(/\u001b\[[0-9;?]*[A-Za-z]/g, '')
+    .replace(/\r\n?/g, '\n')
+    .replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '');
+  const log = tailBytes(maskDeployLog(plain)).replace(/^\n+/, '').trimEnd();
+  return log || null;
+}
+
 /** The prefix build-release.sh gives a supervisor test failure in the Mac app build step. */
 export const MAC_TESTS_REASON_PREFIX = 'Mac tests:';
 
@@ -417,10 +476,34 @@ export function storedFailureReason(run: { step?: DeployStep; failureReason?: st
   return run.failureReason ?? (isMacStep(run.step) ? (run.macFailure ?? null) : null);
 }
 
-/** The steps a retry skips because they already succeeded on this commit. */
+/**
+ * The steps a retry skips because they already succeeded on this commit.
+ * Convex and Vercel redeploy together from one commit: the web steps are
+ * skipped only when both are done (a Mac app retry after the web deployed).
+ * A web retry after a Partly deployed run skips nothing on the web.
+ */
 export function deploySkipSteps(run: { stepsDone?: readonly DeployStep[] | null; convexDone?: boolean | null; targets?: readonly DeployTargetKey[] | null }): DeployWorkStep[] {
   const plan = deployStepPlan(run.targets);
-  return stepsDoneOf(run).filter((step) => plan.includes(step));
+  const done = stepsDoneOf(run);
+  const webDone = done.includes('convex') && done.includes('vercel');
+  return done.filter((step) => plan.includes(step) && (isMacStep(step) || webDone));
+}
+
+/**
+ * Partly deployed: a failed run whose Convex deployed and whose Vercel failed.
+ * Production's backend runs the run's commit and its web the deployed commit,
+ * which does not move. Urgent, on Peter. Nothing is rolled back.
+ */
+export function deployPartlyDeployed(run: {
+  status: DeployRunStatus;
+  step?: DeployStep | null;
+  stepsDone?: readonly DeployStep[] | null;
+  convexDone?: boolean | null;
+  targets?: readonly DeployTargetKey[] | null;
+}): boolean {
+  if (run.status !== 'failed' || run.step !== 'vercel') return false;
+  const done = stepsDoneOf(run);
+  return done.includes('convex') && !done.includes('vercel');
 }
 
 export type DeployRunState = {
@@ -590,11 +673,18 @@ export type DeploySummary = {
    * failing test or error, for any step. Null otherwise.
    */
   failureReason: string | null;
+  /**
+   * The failure record's log: about the last 4 KB of the failed step's output,
+   * tokens masked. Staff only, like the whole summary. Null otherwise.
+   */
+  failureLog: string | null;
   run: {
     id: string;
     status: 'starting' | 'running' | 'failed';
     step: DeployStep | null;
     convexDone: boolean;
+    /** Convex deployed and Vercel failed (`deployPartlyDeployed`). */
+    partlyDeployed: boolean;
     sha: string;
     milestoneCount: number;
     failure: string | null;
@@ -609,7 +699,7 @@ export type DeploySummary = {
   resolution: DeployResolutionView | null;
 };
 
-export type DeployChipState = 'idle' | 'ready' | 'deploying' | 'failed';
+export type DeployChipState = 'idle' | 'ready' | 'deploying' | 'failed' | 'partly';
 
 export type DeployChipCopy = {
   state: DeployChipState;
@@ -622,6 +712,7 @@ export type DeployChipCopy = {
 export const DEPLOY_BUTTON = 'Deploy to main';
 export const DEPLOY_BUTTON_BUSY = 'Deploying…';
 export const DEPLOY_RETRY = 'Retry';
+export const DEPLOY_PARTLY = 'Partly deployed';
 
 /**
  * The counter and button on the project page (Figma Organism/DeployToMain).
@@ -634,6 +725,9 @@ export function deployChipCopy(view: DeploySummary | null | undefined): DeployCh
   const peter = view.isPeter && view.setUp;
   if (view.run && view.run.status !== 'failed') {
     return { state: 'deploying', label: DEPLOY_BUTTON_BUSY, button: peter ? { label: DEPLOY_BUTTON_BUSY, disabled: true } : null };
+  }
+  if (view.run?.partlyDeployed) {
+    return { state: 'partly', label: DEPLOY_PARTLY, button: peter ? { label: DEPLOY_RETRY, disabled: false } : null };
   }
   if (view.run) {
     return { state: 'failed', label: 'Deploy failed', button: peter ? { label: DEPLOY_RETRY, disabled: false } : null };
@@ -1060,6 +1154,7 @@ function fixtureRun(state: DeployRunState & { status: 'starting' | 'running' | '
     status: state.status,
     step: state.step ?? null,
     convexDone: done.includes('convex'),
+    partlyDeployed: deployPartlyDeployed({ ...state, targets }),
     sha: '37c0fcf',
     milestoneCount: 2,
     failure: state.status === 'failed' ? deployFailureLine(state.step, done.includes('convex'), targets) : null,
@@ -1104,6 +1199,7 @@ export function deployFixture(state: DeployFixtureState): DeploySummary | null {
     defaultTargets: defaultDeployTargets(parts),
     macDisabledReason: macDisabledReason(state !== 'ready-staff' && state !== 'read-only'),
     failureReason: null,
+    failureLog: null,
     run: null,
     resolution: null,
   };

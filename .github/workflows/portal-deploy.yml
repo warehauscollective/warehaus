@@ -8,7 +8,10 @@ name: portal-deploy
 #        Mac app release from the deployed commit. If the web fails, no Mac
 #        app is released. A Mac app failure leaves the web deploy standing.
 # Each step reports back to the Portal (scripts/deploy-report.mjs). A retry
-# passes the steps that already succeeded on this commit in `skip`. The Mac
+# passes the steps that already succeeded on this commit in `skip`; the
+# Portal never skips Convex alone, so the web redeploys Convex and Vercel
+# from one commit. A failed Convex or Vercel step sends the last 4 KB of
+# its output (tokens masked) with the failure report. The Mac
 # app version comes from the Portal in `mac_version` (it numbers each release;
 # no one types one) and goes to the build as MARKETING_VERSION.
 #
@@ -195,7 +198,8 @@ jobs:
             prod:*) ;;
             *) echo "CONVEX_DEPLOY_KEY must be a production deploy key"; exit 1 ;;
           esac
-          npx convex deploy --yes
+          # Its output goes to the failure record's log too (DEPLOY_FAILURE_LOG_FILE).
+          npx convex deploy --yes 2>&1 | tee "$RUNNER_TEMP/deploy-convex.log"
           # The deploy regenerates the API types. Vercel builds from the commit as it is.
           git checkout -- convex/_generated
 
@@ -216,8 +220,10 @@ jobs:
           set -euo pipefail
           [ -z "$(git status --porcelain)" ] || { echo "The checkout is not clean"; git status --short; exit 1; }
           # The build's commit, so the Mac app window can tell a newer web Portal is live.
+          # Its output goes to the failure record's log too (DEPLOY_FAILURE_LOG_FILE).
           npx --yes vercel@50.14.0 deploy --prod --yes --token "$VERCEL_TOKEN" \
-            --build-env NEXT_PUBLIC_PORTAL_BUILD_SHA="$(git rev-parse HEAD)"
+            --build-env NEXT_PUBLIC_PORTAL_BUILD_SHA="$(git rev-parse HEAD)" 2>&1 \
+            | tee "$RUNNER_TEMP/deploy-vercel.log"
 
       - name: Report Vercel deployed
         if: env.RUN_VERCEL == 'true'
@@ -226,6 +232,10 @@ jobs:
       - name: Report the failure
         if: failure()
         run: |
+          # The failed step's log, when it was Convex or Vercel. deploy-report.mjs
+          # masks tokens and sends the last 4 KB as the failure record's log.
+          log="$RUNNER_TEMP/deploy-$DEPLOY_STEP.log"
+          if [ -f "$log" ]; then export DEPLOY_FAILURE_LOG_FILE="$log"; fi
           if [ -f scripts/deploy-report.mjs ] && command -v node >/dev/null; then
             node scripts/deploy-report.mjs failed
           else

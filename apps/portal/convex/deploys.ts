@@ -12,7 +12,7 @@ import type { Doc, Id } from './_generated/dataModel';
 import type { MutationCtx, QueryCtx } from './_generated/server';
 import { httpAction, internalAction, internalMutation, internalQuery } from './_generated/server';
 import { internal } from './_generated/api';
-import { closeAsk, openAsk } from './_lib/askStore';
+import { closeAsk, markAskUrgent, openAsk, projectAskMilestone } from './_lib/askStore';
 import {
   DEPLOY_CHECK_MIN_MS,
   DEPLOY_DID_NOT_START,
@@ -32,10 +32,12 @@ import {
   NO_DEPLOY_PARTS,
   applyDeployReport,
   cleanCommitSha,
+  cleanFailureLog,
   cleanFailureReason,
   defaultDeployTargets,
   deployFailureLine,
   deployMark,
+  deployPartlyDeployed,
   deployParts,
   deployRunActive,
   deploySkipSteps,
@@ -233,12 +235,14 @@ export const summary = adminQuery({
       defaultTargets: defaultDeployTargets(parts, ahead),
       macDisabledReason: macDisabledReason(viewerIsPeter),
       failureReason: shown && shown.status === 'failed' ? storedFailureReason(shown) : null,
+      failureLog: shown && shown.status === 'failed' ? (shown.failureLog ?? null) : null,
       run: shown
         ? {
             id: shown._id,
             status: shown.status === 'done' ? 'running' : shown.status,
             step: shown.step ?? null,
             convexDone: stepsDoneOf(shown).includes('convex'),
+            partlyDeployed: deployPartlyDeployed(shown),
             sha: shortSha(shown.sha),
             milestoneCount: shown.milestoneIds.length,
             failure: shown.status === 'failed' ? runFailureLine(shown) : null,
@@ -560,6 +564,11 @@ export const retry = adminMutation({
     if (!last || last._id !== run._id || run.status !== 'failed') return { ok: false, error: DEPLOY_RUNNING };
     if (await supersededByMain(ctx, run)) return { ok: false, error: DEPLOY_STALE };
     const attempt = run.attempt + 1;
+    // Convex and Vercel redeploy together from one commit: unless both are done,
+    // a Convex that deployed (Partly deployed) runs again with Vercel.
+    const done = stepsDoneOf(run);
+    const webDone = done.includes('convex') && done.includes('vercel');
+    const stepsDone = webDone ? done : done.filter((step) => !WEB_STEPS.includes(step));
     await ctx.db.patch(run._id, {
       status: 'starting',
       step: 'dispatch',
@@ -567,6 +576,9 @@ export const retry = adminMutation({
       workflowUrl: undefined,
       macFailure: undefined,
       failureReason: undefined,
+      failureLog: undefined,
+      failureLogAt: undefined,
+      ...(webDone ? {} : { convexDone: undefined, stepsDone: stepsDone.length > 0 ? stepsDone : undefined }),
       attempt,
     });
     await ctx.scheduler.runAfter(0, internal.deploys.dispatch, { runId: run._id });
@@ -602,6 +614,8 @@ export const retryMac = adminMutation({
       workflowUrl: undefined,
       macFailure: undefined,
       failureReason: undefined,
+      failureLog: undefined,
+      failureLogAt: undefined,
       stepsDone,
       macVersion: nextMacVersion(await latestVersion(ctx)),
       attempt,
@@ -728,23 +742,52 @@ async function finishRun(ctx: MutationCtx, run: Doc<'deployRuns'>, now: number, 
   }
 }
 
-async function failRunNow(ctx: MutationCtx, run: Doc<'deployRuns'>, step: DeployStep, now: number, note?: string, reason?: string | null) {
+/**
+ * Fails a run and keeps its failure record: the step, the reason and, from the
+ * workflow, about the last 4 KB of the failed step's log. Every failure opens
+ * an Ask on Peter: on the run's first milestone, or on the project's newest
+ * milestone when the run released none. Partly deployed (Convex deployed,
+ * Vercel failed) makes it urgent. Nothing is rolled back.
+ */
+async function failRunNow(
+  ctx: MutationCtx,
+  run: Doc<'deployRuns'>,
+  step: DeployStep,
+  now: number,
+  note?: string,
+  reason?: string | null,
+  log?: string | null,
+) {
   const line = note ?? deployFailureLine(step, stepsDoneOf(run).includes('convex'), run.targets);
+  const urgent = deployPartlyDeployed({ ...run, status: 'failed', step });
   let askId = run.askId;
+  const existing = askId ? await ctx.db.get(askId) : null;
+  if (existing && existing.open !== true) askId = undefined;
+  if (existing && askId && urgent) await markAskUrgent(ctx, existing);
   if (!askId) {
     const first = run.milestoneIds[0] ? await ctx.db.get(run.milestoneIds[0]) : null;
-    if (first) {
-      askId = await openAsk(ctx, first, {
+    const milestone = first ?? (await projectAskMilestone(ctx, run.projectId));
+    if (milestone) {
+      const lead = `${urgent ? 'Partly deployed' : 'Deploy to main failed'} · ${shortSha(run.sha)}. ${line}`;
+      askId = await openAsk(ctx, milestone, {
         reason: 'blocked',
-        body: `Deploy to main failed · ${shortSha(run.sha)}. ${line}${reason ? ` Reason: ${reason}` : ''} Retry from the project page.${run.workflowUrl ? `\nWorkflow log: ${run.workflowUrl}` : ''}`,
+        body: `${lead}${reason ? ` Reason: ${reason}` : ''} Retry from the project page.${run.workflowUrl ? `\nWorkflow log: ${run.workflowUrl}` : ''}`,
         addedBy: 'Deploy to main',
         at: now,
+        urgent,
       });
     }
   }
   // The workflow's reason (first failing test or error line), else the Portal's own note.
   const failureReason = reason ?? note ?? null;
-  await ctx.db.patch(run._id, { status: 'failed', step, finishedAt: now, ...(askId ? { askId } : {}), ...(failureReason ? { failureReason } : {}) });
+  await ctx.db.patch(run._id, {
+    status: 'failed',
+    step,
+    finishedAt: now,
+    ...(askId ? { askId } : {}),
+    ...(failureReason ? { failureReason } : {}),
+    ...(log ? { failureLog: log, failureLogAt: now } : {}),
+  });
 }
 
 export const failRun = internalMutation({
@@ -783,6 +826,8 @@ export const report = internalMutation({
     url: v.optional(v.string()),
     /** Why a step failed, from the workflow. Kept for every step. */
     reason: v.optional(v.string()),
+    /** The failed step's log tail, from the workflow. Cleaned and capped again here. */
+    log: v.optional(v.string()),
   },
   handler: async (ctx, args): Promise<{ ok: boolean; wrote: boolean }> => {
     const runId = ctx.db.normalizeId('deployRuns', args.runId);
@@ -805,7 +850,7 @@ export const report = internalMutation({
     if (result.next.status === 'done') {
       await finishRun(ctx, current, now, result.next.stepsDone ?? []);
     } else if (result.next.status === 'failed') {
-      await failRunNow(ctx, current, result.next.step ?? 'dispatch', now, undefined, cleanFailureReason(args.reason));
+      await failRunNow(ctx, current, result.next.step ?? 'dispatch', now, undefined, cleanFailureReason(args.reason), cleanFailureLog(args.log));
     } else {
       await ctx.db.patch(run._id, {
         status: result.next.status,
@@ -826,7 +871,7 @@ export const deployRunHttp = httpAction(async (ctx, request) => {
   });
   if (auth === 'unconfigured') return new Response('Deploy to main is not configured', { status: 503 });
   if (auth === 'unauthorized') return new Response('Unauthorized', { status: 401 });
-  let body: { runId?: unknown; sha?: unknown; event?: unknown; step?: unknown; url?: unknown; reason?: unknown };
+  let body: { runId?: unknown; sha?: unknown; event?: unknown; step?: unknown; url?: unknown; reason?: unknown; log?: unknown };
   try {
     body = (await request.json()) as typeof body;
   } catch {
@@ -843,6 +888,7 @@ export const deployRunHttp = httpAction(async (ctx, request) => {
     ...(isDeployStep(body.step) ? { step: body.step } : {}),
     ...(typeof body.url === 'string' ? { url: body.url } : {}),
     ...(cleanFailureReason(body.reason) ? { reason: cleanFailureReason(body.reason)! } : {}),
+    ...(body.event === 'failed' && cleanFailureLog(body.log) ? { log: cleanFailureLog(body.log)! } : {}),
   });
   return new Response(JSON.stringify(result), {
     status: result.ok ? 200 : 404,
