@@ -38,6 +38,7 @@ import {
   deployFailureLine,
   deployMark,
   deployPartlyDeployed,
+  deployRetryRefusal,
   deployParts,
   deployRunActive,
   deploySkipSteps,
@@ -556,9 +557,20 @@ async function supersededByMain(ctx: MutationCtx, run: Doc<'deployRuns'>): Promi
 export const retry = adminMutation({
   args: { runId: v.id('deployRuns') },
   handler: async (ctx, args): Promise<Outcome> => {
-    if (!isPeter(ctx.identity)) return { ok: false, error: DEPLOY_ONLY_PETER };
-    if (!deploySetUp()) return { ok: false, error: DEPLOY_NOT_SET_UP };
+    const peter = isPeter(ctx.identity);
     const run = await ctx.db.get(args.runId);
+    // Other staff may retry a transient outage that Troubleshoot & fix diagnosed.
+    const resolution =
+      peter || !run
+        ? null
+        : await ctx.db
+            .query('deployResolutions')
+            .withIndex('by_runId', (q) => q.eq('runId', run._id))
+            .order('desc')
+            .first();
+    const refused = deployRetryRefusal({ isPeter: peter, attempt: run?.attempt ?? 0, resolution });
+    if (refused) return { ok: false, error: refused };
+    if (!deploySetUp()) return { ok: false, error: DEPLOY_NOT_SET_UP };
     if (!run) return { ok: false, error: DEPLOY_NOTHING };
     const last = await latestRun(ctx, run.projectId);
     if (!last || last._id !== run._id || run.status !== 'failed') return { ok: false, error: DEPLOY_RUNNING };

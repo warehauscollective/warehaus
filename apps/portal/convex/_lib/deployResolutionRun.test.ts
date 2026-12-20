@@ -317,7 +317,8 @@ describe('the fix milestone, once a plan is approved', () => {
   const fixes = (t: Awaited<ReturnType<typeof world>>['t']) => t.rows('milestones').filter((row) => row.createdVia === 'claude');
   const open = async (w: Awaited<ReturnType<typeof world>>) => {
     const resolution = w.t.row(w.resolutionId)!;
-    return openDeployFix({ db: w.t.db } as unknown as MutationCtx, resolution as never, { summary }, Date.now());
+    const fix = await openDeployFix({ db: w.t.db } as unknown as MutationCtx, resolution as never, { summary, plan: 'Send mac_version.', expectedFiles: [] }, Date.now());
+    return fix?.milestoneId ?? null;
   };
 
   it('opens at Building, and the next claim works it to a pull request without merging or deploying', async () => {
@@ -331,7 +332,7 @@ describe('the fix milestone, once a plan is approved', () => {
     assert.equal(fix?.status, 'Building');
     assert.equal(fix?.approval, 'unreviewed');
     assert.equal(fix?.publishToWarehaus, false);
-    assert.equal(fix?.branch, 'milestone/fix-the-failed-deploy-of-bbbbbbb');
+    assert.equal(fix?.branch, 'milestone/deploy-fix-bbbbbbb');
 
     const work = (await claim()) as Claim & { milestone?: { id: string; branch: string }; task?: { detail: string } };
     assert.equal(work.kind, 'task');

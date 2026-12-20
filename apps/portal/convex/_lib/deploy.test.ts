@@ -449,11 +449,13 @@ describe('deploy reports', () => {
 describe('deploys module', () => {
   const source = read('../deploys.ts');
 
-  it('only Peter starts or retries a deploy', () => {
-    for (const name of ['start', 'retry']) {
-      const body = source.slice(source.indexOf(`export const ${name} = adminMutation`));
-      assert.match(body.slice(0, 400), /if \(!isPeter\(ctx\.identity\)\) return \{ ok: false, error: DEPLOY_ONLY_PETER \}/);
-    }
+  it('only Peter starts a deploy, and Retry goes through the one Retry rule first', () => {
+    const start = source.slice(source.indexOf('export const start = adminMutation'));
+    assert.match(start.slice(0, 400), /if \(!isPeter\(ctx\.identity\)\) return \{ ok: false, error: DEPLOY_ONLY_PETER \}/);
+    const retry = source.slice(source.indexOf('export const retry = adminMutation'));
+    const refused = retry.indexOf('if (refused) return { ok: false, error: refused }');
+    assert.ok(retry.includes('deployRetryRefusal({ isPeter: peter'));
+    assert.ok(refused > 0 && refused < retry.indexOf('ctx.db.patch'));
   });
 
   it('never runs a deploy command itself', () => {

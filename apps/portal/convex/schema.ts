@@ -458,6 +458,11 @@ export default defineSchema({
     ),
     /** The line staff read on a failed merge. */
     mergeRunFailureReason: v.optional(v.string()),
+    /**
+     * On a Deploy fix milestone: the failed Deploy to main run it fixes, so the
+     * milestone view can link back to the failure record. Staff only.
+     */
+    deployRunId: v.optional(v.id('deployRuns')),
     /** Optional person on this client. Convex only. Not written to Notion. */
     ownerContactId: v.optional(v.id('contacts')),
     /** Calendar day, YYYY-MM-DD. Absent means not set. */
@@ -609,7 +614,7 @@ export default defineSchema({
   }).index('by_projectId', ['projectId']),
 
   /**
-   * One Resolve with Claude request on a failed Deploy to main run. A queued
+   * One Troubleshoot & fix request on a failed Deploy to main run. A queued
    * row is the runner job: a runner takes it, diagnoses the failure and
    * deploys nothing. A run has at most one that is queued or running. Staff
    * only: `deploys.summary` reads the newest one. No client query reads this table.

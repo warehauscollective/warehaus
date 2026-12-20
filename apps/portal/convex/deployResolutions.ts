@@ -1,8 +1,9 @@
 /**
  * Troubleshoot & fix on a failed Deploy to main run. Any staff member asks,
  * and the queued row is the `deploy_resolve` job a runner takes to diagnose
- * the failure, read only. Staff can stop it. Nothing here starts, retries or
- * finishes a deploy.
+ * the failure, read only. Staff can stop it. On a `code_fix` diagnosis the
+ * second press approves the plan and opens the Deploy fix milestone. Nothing
+ * here starts, retries or finishes a deploy.
  */
 
 import { v } from 'convex/values';
@@ -10,12 +11,16 @@ import type { Doc, Id } from './_generated/dataModel';
 import type { QueryCtx } from './_generated/server';
 import { STOP_RUNNER_TOO_OLD, stopRunDecision, stoppedReason } from './_lib/agentRun';
 import { DEPLOY_NO_TARGET, deployTargetFor } from './_lib/deploy';
+import { openDeployFix } from './_lib/deployFix';
 import { failResolution } from './_lib/deployResolutionStore';
 import { adminMutation } from './_lib/wrappers';
 
 export const RESOLVE_NO_RUN = 'This deploy run was not found';
-export const RESOLVE_NOT_FAILED = 'Only a failed deploy can be resolved with Claude';
+export const RESOLVE_NOT_FAILED = 'Only a failed deploy can be troubleshot and fixed';
 export const RESOLVE_NOTHING_TO_STOP = 'No diagnosis is going on for this deploy';
+export const FIX_NO_PLAN = 'There is no fix plan to approve for this deploy';
+export const FIX_STALE_ATTEMPT = 'This plan is for an earlier failure of this deploy. Press Troubleshoot & fix again';
+export const FIX_NOT_OPENED = 'The Deploy fix milestone could not be opened';
 
 type RequestResult =
   | { ok: true; resolutionId: Id<'deployResolutions'>; created: boolean }
@@ -110,5 +115,42 @@ export const stop = adminMutation({
     await failResolution(ctx, open, why, now);
     await ctx.db.patch(open._id, { stoppedBy: ctx.identity.contactId as Id<'contacts'> });
     return { ok: true, stopped: true };
+  },
+});
+
+type ApproveResult = { ok: true; milestoneId: Id<'milestones'>; created: boolean } | { ok: false; error: string };
+
+/**
+ * Approve fix, the second press of Troubleshoot & fix. Any staff member. Only
+ * on the newest resolution of a run that is still failed, when it is a done
+ * `code_fix` diagnosis with a plan for the run's current attempt. Stores who
+ * approved and when, and opens the Deploy fix milestone (or links the one
+ * already open for this run). A second press on the same plan writes nothing.
+ * The runner then fixes on a branch and opens a pull request; nothing here
+ * merges, deploys or starts a workflow.
+ */
+export const approveFix = adminMutation({
+  args: { runId: v.id('deployRuns') },
+  handler: async (ctx, args): Promise<ApproveResult> => {
+    const run = await ctx.db.get(args.runId);
+    if (!run) return { ok: false, error: RESOLVE_NO_RUN };
+    if (run.status !== 'failed') return { ok: false, error: RESOLVE_NOT_FAILED };
+    const last = await ctx.db
+      .query('deployResolutions')
+      .withIndex('by_runId', (q) => q.eq('runId', run._id))
+      .order('desc')
+      .first();
+    if (!last || last.status !== 'done' || last.category !== 'code_fix' || !last.plan || !last.summary) {
+      return { ok: false, error: FIX_NO_PLAN };
+    }
+    if (last.attempt !== run.attempt) return { ok: false, error: FIX_STALE_ATTEMPT };
+    if (last.fixMilestoneId) return { ok: true, milestoneId: last.fixMilestoneId, created: false };
+
+    const now = Date.now();
+    const approved = { ...last, approvedBy: ctx.identity.contactId as Id<'contacts'>, approvedAt: now };
+    const fix = await openDeployFix(ctx, approved, { summary: last.summary, plan: last.plan, expectedFiles: last.expectedFiles ?? [] }, now);
+    if (!fix) return { ok: false, error: FIX_NOT_OPENED };
+    await ctx.db.patch(last._id, { approvedBy: approved.approvedBy, approvedAt: now, fixMilestoneId: fix.milestoneId, updatedAt: now });
+    return { ok: true, milestoneId: fix.milestoneId, created: fix.created };
   },
 });

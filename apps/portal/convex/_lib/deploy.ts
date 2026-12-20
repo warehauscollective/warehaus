@@ -232,7 +232,25 @@ export function macDisabledReason(isPeter: boolean): string | null {
   return isPeter ? null : DEPLOY_ONLY_PETER;
 }
 
-export const DEPLOY_WEB_FIRST = 'main has new commits. The web deploys first, then the Mac app.';
+/**
+ * Why the caller cannot press Retry on a failed run, or null when they can.
+ * The one place the Retry rule lives: the brief leaves Retry against the
+ * Peter-only deploy rule open for the ADR-0009 amendment. Peter can always
+ * retry. Other staff can retry only when the newest Troubleshoot & fix
+ * diagnosis of the run's current attempt found a transient outage. Pure.
+ */
+export function deployRetryRefusal(input: {
+  isPeter: boolean;
+  attempt: number;
+  resolution: { status: string; category?: string | null; attempt: number } | null;
+}): string | null {
+  if (input.isPeter) return null;
+  const last = input.resolution;
+  const transient = last != null && last.status === 'done' && last.category === 'transient' && last.attempt === input.attempt;
+  return transient ? null : DEPLOY_ONLY_PETER;
+}
+
+export const DEPLOY_WEB_FIRST ='main has new commits. The web deploys first, then the Mac app.';
 
 /**
  * The one place the target rule lives (ADR-0009, amendment of 2026-12-08).
@@ -695,7 +713,7 @@ export type DeploySummary = {
     /** Every step in order, with its state. */
     steps: Array<{ step: DeployWorkStep; state: DeployStepState }>;
   } | null;
-  /** Resolve with Claude on the shown failed run, for the attempt that failed. Null when nobody asked. */
+  /** Troubleshoot & fix on the shown failed run, for the attempt that failed. Null when nobody asked. */
   resolution: DeployResolutionView | null;
 };
 
@@ -1116,7 +1134,7 @@ function deployStateCopy(view: DeploySummary, narrow: boolean, ticked: boolean):
  * mac-only-zero (0 to deploy, Mac app only), running, running-mac, failed,
  * failed-mac, failed-mac-web-done (with the workflow's reason) and
  * read-only. resolve-queued, resolving, diagnosed, diagnosed-transient, fix-pr
- * and resolve-failed are a failed run with Resolve with Claude; idle, loose and none cover the counter, and ready-staff and
+ * and resolve-failed are a failed run with Troubleshoot & fix; idle, loose and none cover the counter, and ready-staff and
  * deploying are older names kept for links already in use.
  */
 export const DEPLOY_FIXTURE_STATES = [

@@ -1,5 +1,5 @@
 /**
- * Reads and writes for a deploy diagnosis on the runner (Resolve with Claude):
+ * Reads and writes for a deploy diagnosis on the runner (Troubleshoot & fix):
  * which resolution a claim takes, what the runner is told, and putting one
  * back in the queue when its run is lost. The runner routes in `agent.ts` call
  * these. Nothing here writes a deploy run or starts a deploy.
