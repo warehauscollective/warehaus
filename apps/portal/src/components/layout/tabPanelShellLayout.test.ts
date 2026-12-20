@@ -83,7 +83,7 @@ describe('phone shell inset', () => {
     const titled = markup(
       createElement(
         PortalWorkspaceFrame,
-        { header: createElement('h1', null, 'Dashboard') },
+        { header: { title: 'Dashboard' } },
         createElement(PortalTilePane, null, 'cards'),
       ),
     );
