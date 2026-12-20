@@ -1036,7 +1036,7 @@ export function taskOutcome({ before, after, blockedReason, usageLimit = null, d
   if ((!after || after === before) && designNote) return { status: done, ...links };
   const earlier = String(earlierCommit ?? '').trim().toLowerCase();
   if ((!after || after === before) && /^[0-9a-f]{7,40}$/.test(earlier)) return { status: done, commitSha: earlier };
-  if (!after || after === before) return { status: failed, cause: runFailed, reason: 'The run ended with no new commit' };
+  if (!after || after === before) return { status: failed, cause: runFailed, reason: "The run changed nothing. Check whether the branch already has this task's work, then mark it Done or Rerun." };
   return { status: done, commitSha: after, ...links };
 }
 

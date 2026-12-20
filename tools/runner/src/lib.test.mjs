@@ -520,7 +520,7 @@ describe('task outcome', () => {
     assert.deepEqual(taskOutcome({ before: 'aaa', after: 'aaa', blockedReason: '' }), {
       status: 'failed',
       cause: 'failed',
-      reason: 'The run ended with no new commit',
+      reason: "The run changed nothing. Check whether the branch already has this task's work, then mark it Done or Rerun.",
     });
     assert.deepEqual(taskOutcome({ before: 'aaa', after: 'bbb', blockedReason: 'Which font?' }), {
       status: 'blocked',
@@ -1001,7 +1001,7 @@ describe('usage limit', () => {
   it('is not fooled by a run that only talks about limits', () => {
     for (const text of [
       '',
-      'The run ended with no new commit',
+      "The run changed nothing. Check whether the branch already has this task's work, then mark it Done or Rerun.",
       'I added a check for the usage limit reached message.',
       'We hit the rate limit in tests, so I added a retry.',
       `${HIT}\nThen I fixed the parser.\nCommitted the board columns.\nAll tests pass.`,
