@@ -110,7 +110,7 @@ import {
   runnerAccess,
   runnerPausePatch,
 } from './_lib/runnerRegistry';
-import { recordRunnerGrilling, registeredRunners, sweepExpiredPairings } from './_lib/runnerRegistryStore';
+import { recordRunnerGrilling, registeredRunners, runnerAssistPatch, sweepExpiredPairings } from './_lib/runnerRegistryStore';
 import { RUNNER_PROTOCOL_MIN, STOP_RUN_PROTOCOL, deployDiagnosis, designCheckReport, isCursorKeyBlock } from '@warehaus/runner-protocol';
 import { aliveWriteDue } from './_lib/buildRun';
 import { PRODUCTION_DEPLOYMENT } from './_lib/reviewPreview';
@@ -268,8 +268,10 @@ export const touchRunner = internalMutation({
     alive: v.optional(v.array(v.string())),
     /** The Mac app version from the ping body. Stored only when it changed. */
     appVersion: v.optional(v.string()),
+    /** The runner takes milestone form assist jobs. Absent means "not saying". Stored only when it changed. */
+    assist: v.optional(v.boolean()),
   },
-  handler: async (ctx, { runnerId, tokenHash, protocolVersion, paused, alive, appVersion }) => {
+  handler: async (ctx, { runnerId, tokenHash, protocolVersion, paused, alive, appVersion, assist }) => {
     const now = Date.now();
     const row = await ctx.db
       .query('agentRunners')
@@ -294,9 +296,15 @@ export const touchRunner = internalMutation({
     const pause = runnerPausePatch(row?.pausedAt, paused, now);
     const appChanged = appVersion != null && row?.appVersion !== appVersion;
     const app = appChanged ? { appVersion } : {};
+    const assistPatch = runnerAssistPatch(row?.assist, assist);
     if (!decision.write) {
-      if (row && (versionChanged || pause || appChanged)) {
-        await ctx.db.patch(row._id, { ...(versionChanged ? { protocolVersion } : {}), ...(pause ?? {}), ...app });
+      if (row && (versionChanged || pause || appChanged || assistPatch)) {
+        await ctx.db.patch(row._id, {
+          ...(versionChanged ? { protocolVersion } : {}),
+          ...(pause ?? {}),
+          ...app,
+          ...(assistPatch ?? {}),
+        });
       }
       return { ok: true as const, registered, ...stops, ...cleanup };
     }
@@ -308,7 +316,8 @@ export const touchRunner = internalMutation({
         row.lastSeenAt === decision.lastSeenAt &&
         !versionChanged &&
         !pause &&
-        !appChanged;
+        !appChanged &&
+        !assistPatch;
       if (!same) {
         await ctx.db.patch(row._id, {
           windowStart: decision.windowStart,
@@ -317,6 +326,7 @@ export const touchRunner = internalMutation({
           ...version,
           ...(pause ?? {}),
           ...app,
+          ...(assistPatch ?? {}),
         });
       }
     } else {
@@ -522,10 +532,13 @@ export const claimNext = internalMutation({
     grilling: v.optional(v.boolean()),
     /** The runner can diagnose a failed deploy. Absent for an older runner, which is never handed one. */
     deployResolve: v.optional(v.boolean()),
+    /** The runner takes milestone form assist jobs. Absent means "not saying". */
+    assist: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     // The grilling modal reads this to tell staff when no online runner can grill.
-    await recordRunnerGrilling(ctx, args.runnerId, args.grilling === true);
+    // The milestone form reads `assist` to tell staff when the runner needs updating.
+    await recordRunnerGrilling(ctx, args.runnerId, args.grilling === true, args.assist);
     const repos = runnerRepos(args.repos);
     const slots = runnerSlots(args.slots);
     const held = heldRunIds(args.held);

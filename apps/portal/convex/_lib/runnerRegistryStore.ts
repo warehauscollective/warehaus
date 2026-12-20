@@ -24,15 +24,31 @@ export async function sweepExpiredPairings(ctx: MutationCtx, now: number): Promi
 
 
 /**
- * Records whether a runner's claim said it can grill. One indexed read; the
- * row is written only when the flag changes. A runner with no row yet (it has
- * not sent a heartbeat) is left alone.
+ * Records what a runner's claim said it can do: grill, and (when it says)
+ * take assist jobs. One indexed read; the row is written only when a flag
+ * changes. A runner with no row yet (it has not sent a heartbeat) is left alone.
+ * `assist` absent means "not saying", so the stored flag is kept.
  */
-export async function recordRunnerGrilling(ctx: MutationCtx, runnerId: string, grilling: boolean): Promise<void> {
+export async function recordRunnerGrilling(
+  ctx: MutationCtx,
+  runnerId: string,
+  grilling: boolean,
+  assist?: boolean,
+): Promise<void> {
   const row = await ctx.db
     .query('agentRunners')
     .withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId))
     .unique();
-  if (!row || (row.grilling === true) === grilling) return;
-  await ctx.db.patch(row._id, { grilling });
+  if (!row) return;
+  const patch = {
+    ...((row.grilling === true) !== grilling ? { grilling } : {}),
+    ...(assist !== undefined && (row.assist === true) !== assist ? { assist } : {}),
+  };
+  if (Object.keys(patch).length) await ctx.db.patch(row._id, patch);
+}
+
+/** The `agentRunners` patch for an `assist` flag from a ping, or null when nothing changes. */
+export function runnerAssistPatch(stored: boolean | undefined, assist: boolean | undefined): { assist: boolean } | null {
+  if (assist === undefined || (stored === true) === assist) return null;
+  return { assist };
 }

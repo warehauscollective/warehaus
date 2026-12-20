@@ -2,7 +2,7 @@
 
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
-import { useAction, useMutation } from 'convex/react';
+import { useMutation } from 'convex/react';
 import { userFacingErrorMessage } from '@convex/_lib/userFacingError';
 import { api } from '@convex/_generated/api';
 import type { Id } from '@convex/_generated/dataModel';
@@ -24,7 +24,10 @@ import {
 } from './milestoneChrome';
 import { type ResourceChoice, milestoneDetachOptions, createdStamp, fixtureOwnerChoices } from './milestoneTile';
 import { TaskLine, pickerFieldStyle, textButton } from './roadmapParts';
+import { BuildingIndicator } from './BuildingIndicator';
 import {
+  ASSIST_CLIENT_TIMEOUT_MS,
+  CANCEL_ASSIST_LABEL,
   GENERATE_DONE_WHEN_FALLBACK_ERROR,
   GENERATE_DONE_WHEN_LABEL,
   GENERATE_DONE_WHEN_WORKING,
@@ -32,16 +35,23 @@ import {
   IMPROVE_BRIEF_LABEL,
   IMPROVE_BRIEF_WORKING,
   UNDO_LABEL,
+  assistCancelled,
   assistDisabled,
   assistEdited,
   assistFailed,
+  assistJobOutcome,
+  assistRunApplies,
+  assistRunOpened,
   assistStarted,
   assistSucceeded,
   assistUndone,
   fixtureAssist,
   fixtureAssistMode,
   idleAssist,
+  type AssistJobView,
   type AssistKind,
+  type AssistOutcome,
+  type AssistRun,
   type AssistState,
 } from './milestoneAssist';
 
@@ -887,27 +897,124 @@ function FieldError({ id, children }: { id: string; children: string }) {
   );
 }
 
+type FieldAssistOptions = {
+  fixtures: boolean;
+  /** Queues the runner assist job. Throws the no-runner or needs-update message when no runner can take it. */
+  request: () => Promise<Id<'assistJobs'>>;
+  cancelJob: (jobId: Id<'assistJobs'>) => Promise<unknown>;
+};
+
 /**
- * One AI assist control: runs the call, locks only its own field while it
- * runs, replaces the text on success with a one-step Undo, and shows a short
- * error on failure with the text unchanged. Nothing is saved here.
+ * One AI assist control: queues a runner assist job, locks only its own field
+ * while the job is open, replaces the text on success with a one-step Undo,
+ * and shows a short error on failure with the text unchanged. Cancel, the
+ * 2-minute guard and unmounting (closing New milestone or Edit all details)
+ * cancel the job and drop any late result. Nothing is saved here.
  */
-function useFieldAssist(kind: AssistKind, value: string, onChange: (value: string) => void, run: () => Promise<string>) {
+function useFieldAssist(kind: AssistKind, value: string, onChange: (value: string) => void, options: FieldAssistOptions) {
   const [state, setState] = useState<AssistState>(idleAssist);
+  const [jobId, setJobId] = useState<Id<'assistJobs'> | null>(null);
+  const runRef = useRef<AssistRun | null>(null);
+  const jobIdRef = useRef<Id<'assistJobs'> | null>(null);
+  const previousRef = useRef('');
+  const latest = useRef({ onChange, cancelJob: options.cancelJob });
+  latest.current = { onChange, cancelJob: options.cancelJob };
   const fallback = kind === 'brief' ? IMPROVE_BRIEF_FALLBACK_ERROR : GENERATE_DONE_WHEN_FALLBACK_ERROR;
+  const job = useSafeQuery<AssistJobView>(api.milestoneAssist.job, jobId ? { jobId } : 'skip');
+
+  /** Ends the open run. A job still open on the server is cancelled there too. */
+  const close = (cancelOnServer: boolean) => {
+    const id = jobIdRef.current;
+    runRef.current = null;
+    jobIdRef.current = null;
+    setJobId(null);
+    if (cancelOnServer && id) void latest.current.cancelJob(id).catch(() => {});
+  };
+
+  const settle = (outcome: AssistOutcome) => {
+    if (outcome.kind === 'pending') return;
+    close(outcome.kind === 'failed');
+    if (outcome.kind === 'done') {
+      latest.current.onChange(outcome.text);
+      setState(assistSucceeded(previousRef.current));
+    } else if (outcome.kind === 'failed') {
+      setState((current) => assistFailed(current, outcome.message));
+    } else {
+      setState(assistCancelled);
+    }
+  };
+
+  // The job's latest state from the server.
+  useEffect(() => {
+    const run = runRef.current;
+    if (!jobId || !run || jobIdRef.current !== jobId) return;
+    if (job.error) settle({ kind: 'failed', message: fallback });
+    else settle(assistJobOutcome(job.data, run.startedAt, Date.now(), fallback));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [jobId, job.data, job.error]);
+
+  // The client-side 2-minute guard, in case the server's expiry never reaches the form.
+  const runId = state.working ? runRef.current?.id ?? null : null;
+  useEffect(() => {
+    const run = runRef.current;
+    if (runId === null || !run || run.id !== runId) return;
+    const timer = window.setTimeout(
+      () => {
+        if (!assistRunApplies(runRef.current, run)) return;
+        settle(assistJobOutcome(null, run.startedAt, Date.now(), fallback));
+      },
+      Math.max(0, run.startedAt + ASSIST_CLIENT_TIMEOUT_MS - Date.now()),
+    );
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [runId]);
+
+  // Closing the form cancels the open job and drops its result.
+  useEffect(
+    () => () => {
+      const id = jobIdRef.current;
+      runRef.current = null;
+      jobIdRef.current = null;
+      if (id) void latest.current.cancelJob(id).catch(() => {});
+    },
+    [],
+  );
+
   return {
     state,
     start: async () => {
       if (state.working) return;
-      const previous = value;
+      const run = assistRunOpened(runRef.current, Date.now());
+      runRef.current = run;
+      previousRef.current = value;
       setState(assistStarted);
+      if (options.fixtures) {
+        try {
+          const text = await fixtureAssist(kind, fixtureAssistMode(typeof window === 'undefined' ? '' : window.location.search));
+          if (assistRunApplies(runRef.current, run)) settle({ kind: 'done', text });
+        } catch (err) {
+          if (assistRunApplies(runRef.current, run)) settle({ kind: 'failed', message: userFacingErrorMessage(err, fallback) });
+        }
+        return;
+      }
       try {
-        const next = await run();
-        onChange(next);
-        setState(assistSucceeded(previous));
+        const id = await options.request();
+        if (!assistRunApplies(runRef.current, run)) {
+          // Cancelled or closed while the request was in flight.
+          void latest.current.cancelJob(id).catch(() => {});
+          return;
+        }
+        jobIdRef.current = id;
+        setJobId(id);
       } catch (err) {
+        if (!assistRunApplies(runRef.current, run)) return;
+        runRef.current = null;
         setState((current) => assistFailed(current, userFacingErrorMessage(err, fallback)));
       }
+    },
+    cancel: () => {
+      close(true);
+      setState(assistCancelled);
     },
     edit: (next: string) => {
       setState(assistEdited);
@@ -921,11 +1028,24 @@ function useFieldAssist(kind: AssistKind, value: string, onChange: (value: strin
   };
 }
 
-function AssistWorking({ id, children }: { id: string; children: string }) {
+/** The working line under a field, with Cancel beside it. Cancel carries the Building indicator's loader. */
+function AssistWorking({ id, testId, children, onCancel }: { id: string; testId: string; children: string; onCancel: () => void }) {
   return (
-    <span id={id} className="inline-flex items-center gap-2" style={{ fontSize: 13, lineHeight: '18px', color: 'var(--muted)' }}>
-      <ButtonSpinner />
-      {children}
+    <span className="flex flex-wrap items-center justify-between gap-3">
+      <span id={id} className="inline-flex items-center gap-2" style={{ fontSize: 13, lineHeight: '18px', color: 'var(--muted)' }}>
+        <ButtonSpinner />
+        {children}
+      </span>
+      <button
+        type="button"
+        data-testid={testId}
+        onClick={onCancel}
+        className="milestone-text-button inline-flex items-center gap-1.5"
+        style={{ ...textButton, color: 'var(--fg)' }}
+      >
+        <BuildingIndicator state="live" size={12} label="AI assist working" />
+        {CANCEL_ASSIST_LABEL}
+      </button>
     </span>
   );
 }
@@ -975,16 +1095,16 @@ function FormFields({
   hostSlug?: string;
   plan?: ReactNode;
 }) {
-  const improveBrief = useAction(api.milestoneAssist.improveBrief);
-  const generateDoneWhen = useAction(api.milestoneAssist.generateDoneWhen);
-  const assistArgs = () => ({ projectId, name: name.trim(), brief: objective, ...(hostSlug ? { hostSlug } : {}) });
-  const fixtureMode = () => fixtureAssistMode(typeof window === 'undefined' ? '' : window.location.search);
-  const brief = useFieldAssist('brief', objective, onObjective, async () =>
-    fixtures ? fixtureAssist('brief', fixtureMode()) : (await improveBrief(assistArgs())).brief,
-  );
-  const doneWhen = useFieldAssist('doneWhen', goals, onGoals, async () =>
-    fixtures ? fixtureAssist('doneWhen', fixtureMode()) : (await generateDoneWhen(assistArgs())).doneWhen,
-  );
+  const requestAssist = useMutation(api.milestoneAssist.request);
+  const cancelAssist = useMutation(api.milestoneAssist.cancel);
+  const assistOptions = (kind: 'improve_brief' | 'done_when'): FieldAssistOptions => ({
+    fixtures,
+    request: async () =>
+      (await requestAssist({ projectId, kind, name: name.trim(), brief: objective, ...(hostSlug ? { hostSlug } : {}) })).jobId,
+    cancelJob: (jobId) => cancelAssist({ jobId }),
+  });
+  const brief = useFieldAssist('brief', objective, onObjective, assistOptions('improve_brief'));
+  const doneWhen = useFieldAssist('doneWhen', goals, onGoals, assistOptions('done_when'));
   const briefError = brief.state.error ?? fieldErrors.objective;
   const goalsError = doneWhen.state.error ?? fieldErrors.goals;
   const briefDescribedBy = brief.state.working ? 'milestone-brief-working' : briefError ? 'milestone-brief-error' : undefined;
@@ -1040,7 +1160,9 @@ function FormFields({
           </button>
         </div>
         {brief.state.working ? (
-          <AssistWorking id="milestone-brief-working">{IMPROVE_BRIEF_WORKING}</AssistWorking>
+          <AssistWorking id="milestone-brief-working" testId="milestone-brief-cancel" onCancel={brief.cancel}>
+            {IMPROVE_BRIEF_WORKING}
+          </AssistWorking>
         ) : briefError ? (
           <FieldError id="milestone-brief-error">{briefError}</FieldError>
         ) : null}
@@ -1081,7 +1203,9 @@ function FormFields({
           style={{ ...fieldStyle, resize: 'vertical', opacity: doneWhen.state.working ? 0.6 : 1 }}
         />
         {doneWhen.state.working ? (
-          <AssistWorking id="milestone-goals-working">{GENERATE_DONE_WHEN_WORKING}</AssistWorking>
+          <AssistWorking id="milestone-goals-working" testId="milestone-goals-cancel" onCancel={doneWhen.cancel}>
+            {GENERATE_DONE_WHEN_WORKING}
+          </AssistWorking>
         ) : goalsError ? (
           <FieldError id="milestone-goals-error">{goalsError}</FieldError>
         ) : null}

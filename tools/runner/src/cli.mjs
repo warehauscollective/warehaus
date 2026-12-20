@@ -28,6 +28,7 @@ import {
   startProcess,
   waitForBuild,
 } from './designCheck.mjs';
+import { assistLoop, runAssist } from './assist.mjs';
 import { collectEvidence, DEPLOY_RESOLVE_REASONS, deployResolveArgs, deployResolvePrompt, parseDiagnosisOutput, resolveCommands } from './deployResolve.mjs';
 import { cursorBuild } from './drivers/cursorBuild.mjs';
 import { runInstall, runUninstall } from './install.mjs';
@@ -144,7 +145,7 @@ const APP_VERSION = (process.env.WAREHAUS_APP_VERSION ?? '').trim() || undefined
 
 /** A ping, with any stop in its answer honoured and any merged branch it names cleaned up. */
 async function ping(config, body) {
-  return tidy(config, honourStops(await client(config).ping({ ...body, appVersion: APP_VERSION })));
+  return tidy(config, honourStops(await client(config).ping({ ...body, appVersion: APP_VERSION, assist: true })));
 }
 
 /** The repository and branch each run in progress works on, so a branch in use is never cleaned up. */
@@ -862,6 +863,37 @@ async function runAppRelease({ production }) {
   }
 }
 
+/**
+ * The assist loop: one milestone form assist job at a time, apart from the run
+ * slots. See assist.mjs. Its sleep is a plain timer, so Pause and Resume, which
+ * wake the claim loop, take effect here on the next poll.
+ */
+function startAssistLoop(config) {
+  const api = client(config);
+  let unsupportedSaid = false;
+  assistLoop({
+    claim: () => api.assistClaim({ repos: config.repos, ...(supervised ? { paused: false } : {}) }),
+    run: async (job) => {
+      say(`AI assist · ${job.kind ?? 'job'}`);
+      const outcome = await runAssist(config, job);
+      say(outcome.error ? `AI assist failed: ${outcome.error}` : 'AI assist done');
+      return outcome;
+    },
+    report: (body) => api.assistResult(body),
+    sleep: (ms) => new Promise((done) => setTimeout(done, ms)),
+    paused: () => control.paused,
+    onError: (error) => {
+      // A Portal that predates assist has no such route. Said once, then asked again rarely.
+      if (error.status === 404) {
+        if (!unsupportedSaid) say('This Portal takes no AI assist jobs yet.');
+        unsupportedSaid = true;
+        return;
+      }
+      say(`AI assist: ${error.message}`);
+    },
+  }).catch((error) => say(`AI assist stopped: ${error.message}`));
+}
+
 async function main() {
   const parsed = parseArgs(process.argv.slice(2));
   if (!parsed.ok) {
@@ -916,6 +948,11 @@ async function main() {
   const slots = runSlots(parsed.options.parallel);
   heldRuns = () => slots.held();
   if (slots.size > 1) say(`Works up to ${slots.size} milestones at once`);
+
+  // Milestone form assist runs on its own loop, next to the claim loop below: it
+  // keeps polling while every slot is busy and stops polling while paused. It
+  // never tidies branches or touches a clone. A one-shot run takes no assist jobs.
+  if (!parsed.options.once) startAssistLoop(config);
 
   /** One run in its own slot. It reports working and finished with its run id, then frees the slot. */
   function startRun(work) {
@@ -1032,6 +1069,7 @@ async function main() {
           held: slots.held(),
           grilling: true,
           deployResolve: true,
+          assist: true,
           ...(supervised ? { paused: false } : {}),
         }),
       );

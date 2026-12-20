@@ -19,6 +19,9 @@
  *   POST /agent/branch-cleanup  the runner's word on one of those: cleaned, or kept with why
  *   POST /agent/app-release  the latest runner app build, for the app to update itself between runs
  *   POST /agent/unpair    a registered runner revoking itself (Remove this runner in the Mac app)
+ *   POST /agent/assist-claim   the oldest queued milestone form assist job for a project the runner serves, or none.
+ *                              Polled apart from /agent/claim, so assist never waits behind a build. A paused runner gets none
+ *   POST /agent/assist-result  an assist job's answer: `text` from Claude Code, or `error` when it could not answer
  *
  * Pairing takes no runner token:
  *
@@ -70,6 +73,8 @@ export const AGENT_ROUTES = [
   DESIGN_CHECK_SCREENSHOT_PATH,
   RUNNER_PATHS.branchCleanup,
   RUNNER_PATHS.grillRound,
+  RUNNER_PATHS.assistClaim,
+  RUNNER_PATHS.assistResult,
   RUNNER_APP_RELEASE_PATH,
 ] as const;
 export const AGENT_PAIR_ROUTES = [RUNNER_PAIR_PATHS.start, RUNNER_PAIR_PATHS.poll] as const;
@@ -157,6 +162,8 @@ export const agentHttp = httpAction(async (ctx, request) => {
   const held = signsOfLife && Array.isArray(body.held) ? heldRunIds(body.held) : [];
   // The Mac app version, on a ping only. An app from before automatic updates sends none.
   const appVersion = path === RUNNER_PATHS.ping ? runnerAppVersion(body.appVersion) : null;
+  // A ping says whether the runner takes assist jobs; asking for one says it does. Stored only when it changes.
+  const assist = path === RUNNER_PATHS.assistClaim ? true : path === RUNNER_PATHS.ping && typeof body.assist === 'boolean' ? body.assist : undefined;
   const alive = await ctx.runMutation(internal.agent.touchRunner, {
     runnerId,
     tokenHash: await sha256Hex(bearer),
@@ -164,6 +171,7 @@ export const agentHttp = httpAction(async (ctx, request) => {
     ...(paused !== undefined ? { paused } : {}),
     ...(held.length ? { alive: held } : {}),
     ...(appVersion ? { appVersion } : {}),
+    ...(assist !== undefined ? { assist } : {}),
   });
   if (!alive.ok) return json({ error: alive.error }, alive.status);
 
@@ -193,6 +201,24 @@ export const agentHttp = httpAction(async (ctx, request) => {
     const release = await ctx.runQuery(internal.runnerApp.latestForRunner, {});
     return json(release ?? { ok: true, release: null }, 200);
   }
+  if (path === RUNNER_PATHS.assistClaim) {
+    if (paused === true) return json({ ok: true, job: null }, 200);
+    const result = await ctx.runMutation(internal.milestoneAssist.claimForRunner, {
+      runnerId,
+      repos: runnerRepos(body.repos),
+      anyRepo: true,
+    });
+    return json(result, 200);
+  }
+  if (path === RUNNER_PATHS.assistResult) {
+    const result = await ctx.runMutation(internal.milestoneAssist.resultFromRunner, {
+      runnerId,
+      jobId: field(body, 'jobId'),
+      ...(body.text !== undefined ? { text: body.text } : {}),
+      ...(body.error !== undefined ? { error: body.error } : {}),
+    });
+    return result.ok ? json(result, 200) : json({ error: result.error }, result.status);
+  }
   if (path === '/agent/claim') {
     // A registered runner below the minimum protocol gets no work until it is updated.
     if (runnerOutOfDate(protocolVersion)) return json({ error: RUNNER_OUT_OF_DATE }, 426);
@@ -213,6 +239,7 @@ export const agentHttp = httpAction(async (ctx, request) => {
       // A grilling turn is a new kind of answer too. Only a runner that asks for it is handed one.
       ...(body.grilling === true ? { grilling: true } : {}),
       ...(body.deployResolve === true ? { deployResolve: true } : {}),
+      ...(typeof body.assist === 'boolean' ? { assist: body.assist } : {}),
     });
     return json({ ...result, ...stop, ...cleanup }, 200);
   }
