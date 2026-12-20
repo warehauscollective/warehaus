@@ -220,6 +220,14 @@ export function MilestoneDetail(props: {
     }
     return finishMilestoneGrilling(args);
   };
+  // The Brief's grilling summary: the latest sessions, staff only and never in
+  // fixtures (one bounded indexed read). Clients get nothing.
+  const briefSessionsQuery = useSafeQuery<BriefGrillSession[]>(
+    api.grillSessions.forMilestone,
+    props.staff && !props.fixtures
+      ? { milestoneId: props.milestone.id as Id<'milestones'>, hostSlug: props.hostSlug }
+      : 'skip',
+  );
   const [cursor, setCursor] = useState<string | null>(null);
   const [loadedTargets, setLoadedTargets] = useState<MoveTarget[]>([]);
   const [moveListOpen, setMoveListOpen] = useState(false);
@@ -278,6 +286,7 @@ export function MilestoneDetail(props: {
       }
       loopPreview={loopPreview}
       loopUpdatedAt={loopUpdatedAt}
+      grillSessions={briefSessionsQuery.data}
       loop={
         props.staff ? (
           <MilestoneLoopLive
@@ -335,7 +344,10 @@ export function MilestoneDetailView({
   closeout = null,
   archivedTasks = [],
   taskCloseout,
+  grillSessions,
 }: {
+  /** The milestone's grilling sessions for the Brief, read by the connected wrapper. */
+  grillSessions?: readonly BriefGrillSession[] | null;
   closeout?: ReactNode;
   archivedTasks?: readonly ArchivedTask[];
   taskCloseout?: (taskId: string) => TaskCloseoutActions;
@@ -380,13 +392,7 @@ export function MilestoneDetailView({
   const [grillError, setGrillError] = useState<string | null>(null);
   const [grillPreview, setGrillPreview] = useState<GrillPreviewState | null>(null);
   const [grillReadOnly, setGrillReadOnly] = useState(false);
-  // The Brief's grilling summary: the latest sessions, staff only and never in
-  // fixtures (one bounded indexed read). Clients get nothing.
-  const briefSessionsQuery = useSafeQuery<BriefGrillSession[]>(
-    api.grillSessions.forMilestone,
-    staff && !fixtures ? { milestoneId: milestone.id as Id<'milestones'>, hostSlug } : 'skip',
-  );
-  const briefSessions = briefGrillSessions({ staff, fixtures, milestone, sessions: briefSessionsQuery.data });
+  const briefSessions = briefGrillSessions({ staff, fixtures, milestone, sessions: grillSessions });
   const latestBriefSession = briefSessions[0] ?? null;
   const openGrillModal = (readOnly: boolean) => {
     setGrillReadOnly(readOnly);
