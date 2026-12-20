@@ -92,6 +92,24 @@ describe('attention feed', () => {
     assert.deepEqual(await read(t, 'peter'), { count: 0, alerts: [] });
   });
 
+  it('marks an urgent Ask (Partly deployed) and shows it first', async () => {
+    const t = memoryCtx();
+    const { building, ask } = await world(t);
+    const older = ask(building, 5, { reason: 'blocked', addedBy: 'Deploy to main', body: 'Partly deployed', urgent: true });
+    const newer = ask(building, 9, { reason: 'blocked', addedBy: 'Deploy to main', body: 'Deploy to main failed' });
+    const mine = await read(t, 'peter');
+    assert.deepEqual(
+      mine.alerts.map((alert) => [alert.id, alert.urgent ?? null]),
+      [
+        [older, true],
+        [newer, null],
+      ],
+    );
+    // The native bridge takes the feed as it is.
+    const decoded = decodePageMessage({ type: 'attention', ...mine });
+    assert.equal(decoded.ok, true);
+  });
+
   it("shows a blocked Ask's Blocked cause while its task is Blocked", async () => {
     const t = memoryCtx();
     const { building, ask, maya } = await world(t);

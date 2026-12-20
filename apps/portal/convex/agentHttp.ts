@@ -275,7 +275,16 @@ export const agentHttp = httpAction(async (ctx, request) => {
         runId: field(body, 'runId'),
         // With a category it is the diagnosis, checked by deployDiagnosis. Without one, why there is none.
         ...(body.category !== undefined
-          ? { diagnosis: { category: body.category, summary: body.summary, nextAction: body.nextAction } }
+          ? {
+              diagnosis: {
+                category: body.category,
+                summary: body.summary,
+                nextAction: body.nextAction,
+                ...(body.plan !== undefined ? { plan: body.plan } : {}),
+                ...(body.expectedFiles !== undefined ? { expectedFiles: body.expectedFiles } : {}),
+                ...(body.manualSteps !== undefined ? { manualSteps: body.manualSteps } : {}),
+              },
+            }
           : body.reason !== undefined
             ? { reason: body.reason }
             : {}),

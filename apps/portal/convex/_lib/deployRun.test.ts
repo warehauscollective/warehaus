@@ -25,6 +25,7 @@ import {
   type DeploySummary,
 } from './deploy';
 import { PortalAuthError } from './identity';
+import { PETER_EMAILS } from './milestoneReview';
 import { memoryCtx, type MemoryCtx } from './memoryCtx.testkit';
 import { seedContact, seedMilestone, seedMilestoneWorld } from './seedRows.testkit';
 
@@ -109,6 +110,11 @@ function idleWorld(options: { macChanged?: boolean; release?: string; releaseSha
 type Outcome = { ok: true; runId: string } | { ok: false; error: string };
 
 const runOf = (t: MemoryCtx) => t.rows('deployRuns')[0] as Row | undefined;
+
+/** Peter's staff contact, seeded by the first call `as: 'peter'`. */
+function peterId(t: MemoryCtx): string | undefined {
+  return (t.rows('contacts') as Row[]).find((row) => row.email === PETER_EMAILS[0])?._id as string | undefined;
+}
 
 async function startRun(t: MemoryCtx, projectId: string) {
   const result = await t.call<{ ok: true; runId: string } | { ok: false; error: string }>(start, { projectId, sha: HEAD }, { as: 'peter' });
@@ -586,24 +592,38 @@ describe('deploy to main', () => {
     assert.equal((t.row(runId) as Row).status, 'running');
   });
 
-  it('a failure after Convex opens an Ask, and a retry that succeeds closes it', async () => {
+  it('a Convex-done Vercel failure is Partly deployed: one urgent Ask, and a retry that succeeds closes it', async () => {
     const { t, projectId, milestoneId } = world();
     const runId = await startRun(t, projectId);
     await t.call(report, { runId, sha: HEAD, event: 'started' });
     await t.call(report, { runId, sha: HEAD, event: 'convex_ok' });
-    await t.call(report, { runId, sha: HEAD, event: 'failed', step: 'vercel', url: 'https://github.com/warehauscollective/warehaus/actions/runs/9' });
+    await t.call(report, {
+      runId,
+      sha: HEAD,
+      event: 'failed',
+      step: 'vercel',
+      url: 'https://github.com/warehauscollective/warehaus/actions/runs/9',
+      log: 'Error: Vercel build failed',
+    });
     const failed = t.row(runId) as Row;
     assert.equal(failed.status, 'failed');
     assert.equal(failed.step, 'vercel');
+    assert.equal(failed.failureLog, 'Error: Vercel build failed');
+    assert.equal(typeof failed.failureLogAt, 'number');
     const asks = t.rows('milestoneNotes') as Row[];
     assert.equal(asks.length, 1);
     assert.equal(asks[0]?.milestoneId, milestoneId);
     assert.equal(asks[0]?.open, true);
-    assert.match(String(asks[0]?.body), /Convex deployed, then Vercel failed/);
+    assert.equal(asks[0]?.urgent, true);
+    assert.equal(asks[0]?.waitingOn, peterId(t));
+    assert.match(String(asks[0]?.body), /^Partly deployed · bbbbbbb\. Convex deployed, then Vercel failed/);
+    // The deployed commit does not move, and nothing is rolled back.
     assert.equal((t.row(projectId) as Row).deployedCommit, undefined);
 
     const view = await t.call<DeploySummary | null>(summary, { projectId }, { as: 'peter' });
     assert.equal(view?.run?.status, 'failed');
+    assert.equal(view?.run?.partlyDeployed, true);
+    assert.equal(view?.failureLog, 'Error: Vercel build failed');
     assert.equal(view?.run?.workflowUrl, 'https://github.com/warehauscollective/warehaus/actions/runs/9');
 
     assert.deepEqual(await t.call(retry, { runId }, { as: 'staff' }), { ok: false, error: DEPLOY_ONLY_PETER });
@@ -611,17 +631,66 @@ describe('deploy to main', () => {
     const again = t.row(runId) as Row;
     assert.equal(again.status, 'starting');
     assert.equal(again.attempt, 2);
-    // Convex deployed on the first attempt: the retry skips it and starts at Vercel.
-    assert.deepEqual(again.stepsDone, ['convex']);
+    assert.equal(again.failureLog, undefined);
+    assert.equal(again.failureLogAt, undefined);
+    // Convex and Vercel redeploy from one commit: the retry skips nothing on the web.
+    assert.equal(again.stepsDone, undefined);
+    assert.equal(again.convexDone, undefined);
     const dispatched = await t.call<{ skip: string[] } | null>(runForDispatch, { runId });
-    assert.deepEqual(dispatched?.skip, ['convex']);
+    assert.deepEqual(dispatched?.skip, []);
     await t.call(report, { runId, sha: HEAD, event: 'started' });
-    assert.equal((t.row(runId) as Row).step, 'vercel');
-    assert.deepEqual(await t.call(report, { runId, sha: HEAD, event: 'convex_ok' }), { ok: true, wrote: false });
+    assert.equal((t.row(runId) as Row).step, 'convex');
+    assert.deepEqual(await t.call(report, { runId, sha: HEAD, event: 'convex_ok' }), { ok: true, wrote: true });
     await t.call(report, { runId, sha: HEAD, event: 'vercel_ok' });
     assert.equal((t.row(runId) as Row).status, 'done');
     assert.equal((t.rows('milestoneNotes') as Row[])[0]?.open, undefined);
     assert.equal(t.rows('milestoneNotes').length, 1);
+  });
+
+  it('a Convex failure opens one Ask that is not urgent, and stores the capped log', async () => {
+    const { t, projectId } = world();
+    const runId = await startRun(t, projectId);
+    await t.call(report, { runId, sha: HEAD, event: 'started' });
+    await t.call(report, { runId, sha: HEAD, event: 'failed', step: 'convex', log: `${'x'.repeat(6000)}\nError: schema validation failed` });
+    const failed = t.row(runId) as Row;
+    const log = String(failed.failureLog);
+    assert.ok(Buffer.byteLength(log, 'utf8') <= 4096);
+    assert.match(log, /Error: schema validation failed$/);
+    const asks = t.rows('milestoneNotes') as Row[];
+    assert.equal(asks.length, 1);
+    assert.equal(asks[0]?.urgent, undefined);
+    assert.match(String(asks[0]?.body), /^Deploy to main failed/);
+    const view = await t.call<DeploySummary | null>(summary, { projectId }, { as: 'staff' });
+    assert.equal(view?.run?.partlyDeployed, false);
+    assert.equal(view?.failureLog, log);
+    // Staff only: a client is refused the summary, failure log and all.
+    await assert.rejects(t.call(summary, { projectId }, { as: 'client' }));
+  });
+
+  it('a failed run that released no milestone still opens an Ask, on the newest milestone of the project', async () => {
+    const { t, orgId, projectId } = world();
+    const newest = seedMilestone(t, orgId, projectId, { name: 'Newest open milestone' });
+    seedMilestone(t, orgId, projectId, { name: 'Archived', archivedAt: 5000 });
+    const starter = seedContact(t, orgId, { name: 'Peter Roquemore', role: 'Warehaus Staff', email: PETER_EMAILS[0] });
+    const runId = t.seed('deployRuns', {
+      orgId,
+      projectId,
+      sha: HEAD,
+      status: 'running',
+      step: 'convex',
+      startedBy: starter,
+      startedAt: 1000,
+      attempt: 1,
+      milestoneIds: [],
+      looseCount: 2,
+    } as Parameters<MemoryCtx['seed']>[1]);
+    await t.call(report, { runId, sha: HEAD, event: 'failed', step: 'convex', reason: 'Schema validation failed' });
+    const asks = t.rows('milestoneNotes') as Row[];
+    assert.equal(asks.length, 1);
+    assert.equal(asks[0]?.milestoneId, newest);
+    assert.equal(asks[0]?.open, true);
+    assert.equal(asks[0]?.waitingOn, starter);
+    assert.equal((t.row(runId) as Row).askId, asks[0]?._id);
   });
 
   it('a run with no report is failed, but only for the attempt that timed out', async () => {
@@ -688,6 +757,7 @@ describe('deploy to main', () => {
           step: 'mac_notarize',
           url: 'https://github.com/x/y/actions/runs/1',
           reason: '  Apple notarization rejected the build. ',
+          log: `${'y'.repeat(5000)}\nexport GH_TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123456789\nnotarytool: Invalid`,
         }),
         headers: { Authorization: 'Bearer test-secret' },
       }),
@@ -704,9 +774,14 @@ describe('deploy to main', () => {
           step: 'mac_notarize',
           url: 'https://github.com/x/y/actions/runs/1',
           reason: 'Apple notarization rejected the build.',
+          log: (t.runs[0]!.args as { log: string }).log,
         },
       ],
     ]);
+    const sent = (t.runs[0]!.args as { log: string }).log;
+    assert.ok(Buffer.byteLength(sent, 'utf8') <= 4096);
+    assert.ok(!sent.includes('ghp_'));
+    assert.match(sent, /GH_TOKEN=\[masked\]\nnotarytool: Invalid$/);
   });
 });
 

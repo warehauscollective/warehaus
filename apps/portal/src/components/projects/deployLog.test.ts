@@ -89,7 +89,7 @@ describe('DeployModalContent', () => {
         onClose: () => undefined,
         onPrimary: () => undefined,
         onToggle: () => undefined,
-        onResolve: () => undefined,
+        onAction: () => undefined,
         onOpenMilestone: () => undefined,
       }),
     );
@@ -167,44 +167,72 @@ describe('DeployModalContent', () => {
     assert.match(html, />Retry Mac release</);
   });
 
-  it('a failed run offers Resolve with Claude beside its retry', () => {
-    for (const [state, retry] of [['failed', 'Retry'], ['failed-mac-web-done', 'Retry Mac release']] as const) {
+  it('a failed web deploy offers Troubleshoot & fix beside its retry; a Mac release keeps Resolve with Claude', () => {
+    for (const [state, retry, label] of [
+      ['failed', 'Retry', 'Troubleshoot &amp; fix'],
+      ['partly', 'Retry', 'Troubleshoot &amp; fix'],
+      ['failed-mac-web-done', 'Retry Mac release', 'Resolve with Claude'],
+    ] as const) {
       const html = render(state);
-      assert.match(html, /data-claude-state="offer"/);
-      assert.match(html, /data-testid="deploy-resolve"/);
+      assert.match(html, /data-claude-state="(offer|partly)"/);
+      assert.match(html, new RegExp(`data-testid="deploy-resolve"[^>]*>(<span[^>]*>)*${label}`));
       assert.match(html, new RegExp(`>${retry}<`));
     }
+    assert.match(render('failed'), />TROUBLESHOOT &amp; FIX</);
     for (const state of ['ready', 'running', 'mac-only-zero'] as const) assert.doesNotMatch(render(state), /deploy-claude/);
   });
 
-  it('a diagnosis shows its category and next action, and keeps the retry', () => {
+  it('needs Peter shows the steps and keeps the retry; transient keeps Retry in the footer only', () => {
     const operator = render('diagnosed');
-    assert.match(operator, /Operator action/);
-    assert.match(operator, /data-testid="deploy-claude-next"/);
-    assert.match(operator, /Diagnosed in 1m 48s · Claude only reads and reports/);
-    assert.match(operator, />Retry Mac release</);
+    assert.match(operator, />Needs Peter</);
+    assert.match(operator, />STEPS FOR PETER</);
+    assert.match(operator, /Diagnosed in 1m 48s · Ask on Peter opened/);
+    assert.match(operator, /data-testid="deploy-confirm"/);
     assert.doesNotMatch(operator, /data-testid="deploy-resolve"/);
     const transient = render('diagnosed-transient', true);
-    assert.match(transient, /Transient/);
-    assert.match(transient, />Retry</);
+    assert.match(transient, />Transient</);
+    assert.match(transient, /Press Retry. It deploys Convex and Vercel again from 37c0fcf.</);
+    assert.doesNotMatch(transient, /data-testid="deploy-troubleshoot-retry"/);
+    assert.match(render('diagnosed-transient-staff'), /data-testid="deploy-confirm"/);
   });
 
-  it('a code fix links its milestone and puts Open fix milestone in place of the retry', () => {
+  it('a plan shows the plan, the files and Approve fix in the footer', () => {
+    const html = render('plan-ready');
+    assert.match(html, />PLAN</);
+    assert.match(html, />FILES IT EXPECTS TO CHANGE</);
+    assert.match(html, />apps\/portal\/next.config.ts</);
+    assert.doesNotMatch(html, /data-testid="deploy-approve-fix"/);
+    assert.match(html, /data-testid="deploy-confirm"[\s\S]*Approve fix/);
+    assert.match(render('plan-ready-staff'), /data-testid="deploy-confirm"[\s\S]*Approve fix/);
+  });
+
+  it('a Deploy fix links its milestone and puts Open Deploy fix in place of the retry', () => {
     const html = render('fix-pr');
     assert.match(html, /href="\?milestone=fixture-fix"/);
-    assert.match(html, /PR #268 open · Building/);
-    assert.match(html, />Open fix milestone</);
-    assert.doesNotMatch(html, />Retry Mac release</);
+    assert.match(html, /PR #275 open · Building/);
+    assert.match(html, />Open Deploy fix</);
+    assert.doesNotMatch(html, />Retry</);
     assert.doesNotMatch(html, /data-testid="deploy-note"/);
   });
 
-  it('shows a diagnosis in progress, and one that did not finish can be asked for again', () => {
+  it('shows a diagnosis in progress with Stop run, and one that did not finish can be asked for again', () => {
     assert.match(render('resolving'), /Runner peteroqs-laptop-prod started the diagnosis/);
     assert.match(render('resolving'), /3:42 PM/);
+    assert.match(render('resolving'), /data-testid="deploy-stop-run"/);
+    assert.match(render('resolving-staff'), /data-testid="deploy-stop-run"/);
     assert.match(render('resolve-queued'), /Waiting for a runner/);
     const failed = render('resolve-failed');
-    assert.match(failed, /data-testid="deploy-claude-failure"/);
+    assert.match(failed, /data-testid="deploy-claude-failure"[^>]*>The diagnosis did not finish: the runner went offline.</);
     assert.match(failed, /data-testid="deploy-resolve"/);
+  });
+
+  it('renders every Troubleshoot & fix state at 1440 and 390, for Peter and other staff', () => {
+    for (const state of ['failed', 'partly', 'resolve-queued', 'resolving', 'plan-ready', 'diagnosed-transient', 'needs-peter', 'fix-pr', 'resolve-failed'] as const) {
+      for (const narrow of [false, true]) {
+        assert.match(render(state, narrow), /data-testid="deploy-claude"/);
+        assert.match(render(`${state}-staff`, narrow), /data-testid="deploy-claude"/);
+      }
+    }
   });
 
   it('read-only shows the notice and only Close', () => {

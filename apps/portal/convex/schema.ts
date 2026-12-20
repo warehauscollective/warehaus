@@ -458,6 +458,11 @@ export default defineSchema({
     ),
     /** The line staff read on a failed merge. */
     mergeRunFailureReason: v.optional(v.string()),
+    /**
+     * On a Deploy fix milestone: the failed Deploy to main run it fixes, so the
+     * milestone view can link back to the failure record. Staff only.
+     */
+    deployRunId: v.optional(v.id('deployRuns')),
     /** Optional person on this client. Convex only. Not written to Notion. */
     ownerContactId: v.optional(v.id('contacts')),
     /** Calendar day, YYYY-MM-DD. Absent means not set. */
@@ -577,6 +582,12 @@ export default defineSchema({
       ),
     ),
     startedBy: v.id('contacts'),
+    /**
+     * Set when the Portal started the run by itself on Peter's behalf (then
+     * `startedBy` is Peter): a Deploy fix merged and `main` held only the fix.
+     * Absent when someone pressed Deploy to main.
+     */
+    startedVia: v.optional(v.literal('deploy_fix')),
     startedAt: v.number(),
     finishedAt: v.optional(v.number()),
     /** Starts at 1. Retry adds one. */
@@ -596,12 +607,25 @@ export default defineSchema({
      * or error line) or the Portal's note, for any step. Cleared on a retry.
      */
     failureReason: v.optional(v.string()),
+    /**
+     * The failure record's log: about the last 4 KB (`DEPLOY_LOG_MAX_BYTES`) of
+     * the failed step's output, tokens masked, from the workflow. Staff only:
+     * `deploys.summary` returns it and no client query reads it. Cleared on a retry.
+     */
+    failureLog: v.optional(v.string()),
+    /** When `failureLog` was stored. */
+    failureLogAt: v.optional(v.number()),
     /** The open Ask on Peter after a failure. Cleared when a retry succeeds. */
     askId: v.optional(v.id('milestoneNotes')),
+    /**
+     * A test failure record seeded on shared dev (`deploys.seedTestFailureRun`).
+     * Never dispatched; Retry and the automatic redeploy refuse it.
+     */
+    testFailure: v.optional(v.literal(true)),
   }).index('by_projectId', ['projectId']),
 
   /**
-   * One Resolve with Claude request on a failed Deploy to main run. A queued
+   * One Troubleshoot & fix request on a failed Deploy to main run. A queued
    * row is the runner job: a runner takes it, diagnoses the failure and
    * deploys nothing. A run has at most one that is queued or running. Staff
    * only: `deploys.summary` reads the newest one. No client query reads this table.
@@ -622,6 +646,19 @@ export default defineSchema({
     category: v.optional(v.union(v.literal('transient'), v.literal('operator'), v.literal('code_fix'))),
     summary: v.optional(v.string()),
     nextAction: v.optional(v.string()),
+    /** On a `code_fix` row: what the fix will change. Waits for a staff approval before any milestone opens. */
+    plan: v.optional(v.string()),
+    /** On a `code_fix` row: the files the fix expects to change, repository relative, capped (`DEPLOY_DIAGNOSIS_FILES_MAX`). */
+    expectedFiles: v.optional(v.array(v.string())),
+    /** On an `operator` row: the steps Peter takes by hand, in order. Also the body of the Ask on Peter. */
+    manualSteps: v.optional(v.array(v.string())),
+    /** The open Ask on Peter an `operator` diagnosis opened. */
+    askId: v.optional(v.id('milestoneNotes')),
+    /** The staff member who approved the plan (the second press), and when. */
+    approvedBy: v.optional(v.id('contacts')),
+    approvedAt: v.optional(v.number()),
+    /** The staff member who stopped the diagnosis, on a `failed` row. */
+    stoppedBy: v.optional(v.id('contacts')),
     /**
      * The fix milestone, on a `code_fix` row. Its `prUrl` is the pull request,
      * set when the runner opens it, so the link is read from there.
@@ -989,6 +1026,8 @@ export default defineSchema({
     reason: v.optional(v.union(v.literal('approval'), v.literal('blocked'), v.literal('design'))),
     /** The blocked task. Absent on an approval request. */
     taskId: v.optional(v.id('tasks')),
+    /** An urgent Ask, such as a Partly deployed Deploy to main. Absent otherwise. */
+    urgent: v.optional(v.literal(true)),
   })
     .index('by_milestone_createdAt', ['milestoneId', 'createdAt'])
     .index('by_open', ['open', 'createdAt'])

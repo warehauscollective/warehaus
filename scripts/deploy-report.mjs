@@ -13,6 +13,9 @@
  * first line of the file DEPLOY_FAILURE_REASON_FILE names (the Mac app
  * scripts write apps/mac/build/failure-reason.txt). The Portal shows it on a
  * failed Mac app release.
+ * A failure also sends `log`, the failure record's log: the file
+ * DEPLOY_FAILURE_LOG_FILE names (the web job tees the Convex and Vercel steps
+ * to one), tokens masked, at most the last LOG_MAX_BYTES bytes. Staff only.
  * A report the Portal refuses fails the step, so a deploy never goes on
  * without the Portal knowing where it is.
  */
@@ -34,6 +37,70 @@ export function cleanReason(value) {
   if (typeof value !== 'string') return null;
   const line = value.replace(/\s+/g, ' ').trim().slice(0, REASON_MAX);
   return line || null;
+}
+
+/** The longest failed-step log sent, in UTF-8 bytes. The Portal keeps the same (DEPLOY_LOG_MAX_BYTES). */
+export const LOG_MAX_BYTES = 4096;
+
+/** What a masked token reads as. The Portal uses the same (DEPLOY_LOG_MASK). */
+export const LOG_MASK = '[masked]';
+
+/**
+ * Anything that looks like a token, key or secret. The Portal masks with the
+ * same patterns again (cleanFailureLog in apps/portal/convex/_lib/deploy.ts).
+ * A commit sha (40 lower-case hex) is not masked.
+ */
+const TOKEN_PATTERNS = [
+  /\b(Bearer|Basic|token)\s+[A-Za-z0-9._~+/=-]{8,}/gi,
+  /\b(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})/g,
+  /\b(prod|preview|dev|project):[A-Za-z0-9_-]+\|[A-Za-z0-9+/=_-]{16,}/g,
+  /\b(sk|pk|rk)_(live|test)_[A-Za-z0-9]{8,}/g,
+  /\b(sk-[A-Za-z0-9_-]{16,})/g,
+  /\b([A-Z0-9_]*(TOKEN|SECRET|KEY|PASSWORD|PASSWD)[A-Z0-9_]*)\s*[=:]\s*("[^"\n]*"|'[^'\n]*'|\S+)/gi,
+  /\b(?=[A-Za-z0-9+/_-]*[A-Z])(?=[A-Za-z0-9+/_-]*[a-z])(?=[A-Za-z0-9+/_-]*[0-9])[A-Za-z0-9+/_-]{32,}={0,2}/g,
+];
+
+/** The text with every token-like value replaced by LOG_MASK. */
+export function maskTokens(text) {
+  let out = text;
+  for (const pattern of TOKEN_PATTERNS) {
+    out = out.replace(pattern, (match, ...groups) => {
+      const name = typeof groups[0] === 'string' && /(TOKEN|SECRET|KEY|PASSWORD|PASSWD)/i.test(groups[0]) && /[=:]/.test(match) ? groups[0] : null;
+      return name ? `${name}=${LOG_MASK}` : LOG_MASK;
+    });
+  }
+  return out;
+}
+
+/** The last `max` UTF-8 bytes of `text`, never starting inside a character. */
+export function tailBytes(text, max = LOG_MAX_BYTES) {
+  const bytes = Buffer.from(text, 'utf8');
+  if (bytes.length <= max) return text;
+  let start = bytes.length - max;
+  while (start < bytes.length && (bytes[start] & 0xc0) === 0x80) start += 1;
+  return bytes.subarray(start).toString('utf8');
+}
+
+/** A failed step's log: colours and control characters removed, tokens masked, the last LOG_MAX_BYTES bytes. Null when empty. */
+export function cleanLog(value) {
+  if (typeof value !== 'string') return null;
+  const plain = value
+    .replace(/\u001b\[[0-9;?]*[A-Za-z]/g, '')
+    .replace(/\r\n?/g, '\n')
+    .replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '');
+  const log = tailBytes(maskTokens(plain)).replace(/^\n+/, '').trimEnd();
+  return log || null;
+}
+
+/** The failed step's log from the file DEPLOY_FAILURE_LOG_FILE names, or null. */
+export function failureLog(env, readFile = (path) => readFileSync(path, 'utf8')) {
+  const path = env.DEPLOY_FAILURE_LOG_FILE?.trim();
+  if (!path) return null;
+  try {
+    return cleanLog(readFile(path));
+  } catch {
+    return null;
+  }
 }
 
 /** The workflow run's log link, or null outside GitHub Actions. */
@@ -59,7 +126,7 @@ export function failureReason(env, readFile = (path) => readFileSync(path, 'utf8
   }
 }
 
-export function reportBody(event, env, reason = null) {
+export function reportBody(event, env, reason = null, log = null) {
   if (!EVENTS.has(event)) throw new Error(`Unknown event: ${event}`);
   const runId = env.DEPLOY_RUN_ID?.trim();
   const sha = env.DEPLOY_SHA?.trim();
@@ -73,6 +140,7 @@ export function reportBody(event, env, reason = null) {
     ...(event === 'failed' && step && STEPS.has(step) ? { step } : {}),
     ...(url ? { url } : {}),
     ...(event === 'failed' && cleanReason(reason) ? { reason: cleanReason(reason) } : {}),
+    ...(event === 'failed' && cleanLog(log) ? { log: cleanLog(log) } : {}),
   };
 }
 
@@ -80,7 +148,8 @@ async function send(event, env) {
   const url = env.DEPLOY_REPORT_URL?.trim();
   const secret = env.DEPLOY_REPORT_SECRET?.trim();
   if (!url || !secret) throw new Error('DEPLOY_REPORT_URL and DEPLOY_REPORT_SECRET are required');
-  const body = JSON.stringify(reportBody(event, env, event === 'failed' ? failureReason(env) : null));
+  const failed = event === 'failed';
+  const body = JSON.stringify(reportBody(event, env, failed ? failureReason(env) : null, failed ? failureLog(env) : null));
   let last = '';
   for (let attempt = 1; attempt <= 5; attempt += 1) {
     try {

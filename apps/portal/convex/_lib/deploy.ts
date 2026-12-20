@@ -7,14 +7,22 @@
  */
 
 import {
+  APPROVE_FIX,
   deployClaudeCopy,
   fixStillOpen,
   isResolutionFixture,
+  OPEN_DEPLOY_FIX,
   OPEN_FIX_MILESTONE,
   RESOLUTION_FIXTURE_STATES,
   resolutionFixture,
+  TROUBLESHOOT_COUNTER,
+  troubleshootCopy,
+  troubleshootRowRetry,
+  troubleshootState,
   type DeployClaudeCopy,
+  type DeployClaudeTone,
   type DeployResolutionView,
+  type TroubleshootState,
 } from './deployClaude';
 
 export type DeployTarget = {
@@ -232,7 +240,25 @@ export function macDisabledReason(isPeter: boolean): string | null {
   return isPeter ? null : DEPLOY_ONLY_PETER;
 }
 
-export const DEPLOY_WEB_FIRST = 'main has new commits. The web deploys first, then the Mac app.';
+/**
+ * Why the caller cannot press Retry on a failed run, or null when they can.
+ * The one place the Retry rule lives: the brief leaves Retry against the
+ * Peter-only deploy rule open for the ADR-0009 amendment. Peter can always
+ * retry. Other staff can retry only when the newest Troubleshoot & fix
+ * diagnosis of the run's current attempt found a transient outage. Pure.
+ */
+export function deployRetryRefusal(input: {
+  isPeter: boolean;
+  attempt: number;
+  resolution: { status: string; category?: string | null; attempt: number } | null;
+}): string | null {
+  if (input.isPeter) return null;
+  const last = input.resolution;
+  const transient = last != null && last.status === 'done' && last.category === 'transient' && last.attempt === input.attempt;
+  return transient ? null : DEPLOY_ONLY_PETER;
+}
+
+export const DEPLOY_WEB_FIRST ='main has new commits. The web deploys first, then the Mac app.';
 
 /**
  * The one place the target rule lives (ADR-0009, amendment of 2026-12-08).
@@ -294,6 +320,65 @@ export function cleanFailureReason(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const line = value.replace(/\s+/g, ' ').trim().slice(0, DEPLOY_REASON_MAX);
   return line || null;
+}
+
+/** The longest failed-step log kept, in UTF-8 bytes: about the last 4 KB. scripts/deploy-report.mjs keeps the same. */
+export const DEPLOY_LOG_MAX_BYTES = 4096;
+
+/** What a masked token reads as in a stored log. */
+export const DEPLOY_LOG_MASK = '[masked]';
+
+/**
+ * Anything in a log that looks like a token, key or secret. scripts/deploy-report.mjs
+ * masks with the same patterns before it sends, and the Portal masks again on store.
+ * A commit sha (40 lower-case hex) is not masked.
+ */
+const TOKEN_PATTERNS: readonly RegExp[] = [
+  /\b(Bearer|Basic|token)\s+[A-Za-z0-9._~+/=-]{8,}/gi,
+  /\b(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})/g,
+  /\b(prod|preview|dev|project):[A-Za-z0-9_-]+\|[A-Za-z0-9+/=_-]{16,}/g,
+  /\b(sk|pk|rk)_(live|test)_[A-Za-z0-9]{8,}/g,
+  /\b(sk-[A-Za-z0-9_-]{16,})/g,
+  /\b([A-Z0-9_]*(TOKEN|SECRET|KEY|PASSWORD|PASSWD)[A-Z0-9_]*)\s*[=:]\s*("[^"\n]*"|'[^'\n]*'|\S+)/gi,
+  /\b(?=[A-Za-z0-9+/_-]*[A-Z])(?=[A-Za-z0-9+/_-]*[a-z])(?=[A-Za-z0-9+/_-]*[0-9])[A-Za-z0-9+/_-]{32,}={0,2}/g,
+];
+
+/** The log with every token-like value replaced by `DEPLOY_LOG_MASK`. */
+export function maskDeployLog(text: string): string {
+  let out = text;
+  for (const pattern of TOKEN_PATTERNS) {
+    out = out.replace(pattern, (match, ...groups) => {
+      // A `NAME=value` match keeps the name, so the log still says what was set.
+      const name = typeof groups[0] === 'string' && /(TOKEN|SECRET|KEY|PASSWORD|PASSWD)/i.test(groups[0]) && /[=:]/.test(match) ? groups[0] : null;
+      return name ? `${name}=${DEPLOY_LOG_MASK}` : DEPLOY_LOG_MASK;
+    });
+  }
+  return out;
+}
+
+/** The last `max` UTF-8 bytes of `text`, never starting inside a character. */
+export function tailBytes(text: string, max: number = DEPLOY_LOG_MAX_BYTES): string {
+  const bytes = new TextEncoder().encode(text);
+  if (bytes.length <= max) return text;
+  let start = bytes.length - max;
+  // Skip UTF-8 continuation bytes so the tail starts on a whole character.
+  while (start < bytes.length && (bytes[start]! & 0xc0) === 0x80) start += 1;
+  return new TextDecoder().decode(bytes.subarray(start));
+}
+
+/**
+ * The failed step's log from the workflow: line endings made plain, control
+ * characters and ANSI colours removed, tokens masked, at most the last
+ * `DEPLOY_LOG_MAX_BYTES` bytes. Null when nothing is left.
+ */
+export function cleanFailureLog(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const plain = value
+    .replace(/\u001b\[[0-9;?]*[A-Za-z]/g, '')
+    .replace(/\r\n?/g, '\n')
+    .replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '');
+  const log = tailBytes(maskDeployLog(plain)).replace(/^\n+/, '').trimEnd();
+  return log || null;
 }
 
 /** The prefix build-release.sh gives a supervisor test failure in the Mac app build step. */
@@ -417,10 +502,34 @@ export function storedFailureReason(run: { step?: DeployStep; failureReason?: st
   return run.failureReason ?? (isMacStep(run.step) ? (run.macFailure ?? null) : null);
 }
 
-/** The steps a retry skips because they already succeeded on this commit. */
+/**
+ * The steps a retry skips because they already succeeded on this commit.
+ * Convex and Vercel redeploy together from one commit: the web steps are
+ * skipped only when both are done (a Mac app retry after the web deployed).
+ * A web retry after a Partly deployed run skips nothing on the web.
+ */
 export function deploySkipSteps(run: { stepsDone?: readonly DeployStep[] | null; convexDone?: boolean | null; targets?: readonly DeployTargetKey[] | null }): DeployWorkStep[] {
   const plan = deployStepPlan(run.targets);
-  return stepsDoneOf(run).filter((step) => plan.includes(step));
+  const done = stepsDoneOf(run);
+  const webDone = done.includes('convex') && done.includes('vercel');
+  return done.filter((step) => plan.includes(step) && (isMacStep(step) || webDone));
+}
+
+/**
+ * Partly deployed: a failed run whose Convex deployed and whose Vercel failed.
+ * Production's backend runs the run's commit and its web the deployed commit,
+ * which does not move. Urgent, on Peter. Nothing is rolled back.
+ */
+export function deployPartlyDeployed(run: {
+  status: DeployRunStatus;
+  step?: DeployStep | null;
+  stepsDone?: readonly DeployStep[] | null;
+  convexDone?: boolean | null;
+  targets?: readonly DeployTargetKey[] | null;
+}): boolean {
+  if (run.status !== 'failed' || run.step !== 'vercel') return false;
+  const done = stepsDoneOf(run);
+  return done.includes('convex') && !done.includes('vercel');
 }
 
 export type DeployRunState = {
@@ -590,11 +699,18 @@ export type DeploySummary = {
    * failing test or error, for any step. Null otherwise.
    */
   failureReason: string | null;
+  /**
+   * The failure record's log: about the last 4 KB of the failed step's output,
+   * tokens masked. Staff only, like the whole summary. Null otherwise.
+   */
+  failureLog: string | null;
   run: {
     id: string;
     status: 'starting' | 'running' | 'failed';
     step: DeployStep | null;
     convexDone: boolean;
+    /** Convex deployed and Vercel failed (`deployPartlyDeployed`). */
+    partlyDeployed: boolean;
     sha: string;
     milestoneCount: number;
     failure: string | null;
@@ -605,16 +721,28 @@ export type DeploySummary = {
     /** Every step in order, with its state. */
     steps: Array<{ step: DeployWorkStep; state: DeployStepState }>;
   } | null;
-  /** Resolve with Claude on the shown failed run, for the attempt that failed. Null when nobody asked. */
+  /** Troubleshoot & fix on the shown failed run, for the attempt that failed. Null when nobody asked. */
   resolution: DeployResolutionView | null;
 };
 
-export type DeployChipState = 'idle' | 'ready' | 'deploying' | 'failed';
+export type DeployChipState =
+  | 'idle'
+  | 'ready'
+  | 'deploying'
+  | 'failed'
+  | 'partly'
+  | 'diagnosing'
+  | 'plan-ready'
+  | 'transient'
+  | 'needs-peter'
+  | 'fix-open';
 
 export type DeployChipCopy = {
   state: DeployChipState;
   /** The counter. */
   label: string;
+  /** The counter's 6px dot, or the Building indicator for `live` and `queued`. Null for none. */
+  tone?: DeployClaudeTone;
   /** Null when the viewer gets the counter only. */
   button: { label: string; disabled: boolean } | null;
 };
@@ -622,6 +750,7 @@ export type DeployChipCopy = {
 export const DEPLOY_BUTTON = 'Deploy to main';
 export const DEPLOY_BUTTON_BUSY = 'Deploying…';
 export const DEPLOY_RETRY = 'Retry';
+export const DEPLOY_PARTLY = 'Partly deployed';
 
 /**
  * The counter and button on the project page (Figma Organism/DeployToMain).
@@ -635,8 +764,19 @@ export function deployChipCopy(view: DeploySummary | null | undefined): DeployCh
   if (view.run && view.run.status !== 'failed') {
     return { state: 'deploying', label: DEPLOY_BUTTON_BUSY, button: peter ? { label: DEPLOY_BUTTON_BUSY, disabled: true } : null };
   }
+  if (view.run && macReleaseFailed(view.run)) {
+    return { state: 'failed', label: 'Deploy failed', tone: 'danger', button: peter ? { label: DEPLOY_RETRY, disabled: false } : null };
+  }
   if (view.run) {
-    return { state: 'failed', label: 'Deploy failed', button: peter ? { label: DEPLOY_RETRY, disabled: false } : null };
+    const trouble = troubleshootState(view.resolution, view.run.partlyDeployed);
+    const counter = TROUBLESHOOT_COUNTER[trouble];
+    return {
+      state: CHIP_STATE[trouble],
+      label: counter.label,
+      tone: counter.tone,
+      // The row's Retry hides while a diagnosis runs, on a plan, on an open Deploy fix and on a diagnosis that did not finish.
+      button: peter && troubleshootRowRetry(trouble) ? { label: DEPLOY_RETRY, disabled: false } : null,
+    };
   }
   if (view.waiting === 0 && !view.ahead) {
     // Nothing new on `main`, but once it is compared Peter can still release
@@ -649,6 +789,64 @@ export function deployChipCopy(view: DeploySummary | null | undefined): DeployCh
     // Without a compared `main` there is no commit to confirm yet, so the button stays disabled.
     button: peter ? { label: DEPLOY_BUTTON, disabled: !view.sha } : null,
   };
+}
+
+const CHIP_STATE: Record<TroubleshootState, DeployChipState> = {
+  offer: 'failed',
+  partly: 'partly',
+  queued: 'diagnosing',
+  diagnosing: 'diagnosing',
+  'plan-ready': 'plan-ready',
+  transient: 'transient',
+  'needs-peter': 'needs-peter',
+  'fix-open': 'fix-open',
+  'diagnose-failed': 'failed',
+};
+
+/**
+ * The Troubleshoot & fix panel under the Deploy to main row on the project
+ * page (Figma Organism/DeployToMain, the panel). Only on a failed web deploy:
+ * a failed Mac app release keeps its modal card. Staff only, like the whole
+ * summary; any staff member gets the same panel.
+ */
+export type DeployPanelCopy = {
+  state: TroubleshootState;
+  /** What the failure did to production. */
+  cause: string;
+  /** "a41e0c2 · Vercel failed". */
+  runLine: string;
+  link: { label: string; href: string } | null;
+  /** "Urgent · Ask on Peter opened" on a Partly deployed run, before anyone presses. */
+  urgent: string | null;
+  card: DeployClaudeCopy;
+};
+
+export const DEPLOY_PANEL_URGENT = 'Urgent · Ask on Peter opened';
+
+function webFailureCause(run: NonNullable<DeploySummary['run']>): string {
+  if (run.partlyDeployed) return 'Convex deployed, then Vercel failed. The site runs on the last Vercel build.';
+  if (run.step === 'convex' && !run.convexDone) return deployFailureLine('convex', false);
+  return run.failure ?? deployFailureLine(run.step ?? 'dispatch', run.convexDone, run.targets);
+}
+
+export function deployPanelCopy(view: DeploySummary | null | undefined, narrow: boolean): DeployPanelCopy | null {
+  const run = view?.run;
+  if (!view || !run || run.status !== 'failed' || macReleaseFailed(run)) return null;
+  const card = webTroubleshootCopy(view, run, narrow);
+  return {
+    state: card.state as TroubleshootState,
+    cause: webFailureCause(run),
+    runLine: `${run.sha} · ${deployStepName(run.step ?? 'dispatch')} failed`,
+    link: run.workflowUrl ? { label: DEPLOY_VIEW_RUN, href: run.workflowUrl } : null,
+    urgent: card.state === 'partly' ? DEPLOY_PANEL_URGENT : null,
+    card,
+  };
+}
+
+function webTroubleshootCopy(view: DeploySummary, run: NonNullable<DeploySummary['run']>, narrow: boolean): DeployClaudeCopy {
+  const { resolution } = view;
+  const took = resolution?.tookMs != null ? deployDurationLabel(resolution.tookMs) : null;
+  return troubleshootCopy(resolution, { narrow, partly: run.partlyDeployed, sha: run.sha, took });
 }
 
 function milestonesPhrase(count: number): string {
@@ -718,6 +916,12 @@ export type DeployDialogCopy = {
   claude: DeployClaudeCopy | null;
   /** Set when the primary button opens the fix milestone instead of retrying. */
   fixMilestoneId: string | null;
+  /**
+   * What the primary does on a failed run: Retry (or Retry Mac release),
+   * Approve fix, or open the fix milestone. Null before or during a run, and
+   * when there is no primary.
+   */
+  footer: 'retry' | 'approve' | 'open-fix' | null;
   cancel: string;
   /** Null in read-only. */
   primary: { label: string; disabled: boolean; loading: boolean } | null;
@@ -831,6 +1035,13 @@ function failedLead(run: NonNullable<DeploySummary['run']>, narrow: boolean): st
   return run.failure ?? deployFailureLine(step, run.convexDone, run.targets);
 }
 
+function partlyLead(withMac: boolean, narrow: boolean): string {
+  const lead = narrow
+    ? 'Convex deployed, Vercel failed. The site runs on the last Vercel build.'
+    : 'Convex deployed, then Vercel failed. Production runs the new Convex functions with the last Vercel build.';
+  return withMac ? `${lead} ${MAC_NOT_RELEASED}` : lead;
+}
+
 function failedMacLead(view: DeploySummary, run: NonNullable<DeploySummary['run']>, narrow: boolean): string {
   const step = run.step ?? 'mac_build';
   if (!runTargets(run.targets).includes('web')) return `${deployFailedStepName(step, view.failureReason)} failed. The Mac app was not published.`;
@@ -847,24 +1058,54 @@ function failedMacLead(view: DeploySummary, run: NonNullable<DeploySummary['run'
  */
 export function deployDialogCopy(view: DeploySummary, narrow: boolean, ticked: boolean = view.defaultTargets.includes('mac')): DeployDialogCopy {
   const copy = deployStateCopy(view, narrow, ticked);
-  if (view.run?.status !== 'failed') return { ...copy, claude: null, fixMilestoneId: null };
+  const run = view.run;
+  if (run?.status !== 'failed') return { ...copy, claude: null, fixMilestoneId: null, footer: null };
   const { resolution } = view;
+  if (!macReleaseFailed(run)) return webFailedDialog(view, run, copy, narrow);
   const took = resolution?.tookMs != null ? deployDurationLabel(resolution.tookMs) : null;
   const claude = deployClaudeCopy(resolution, { narrow, isPeter: view.isPeter, took });
   const fix = resolution?.fix;
   // Until the fix ships a retry fails the same way, so the fix milestone takes the place of Retry.
-  if (!fix || !fixStillOpen(resolution)) return { ...copy, claude, fixMilestoneId: null };
+  if (!fix || !fixStillOpen(resolution)) return { ...copy, claude, fixMilestoneId: null, footer: null };
   return {
     ...copy,
     claude,
     note: null,
     fixMilestoneId: fix.id,
+    footer: 'open-fix',
     primary: copy.primary ? { label: OPEN_FIX_MILESTONE, disabled: false, loading: false } : null,
   };
 }
 
+/**
+ * A failed web deploy with the TROUBLESHOOT & FIX card. The footer's primary
+ * follows the card: Approve fix on a plan, Open Deploy fix while the fix is
+ * open, and Retry otherwise. Approve fix, Open Deploy fix and Retry on a
+ * transient outage are open to any staff member; the other Retry stays Peter's.
+ */
+function webFailedDialog(
+  view: DeploySummary,
+  run: NonNullable<DeploySummary['run']>,
+  copy: Omit<DeployDialogCopy, 'claude' | 'fixMilestoneId' | 'footer'>,
+  narrow: boolean,
+): DeployDialogCopy {
+  const claude = webTroubleshootCopy(view, run, narrow);
+  const fix = view.resolution?.fix ?? null;
+  const fixOpen = claude.state === 'fix-open' && fix != null && fixStillOpen(view.resolution);
+  if (claude.state === 'plan-ready') {
+    return { ...copy, claude, fixMilestoneId: null, footer: 'approve', primary: { label: APPROVE_FIX, disabled: false, loading: false } };
+  }
+  if (fixOpen) {
+    return { ...copy, claude, note: null, fixMilestoneId: fix.id, footer: 'open-fix', primary: { label: OPEN_DEPLOY_FIX, disabled: false, loading: false } };
+  }
+  if (claude.state === 'transient' && !copy.primary) {
+    return { ...copy, claude, fixMilestoneId: null, footer: 'retry', primary: { label: DEPLOY_RETRY, disabled: false, loading: false } };
+  }
+  return { ...copy, claude, fixMilestoneId: null, footer: copy.primary ? 'retry' : null };
+}
+
 /** The modal for the state the deploy is in, before what Claude found. */
-function deployStateCopy(view: DeploySummary, narrow: boolean, ticked: boolean): Omit<DeployDialogCopy, 'claude' | 'fixMilestoneId'> {
+function deployStateCopy(view: DeploySummary, narrow: boolean, ticked: boolean): Omit<DeployDialogCopy, 'claude' | 'fixMilestoneId' | 'footer'> {
   const readOnly = !view.isPeter;
   const notice = readOnly ? DEPLOY_ONLY_PETER : null;
   const run = view.run;
@@ -905,22 +1146,19 @@ function deployStateCopy(view: DeploySummary, narrow: boolean, ticked: boolean):
     };
   }
   if (run) {
+    const withMac = runTargets(run.targets).includes('mac');
+    const note = run.partlyDeployed && !narrow
+      ? `Retry deploys Convex and Vercel again from ${run.sha}. Nothing is rolled back.`
+      : `Retry deploys Convex and Vercel again from ${run.sha}.`;
     return {
       state: 'failed',
       readOnly,
-      title: 'Deploy failed',
-      lead: failedLead(run, narrow),
+      title: run.partlyDeployed ? DEPLOY_PARTLY : 'Deploy failed',
+      lead: run.partlyDeployed ? partlyLead(withMac, narrow) : failedLead(run, narrow),
       notice,
       confirm: null,
       run: runCopy(run, view.failureReason),
-      note: readOnly
-        ? null
-        : {
-            icon: 'Refresh',
-            text: narrow
-              ? `Retry runs again from ${run.sha}. Steps that passed stay done.`
-              : `Retry runs again from the same commit, ${run.sha}. Steps that passed stay done and are skipped.`,
-          },
+      note: readOnly ? null : { icon: 'Refresh', text: note },
       cancel: 'Close',
       primary: readOnly ? null : { label: DEPLOY_RETRY, disabled: false, loading: false },
     };
@@ -1022,7 +1260,7 @@ function deployStateCopy(view: DeploySummary, narrow: boolean, ticked: boolean):
  * mac-only-zero (0 to deploy, Mac app only), running, running-mac, failed,
  * failed-mac, failed-mac-web-done (with the workflow's reason) and
  * read-only. resolve-queued, resolving, diagnosed, diagnosed-transient, fix-pr
- * and resolve-failed are a failed run with Resolve with Claude; idle, loose and none cover the counter, and ready-staff and
+ * and resolve-failed are a failed run with Troubleshoot & fix; idle, loose and none cover the counter, and ready-staff and
  * deploying are older names kept for links already in use.
  */
 export const DEPLOY_FIXTURE_STATES = [
@@ -1039,15 +1277,27 @@ export const DEPLOY_FIXTURE_STATES = [
   'running',
   'running-mac',
   'failed',
+  'partly',
   'failed-mac',
   'failed-mac-web-done',
   ...RESOLUTION_FIXTURE_STATES,
   'none',
 ] as const;
-export type DeployFixtureState = (typeof DEPLOY_FIXTURE_STATES)[number];
+type DeployFixtureBase = (typeof DEPLOY_FIXTURE_STATES)[number];
+/** Any state with `-staff` is the same state seen by staff other than Peter. */
+export type DeployFixtureState = DeployFixtureBase | `${DeployFixtureBase}-staff`;
+
+const STAFF_SUFFIX = '-staff';
+
+function isFixtureBase(value: string): value is DeployFixtureBase {
+  return (DEPLOY_FIXTURE_STATES as readonly string[]).includes(value);
+}
 
 export function deployFixtureState(value: string | null | undefined): DeployFixtureState {
-  return (DEPLOY_FIXTURE_STATES as readonly string[]).includes(value ?? '') ? (value as DeployFixtureState) : 'ready';
+  const raw = value ?? '';
+  if (isFixtureBase(raw)) return raw;
+  if (raw.endsWith(STAFF_SUFFIX) && isFixtureBase(raw.slice(0, -STAFF_SUFFIX.length))) return raw as DeployFixtureState;
+  return 'ready';
 }
 
 const FIXTURE_RUN_URL = 'https://github.com/warehauscollective/warehaus/actions/runs/1';
@@ -1060,6 +1310,7 @@ function fixtureRun(state: DeployRunState & { status: 'starting' | 'running' | '
     status: state.status,
     step: state.step ?? null,
     convexDone: done.includes('convex'),
+    partlyDeployed: deployPartlyDeployed({ ...state, targets }),
     sha: '37c0fcf',
     milestoneCount: 2,
     failure: state.status === 'failed' ? deployFailureLine(state.step, done.includes('convex'), targets) : null,
@@ -1079,6 +1330,10 @@ export const FIXTURE_MAC_TESTS_FAILURE =
 
 /** Fixture previews: `?deploy=` picks the state. The copy matches the Figma frames. */
 export function deployFixture(state: DeployFixtureState): DeploySummary | null {
+  if (state !== 'ready-staff' && state.endsWith(STAFF_SUFFIX)) {
+    const view = deployFixture(state.slice(0, -STAFF_SUFFIX.length) as DeployFixtureBase);
+    return view && { ...view, isPeter: false, macDisabledReason: macDisabledReason(false) };
+  }
   if (state === 'none') return null;
   const parts: DeployParts = { convexFunctions: true, convexSchema: false, portalWeb: true, macApp: true };
   const base: DeploySummary = {
@@ -1104,11 +1359,12 @@ export function deployFixture(state: DeployFixtureState): DeploySummary | null {
     defaultTargets: defaultDeployTargets(parts),
     macDisabledReason: macDisabledReason(state !== 'ready-staff' && state !== 'read-only'),
     failureReason: null,
+    failureLog: null,
     run: null,
     resolution: null,
   };
   if (isResolutionFixture(state)) {
-    const failed = deployFixture(state === 'diagnosed-transient' ? 'failed' : 'failed-mac-web-done');
+    const failed = deployFixture('partly');
     return failed && { ...failed, resolution: resolutionFixture(state) };
   }
   const webOnly: DeployParts = { ...parts, macApp: false };
@@ -1188,6 +1444,9 @@ export function deployFixture(state: DeployFixtureState): DeploySummary | null {
     };
   }
   if (state === 'failed') {
+    return { ...base, run: fixtureRun({ status: 'failed', step: 'convex', stepsDone: [], targets: ['web', 'mac'] }, FIXTURE_RUN_URL) };
+  }
+  if (state === 'partly') {
     return { ...base, run: fixtureRun({ status: 'failed', step: 'vercel', stepsDone: ['convex'], targets: ['web', 'mac'] }, FIXTURE_RUN_URL) };
   }
   if (state === 'failed-mac') {

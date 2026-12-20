@@ -124,7 +124,7 @@ import {
   ONLY_PETER_DESIGNS,
   requestDesignChangesDecision,
 } from './_lib/designApproval';
-import { deployMark, deployTargetFor } from './_lib/deploy';
+import { deployMark, deployPartlyDeployed, deployTargetFor } from './_lib/deploy';
 import { SHIP_ONLY_PETER, shipActorError } from './_lib/shipMerge';
 import { startMergeRun } from './_lib/shipMergeStore';
 import { designGate, milestoneWorkType, taskKind, TASK_KIND_NEEDS_MILESTONE } from './_lib/designGate';
@@ -463,6 +463,15 @@ async function toRoadmap(
   agentRepo: string | null = null,
 ): Promise<MilestoneRoadmapView> {
   const mergeRun = audience === 'staff' ? mergeRunView(milestone, deployable) : null;
+  // One get, only on a Deploy fix milestone.
+  const fixedRun = audience === 'staff' && milestone.deployRunId ? await ctx.db.get(milestone.deployRunId) : null;
+  const deployFix = fixedRun
+    ? {
+        sha: fixedRun.sha.slice(0, 7),
+        partly: deployPartlyDeployed(fixedRun),
+        at: fixedRun.finishedAt ?? fixedRun.startedAt,
+      }
+    : null;
   const inputs = tasks
     .map((task) => shared.inputsById.get(task._id as string))
     .filter((input): input is RoadmapTaskInput => input != null);
@@ -511,6 +520,7 @@ async function toRoadmap(
     ...(audience === 'staff' && milestone.branch ? { branch: milestone.branch } : {}),
     ...(audience === 'staff' && milestone.prUrl ? { prUrl: milestone.prUrl } : {}),
     ...(mergeRun ? { mergeRun } : {}),
+    ...(deployFix ? { deployFix } : {}),
     ...(audience === 'staff'
       ? {
           mogbotUrl: milestoneMogbotUrl({
