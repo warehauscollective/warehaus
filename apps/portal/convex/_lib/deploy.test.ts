@@ -531,16 +531,17 @@ describe('counter and button', () => {
       label: 'Deploying…',
       button: { label: 'Deploying…', disabled: true },
     });
-    // The failed fixture is Convex deployed, then Vercel failed: Partly deployed.
-    assert.deepEqual(deployChipCopy(deployFixture('failed')), {
+    // The partly fixture is Convex deployed, then Vercel failed: Partly deployed.
+    assert.deepEqual(deployChipCopy(deployFixture('partly')), {
       state: 'partly',
       label: 'Partly deployed',
+      tone: 'danger',
       button: { label: 'Retry', disabled: false },
     });
-    const failedAtConvex = deployFixture('failed')!;
-    assert.deepEqual(deployChipCopy({ ...failedAtConvex, run: { ...failedAtConvex.run!, step: 'convex', convexDone: false, partlyDeployed: false } }), {
+    assert.deepEqual(deployChipCopy(deployFixture('failed')), {
       state: 'failed',
       label: 'Deploy failed',
+      tone: 'danger',
       button: { label: 'Retry', disabled: false },
     });
   });
@@ -712,24 +713,27 @@ describe('dialog copy', () => {
   });
 
   it('names the failed step and offers Retry from the same commit', () => {
-    const copy = deployDialogCopy(deployFixture('failed')!, false);
-    assert.equal(copy.title, 'Deploy failed');
-    assert.equal(copy.lead, 'Convex deployed, then Vercel failed. The site is still on the last Vercel build. The Mac app was not released.');
-    assert.deepEqual(copy.run!.steps.map((step) => step.status), ['Done', 'Failed', 'Not released', 'Not released', 'Not released', 'Not released']);
-    assert.equal(deployDialogCopy(deployFixture('failed')!, true).lead, 'Vercel failed. The site is still on the last build. The Mac app was not released.');
-    const convex = { ...deployFixture('failed')!.run!, step: 'convex' as const, convexDone: false };
+    const copy = deployDialogCopy(deployFixture('partly')!, false);
+    assert.equal(copy.title, 'Partly deployed');
     assert.equal(
-      deployDialogCopy({ ...deployFixture('failed')!, run: convex }, false).lead,
-      'Convex did not deploy. Nothing changed in production. The Mac app was not released.',
+      copy.lead,
+      'Convex deployed, then Vercel failed. Production runs the new Convex functions with the last Vercel build. The Mac app was not released.',
     );
-    const webOnly = { ...deployFixture('failed')!.run!, targets: ['web' as const], failure: null };
-    assert.equal(deployDialogCopy({ ...deployFixture('failed')!, run: webOnly }, false).lead, 'Convex deployed, then Vercel failed. The site is still on the last Vercel build.');
-    assert.deepEqual(copy.note, {
-      icon: 'Refresh',
-      text: 'Retry runs again from the same commit, 37c0fcf. Steps that passed stay done and are skipped.',
-    });
+    assert.deepEqual(copy.run!.steps.map((step) => step.status), ['Done', 'Failed', 'Not released', 'Not released', 'Not released', 'Not released']);
+    assert.equal(deployDialogCopy(deployFixture('partly')!, true).lead, 'Convex deployed, Vercel failed. The site runs on the last Vercel build. The Mac app was not released.');
+    const failed = deployDialogCopy(deployFixture('failed')!, false);
+    assert.equal(failed.title, 'Deploy failed');
+    assert.equal(failed.lead, 'Convex did not deploy. Nothing changed in production. The Mac app was not released.');
+    assert.deepEqual(failed.run!.steps.map((step) => step.status).slice(0, 2), ['Failed', 'Not started']);
+    assert.equal(failed.note?.text, 'Retry deploys Convex and Vercel again from 37c0fcf.');
+    const webOnly = { ...deployFixture('partly')!.run!, targets: ['web' as const], failure: null };
+    assert.equal(
+      deployDialogCopy({ ...deployFixture('partly')!, run: webOnly }, false).lead,
+      'Convex deployed, then Vercel failed. Production runs the new Convex functions with the last Vercel build.',
+    );
+    assert.deepEqual(copy.note, { icon: 'Refresh', text: 'Retry deploys Convex and Vercel again from 37c0fcf. Nothing is rolled back.' });
     assert.deepEqual([copy.cancel, copy.primary], ['Close', { label: 'Retry', disabled: false, loading: false }]);
-    assert.equal(deployDialogCopy(deployFixture('failed')!, true).note?.text, 'Retry runs again from 37c0fcf. Steps that passed stay done.');
+    assert.equal(deployDialogCopy(deployFixture('partly')!, true).note?.text, 'Retry deploys Convex and Vercel again from 37c0fcf.');
   });
 
   it('on a failed Mac app release keeps the web, gives the reason and offers Retry Mac release', () => {
@@ -796,7 +800,11 @@ describe('project page wiring', () => {
     assert.match(component, /open && openable \? \(\s*<DeployModal/);
     assert.match(component, /if \(!view\.isPeter \|\| view\.run \|\| !view\.sha\) return;/);
     assert.match(component, /start\(\{ projectId: projectId as Id<'projects'>, sha, targets, hostSlug \}\)/);
-    assert.match(component, /if \(!view\.isPeter \|\| view\.run\?\.status !== 'failed'\) return;/);
+    // Retry Mac release stays Peter's; a transient outage's Retry and the Troubleshoot & fix presses are any staff's.
+    assert.match(component, /if \(!view\.isPeter \|\| !failedRunId\) return;/);
+    assert.match(component, /if \(!failedRunId \|\| !\(view\.isPeter \|\| transient\)\) return;/);
+    assert.match(component, /approveFix\(\{ runId, hostSlug \}\)/);
+    assert.match(component, /stopResolve\(\{ runId, hostSlug \}\)/);
     assert.doesNotMatch(component, /function DeployDialog/);
     assert.match(component, /const querying = staff && live && !fixtures;/);
     assert.match(component, /if \(!staff\) return null;/);

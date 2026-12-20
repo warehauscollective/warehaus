@@ -7,7 +7,9 @@ import { userFacingErrorMessage } from '@convex/_lib/userFacingError';
 import { api } from '@convex/_generated/api';
 import type { Id } from '@convex/_generated/dataModel';
 import { type MilestoneStatus } from '@convex/_lib/milestoneStatus';
-import type { MilestoneRoadmapView } from '@convex/_lib/milestones';
+import { DEPLOY_FIX_LINK, deployFixLinkLine, type MilestoneRoadmapView } from '@convex/_lib/milestones';
+import { setSearchParams } from '@/lib/nav/clearSearchParam';
+import { DeployFixBackLink } from './DeployFixBackLink';
 import { ProjectBreadcrumb } from '@/components/nav/ProjectBreadcrumb';
 import { OutlineButton } from '@/components/ui/primitives';
 import { useSafeQuery } from '@/hooks/useSafeQuery';
@@ -533,6 +535,18 @@ export function MilestoneDetailView({
         action={staff && closeout ? <span data-testid="milestone-header-overflow" className="inline-flex">{closeout}</span> : undefined}
       />
       )}
+      {staff && !tasksPage && milestone.deployFix ? (
+        <DeployFixBackLink
+          line={deployFixLinkLine(milestone.deployFix)}
+          label={DEPLOY_FIX_LINK}
+          narrow={phone}
+          onOpen={() => {
+            // The project page opens the Deploy modal on the failed run (DeployToMain reads `deployModal`).
+            setSearchParams({ deployModal: 'open' });
+            onBack();
+          }}
+        />
+      ) : null}
       <TabRow
         label="Milestone"
         idPrefix="milestone"
