@@ -191,7 +191,8 @@ function usePageScrolled(
 
   useEffect(() => {
     const header = ref.current;
-    if (!header) return;
+    // Minimal test DOMs have no closest(); there is no scroller to watch there.
+    if (!header || typeof header.closest !== 'function') return;
     const own = header.closest<HTMLElement>('[data-page-scroll]');
     const root = own ?? header.closest('[role="tabpanel"]') ?? header.parentElement;
     if (!root) return;
@@ -389,7 +390,8 @@ function PinnedPageHeader({
           borderBottom: `1px solid ${scrolled ? 'var(--nav-border)' : 'transparent'}`,
         }}
       >
-        <div className="flex min-h-12 min-w-0 items-center gap-4 py-1 lg:min-h-16 lg:py-2">
+        {/* lg:pr-8 keeps the compact actions clear of the fixed Notices bell (NoticeBell, 20px from the window edge). */}
+        <div className="flex min-h-12 min-w-0 items-center gap-4 py-1 lg:min-h-16 lg:py-2 lg:pr-8">
           <div
             className="hidden min-w-0 shrink items-center overflow-hidden lg:flex"
             data-testid="page-header-compact-lead"
@@ -397,7 +399,8 @@ function PinnedPageHeader({
             inert={!isCompact}
             style={{
               flex: isCompact ? '0 1 auto' : '0 0 0px',
-              maxWidth: isCompact ? 560 : 0,
+              // At most 48% of the row so the tabs keep room at 1440; the title truncates first.
+              maxWidth: isCompact ? 'min(560px, 48%)' : 0,
               opacity: isCompact ? 1 : 0,
               transition,
             }}

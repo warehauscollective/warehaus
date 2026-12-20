@@ -62,8 +62,10 @@ export function StatusChip({
   live = false,
   triangle = false,
   active = false,
+  testId = 'milestone-status-chip',
 }: {
   label: string;
+  testId?: string;
   /** Idea, Planning and Awaiting Go: the triangle of dots instead of the still dot matrix. */
   triangle?: boolean;
   /** The triangle loops while a planning run is queued or running. Solid otherwise. */
@@ -74,7 +76,7 @@ export function StatusChip({
   return (
     <span
       className="ds-mono inline-flex shrink-0 items-center self-start whitespace-nowrap"
-      data-testid="milestone-status-chip"
+      data-testid={testId}
       data-build-state={live ? 'live' : undefined}
       style={{
         boxSizing: 'border-box',
@@ -209,9 +211,12 @@ export function PageHeading({
   testId,
   measure = false,
   alignAction = false,
+  status,
 }: {
   title: string;
   subtitle: ReactNode;
+  /** Status pill after the title (milestone Page header). Wraps under it when the title is long. */
+  status?: ReactNode;
   action?: ReactNode;
   testId?: string;
   /** Desktop title column from the 1440 milestone list. The action sits 24px after it. */
@@ -220,22 +225,32 @@ export function PageHeading({
   alignAction?: boolean;
 }) {
   const column = measure || alignAction;
+  const heading = (
+    <h1
+      data-testid={testId}
+      style={{
+        fontFamily: 'var(--font-geist), var(--font-body)',
+        fontSize: measure || alignAction ? undefined : 30,
+        lineHeight: measure || alignAction ? undefined : '45px',
+        fontWeight: 600,
+        color: 'var(--fg)',
+      }}
+      className={measure ? 'text-[28px] leading-[42px] lg:text-[30px] lg:leading-[45px]' : alignAction ? 'portal-detail-title' : undefined}
+    >
+      {title}
+    </h1>
+  );
   return (
     <div className={column ? 'flex flex-col items-start gap-6 lg:flex-row lg:items-start' : 'flex flex-col items-start gap-4 md:flex-row md:items-start md:justify-between'}>
       <div className={measure ? 'flex min-w-0 w-full flex-col gap-6 lg:w-[820px] lg:gap-1' : alignAction ? 'flex min-w-0 w-full flex-col lg:w-[820px]' : 'min-w-0 flex-1'}>
-        <h1
-          data-testid={testId}
-          style={{
-            fontFamily: 'var(--font-geist), var(--font-body)',
-            fontSize: measure || alignAction ? undefined : 30,
-            lineHeight: measure || alignAction ? undefined : '45px',
-            fontWeight: 600,
-            color: 'var(--fg)',
-          }}
-          className={measure ? 'text-[28px] leading-[42px] lg:text-[30px] lg:leading-[45px]' : alignAction ? 'portal-detail-title' : undefined}
-        >
-          {title}
-        </h1>
+        {status ? (
+          <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2" data-testid="page-heading-title-row">
+            {heading}
+            {status}
+          </div>
+        ) : (
+          heading
+        )}
         <p
           className={alignAction ? 'portal-detail-subtitle' : undefined}
           style={{

@@ -38,9 +38,11 @@ function unreadLabel(count: number): string {
 /**
  * Phone header from the menu spec: wordmark and a ghost Menu control.
  * Search, the current tab’s filters, and staff notifications live in the sheet.
- * On a page with a parent (the project page) the back row joins it: back
- * arrow and the parent name, then the page title once the Page header is
- * compact (phoneTopBar.ts). The pinned tab row under it then draws the line.
+ * On a page with a parent the back row joins it: back arrow and the parent
+ * name, then the page title once the Page header is compact (phoneTopBar.ts).
+ * The project page goes back to Projects; the milestone page goes back to its
+ * project (Tasks back to the milestone overview) and shows the milestone name
+ * once compact. The pinned tab row under it then draws the line.
  */
 export function MobileMenu({
   tab,

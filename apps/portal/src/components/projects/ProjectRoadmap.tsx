@@ -86,6 +86,7 @@ import {
 } from '@/lib/data/milestoneFilterAddress';
 import { CreateMilestone } from './MilestoneForms';
 import { MilestoneDetail } from './MilestoneDetailView';
+import { projectPageSearchKey } from './milestoneHeader';
 import { RunnerHealth } from './RunnerStatus';
 import { DeployLog, useDeploysTab } from './DeployLog';
 import { DeployToMain } from './DeployToMain';
@@ -366,15 +367,16 @@ export function ProjectRoadmap({
     if (opening.from !== 'none') setOpenedFiltered(true);
     if (opening.from === 'address') writeStoredMilestoneView(store, project.id, opening.view);
     if (opening.from === 'stored') replaceSearch(searchWithMilestoneView(window.location.search, opening.view, staff));
-    // The rest is read again only when something other than the filters changed.
-    const pageSearch = `${fixtures}|${project.id}|${searchWithoutMilestoneFilters(searchKey)}`;
+    // `?milestone=<id>` (a warehaus://milestone link from the Mac app) opens that milestone.
+    const linked = milestoneFromSearch(searchKey);
+    if (linked) setOpenMilestoneId(linked);
+    // The rest is read again only when something other than the filters or the open milestone changed,
+    // so closing a milestone (which clears `?milestone=`) keeps the project tab you came from.
+    const pageSearch = `${fixtures}|${project.id}|${projectPageSearchKey(searchWithoutMilestoneFilters(searchKey), MILESTONE_PARAM)}`;
     if (pageSearchRead.current === pageSearch) return;
     pageSearchRead.current = pageSearch;
     setMilestoneLayout(params.get('layout') === 'board' ? 'board' : 'list');
     setDoneExpanded(params.get('done') === 'open');
-    // `?milestone=<id>` (a warehaus://milestone link from the Mac app) opens that milestone.
-    const linked = milestoneFromSearch(searchKey);
-    if (linked) setOpenMilestoneId(linked);
     if (!fixtures) return;
     setNeedDismissed(params.get('banner') === 'dismissed' || readNeedBannerDismissed(project.id));
     setHideNeedBanner(params.get('banner') === 'hidden');
