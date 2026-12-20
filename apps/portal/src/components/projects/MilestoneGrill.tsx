@@ -16,7 +16,16 @@ import {
   briefMetaLine,
   briefState,
   grillCard,
+  grillOpenBody,
   grillSavedLine,
+  grillSessionOpen,
+  grillShortSummary,
+  grillSummaryLine,
+  BRIEF_GRILL_OPEN_TITLE,
+  BRIEF_GRILL_RESUME,
+  BRIEF_GRILL_SUMMARY_TITLE,
+  BRIEF_GRILL_TRANSCRIPT,
+  type BriefGrillSession,
 } from './milestoneGrillView';
 
 const card: CSSProperties = {
@@ -124,10 +133,27 @@ export function MilestoneGrillCard({
 /**
  * The milestone Brief: the settled answers from grilling. Staff only. The
  * not-grilled state shows only where Grill first is offered.
+ *
+ * With `grillSession` (the latest, from `api.grillSessions.forMilestone`) the
+ * meta line reads "Grilled in N rounds · <date>" over the short summary and
+ * View transcript, or "Grilling in progress · N rounds" over Resume and View
+ * transcript.
  */
-export function MilestoneBriefSection({ milestone }: { milestone: Pick<MilestoneRoadmapView, 'status' | 'grill'> }) {
+export function MilestoneBriefSection({
+  milestone,
+  grillSession = null,
+  onResume,
+  onViewTranscript,
+}: {
+  milestone: Pick<MilestoneRoadmapView, 'status' | 'grill'>;
+  grillSession?: BriefGrillSession | null;
+  /** Reopens the grilling modal on the open session. */
+  onResume?: () => void;
+  /** Opens the grilling modal read only. */
+  onViewTranscript?: () => void;
+}) {
   const state = briefState(milestone.grill);
-  if (state === 'none' && milestone.status !== 'Idea' && milestone.status !== 'Planning') return null;
+  if (state === 'none' && !grillSession && milestone.status !== 'Idea' && milestone.status !== 'Planning') return null;
   const answers = briefAnswers(milestone.grill?.brief);
   const divider: CSSProperties = { borderTop: '1px solid var(--border)', paddingTop: 16 };
   return (
@@ -138,8 +164,11 @@ export function MilestoneBriefSection({ milestone }: { milestone: Pick<Milestone
     >
       <h2 style={{ margin: 0, fontSize: 20, lineHeight: '30px', fontWeight: 500 }}>Brief</h2>
       <p className="ds-mono" data-testid="milestone-brief-meta" style={{ ...mono, marginTop: 4, fontSize: 10, lineHeight: '15px', textTransform: 'uppercase' }}>
-        {briefMetaLine(milestone.grill)}
+        {grillSession ? grillSummaryLine(grillSession) : briefMetaLine(milestone.grill)}
       </p>
+      {grillSession ? (
+        <BriefGrillBlock session={grillSession} onResume={onResume} onViewTranscript={onViewTranscript} style={{ ...divider, marginTop: 16 }} />
+      ) : null}
       {state === 'none' ? (
         <p style={{ margin: '16px 0 0', fontSize: 14, lineHeight: '21px', color: 'var(--muted)' }}>{BRIEF_NONE_BODY}</p>
       ) : (
@@ -158,5 +187,41 @@ export function MilestoneBriefSection({ milestone }: { milestone: Pick<Milestone
         </div>
       )}
     </section>
+  );
+}
+
+/** The grilling summary in the Brief: the short summary or where the open session stands, and its buttons. */
+function BriefGrillBlock({
+  session,
+  onResume,
+  onViewTranscript,
+  style,
+}: {
+  session: BriefGrillSession;
+  onResume?: () => void;
+  onViewTranscript?: () => void;
+  style: CSSProperties;
+}) {
+  const open = grillSessionOpen(session);
+  const body = open ? grillOpenBody(session) : grillShortSummary(session.summary);
+  return (
+    <div data-testid="milestone-brief-grill" data-grill-session={open ? 'open' : 'done'} style={{ ...style, display: 'flex', flexDirection: 'column', gap: 8 }}>
+      <p style={{ margin: 0, fontSize: 14, lineHeight: '21px', fontWeight: 500 }}>{open ? BRIEF_GRILL_OPEN_TITLE : BRIEF_GRILL_SUMMARY_TITLE}</p>
+      {body ? (
+        <p data-testid="milestone-brief-grill-summary" style={{ margin: 0, fontSize: 14, lineHeight: '21px', color: 'var(--muted)', overflowWrap: 'anywhere' }}>
+          {body}
+        </p>
+      ) : null}
+      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+        {open ? (
+          <button type="button" data-testid="milestone-brief-resume" onClick={onResume} style={primary}>
+            {BRIEF_GRILL_RESUME}
+          </button>
+        ) : null}
+        <button type="button" data-testid="milestone-brief-transcript" onClick={onViewTranscript} style={outline}>
+          {BRIEF_GRILL_TRANSCRIPT}
+        </button>
+      </div>
+    </div>
   );
 }

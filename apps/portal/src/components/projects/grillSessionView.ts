@@ -14,7 +14,10 @@
  * The runner's Claude Code writes the rounds; the Portal runs no model.
  */
 import { GRILL_MAX_ROUNDS, type GrillAnswer, type GrillQuestion, type GrillRound, type GrillSessionStatus, type GrillWaitReason } from '@convex/_lib/grillSession';
-import { GRILL_MODAL_INTRO } from './milestoneGrillView';
+
+/** The intro over each round in the grilling modal (Figma Organism/GrillingModal, Scope=milestone). */
+export const GRILL_MODAL_INTRO =
+  'Answer each question, or accept the recommended answer. Send answers and the runner writes the next round. Done grilling, plan now ends it and starts planning.';
 
 export type GrillScope = 'milestone' | 'project';
 

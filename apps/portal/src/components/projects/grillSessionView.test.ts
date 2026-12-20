@@ -561,3 +561,12 @@ describe('grilling modal body', () => {
     assert.doesNotMatch(one, /grill-transcript-sessions/);
   });
 });
+
+describe('Brief short summary', () => {
+  it('reuses the summary fields and drops their labels', async () => {
+    const { grillShortSummary } = await import('./milestoneGrillView');
+    const summary = 'Who it is for: Staff on the milestone page.\n\n## Goal\nShip from the Portal';
+    assert.deepEqual(summaryFields(summary).map((f) => f.body), ['Staff on the milestone page.', 'Ship from the Portal']);
+    assert.equal(grillShortSummary(summary), 'Staff on the milestone page. Ship from the Portal.');
+  });
+});

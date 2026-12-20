@@ -79,6 +79,27 @@ export const transcriptForTarget = adminQuery({
 });
 
 /**
+ * The latest grilling sessions on a milestone, newest first, at most 10, for
+ * the Brief's grilling summary on the milestone page. One bounded indexed read
+ * on by_milestoneId; no runner reads. Staff only, like forTarget.
+ */
+export const forMilestone = adminQuery({
+  args: { milestoneId: v.id('milestones') },
+  handler: async (ctx, args) => {
+    const sessions = await sessionsForTarget(ctx, { kind: 'milestone', milestoneId: args.milestoneId });
+    return sessions.map((session) => ({
+      _id: session._id,
+      status: session.status,
+      rounds: session.rounds,
+      summary: session.summary,
+      finishRequested: session.finishRequested,
+      createdAt: session.createdAt,
+      updatedAt: session.updatedAt,
+    }));
+  },
+});
+
+/**
  * Start a grilling session, or return the open one. On a milestone it must be
  * Idea or Planning with no plan being written, and planning stays held.
  */

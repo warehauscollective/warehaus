@@ -3,22 +3,22 @@
  * markup tests and the preview fixtures share one reading of the brief.
  */
 import type { MilestoneRoadmapView } from '@convex/_lib/milestones';
+import { GRILL_MODAL_INTRO, answeredRounds, fixturePreview, summaryFields, type GrillSessionData } from './grillSessionView';
 
 export type BriefAnswer = { question: string | null; answer: string };
 
 export type BriefState = 'grilled' | 'grilling' | 'none';
 
 export const BRIEF_READ_NOTE = 'The runner reads the Brief when it plans and when it builds each task.';
-export const BRIEF_OPEN_NOTE = 'Answers appear here as the bot saves them. Planning waits for Done grilling, plan now.';
+export const BRIEF_OPEN_NOTE = 'Answers appear here as the bot saves them. Planning waits until grilling is finished.';
 export const BRIEF_NONE_BODY =
   'No grilled answers yet. Grill first on an Idea or Planning milestone to add them before the tasks are written.';
 export const GRILL_FIRST = 'Grill first';
 export const GRILL_DONE = 'Done grilling, plan now';
 /** Opens the grilling modal while grilling is open. Was Copy grilling prompt. */
 export const GRILL_ANSWER = 'Answer questions';
-/** The intro over each round in the grilling modal (Figma Organism/GrillingModal, Scope=milestone). */
-export const GRILL_MODAL_INTRO =
-  'Answer each question, or accept the recommended answer. Send answers and the runner writes the next round. Done grilling, plan now ends it and starts planning.';
+/** The intro over each round in the grilling modal. Defined in grillSessionView, so the two modules do not import each other. */
+export { GRILL_MODAL_INTRO };
 export const GRILL_HOLD_BODY =
   "Planning is on hold. Answer the runner's questions in the grilling window. The answers save to the Brief below, and the runner reads them when it plans and builds each task.";
 export const GRILL_OFFER_BODY =
@@ -121,4 +121,87 @@ export function statusGrillAction(
   if (card === 'offer') return { label: STATUS_GRILL_START, mode: 'start' };
   if (card === 'hold') return { label: STATUS_GRILL_OPEN, mode: 'open' };
   return null;
+}
+
+/** One grilling session as the milestone Brief reads it (`api.grillSessions.forMilestone`). */
+export type BriefGrillSession = Pick<GrillSessionData, '_id' | 'status' | 'rounds' | 'summary' | 'finishRequested' | 'createdAt' | 'updatedAt'>;
+
+export const BRIEF_GRILL_SUMMARY_TITLE = 'Grilling summary';
+export const BRIEF_GRILL_OPEN_TITLE = 'Grilling is not finished';
+export const BRIEF_GRILL_RESUME = 'Resume';
+export const BRIEF_GRILL_TRANSCRIPT = 'View transcript';
+
+/** Done, failed and cancelled sessions ask nothing more; the rest are still in progress. */
+export function grillSessionOpen(session: Pick<BriefGrillSession, 'status'>): boolean {
+  return session.status === 'queued' || session.status === 'running' || session.status === 'awaiting_answers' || session.status === 'answered';
+}
+
+function roundsCount(count: number): string {
+  return count === 1 ? '1 round' : `${count} rounds`;
+}
+
+/**
+ * The mono line under the Brief heading once a session exists: "Grilled in 2
+ * rounds · Dec 20, 10:42 AM", or "Grilling in progress · 2 rounds". N counts
+ * answered rounds.
+ */
+export function grillSummaryLine(session: Pick<BriefGrillSession, 'status' | 'rounds' | 'updatedAt'>): string {
+  const rounds = answeredRounds(session).length;
+  if (grillSessionOpen(session)) return `Grilling in progress · ${roundsCount(rounds)}`;
+  return `Grilled in ${roundsCount(rounds)} · ${briefTime(session.updatedAt)}`;
+}
+
+const SHORT_SUMMARY_MAX = 280;
+
+/**
+ * The short summary in the Brief: the session summary's fields as one
+ * paragraph, labels dropped, cut at a word near 280 characters. Empty when the
+ * session has no summary.
+ */
+export function grillShortSummary(summary: string | null | undefined): string {
+  const text = summaryFields(summary)
+    .map((field) => field.body.trim())
+    .filter((body) => body !== '')
+    .map((body) => (/[.!?]$/.test(body) ? body : `${body}.`))
+    .join(' ');
+  if (text.length <= SHORT_SUMMARY_MAX) return text;
+  const cut = text.slice(0, SHORT_SUMMARY_MAX);
+  const space = cut.lastIndexOf(' ');
+  return `${(space > 0 ? cut.slice(0, space) : cut).replace(/[\s.,;:]+$/, '')}…`;
+}
+
+/** The line under "Grilling is not finished": where the open session stands. */
+export function grillOpenBody(session: Pick<BriefGrillSession, 'status' | 'rounds' | 'finishRequested'>): string {
+  const answered = answeredRounds(session).length;
+  if (session.finishRequested) return 'Finish grilling was pressed. The runner is writing the closing summary.';
+  if (session.status === 'answered') return `Round ${answered} answers are sent. Resume to start the next round or finish grilling.`;
+  if (session.status === 'awaiting_answers') return `Round ${answered + 1} is waiting for your answers. Resume to answer it.`;
+  return `The runner is writing round ${answered + 1}. Resume to follow it.`;
+}
+
+/** Sessions newest first, by when each started. */
+export function sessionsNewestFirst<T extends Pick<BriefGrillSession, 'createdAt'>>(sessions: readonly T[]): T[] {
+  return [...sessions].sort((a, b) => b.createdAt - a.createdAt);
+}
+
+/**
+ * The sessions the Brief reads, newest first. Clients get none. Fixture
+ * previews follow `?grill=`: done shows the finished session and an earlier
+ * one (the transcript fixture); open shows a session waiting on Next round or
+ * Finish grilling.
+ */
+export function briefGrillSessions(input: {
+  staff: boolean;
+  fixtures: boolean;
+  milestone: Pick<MilestoneRoadmapView, 'grill'>;
+  sessions: readonly BriefGrillSession[] | null | undefined;
+}): BriefGrillSession[] {
+  if (!input.staff) return [];
+  if (!input.fixtures) return sessionsNewestFirst(input.sessions ?? []);
+  if (input.milestone.grill?.status === 'done') return fixturePreview('transcript', 'milestone').sessions ?? [];
+  if (input.milestone.grill?.status === 'open') {
+    const session = fixturePreview('answered', 'milestone').session;
+    return session ? [session] : [];
+  }
+  return [];
 }
