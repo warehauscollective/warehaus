@@ -28,6 +28,7 @@ import {
   startProcess,
   waitForBuild,
 } from './designCheck.mjs';
+import { collectEvidence, DEPLOY_RESOLVE_REASONS, deployResolveArgs, deployResolvePrompt, parseDiagnosisOutput, resolveCommands } from './deployResolve.mjs';
 import { cursorBuild } from './drivers/cursorBuild.mjs';
 import { runInstall, runUninstall } from './install.mjs';
 import { repoTools } from './repo.mjs';
@@ -41,7 +42,7 @@ import {
   removeSavedConfig,
   runSetup,
 } from './setup.mjs';
-import { DESIGN_CHECK_KIND, GRILLING_KIND, isRunKind, runnerClient, stopRequests } from '../../../packages/runner-protocol/index.mjs';
+import { DEPLOY_RESOLVE_KIND, DESIGN_CHECK_KIND, GRILLING_KIND, isRunKind, runnerClient, stopRequests } from '../../../packages/runner-protocol/index.mjs';
 import {
   agentLabel,
   pickCursorKey,
@@ -490,6 +491,61 @@ async function doGrilling(config, work) {
   return 'done';
 }
 
+/**
+ * Resolve with Claude on a failed Deploy to main run. The runner collects the
+ * evidence itself (the workflow log, and what changed in the deploy code since
+ * the deployed commit) with the few read commands `resolveCommands` allows.
+ * Claude then reads that and the code on `main`, with no shell and no MCP
+ * server, and prints the diagnosis. Nothing here can start a workflow, deploy,
+ * push or merge. The throwaway checkout of `main` is always removed.
+ */
+async function doDeployResolve(config, work) {
+  const api = client(config);
+  const { resolve } = work;
+  say(`Deploy diagnosis · ${resolve.deploy.step} · ${resolve.deploy.sha.slice(0, 7)} · ${agentLabel(config)}`);
+  const checkout = ensureClone(resolve.project.repo, runnerHome);
+  const commands = resolveCommands();
+  const parent = mkdtempSync(join(tmpdir(), 'warehaus-deploy-resolve-'));
+  const dir = join(parent, 'main');
+  let ran;
+  try {
+    const main = `origin/${defaultBranch(checkout)}`;
+    const added = commands.run('git', ['worktree', 'add', '--detach', dir, main], checkout);
+    if (!added.ok) throw Object.assign(new Error(`${DEPLOY_RESOLVE_REASONS.checkout}: ${added.err}`), { reason: DEPLOY_RESOLVE_REASONS.checkout });
+    const evidence = collectEvidence(commands, dir, resolve);
+    if (stops.stopped(work.runId)) return STOPPED;
+    const prompt = deployResolvePrompt(readFileSync(join(prompts, 'deploy-resolve.md'), 'utf8'), work, evidence);
+    ran = await runClaudePlan(config, dir, prompt, work.runId, {
+      args: deployResolveArgs({ model: config.model, effort: config.effort, prompt }),
+    });
+  } finally {
+    commands.run('git', ['worktree', 'remove', dir], checkout);
+    rmSync(parent, { recursive: true, force: true });
+  }
+  if (stops.stopped(work.runId)) {
+    say('Stopped. Nothing further is reported for this run.');
+    return STOPPED;
+  }
+  const agent = runAgent(config, ran.out);
+  const read = parseDiagnosisOutput(ran.out);
+  const limit = read.ok ? null : usageLimitFrom(`${claudeText(ran.out)}\n${ran.err}`);
+  if (limit) {
+    holdForUsage(limit);
+    await releaseRun(config, work.runId, limit, agent);
+    return RELEASED;
+  }
+  if (!read.ok) {
+    say(`No usable diagnosis: ${read.error}`);
+    await api.failDeployResolve({ runId: work.runId, reason: read.error, agent });
+    return 'failed';
+  }
+  const sent = await api.reportDeployDiagnosis({ runId: work.runId, ...read.diagnosis, agent });
+  say(`Diagnosis sent · ${read.diagnosis.category} · ${read.diagnosis.nextAction}`);
+  // The fix itself is an ordinary task: the next claim hands it out, with its branch and pull request.
+  if (sent.fixMilestoneId) say('The Portal opened a fix milestone. Its task is claimed like any other.');
+  return 'done';
+}
+
 /** The capture script the check's agent runs, through a one-line file in the worktree. */
 const captureScript = join(here, 'designCapture.mjs');
 
@@ -868,7 +924,7 @@ async function main() {
       runId: work.runId,
       kind: work.kind,
       milestoneId: runMilestone?.id ?? null,
-      milestone: runMilestone?.name ?? work.session?.project?.name ?? '',
+      milestone: runMilestone?.name ?? work.session?.project?.name ?? work.resolve?.project?.name ?? '',
       ...(work.kind === 'task' ? { taskOrder: work.task?.order ?? null, task: work.task?.title ?? '' } : {}),
     };
     slots.start(work.runId);
@@ -886,6 +942,7 @@ async function main() {
         } else if (work.kind === 'task') status = (await doTask(config, work)) ?? 'failed';
         else if (work.kind === DESIGN_CHECK_KIND) status = await doDesignCheck(config, work);
         else if (work.kind === GRILLING_KIND) status = await doGrilling(config, work);
+        else if (work.kind === DEPLOY_RESOLVE_KIND) status = await doDeployResolve(config, work);
         else status = await doPlanning(config, work);
       } catch (error) {
         say(error.message);
@@ -904,7 +961,9 @@ async function main() {
                   ? api.failDesignCheck({ runId: work.runId, reason })
                   : work.kind === GRILLING_KIND
                     ? api.failGrilling({ runId: work.runId, reason })
-                    : api.failPlanning({ runId: work.runId, reason });
+                    : work.kind === DEPLOY_RESOLVE_KIND
+                      ? api.failDeployResolve({ runId: work.runId, reason })
+                      : api.failPlanning({ runId: work.runId, reason });
           await failure.catch((failed) => say(failed.message));
           status = blocked ? 'blocked' : 'failed';
         }
@@ -970,6 +1029,7 @@ async function main() {
           slots: slots.size,
           held: slots.held(),
           grilling: true,
+          deployResolve: true,
           ...(supervised ? { paused: false } : {}),
         }),
       );

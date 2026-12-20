@@ -653,11 +653,11 @@ export function parsePlanOutput(text) {
 }
 
 /**
- * The build agent for a claim. Planning, design checks and grilling are always Claude Code. A Cursor
+ * The build agent for a claim. Planning, design checks, grilling and deploy diagnoses are always Claude Code. A Cursor
  * project builds with one cloud agent. Anything else stays on Claude Code.
  */
 export function selectDriver(work) {
-  if (work?.kind === 'planning' || work?.kind === 'design_check' || work?.kind === 'grilling') return 'claude_code';
+  if (work?.kind === 'planning' || work?.kind === 'design_check' || work?.kind === 'grilling' || work?.kind === 'deploy_resolve') return 'claude_code';
   if (work?.kind === 'build' || work?.driver === 'cursor') return 'cursor';
   return 'claude_code';
 }
@@ -1408,18 +1408,22 @@ function clip(text, limit) {
 // Colour and cursor codes a terminal program writes. They are noise in the Portal.
 const ANSI_CODE = /\u001b\[[0-9;?]*[ -/]*[@-~]/g;
 
-/**
- * What a failed run sends of the agent's output: the last 4 KB, with anything
- * that looks like a token, key or signed value replaced. Empty when the run
- * wrote nothing (an interactive run keeps the terminal, so nothing is read).
- */
-export function failureOutput(tail) {
-  const clean = String(tail ?? '')
+/** Program output as plain text, with anything that looks like a token, key or signed value replaced. */
+export function cleanOutput(text) {
+  return String(text ?? '')
     .replace(ANSI_CODE, '')
     .replace(/\r\n?/g, '\n')
     .replace(SECRET_VALUE, '[redacted]')
     .trim();
-  return outputTail(clean);
+}
+
+/**
+ * What a failed run sends of the agent's output: the last 4 KB, cleaned.
+ * Empty when the run wrote nothing (an interactive run keeps the terminal, so
+ * nothing is read).
+ */
+export function failureOutput(tail) {
+  return outputTail(cleanOutput(tail));
 }
 
 function baseName(path) {

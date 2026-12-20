@@ -193,3 +193,13 @@ M4. **Release order.** The Mac app job runs only after the web job succeeded, or
 M5. **A failed Mac app release leaves the web deploy standing.** The Portal records the web as deployed (deployed commit, milestones deployed) as soon as Vercel reports, not when the whole run ends. A Mac app failure marks the run failed at its step with the reason from the workflow (`deployRuns.macFailure`), and nothing is rolled back. Peter's **Retry Mac release** (`deploys.retryMac`) rebuilds the Mac app from the same commit with the web steps skipped. The generic Retry stays for a web failure.
 
 M6. **Versions are automatic.** No one types a version. A run with the Mac app takes `nextMacVersion(latest)`: the minor version after the newest release (1.4 to 1.5, 1.9 to 1.10), and 1.0 for the first release or after a version below 1.0 (the app on Peter's Mac was 0.1.0). Numbers never go back. The Portal stores it on the run and passes it to the workflow as `mac_version`; `build-release.sh` takes it as `MARKETING_VERSION` and refuses an empty or malformed one on a release build.
+
+## Amendment, 2026-12-15: a code fix from Resolve with Claude
+
+Built in the Portal milestone "Resolve deployment issue with Claude". Who merges and who deploys does not change.
+
+R1. **A `code_fix` diagnosis opens a fix milestone at Building.** Peter pressing Resolve with Claude is the Go for it. It has one build task that carries the diagnosis, and the resolution links it (`deployResolutions.fixMilestoneId`). The other two categories open nothing.
+
+R2. **The fix is an ordinary milestone.** The runner claims its task, works on its branch and opens its pull request, under the same rules as any other. Peter reviews and ships it, then presses Retry or Deploy to main. Nothing in this path merges, deploys or starts a workflow.
+
+R3. **One open fix milestone per deploy run.** Asking again links the one still open and adds the new diagnosis to its feed. Once it is Shipped, Parked or archived, a new code fix opens a new one.

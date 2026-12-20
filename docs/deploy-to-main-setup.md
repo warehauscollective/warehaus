@@ -80,6 +80,8 @@ The Portal starts `portal-deploy` with four inputs. Each is checked against a fi
 
 The Mac app's build output does not outlive a run, so a retry builds, signs and notarizes the Mac app again unless its publish already succeeded. The Portal keeps those steps as done.
 
+The Portal that starts a run is the one in production, built from an earlier `main` than the workflow file. So a new input is optional, and the job that needs it checks it, never the plan job. Portal CI fails a change that breaks this: `apps/portal/convex/_lib/portalDeploySkew.test.ts` runs the previous `main`'s dispatch code and puts its inputs through the plan job's check.
+
 ## When paired Macs update
 
 A Mac app release is ticked by default only when `apps/mac`, `tools/runner` or `packages/native-bridge/swift` changed since the last Mac app release (ADR-0005, `deployParts` in `apps/portal/convex/_lib/deploy.ts`). Peter can tick it by hand to force one.

@@ -69,7 +69,8 @@ export function DeployCounter({ copy, onOpen }: { copy: DeployChipCopy; onOpen?:
  * One reactive query; on mount it asks the server to compare `main` once.
  * Fixture previews read `?deploy=` (ready, mac-off, mac-forced, mac-only,
  * mac-only-zero, running, running-mac, failed, failed-mac,
- * failed-mac-web-done, read-only, and idle, loose, none for the counter) and
+ * failed-mac-web-done, resolve-queued, resolving, diagnosed,
+ * diagnosed-transient, fix-pr, resolve-failed, read-only, and idle, loose, none for the counter) and
  * `?deployModal=open`, and make no query.
  * Renders nothing for a client or on a project with no deploy set up. With
  * nothing waiting it stays: "0 to deploy" and, for Peter, a disabled button.
@@ -80,17 +81,21 @@ export function DeployToMain({
   fixtures,
   live,
   hostSlug,
+  onOpenMilestone,
 }: {
   projectId: string;
   staff: boolean;
   fixtures: boolean;
   live: boolean;
   hostSlug?: string;
+  /** Opens the fix milestone's tile on the project page. */
+  onOpenMilestone: (milestoneId: string) => void;
 }) {
   const params = useSearchParams();
   const narrow = useMaxWidth(767);
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [resolving, setResolving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [fixtureOpened, setFixtureOpened] = useState(false);
   const querying = staff && live && !fixtures;
@@ -102,6 +107,7 @@ export function DeployToMain({
   const start = useMutation(api.deploys.start);
   const retry = useMutation(api.deploys.retry);
   const retryMac = useMutation(api.deploys.retryMac);
+  const resolve = useMutation(api.deployResolutions.request);
 
   const checkedFor = useRef<string | null>(null);
   const hasTarget = query.data != null;
@@ -156,6 +162,12 @@ export function DeployToMain({
     const runId = view.run.id as Id<'deployRuns'>;
     void run(() => retryMac({ runId, hostSlug }) as Promise<Outcome>);
   };
+  const resolveRun = () => {
+    if (busy || !view.isPeter || view.run?.status !== 'failed') return;
+    const runId = view.run.id as Id<'deployRuns'>;
+    setResolving(true);
+    void run(() => resolve({ runId, hostSlug }) as Promise<Outcome>).finally(() => setResolving(false));
+  };
   // Idle opens only once `main` is compared: then it is a Mac app only release
   // from the deployed commit. Before that only the counter shows.
   const openable = chip.state !== 'idle' || view.sha != null;
@@ -182,11 +194,17 @@ export function DeployToMain({
           view={view}
           narrow={narrow}
           busy={busy}
+          resolving={resolving}
           error={error}
           onClose={close}
           onStart={startRun}
           onRetry={retryRun}
           onRetryMac={retryMacRun}
+          onResolve={resolveRun}
+          onOpenMilestone={(id) => {
+            close();
+            onOpenMilestone(id);
+          }}
         />
       ) : null}
     </div>
