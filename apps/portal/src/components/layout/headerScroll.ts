@@ -35,3 +35,33 @@ export function pageHeaderCompactFromScroll(input: {
   if (input.compact) return input.scrollTop >= PAGE_HEADER_FULL_UNDER[size];
   return input.scrollTop >= PAGE_HEADER_COMPACT_AT[size];
 }
+
+/** The compact row change: 200 ms ease-out, none with reduce motion on. */
+export const PAGE_HEADER_MOTION_MS = 200;
+
+export function pageHeaderTransition(reduceMotion: boolean): string {
+  if (reduceMotion) return 'none';
+  const ease = `${PAGE_HEADER_MOTION_MS}ms ease-out`;
+  return `opacity ${ease}, max-width ${ease}, max-height ${ease}`;
+}
+
+/**
+ * Desktop compact row actions. They stay inline when there are at most two
+ * and the window is 1280 or wider; otherwise all of them go into one More
+ * menu. Phones never pin actions.
+ */
+export const PAGE_HEADER_INLINE_ACTIONS_MAX = 2;
+export const PAGE_HEADER_INLINE_ACTIONS_MIN_WIDTH = 1280;
+
+export function pageHeaderActionsMode(input: {
+  /** Things the full header shows on the right, runner chip included. */
+  count: number;
+  windowWidth: number;
+  phone: boolean;
+}): 'none' | 'inline' | 'more' {
+  if (input.phone || input.count <= 0) return 'none';
+  if (input.count <= PAGE_HEADER_INLINE_ACTIONS_MAX && input.windowWidth >= PAGE_HEADER_INLINE_ACTIONS_MIN_WIDTH) {
+    return 'inline';
+  }
+  return 'more';
+}

@@ -14,6 +14,7 @@ import { isConvexConfigured } from '@/lib/convex/client';
 import { FIXTURE_NOTICES } from '@/lib/data/fixtures';
 import { dialogTabBoundary, isolateOutsideDialog } from '@/components/projects/milestoneGuards';
 import { findPageScroller, headerBorderFromScroll } from './headerScroll';
+import { phoneTopBarBackName, phoneTopBarLabel, usePhoneTopBarBack } from './phoneTopBar';
 import type { PortalSidebarSection } from '@/lib/data/sidebarSections';
 
 /** Shown only while the menu search field is focused. */
@@ -37,6 +38,9 @@ function unreadLabel(count: number): string {
 /**
  * Phone header from the menu spec: wordmark and a ghost Menu control.
  * Search, the current tab’s filters, and staff notifications live in the sheet.
+ * On a page with a parent (the project page) the back row joins it: back
+ * arrow and the parent name, then the page title once the Page header is
+ * compact (phoneTopBar.ts). The pinned tab row under it then draws the line.
  */
 export function MobileMenu({
   tab,
@@ -74,6 +78,7 @@ export function MobileMenu({
   const scrolledRef = useRef(false);
   const pathname = usePathname();
   const scrollTops = useRef(new WeakMap<EventTarget, number>());
+  const back = usePhoneTopBarBack(tab);
 
   useEffect(() => {
     const header = headerRef.current;
@@ -154,19 +159,53 @@ export function MobileMenu({
           paddingBottom: 6,
           minHeight: 56,
           background: 'var(--bg)',
-          borderBottom: `1px solid ${scrolled ? 'var(--border)' : 'transparent'}`,
+          borderBottom: `1px solid ${scrolled && !back ? 'var(--border)' : 'transparent'}`,
         }}
         data-testid="mobile-app-header"
         data-scrolled={scrolled ? 'true' : 'false'}
+        data-back={back ? 'true' : 'false'}
       >
-        {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img
-          alt="warehaus"
-          src="/icons/wordmark.svg"
-          width={189}
-          height={25.593}
-          className="portal-wordmark shrink-0"
-        />
+        {back ? (
+          <button
+            type="button"
+            className="portal-crumb portal-crumb-back inline-flex min-w-0 items-center justify-start gap-1"
+            data-testid="mobile-top-bar-back"
+            aria-label={phoneTopBarBackName(back)}
+            onClick={back.onBack}
+            style={{
+              minHeight: 44,
+              maxWidth: 'calc(100% - 88px)',
+              padding: '12px 16px 12px 0',
+              border: 0,
+              borderRadius: 9,
+              background: 'transparent',
+              color: back.compact ? 'var(--fg)' : 'var(--muted)',
+              fontFamily: 'var(--font-geist), var(--font-body)',
+              fontSize: 14,
+              fontWeight: back.compact ? 600 : 500,
+              lineHeight: 'normal',
+              cursor: 'pointer',
+            }}
+          >
+            <span className="inline-flex shrink-0" style={{ color: 'var(--muted)' }}>
+              <Icon name="ArrowLeft2" size="sm" />
+            </span>
+            <span className="min-w-0 truncate" data-testid="mobile-top-bar-title">
+              {phoneTopBarLabel(back)}
+            </span>
+          </button>
+        ) : (
+          <>
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              alt="warehaus"
+              src="/icons/wordmark.svg"
+              width={189}
+              height={25.593}
+              className="portal-wordmark shrink-0"
+            />
+          </>
+        )}
         <button
           ref={menuRef}
           type="button"

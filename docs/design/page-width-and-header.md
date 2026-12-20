@@ -127,3 +127,5 @@ Every Portal tab (Dashboard, Projects list, project detail, milestone detail, Re
 - The Floating Sidebar and the dock keep their current fixed positions.
 - On the milestone page the brief, resources and review cards keep their widths in the left column at 1920; the loop and review cards above them and the Details panel follow the Page width.
 - The 1440 Dark milestone frame had the dock over the Edit all details row before this task; that overlap is unchanged.
+- Full-to-compact build (project page, task 04): the page passes `compact`, `full`, `tabs` and `compactActions` to `PageHeader` and renders it inside its `data-page-scroll` scroller, as a direct child of the content column. The full part (breadcrumb, title, description, actions) scrolls away; the pinned row (tabs, then the compact lead and actions once compact) sticks at the top of the scroller, so the page height never changes and nothing jumps. On phones the back row is published through `phoneTopBar.ts` and drawn by `MobileMenu` (parent name at the top, page title once compact); the pinned row holds only the tabs.
+
