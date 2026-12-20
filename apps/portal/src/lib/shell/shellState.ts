@@ -1,4 +1,4 @@
-import { SHELL_HANDLER_NAME, decodePageMessage, decodeShellMessage, type WebUpdateReady } from '@warehaus/native-bridge';
+import { SHELL_HANDLER_NAME, decodePageMessage, decodeShellMessage, type OpenExternal, type WebUpdateReady } from '@warehaus/native-bridge';
 import { portalLinkHref } from '../nav/portalLink';
 
 /**
@@ -110,4 +110,17 @@ export function webUpdateMessage(
   if (!build || !deployed || build === deployed) return null;
   const decoded = decodePageMessage({ type: 'webUpdateReady', commit: deployed, ...activity });
   return decoded.ok && decoded.message.type === 'webUpdateReady' ? decoded.message : null;
+}
+
+/**
+ * The `openExternal` to send the shell for `url`, or null. Only inside the Mac
+ * app, once its hello said it can open links, and only for a link the bridge's
+ * decoder takes (https today). The bridge refuses any other scheme, so a
+ * mogbot:// link gets null and stays a normal link: the Mac window's
+ * LinkRouter hands it to the system.
+ */
+export function openExternalMessage(shell: ShellState, url: string): OpenExternal | null {
+  if (!shell.isMacApp || !shell.can.openExternal) return null;
+  const decoded = decodePageMessage({ type: 'openExternal', url });
+  return decoded.ok && decoded.message.type === 'openExternal' ? decoded.message : null;
 }

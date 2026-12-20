@@ -7,7 +7,6 @@ import { ACCOUNT_CARD_CSS } from '@/components/account/accountCardCss';
 import { Icon } from '@/components/ui/Icon';
 import { useSafeQuery } from '@/hooks/useSafeQuery';
 import { useShell } from '@/lib/shell';
-import { postToShell } from '@/lib/shell/attentionSync';
 
 /** Where "Get Mogbot" points (Figma Molecule/IntegrationRow 1530:18946). */
 export const MOGBOT_GET_URL = 'https://github.com/native-io-team/mogbot';
@@ -139,7 +138,7 @@ export function IntegrationsView({
   const shell = useShell();
   const openGetMogbot = (event: MouseEvent<HTMLAnchorElement>) => {
     // Inside the Mac app the shell opens the link in the browser; on the web it is a normal link.
-    if (shell.can.openExternal && postToShell(window, { type: 'openExternal', url: MOGBOT_GET_URL })) {
+    if (shell.openExternal(MOGBOT_GET_URL)) {
       event.preventDefault();
     }
   };

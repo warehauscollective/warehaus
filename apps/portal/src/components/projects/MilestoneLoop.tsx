@@ -15,6 +15,7 @@ import { useMaxWidth } from '@/lib/design/useMaxWidth';
 import { autoGrow, submitTitle, titleKeyAction, titleTextareaStyle } from '@/lib/design/titleField';
 import { UPDATED_STAMP_TICK_MS, updatedStampText } from '@/lib/data/updatedStamp';
 import { feedTime } from './MilestoneRunFeed';
+import { OpenInMogbotButton } from './OpenInMogbotButton';
 import type { MilestoneTaskActions } from './milestoneBoard';
 
 export const LOOP_AWAITING = 'Move to Awaiting Go';
@@ -366,9 +367,12 @@ export function MilestoneLoopView({
   onFix,
   onAdd,
   onRename,
+  mogbot = null,
 }: {
   model: LoopModel;
   busy?: boolean;
+  /** Staff who connected Mogbot: Open in Mogbot under the branch line (Figma 1158:41901, building, cursor and blocked). */
+  mogbot?: { url: string; runActive: boolean } | null;
   onAwaiting?: () => void;
   onTryAgain?: () => void;
   onRegenerate?: () => void;
@@ -380,6 +384,7 @@ export function MilestoneLoopView({
   onRename?: (id: string, title: string) => void;
 }) {
   const phone = useMaxWidth(767);
+  const showMogbot = mogbot != null && loopKindHoldsMogbot(model.kind);
   const [adding, setAdding] = useState('');
   const [addPending, setAddPending] = useState(false);
   const addField = useRef<HTMLTextAreaElement | null>(null);
@@ -418,9 +423,9 @@ export function MilestoneLoopView({
             <SkeletonRows />
           </div>
         ) : null}
-        {model.prLabel ? (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-            {model.prUrl ? (
+        {model.prLabel || showMogbot ? (
+          <div data-testid="loop-branch-pr" style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+            {!model.prLabel ? null : model.prUrl ? (
               <a href={model.prUrl} style={{ fontSize: 14, lineHeight: '21px', fontWeight: 500, color: '#3b82f6' }}>
                 {model.prLabel}
               </a>
@@ -431,6 +436,11 @@ export function MilestoneLoopView({
               <p className="ds-mono" style={{ margin: 0, fontSize: 11, lineHeight: '17px', color: 'var(--muted)' }}>
                 {model.branchLine}
               </p>
+            ) : null}
+            {showMogbot && mogbot ? (
+              <div style={{ marginTop: 8 }}>
+                <OpenInMogbotButton url={mogbot.url} runActive={mogbot.runActive} narrow={phone} />
+              </div>
             ) : null}
           </div>
         ) : null}
@@ -880,6 +890,24 @@ export function milestoneLoopSubtitle(milestone: MilestoneRoadmapView): LoopPage
   return null;
 }
 
+/** The loop kinds whose Branch · PR holds Open in Mogbot (Figma Organism/Milestone loop 1158:41901). */
+export function loopKindHoldsMogbot(kind: LoopKind): boolean {
+  return kind === 'building' || kind === 'cursor' || kind === 'blocked';
+}
+
+/**
+ * Whether the Overview's milestone loop shows Open in Mogbot for this
+ * milestone, so the Overview does not show a second one. Mirrors when
+ * MilestoneLoopLive renders a building, cursor or blocked card.
+ */
+export function loopHoldsMogbot(milestone: Pick<MilestoneRoadmapView, 'status'>, fixtures: boolean, loopPreview: string | null): boolean {
+  if (loopPreview) {
+    const fixture = fixtureLoopModel(loopPreview);
+    return fixture != null && loopKindHoldsMogbot(fixture.kind);
+  }
+  return !fixtures && milestone.status === 'Building';
+}
+
 export function MilestoneLoopLive({
   milestone,
   staff,
@@ -934,6 +962,7 @@ export function MilestoneLoopLive({
       <MilestoneLoopView
         model={model}
         busy={busy}
+        mogbot={milestone.mogbotUrl ? { url: milestone.mogbotUrl, runActive: milestone.runActive === true } : null}
         onAwaiting={() => {
           if (fixtures) {
             onStatus?.('Awaiting Go');

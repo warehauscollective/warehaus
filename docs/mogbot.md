@@ -70,6 +70,20 @@ milestone (an agent run running, a planning run queued or running, or Building
 work queued for the runner). While it is true the button warns that pushing
 now may conflict; the click still works.
 
+The button is `OpenInMogbotButton` (Figma Molecule/OpenInMogbot 1530:18876),
+on the milestone tile and the Overview at every width ("Mogbot" at 390). On
+the Overview it sits under the branch line of the milestone loop while the
+milestone builds, and at the top of the Overview otherwise; the review card
+has no Mogbot row. While a run is going it shows a hover tooltip, and on touch
+the first tap shows a one-line warning and the next tap opens the link.
+
+It is a normal `mogbot://` link. Its click asks `useShell().openExternal(url)`
+first; that posts the bridge's `openExternal` through the shell sync module
+when the Mac app offers it and the bridge takes the link. The bridge takes
+https links only, so for `mogbot://` it returns false and the link opens as in
+a browser: the Mac window's `LinkRouter` hands the `mogbot` scheme to the
+system. The page never calls the native bridge directly.
+
 ## Pushing back from Mogbot
 
 Mogbot commits the edits and pushes them to the same `milestone/<slug>` branch

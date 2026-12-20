@@ -6,6 +6,7 @@ import {
   MODAL_SELECTOR,
   WEB_SHELL,
   hasMacHandler,
+  openExternalMessage,
   pageActivity,
   shellAfterMessage,
   shellKindFromAttribute,
@@ -175,5 +176,26 @@ describe('page activity', () => {
     assert.deepEqual(pageActivity(doc(null, false)), { typing: false, modalOpen: false });
     assert.match(MODAL_SELECTOR, /aria-modal="true"/);
     assert.match(MODAL_SELECTOR, /dialog\[open\]/);
+  });
+});
+
+describe('openExternal from the page', () => {
+  const ready = shellAfterMessage(MAC_SHELL_WAITING, hello);
+  const github = 'https://github.com/native-io-team/mogbot';
+
+  it('builds the existing bridge message inside the Mac app once the hello offered openExternal', () => {
+    assert.deepEqual(openExternalMessage(ready, github), { type: 'openExternal', url: github });
+  });
+
+  it('gives nothing on the web, before the hello, or when the shell did not offer it', () => {
+    assert.equal(openExternalMessage(WEB_SHELL, github), null);
+    assert.equal(openExternalMessage(MAC_SHELL_WAITING, github), null);
+    const noOpen = shellAfterMessage(MAC_SHELL_WAITING, { ...hello, capabilities: ['badge'] });
+    assert.equal(openExternalMessage(noOpen, github), null);
+  });
+
+  it('gives nothing for a link the bridge refuses, so a mogbot:// link stays a normal link', () => {
+    assert.equal(openExternalMessage(ready, 'mogbot://open?repo=a%2Fb&branch=milestone%2Fx'), null);
+    assert.equal(openExternalMessage(ready, 'http://example.com'), null);
   });
 });

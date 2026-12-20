@@ -150,6 +150,9 @@ export function fixtureMilestones(
 /** The deep link the server would build for the fixture branch (buildMogbotLink). */
 export const FIXTURE_MOGBOT_URL =
   'mogbot://open?repo=warehauscollective%2Fwarehaus&branch=milestone%2Forder-ahead';
+/** The fixture link for the second tile, the one with a run going. */
+export const FIXTURE_MOGBOT_RUN_URL =
+  'mogbot://open?repo=warehauscollective%2Fwarehaus&branch=milestone%2Floyalty-rewards';
 
 const PREVIEW_REVIEW_AT = Date.parse('2026-11-03T15:00:00Z');
 
@@ -478,6 +481,15 @@ export function applyFixtureMilestonePreview(
         ? { ...milestone, localPreviewUrl: 'http://localhost:3201', figmaUrl: null }
         : milestone
     ));
+  }
+  if (params.get('tiles') === 'mogbot') {
+    // Open in Mogbot with no run going (first tile) and with a run going (second tile): hover
+    // shows the run tooltip, a tap on a phone shows the warning before the link opens.
+    return next.map((milestone, index) => {
+      if (index === 0) return { ...milestone, mogbotUrl: FIXTURE_MOGBOT_URL, runActive: false };
+      if (index === 1) return { ...milestone, mogbotUrl: FIXTURE_MOGBOT_RUN_URL, runActive: true };
+      return { ...milestone, mogbotUrl: null, runActive: false };
+    });
   }
   if (params.get('tiles') === 'links' || params.get('tiles') === 'ready') {
     const ready = params.get('tiles') === 'ready';
