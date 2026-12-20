@@ -220,6 +220,10 @@ _Avoid_: cancel, kill, abort
 The staff-only part of the task modal for a Blocked task or one being run: the Blocked cause and reason, the last run's events, the end of a failed run's output, the branch and last commit, and the fixes. Clients never see it.
 _Avoid_: debug panel, logs, error details
 
+**Assist job**:
+One press of Improve brief or Generate from Brief in a staff milestone form, queued for a runner. A ready runner that serves the project runs Claude Code with no checkout and no tools, outside its run slots, and posts the text back to the open form; nothing is saved until the form is. It expires after 2 minutes, and Cancel or closing the form discards it. The Portal uses no Anthropic key for it (ADR-0011).
+_Avoid_: AI call, assist request, helper run
+
 **Build agent**:
 The tool a project builds its milestones with: Claude Code or a Cursor cloud agent. Staff choose it per project; planning does not use it.
 _Avoid_: driver, agent choice, tool
