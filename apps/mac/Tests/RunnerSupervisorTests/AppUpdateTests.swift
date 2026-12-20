@@ -97,6 +97,13 @@ final class InstallGateTests: XCTestCase {
         idle.heldForUpdate = true
         XCTAssertTrue(InstallGate.safeToInstall(idle))
     }
+
+    func testAResentHoldInstallsWhenIdleButNeverMidRun() {
+        XCTAssertTrue(InstallGate.safeToInstall(RunnerSnapshot(activity: .idle), holdResent: true))
+        let work = WorkInfo(kind: .task, milestone: "Launch", taskOrder: 3)
+        XCTAssertFalse(InstallGate.safeToInstall(RunnerSnapshot(activity: .working(work)), holdResent: true))
+        XCTAssertFalse(InstallGate.safeToInstall(RunnerSnapshot(activity: .starting), holdResent: true))
+    }
 }
 
 final class UpdateScheduleTests: XCTestCase {
@@ -156,6 +163,16 @@ final class RunnerRegistrationTests: XCTestCase {
 }
 
 final class SwapOutcomeTests: XCTestCase {
+    func testTheRunnerLineForEachPhase() {
+        XCTAssertEqual(UpdatePhase.upToDate.runnerLine, #"update {"phase":"up-to-date"}"#)
+        XCTAssertNil(UpdatePhase.checking.runnerLine)
+        XCTAssertEqual(UpdatePhase.downloading(version: "1.2").runnerLine, #"update {"phase":"downloading","version":"1.2"}"#)
+        XCTAssertEqual(UpdatePhase.ready(version: "1.2").runnerLine, #"update {"phase":"ready","version":"1.2"}"#)
+        XCTAssertEqual(UpdatePhase.installing(version: "1.2").runnerLine, #"update {"phase":"installing","version":"1.2"}"#)
+        XCTAssertEqual(UpdatePhase.failed(reason: "a \"quoted\"\nreason").runnerLine, #"update {"phase":"failed","reason":"a \"quoted\"\nreason"}"#)
+        XCTAssertEqual(UpdatePhase.notWritable.runnerLine, #"update {"phase":"not-writable"}"#)
+    }
+
     func testSwapOutcome() {
         XCTAssertEqual(SwapOutcome.decide(checkedIn: true, newAppRunning: true, waited: 1), .keepNew)
         XCTAssertEqual(SwapOutcome.decide(checkedIn: false, newAppRunning: true, waited: 1), .keepWaiting)

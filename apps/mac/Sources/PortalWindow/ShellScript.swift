@@ -14,8 +14,20 @@ public enum ShellScript {
     /// The hello this app sends after every page load, and again when
     /// notification permission changes. Capabilities come from
     /// `NotificationPermission.capabilities`: only what the window handles now.
-    public static func hello(appVersion: String, permission: NotificationPermission) -> ShellMessage {
-        .hello(appVersion: appVersion, capabilities: permission.capabilities)
+    /// `runnerControl` is claimed only when a runner takes `updateNow` and `restartRunner`.
+    /// `runnerId` names that runner so the page can tell whether the runner it shows is this Mac's;
+    /// one that is not a valid runner id is left out.
+    public static func hello(
+        appVersion: String,
+        permission: NotificationPermission,
+        runnerControl: Bool = false,
+        runnerId: String? = nil
+    ) -> ShellMessage {
+        .hello(
+            appVersion: appVersion,
+            capabilities: permission.capabilities + (runnerControl ? [.runnerControl] : []),
+            runnerId: runnerId.flatMap { NativeBridge.isRunnerId($0) ? $0 : nil }
+        )
     }
 
     /// The app version for the hello. The page refuses a hello whose version
@@ -42,6 +54,8 @@ public enum PageAction: Equatable, Sendable {
     case attention(count: Int, alerts: [AttentionAlert])
     /// A newer web Portal is live at `commit`; reload when `WebReload` says so.
     case webUpdateReady(commit: String, activity: PageActivity)
+    /// Update now or Restart runner, from the Runner status modal. Staff pages only (RunnerActionGate).
+    case runnerAction(RunnerAction)
     /// Dropped. The reason is logged.
     case refuse(String)
 
@@ -51,6 +65,8 @@ public enum PageAction: Equatable, Sendable {
         case let .success(.attention(count, alerts)): return .attention(count: count, alerts: alerts)
         case let .success(.webUpdateReady(commit, typing, modalOpen)):
             return .webUpdateReady(commit: commit, activity: PageActivity(typing: typing, modalOpen: modalOpen))
+        case .success(.updateNow): return .runnerAction(.updateNow)
+        case .success(.restartRunner): return .runnerAction(.restartRunner)
         case let .failure(refusal): return .refuse(refusal.reason)
         }
     }

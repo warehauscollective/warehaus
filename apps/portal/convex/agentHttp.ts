@@ -48,6 +48,7 @@ import {
   RUNNER_PAIR_PATHS,
   RUNNER_PATHS,
   RUNNER_PROTOCOL_HEADER,
+  appUpdatePhase,
 } from '@warehaus/runner-protocol';
 import { internal } from './_generated/api';
 import { httpAction, type ActionCtx } from './_generated/server';
@@ -168,6 +169,8 @@ export const agentHttp = httpAction(async (ctx, request) => {
   // The Mac app version, on a ping only. An app from before automatic updates sends none.
   const appVersion = path === RUNNER_PATHS.ping ? runnerAppVersion(body.appVersion) : null;
   // A ping says whether the runner takes assist jobs; asking for one says it does. Stored only when it changes.
+  // Where the Mac app's self-update stands, on a ping only, cleaned. Stored only when it changes.
+  const appUpdate = path === RUNNER_PATHS.ping ? appUpdatePhase(body.appUpdate) : null;
   const assist = path === RUNNER_PATHS.assistClaim ? true : path === RUNNER_PATHS.ping && typeof body.assist === 'boolean' ? body.assist : undefined;
   // Protocol 8: claim and ping answers list the local previews this runner hosts.
   // A claim reads them after it is made, so a preview the claim starts is in the same answer.
@@ -180,6 +183,7 @@ export const agentHttp = httpAction(async (ctx, request) => {
     ...(paused !== undefined ? { paused } : {}),
     ...(held.length ? { alive: held } : {}),
     ...(appVersion ? { appVersion } : {}),
+    ...(appUpdate ? { appUpdate } : {}),
     ...(assist !== undefined ? { assist } : {}),
     ...(wantsPreviews ? { previews: true } : {}),
   });

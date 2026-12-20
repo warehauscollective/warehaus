@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import Foundation
+import NativeBridge
 import PortalWindow
 import RunnerSupervisor
 
@@ -17,8 +18,12 @@ public protocol RunnerControl: AnyObject {
     func remove() async -> RemoveOutcome
     /// An update is downloaded: take no new work, let runs finish.
     func holdForUpdate()
+    /// The hold was never confirmed: ask the runner to pause again.
+    func repeatUpdateHold()
     /// The update did not install: take work again unless paused.
     func releaseUpdateHold()
+    /// Where self-update stands, sent on to the runner for its pings.
+    func reportUpdate(_ phase: UpdatePhase)
 }
 
 extension RunnerSupervisor: RunnerControl {
@@ -90,6 +95,11 @@ public final class RunnerAppModel: ObservableObject {
         updater.$phase
             .sink { [weak self] _ in DispatchQueue.main.async { self?.refresh() } }
             .store(in: &bag)
+        // The runner sends the phase with each ping, so the Portal can say why this Mac is behind.
+        updater.$phase
+            .removeDuplicates()
+            .sink { [weak self] phase in DispatchQueue.main.async { self?.control.reportUpdate(phase) } }
+            .store(in: &bag)
 
         control.state
             .sink { [weak self] snapshot, paused in self?.received(snapshot, paused: paused) }
@@ -156,6 +166,7 @@ public final class RunnerAppModel: ObservableObject {
             startRunner: { control.start() },
             holdRunner: { control.holdForUpdate() },
             releaseRunner: { control.releaseUpdateHold() },
+            repeatHold: { control.repeatUpdateHold() },
             saveWindow: { PortalWindowController.shared.saveForRelaunch() }
         )
         UpdateCheckIn.writeIfAsked(arguments: arguments)
@@ -172,6 +183,7 @@ public final class RunnerAppModel: ObservableObject {
             portal: PortalWindowController.shared
         )
         model.setupWindows = windows
+        PortalWindowController.shared.runnerActions = model
         #if DEBUG
         MenuSnapshot.scheduleIfAsked(arguments: arguments) { fixture in
             RunnerAppModel(policy: policy, control: fixture, loginItem: loginItem, notifier: SystemNotifier(),
@@ -216,7 +228,10 @@ public final class RunnerAppModel: ObservableObject {
     private func received(_ snapshot: RunnerSnapshot, paused: Bool) {
         self.snapshot = snapshot
         pauseRequested = paused
-        runnerId = snapshot.runnerId
+        if runnerId != snapshot.runnerId {
+            runnerId = snapshot.runnerId
+            PortalWindowController.shared.runnerIdChanged()
+        }
         refresh()
         notifyIfNeeded(snapshot.attention)
         updater.runnerChanged(snapshot)
@@ -318,5 +333,36 @@ public final class RunnerAppModel: ObservableObject {
     public func quit() {
         control.stop()
         NSApp.terminate(nil)
+    }
+}
+
+// MARK: - From the Portal
+
+/// Update now and Restart runner from the Runner status modal, through the
+/// Portal window's bridge (staff pages only; the window checks that).
+extension RunnerAppModel: RunnerActionHandling {
+    public func perform(_ action: RunnerAction) async -> RunnerActionOutcome {
+        switch action {
+        case .updateNow:
+            await updater.updateNow()
+            return Self.outcome(of: updater.phase)
+        case .restartRunner:
+            if case .installing = updater.phase { return .refused(reason: Self.installingRefusal) }
+            control.restart()
+            return .restarted
+        }
+    }
+
+    static let installingRefusal = "The app is installing an update. The runner starts again with the new version."
+
+    /// What Update now tells the page, from where the update stands after the check.
+    static func outcome(of phase: UpdatePhase) -> RunnerActionOutcome {
+        switch phase {
+        case .upToDate: return .upToDate
+        case .checking: return .updating(version: nil)
+        case let .downloading(version), let .ready(version), let .installing(version): return .updating(version: version)
+        case let .failed(reason): return .failed(reason: "The update didn't go through: \(reason).")
+        case .notWritable: return .failed(reason: "The app can't update itself where it is. Move it to Applications.")
+        }
     }
 }

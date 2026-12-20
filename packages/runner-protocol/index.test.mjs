@@ -35,6 +35,8 @@ import {
   runAgent,
   runnerClient,
   stopRequests,
+  appUpdatePhase,
+  APP_UPDATE_REASON_MAX,
 } from './index.mjs';
 
 function recorder(status = 200, body = { ok: true }) {
@@ -238,6 +240,29 @@ describe('run troubleshooting contract', () => {
     const tail = outputTail(`${'✓'.repeat(3000)}`);
     assert.ok(new TextEncoder().encode(tail).length <= FAILURE_OUTPUT_BYTES);
     assert.equal(tail.includes('\uFFFD'), false);
+  });
+
+  it('sends the Mac app update phase with a ping, cleaned', async () => {
+    const { seen, fetch } = recorder();
+    await api(fetch).ping({ appVersion: '1.1', appUpdate: { phase: 'ready', version: ' 1.2 ', extra: 'x' } });
+    assert.deepEqual(seen[0].body.appUpdate, { phase: 'ready', version: '1.2' });
+    await api(fetch).ping({ appUpdate: { phase: 'sideways' } });
+    assert.equal('appUpdate' in seen[1].body, false);
+    await api(fetch).ping({});
+    assert.equal('appUpdate' in seen[2].body, false);
+  });
+
+  it('reads an update phase: version only while one is on its way in, reason only on failed', () => {
+    assert.deepEqual(appUpdatePhase({ phase: 'up-to-date', version: '1.2', reason: 'x' }), { phase: 'up-to-date' });
+    assert.deepEqual(appUpdatePhase({ phase: 'downloading', version: '1.2.3' }), { phase: 'downloading', version: '1.2.3' });
+    assert.deepEqual(appUpdatePhase({ phase: 'installing', version: '1.2' }), { phase: 'installing', version: '1.2' });
+    assert.equal(appUpdatePhase({ phase: 'ready' }), null);
+    assert.equal(appUpdatePhase({ phase: 'ready', version: 'dev' }), null);
+    assert.deepEqual(appUpdatePhase({ phase: 'failed', reason: ' the download\ndidn\'t match ' }), { phase: 'failed', reason: "the download didn't match" });
+    assert.deepEqual(appUpdatePhase({ phase: 'failed' }), { phase: 'failed' });
+    assert.equal(appUpdatePhase({ phase: 'failed', reason: 'x'.repeat(500) }).reason.length, APP_UPDATE_REASON_MAX);
+    assert.deepEqual(appUpdatePhase({ phase: 'not-writable' }), { phase: 'not-writable' });
+    for (const bad of [null, undefined, 'ready', 7, {}, { phase: 'READY', version: '1.2' }]) assert.equal(appUpdatePhase(bad), null);
   });
 
   it('reads the runs to stop from the answer to a ping or a claim', async () => {

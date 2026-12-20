@@ -73,6 +73,12 @@ public final class FixtureControl: RunnerControl {
         subject.send((snapshot, paused))
     }
 
+    public func repeatUpdateHold() {
+        holdForUpdate()
+    }
+
+    public func reportUpdate(_ phase: UpdatePhase) {}
+
     public func releaseUpdateHold() {
         var (snapshot, paused) = subject.value
         snapshot.heldForUpdate = false
