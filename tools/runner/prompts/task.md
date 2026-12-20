@@ -36,7 +36,7 @@ Task {{taskOrder}}: **{{taskTitle}}**
 - Do this task only. Other tasks on the milestone are worked separately, in order.
 - Start from the files the task names. Search further only when they do not hold what you need, with a targeted search, not a broad read of the repository.
 - Run only the typecheck and the tests that cover what you changed before you commit, not the whole suite.
-- Commit your work with a plain message that says what changed. The runner pushes the branch when you exit. Do not push yourself, and do not open, merge or close a pull request.
+- Commit your work with a plain message that says what changed.{{taskTrailerRule}} The runner pushes the branch when you exit. Do not push yourself, and do not open, merge or close a pull request.
 - Never print or write a token, key or secret.
 - If part of the task needs a person (a pull request opened or shipped, a deploy, a secret entered, a check on a real pull request or in production), do every other part, commit it, and end the commit message with a "For Peter:" section that lists those steps, numbered. That is not a reason to block. Do not try those steps yourself.
 - If you cannot finish, do not commit half-done work. Write one line saying what you are blocked on to `.runner/blocked.txt` and stop.

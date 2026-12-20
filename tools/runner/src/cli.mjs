@@ -279,7 +279,7 @@ function client(config) {
 }
 
 const tools = repoTools({ say });
-const { git, defaultBranch, ensureClone, ensureWorktree, ensurePullRequest, markReadyForReview } = tools;
+const { git, defaultBranch, stampTaskCommits, ensureClone, ensureWorktree, ensurePullRequest, markReadyForReview } = tools;
 
 /** The runner's own folder, ~/warehaus-runner. Its clones live in repos/, its worktrees in worktrees/. */
 const runnerHome = join(homedir(), RUNNER_HOME_DIR);
@@ -444,7 +444,8 @@ async function doTask(config, work) {
     say('Stopped. Nothing further is reported for this run.');
     return STOPPED;
   }
-  const after = git(dir, ['rev-parse', 'HEAD']).out;
+  // Every commit this run made names the task, so a Rerun can find work already on the branch.
+  const after = stampTaskCommits(dir, before, work.task.id).head || git(dir, ['rev-parse', 'HEAD']).out;
   const agent = runAgent(config, ran.result);
   const limit = usageLimitFrom(ran.tail);
   const outcome = taskOutcome({

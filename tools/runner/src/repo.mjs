@@ -6,15 +6,15 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
-import { cloneFailedReason, clonePath, cloneRepoName, cloneWorktreePath, defaultBranchName, isMilestoneBranch, pullRequestBody, repoFromRemote, worktreeName } from './lib.mjs';
+import { withPortalTask, cloneFailedReason, clonePath, cloneRepoName, cloneWorktreePath, defaultBranchName, isMilestoneBranch, pullRequestBody, repoFromRemote, worktreeName } from './lib.mjs';
 
 /**
  * @param {{ exec?: typeof spawnSync, say?: (message: string) => void }} [options]
  *   `exec` has the shape of `spawnSync(program, args, options)`.
  */
 export function repoTools({ exec = spawnSync, say = () => {} } = {}) {
-  function git(cwd, args) {
-    const result = exec('git', args, { cwd, encoding: 'utf8' });
+  function git(cwd, args, { env, input } = {}) {
+    const result = exec('git', args, { cwd, encoding: 'utf8', ...(env ? { env: { ...process.env, ...env } } : {}), ...(input !== undefined ? { input } : {}) });
     return { ok: result.status === 0, out: (result.stdout ?? '').trim(), err: (result.stderr ?? '').trim() };
   }
 
@@ -247,5 +247,53 @@ export function repoTools({ exec = spawnSync, say = () => {} } = {}) {
     return { ok: true };
   }
 
-  return { git, gh, defaultBranch, ensureClone, ensureWorktree, worktreeDir, cleanupMilestoneBranch, ensurePullRequest, markReadyForReview, milestoneBranchOnOrigin, publishMilestoneBranch };
+  /**
+   * Gives every commit a task run made (`before..HEAD`) the task's
+   * `Portal-Task:` trailer, so a later run can find work already on the branch.
+   * Commits that carry it are kept as they are; the rest are rewritten with the
+   * same tree, author and committer. Runs before the push, so only unpushed
+   * commits change. A range with a merge, or one that does not start at
+   * `before`, is left alone. Returns the branch tip afterwards.
+   */
+  function stampTaskCommits(dir, before, taskId) {
+    const head = git(dir, ['rev-parse', 'HEAD']).out;
+    const unchanged = { head, stamped: 0 };
+    if (!before || !head || head === before) return unchanged;
+    const listed = git(dir, ['rev-list', '--reverse', '--parents', `${before}..HEAD`]);
+    if (!listed.ok || !listed.out) return unchanged;
+    const rows = listed.out.split('\n').map((line) => line.trim().split(/\s+/));
+    let expected = before;
+    for (const [sha, parent, ...more] of rows) {
+      if (!parent || more.length || parent !== expected) return unchanged;
+      expected = sha;
+    }
+    let parent = before;
+    let stamped = 0;
+    for (const [sha, oldParent] of rows) {
+      const message = git(dir, ['log', '-1', '--format=%B', sha]);
+      if (!message.ok) return unchanged;
+      const next = withPortalTask(message.out, taskId);
+      if (next === message.out.replace(/\s+$/, '') && parent === oldParent) {
+        parent = sha;
+        continue;
+      }
+      const who = git(dir, ['log', '-1', '--format=%an%x00%ae%x00%aI%x00%cn%x00%ce%x00%cI', sha]);
+      const [an, ae, ad, cn, ce, cd] = who.out.split('\0');
+      if (!who.ok || !cd) return unchanged;
+      const env = { GIT_AUTHOR_NAME: an, GIT_AUTHOR_EMAIL: ae, GIT_AUTHOR_DATE: ad, GIT_COMMITTER_NAME: cn, GIT_COMMITTER_EMAIL: ce, GIT_COMMITTER_DATE: cd };
+      const made = git(dir, ['commit-tree', `${sha}^{tree}`, '-p', parent, '-F', '-'], { env, input: `${next}\n` });
+      if (!made.ok || !made.out) return unchanged;
+      parent = made.out;
+      if (next !== message.out.replace(/\s+$/, '')) stamped += 1;
+    }
+    if (parent === head) return unchanged;
+    const moved = git(dir, ['update-ref', '-m', 'runner: Portal-Task trailer', 'HEAD', parent, head]);
+    if (!moved.ok) {
+      say(`Could not add the Portal-Task trailer: ${moved.err}`);
+      return unchanged;
+    }
+    return { head: parent, stamped };
+  }
+
+  return { git, gh, defaultBranch, stampTaskCommits, ensureClone, ensureWorktree, worktreeDir, cleanupMilestoneBranch, ensurePullRequest, markReadyForReview, milestoneBranchOnOrigin, publishMilestoneBranch };
 }

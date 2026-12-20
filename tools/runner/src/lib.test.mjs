@@ -30,6 +30,7 @@ import {
   supervisorCommand,
   supervisorLine,
   mapCursorCommits,
+  withPortalTask,
   parseGitLog,
   parsePlan,
   parsePlanOutput,
@@ -293,6 +294,10 @@ describe('prompts', () => {
     assert.equal(prompt.includes('{{'), false);
     // No design approval yet: the prompt says nothing about design.
     assert.equal(prompt.includes('Design: approved'), false);
+    // No task id: no trailer line.
+    assert.equal(prompt.includes('Portal-Task'), false);
+    const withId = taskPrompt(read('../prompts/task.md'), { ...work, task: { ...work.task, id: 'k57abc123' } });
+    assert.match(withId, /End every commit message with the line `Portal-Task: k57abc123`\./);
     // Start where the plan points, and check only what changed.
     assert.match(prompt, /Start from the files the task names/);
     assert.match(prompt, /Run only the typecheck and the tests that cover what you changed/);
@@ -728,6 +733,16 @@ describe('drivers', () => {
     assert.equal(parsed.tasks.length, 3);
     const log = parseGitLog(`${'a'.repeat(40)}\x1fDid it\n\nPortal-Task: tasks:1\x1e`);
     assert.deepEqual(mapCursorCommits(log, [{ id: 'tasks:1' }]), [{ taskId: 'tasks:1', commitSha: 'a'.repeat(40) }]);
+  });
+
+  it('adds the Portal-Task trailer mapCursorCommits reads', () => {
+    assert.equal(withPortalTask('Did it', 'tasks:1'), 'Did it\n\nPortal-Task: tasks:1');
+    assert.equal(withPortalTask('Did it\n\nCo-Authored-By: A <a@b.c>\n', 'tasks:1'), 'Did it\n\nCo-Authored-By: A <a@b.c>\nPortal-Task: tasks:1');
+    assert.equal(withPortalTask('Did it\n\nPortal-Task: tasks:1', 'tasks:1'), 'Did it\n\nPortal-Task: tasks:1');
+    assert.equal(withPortalTask('Did it\n\nFor Peter:\n1. Deploy', 'tasks:1'), 'Did it\n\nFor Peter:\n1. Deploy\n\nPortal-Task: tasks:1');
+    assert.equal(withPortalTask('Did it', 'bad id'), 'Did it');
+    const log = parseGitLog(`${'b'.repeat(40)}\x1f${withPortalTask('Did it', 'tasks:2')}\x1e`);
+    assert.deepEqual(mapCursorCommits(log, [{ id: 'tasks:2' }]), [{ taskId: 'tasks:2', commitSha: 'b'.repeat(40) }]);
   });
 
   it('keeps the Cursor key out of the Claude process', () => {

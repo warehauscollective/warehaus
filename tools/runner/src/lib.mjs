@@ -599,6 +599,7 @@ export function taskPrompt(template, work) {
     goals: work.task.detail ? '' : `Done when:\n${fenceUntrusted('GOALS', goalLines(work.milestone.goals))}`,
     branch: work.milestone.branch,
     taskOrder: String(work.task.order).padStart(2, '0'),
+    taskTrailerRule: portalTaskTrailer(work.task.id) ? ` End every commit message with the line \`${portalTaskTrailer(work.task.id)}\`.` : '',
     taskTitle: fenceUntrusted('TITLE', work.task.title),
     taskDetail: fenceUntrusted('DETAIL', work.task.detail || '(no extra detail)'),
   }, work.milestone.brief, work.milestone.sources);
@@ -907,6 +908,44 @@ export function parseGrillOutput(out, target = null) {
   return { ok: true, questions: questions.questions, ...withSaves };
 }
 
+/** The `Portal-Task: <id>` trailer a task's commits carry. Cursor and Claude Code runs use the same one. */
+const PORTAL_TASK_TRAILER = /Portal-Task:\s*([A-Za-z0-9:_-]{4,120})/;
+const PORTAL_TASK_ID = /^[A-Za-z0-9:_-]{4,120}$/;
+
+/** `Portal-Task: <id>`, or '' when the id is not one the trailer can carry. */
+export function portalTaskTrailer(taskId) {
+  const id = String(taskId ?? '').trim();
+  return PORTAL_TASK_ID.test(id) ? `Portal-Task: ${id}` : '';
+}
+
+/** True when the message has a `Portal-Task:` line naming exactly this task. */
+export function hasPortalTask(message, taskId) {
+  const id = String(taskId ?? '').trim();
+  return String(message ?? '')
+    .split(/\r?\n/)
+    .some((line) => {
+      const match = /^\s*Portal-Task:\s*(\S+)\s*$/.exec(line);
+      return match !== null && match[1] === id;
+    });
+}
+
+/**
+ * The commit message with the task's `Portal-Task:` trailer added at the end.
+ * Unchanged when it already names the task or the id is not valid. A last
+ * paragraph that is already trailers (Co-Authored-By and the like) takes the
+ * line in the same block; otherwise it starts its own paragraph.
+ */
+export function withPortalTask(message, taskId) {
+  const trailer = portalTaskTrailer(taskId);
+  const text = String(message ?? '').replace(/\s+$/, '');
+  if (!trailer || hasPortalTask(text, taskId)) return text;
+  if (!text) return trailer;
+  const paragraphs = text.split(/\n\s*\n/);
+  const last = paragraphs.length > 1 ? paragraphs[paragraphs.length - 1] : '';
+  const trailers = last && last.split('\n').every((line) => /^[A-Za-z0-9-]+:\s+\S/.test(line));
+  return `${text}${trailers ? '\n' : '\n\n'}${trailer}`;
+}
+
 /** Commits matched to tasks by a `Portal-Task:` trailer. The first match wins. */
 export function mapCursorCommits(commits, tasks) {
   const wanted = new Set((tasks ?? []).map((task) => task.id));
@@ -914,7 +953,7 @@ export function mapCursorCommits(commits, tasks) {
   for (const commit of commits ?? []) {
     const sha = String(commit?.sha ?? '').trim().toLowerCase();
     const message = String(commit?.message ?? '');
-    const match = /Portal-Task:\s*([A-Za-z0-9:_-]{4,120})/.exec(message);
+    const match = PORTAL_TASK_TRAILER.exec(message);
     if (!match || !wanted.has(match[1]) || !/^[0-9a-f]{7,40}$/.test(sha)) continue;
     if (done.some((row) => row.taskId === match[1])) continue;
     done.push({ taskId: match[1], commitSha: sha });
