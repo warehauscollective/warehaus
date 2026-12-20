@@ -48,7 +48,7 @@ import { MilestoneRunFeedLive } from './MilestoneRunFeed';
 import { MilestoneBriefSection, MilestoneGrillCard } from './MilestoneGrill';
 import { GrillSessionModal } from './GrillSessionModal';
 import { grillSessionPreviewState, type GrillPreviewState, type GrillSessionData } from './grillSessionView';
-import { grillCard } from './milestoneGrillView';
+import { briefGrillSessions, grillCard, type BriefGrillSession } from './milestoneGrillView';
 
 type MilestoneTab = 'overview' | 'tasks' | 'activity' | 'reviews';
 /** Tab row order, for the panel's direction of travel. */
@@ -220,6 +220,14 @@ export function MilestoneDetail(props: {
     }
     return finishMilestoneGrilling(args);
   };
+  // The Brief's grilling summary: the latest sessions, staff only and never in
+  // fixtures (one bounded indexed read). Clients get nothing.
+  const briefSessionsQuery = useSafeQuery<BriefGrillSession[]>(
+    api.grillSessions.forMilestone,
+    props.staff && !props.fixtures
+      ? { milestoneId: props.milestone.id as Id<'milestones'>, hostSlug: props.hostSlug }
+      : 'skip',
+  );
   const [cursor, setCursor] = useState<string | null>(null);
   const [loadedTargets, setLoadedTargets] = useState<MoveTarget[]>([]);
   const [moveListOpen, setMoveListOpen] = useState(false);
@@ -278,6 +286,7 @@ export function MilestoneDetail(props: {
       }
       loopPreview={loopPreview}
       loopUpdatedAt={loopUpdatedAt}
+      grillSessions={briefSessionsQuery.data}
       loop={
         props.staff ? (
           <MilestoneLoopLive
@@ -335,7 +344,10 @@ export function MilestoneDetailView({
   closeout = null,
   archivedTasks = [],
   taskCloseout,
+  grillSessions,
 }: {
+  /** The milestone's grilling sessions for the Brief, read by the connected wrapper. */
+  grillSessions?: readonly BriefGrillSession[] | null;
   closeout?: ReactNode;
   archivedTasks?: readonly ArchivedTask[];
   taskCloseout?: (taskId: string) => TaskCloseoutActions;
@@ -379,6 +391,14 @@ export function MilestoneDetailView({
   const [grillBusy, setGrillBusy] = useState(false);
   const [grillError, setGrillError] = useState<string | null>(null);
   const [grillPreview, setGrillPreview] = useState<GrillPreviewState | null>(null);
+  const [grillReadOnly, setGrillReadOnly] = useState(false);
+  const briefSessions = briefGrillSessions({ staff, fixtures, milestone, sessions: grillSessions });
+  const latestBriefSession = briefSessions[0] ?? null;
+  const openGrillModal = (readOnly: boolean) => {
+    setGrillReadOnly(readOnly);
+    if (fixtures) setGrillPreview(readOnly ? 'transcript' : 'answered');
+    setGrillModal(true);
+  };
   useEffect(() => {
     if (!fixtures) return;
     // `?grillSession=<state>` opens the grilling modal in that Figma state.
@@ -561,7 +581,11 @@ export function MilestoneDetailView({
               fixtures={fixtures}
               fixtureState={grillPreview}
               hostSlug={hostSlug}
-              onClose={() => setGrillModal(false)}
+              readOnly={grillReadOnly}
+              onClose={() => {
+                setGrillModal(false);
+                setGrillReadOnly(false);
+              }}
               onFinish={async () => {
                 await mutations.finishGrilling?.({ hostSlug, milestoneId: milestone.id as Id<'milestones'> });
               }}
@@ -606,7 +630,14 @@ export function MilestoneDetailView({
                 </p>
               )}
             </Panel>
-            {staff ? <MilestoneBriefSection milestone={milestone} /> : null}
+            {staff ? (
+              <MilestoneBriefSection
+                milestone={milestone}
+                grillSession={latestBriefSession}
+                onResume={() => openGrillModal(false)}
+                onViewTranscript={() => openGrillModal(true)}
+              />
+            ) : null}
             {showsOverviewTasksPanel(milestone.status) ? (
             <Panel>
               <div className="flex flex-col items-start gap-4 md:flex-row md:items-center md:justify-between">

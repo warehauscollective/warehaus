@@ -25,7 +25,12 @@ import {
   GRILL_DONE_HEAD,
   GRILL_DONE_HELPER,
   GRILL_DONE_TITLE,
+  GRILL_ENDED_TITLE,
   GRILL_FAILED_TITLE,
+  GRILL_FINISH,
+  GRILL_FINISHING_DIVIDER,
+  GRILL_FINISHING_HELPER,
+  GRILL_FINISHING_TITLE,
   GRILL_KEEP_WAITING,
   GRILL_LOADING,
   GRILL_MODAL_TITLE,
@@ -33,24 +38,32 @@ import {
   GRILL_NO_REPO_TITLE,
   GRILL_NONE_BODY,
   GRILL_NONE_TITLE,
+  GRILL_NEXT_ROUND,
   GRILL_NOT_SENT,
   GRILL_OPEN_PROJECT_DETAILS,
+  GRILL_OPEN_READ_ONLY,
   GRILL_QUEUED_HELPER,
   GRILL_QUEUED_TITLE,
   GRILL_RECOMMENDED_NOTE,
   GRILL_RETRY,
   GRILL_ROUND_INTRO,
   GRILL_RUNNER_LABEL,
+  GRILL_RUNNER_NONE,
   GRILL_SEND,
   GRILL_SEND_ERROR,
   GRILL_SENDING,
   GRILL_SENDING_STATUS,
   GRILL_STAFF_LABEL,
+  GRILL_SUMMARY_DIVIDER,
+  GRILL_SUMMARY_TITLE,
   GRILL_THINKING_HELPER,
+  GRILL_TRANSCRIPT_HEAD,
   GRILL_TRY_AGAIN,
+  answeredHelper,
   answeredLine,
   answeredRounds,
   answersPayload,
+  canNextRound,
   canSend,
   composerHeading,
   composerKeyAction,
@@ -59,6 +72,8 @@ import {
   draftBubble,
   draftFor,
   earlierRoundHeading,
+  endedByClaude,
+  endedHelper,
   failedHelper,
   failedReason,
   firstUnanswered,
@@ -75,9 +90,15 @@ import {
   nextUnanswered,
   pickChoice,
   roundHeading,
+  sentLine,
   summaryFields,
   thinkingTitle,
   toggleAccept,
+  transcriptRounds,
+  transcriptSavedLine,
+  transcriptSessionLabel,
+  transcriptSessionLine,
+  transcriptSessionsLine,
   typeAnswer,
   type DraftAnswers,
   type GrillPreviewState,
@@ -391,20 +412,23 @@ function QuestionHead({ number, title }: { number: number; title: string }) {
   );
 }
 
-/** An answered round: each question, compact, and the answer under it. */
-function AnsweredRound({ round, number, phone }: { round: GrillRound; number: number; phone: boolean }) {
+/** An answered round: each question, compact, and the answer under it. `status` sits under the last answer. */
+function AnsweredRound({ round, number, phone, status }: { round: GrillRound; number: number; phone: boolean; status?: ReactNode }) {
   return (
     <>
       <Divider>{earlierRoundHeading(number, round.answers?.length ?? 0)}</Divider>
       {round.questions.map((question, index) => {
         const answer = round.answers?.find((a) => a.id === question.id);
+        const last = index === round.questions.length - 1;
         return (
           <div key={question.id} style={{ display: 'contents' }}>
             <RunnerMessage testId="grill-earlier-question" question={question.id}>
               <QuestionHead number={index + 1} title={question.title} />
               <p style={muted14}>{question.question}</p>
             </RunnerMessage>
-            {answer ? <StaffMessage phone={phone} text={answer.answer} recommended={answer.acceptedRecommended} /> : null}
+            {answer ? (
+              <StaffMessage phone={phone} text={answer.answer} recommended={answer.acceptedRecommended} status={last ? status : undefined} />
+            ) : null}
           </div>
         );
       })}
@@ -412,13 +436,98 @@ function AnsweredRound({ round, number, phone }: { round: GrillRound; number: nu
   );
 }
 
-function AnsweredRounds({ session, phone }: { session: GrillSessionData; phone: boolean }) {
+function AnsweredRounds({ session, phone, lastStatus }: { session: GrillSessionData; phone: boolean; lastStatus?: ReactNode }) {
+  const rounds = answeredRounds(session);
   return (
     <>
-      {answeredRounds(session).map((round, index) => (
-        <AnsweredRound key={index} round={round} number={index + 1} phone={phone} />
+      {rounds.map((round, index) => (
+        <AnsweredRound key={index} round={round} number={index + 1} phone={phone} status={index === rounds.length - 1 ? lastStatus : undefined} />
       ))}
     </>
+  );
+}
+
+/** The saved summary: the head, the count line and each field. */
+function SavedSummary({ session, scope }: { session: GrillSessionData; scope: GrillScope }) {
+  return (
+    <div data-testid="grill-saved" style={{ ...column(10), background: 'var(--bg)', borderRadius: 8, padding: 12 }}>
+      <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>
+        <Mono style={{ flex: '1 1 0' }}>{GRILL_DONE_HEAD[scope]}</Mono>
+        <p style={small}>{doneCountLine(session)}</p>
+      </div>
+      {summaryFields(session.summary).map((field, index) => (
+        <div key={index} style={column(2)} data-testid="grill-saved-field">
+          {field.label ? <Mono>{field.label}</Mono> : null}
+          <p style={{ margin: 0, fontSize: 13, lineHeight: '20px', color: 'var(--fg)', overflowWrap: 'anywhere' }}>{field.body}</p>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** A question in the read-only transcript: the question, its recommended answer, then the answer staff gave. */
+function TranscriptRounds({ session, phone }: { session: GrillSessionData; phone: boolean }) {
+  return (
+    <>
+      {transcriptRounds(session).map((round) => (
+        <div key={round.number} style={{ display: 'contents' }}>
+          <Divider>{earlierRoundHeading(round.number, round.answered)}</Divider>
+          {round.questions.map(({ question, answer }, index) => (
+            <div key={question.id} style={{ display: 'contents' }}>
+              <RunnerMessage testId="grill-transcript-question" question={question.id}>
+                <QuestionHead number={index + 1} title={question.title} />
+                <p style={muted14}>{question.question}</p>
+                <div style={{ ...column(4), background: 'var(--bg)', borderRadius: 8, padding: '10px 12px' }}>
+                  <Mono>Recommended</Mono>
+                  <p style={text14}>{question.recommended}</p>
+                </div>
+              </RunnerMessage>
+              {answer ? <StaffMessage phone={phone} text={answer.answer} recommended={answer.acceptedRecommended} /> : null}
+            </div>
+          ))}
+        </div>
+      ))}
+    </>
+  );
+}
+
+/** Pinned over the transcript: every session on the target, newest first, and which one shows. */
+function TranscriptSessions({
+  sessions,
+  viewing,
+  onOpen,
+}: {
+  sessions: GrillSessionData[];
+  viewing: string;
+  onOpen?: (sessionId: string) => void;
+}) {
+  return (
+    <div
+      data-testid="grill-transcript-sessions"
+      style={{ ...column(10), flex: '0 0 auto', boxSizing: 'border-box', width: '100%', background: 'var(--bg)', borderRadius: 8, padding: 12, marginBottom: 14 }}
+    >
+      <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>
+        <Mono style={{ flex: '1 1 0' }}>{GRILL_TRANSCRIPT_HEAD}</Mono>
+        <p style={small}>{transcriptSessionsLine(sessions.length)}</p>
+      </div>
+      {sessions.map((session, index) => {
+        const number = sessions.length - index;
+        const current = session._id === viewing;
+        return (
+          <div key={session._id} data-testid="grill-transcript-session" data-viewing={current || undefined} style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+            <div style={{ ...column(2), flex: '1 1 0', minWidth: 0 }}>
+              <Mono>{transcriptSessionLabel(number, current)}</Mono>
+              <p style={{ margin: 0, fontSize: 13, lineHeight: '20px', color: 'var(--fg)', overflowWrap: 'anywhere' }}>{transcriptSessionLine(session)}</p>
+            </div>
+            {current || !onOpen ? null : (
+              <Button kind="ghost" testId="grill-open-session" onClick={() => onOpen(session._id)}>
+                {GRILL_OPEN_READ_ONLY}
+              </Button>
+            )}
+          </div>
+        );
+      })}
+    </div>
   );
 }
 
@@ -804,11 +913,16 @@ export function GrillSessionView({
   error = null,
   initialDrafts = {},
   initialConfirmCancel = false,
+  readOnly = false,
+  sessions,
   onClose,
   onSend,
   onRetry,
   onCancel,
   onFinish,
+  onFinishGrilling,
+  onNextRound,
+  onOpenSession,
   onOpenProjectDetails,
 }: {
   session: GrillSessionData | null | undefined;
@@ -826,6 +940,10 @@ export function GrillSessionView({
   error?: string | null;
   initialDrafts?: DraftAnswers;
   initialConfirmCancel?: boolean;
+  /** The read-only transcript: every round, then the summary, and only Close. */
+  readOnly?: boolean;
+  /** Read only: every session on the target, newest first, listed over the transcript. */
+  sessions?: GrillSessionData[];
   onClose: () => void;
   onSend: (answers: ReturnType<typeof answersPayload>) => void;
   /** Failed, stalled or no session: start grilling again. */
@@ -834,10 +952,17 @@ export function GrillSessionView({
   onCancel?: () => void;
   /** Milestone only: Done grilling, plan now. */
   onFinish?: () => void;
+  /** Answered: Finish grilling, so the runner writes the closing summary. */
+  onFinishGrilling?: () => void;
+  /** Answered, under 12 rounds: Next round. */
+  onNextRound?: () => void;
+  /** Read only: show another session. */
+  onOpenSession?: (sessionId: string) => void;
   onOpenProjectDetails?: () => void;
 }) {
   const [confirmCancel, setConfirmCancel] = useState(initialConfirmCancel);
   const state: GrillViewState = noRepo && !session ? 'none' : grillViewState(session);
+  const shownState = readOnly && session ? 'transcript' : state;
   const targetLabel = scope === 'milestone' ? 'MILESTONE' : 'PROJECT';
   // The cancel confirm belongs to one waiting state; a new state closes it.
   const confirmedIn = useRef(state);
@@ -881,7 +1006,28 @@ export function GrillSessionView({
     );
 
   let content: ReactNode;
-  if (state === 'loading') {
+  if (readOnly && session) {
+    content = (
+      <>
+        {sessions && sessions.length > 0 ? <TranscriptSessions sessions={sessions} viewing={session._id} onOpen={onOpenSession} /> : null}
+        <Thread scrollKey={`transcript-${session._id}`} align="start">
+          <TranscriptRounds session={session} phone={phone} />
+          {session.summary?.trim() ? (
+            <>
+              <Divider>{GRILL_SUMMARY_DIVIDER}</Divider>
+              <StatusMessage icon="TickCircle" title={GRILL_SUMMARY_TITLE} body={<p style={muted14}>{transcriptSavedLine(scope, session)}</p>}>
+                <SavedSummary session={session} scope={scope} />
+              </StatusMessage>
+            </>
+          ) : null}
+        </Thread>
+        <Footer phone={phone}>
+          {phone ? null : <span style={{ flex: '1 0 0' }} />}
+          {close()}
+        </Footer>
+      </>
+    );
+  } else if (state === 'loading') {
     content = (
       <>
         <Thread scrollKey="loading" align="start">
@@ -1029,26 +1175,81 @@ export function GrillSessionView({
         onFinish={onFinish}
       />
     ) : null;
+  } else if (state === 'answered') {
+    const next = canNextRound(session);
+    const half: CSSProperties | undefined = phone ? { flex: '1 1 0', display: 'flex' } : undefined;
+    content = (
+      <>
+        <Thread scrollKey={`answered-${session.rounds.length}`}>
+          <AnsweredRounds
+            session={session}
+            phone={phone}
+            lastStatus={
+              <Mono style={{ whiteSpace: 'nowrap' }}>
+                <span data-testid="grill-sent">{sentLine(session)}</span>
+              </Mono>
+            }
+          />
+        </Thread>
+        <div
+          data-testid="grill-footer"
+          style={{ flex: '0 0 auto', borderTop: '1px solid var(--border)', paddingTop: 14, display: 'flex', alignItems: 'center', gap: 8 }}
+        >
+          {phone ? null : (
+            <p data-testid="grill-answered-helper" style={{ ...muted14, flex: '1 1 0', minWidth: 0 }}>
+              {answeredHelper(session)}
+            </p>
+          )}
+          <span style={half ?? { display: 'contents' }}>
+            <Button kind={next ? 'outline' : 'primary'} testId="grill-finish-grilling" full={phone} busy={busy} onClick={onFinishGrilling}>
+              {GRILL_FINISH}
+            </Button>
+          </span>
+          {next ? (
+            <span style={half ?? { display: 'contents' }}>
+              <Button kind="primary" testId="grill-next-round" full={phone} disabled={busy} onClick={onNextRound}>
+                {GRILL_NEXT_ROUND}
+              </Button>
+            </span>
+          ) : null}
+        </div>
+      </>
+    );
+  } else if (state === 'finishing') {
+    content = (
+      <>
+        <Thread scrollKey={`finishing-${session.rounds.length}`}>
+          <AnsweredRounds session={session} phone={phone} />
+          <Divider>{GRILL_FINISHING_DIVIDER}</Divider>
+          <StatusMessage
+            icon="typing"
+            title={GRILL_FINISHING_TITLE}
+            body={<p style={muted14}>{GRILL_FINISHING_HELPER[scope]}</p>}
+            fields={[
+              { label: 'RUNNER', value: session.runnerId ?? GRILL_RUNNER_NONE },
+              { label: session.status === 'running' ? 'STARTED' : 'QUEUED', value: grillAgo(session.updatedAt, now) },
+            ]}
+          />
+        </Thread>
+        <Footer phone={phone}>
+          {phone ? null : <span style={{ flex: '1 0 0' }} />}
+          {close()}
+        </Footer>
+      </>
+    );
   } else if (state === 'done') {
-    const fields = summaryFields(session.summary);
+    const ended = endedByClaude(session);
     content = (
       <>
         <Thread scrollKey={`done-${session.rounds.length}`}>
           <AnsweredRounds session={session} phone={phone} />
           <Divider>{GRILL_DONE_DIVIDER}</Divider>
-          <StatusMessage icon="TickCircle" title={GRILL_DONE_TITLE} body={<p style={muted14}>{GRILL_DONE_HELPER[scope]}</p>}>
-            <div data-testid="grill-saved" style={{ ...column(10), background: 'var(--bg)', borderRadius: 8, padding: 12 }}>
-              <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>
-                <Mono style={{ flex: '1 1 0' }}>{GRILL_DONE_HEAD[scope]}</Mono>
-                <p style={small}>{doneCountLine(session)}</p>
-              </div>
-              {fields.map((field, index) => (
-                <div key={index} style={column(2)} data-testid="grill-saved-field">
-                  {field.label ? <Mono>{field.label}</Mono> : null}
-                  <p style={{ margin: 0, fontSize: 13, lineHeight: '20px', color: 'var(--fg)', overflowWrap: 'anywhere' }}>{field.body}</p>
-                </div>
-              ))}
-            </div>
+          <StatusMessage
+            icon="TickCircle"
+            title={ended ? GRILL_ENDED_TITLE : GRILL_DONE_TITLE}
+            body={<p style={muted14}>{ended ? endedHelper(scope, session) : GRILL_DONE_HELPER[scope]}</p>}
+          >
+            <SavedSummary session={session} scope={scope} />
           </StatusMessage>
         </Thread>
         <Footer phone={phone}>
@@ -1090,7 +1291,8 @@ export function GrillSessionView({
   return (
     <div
       data-testid="grill-session"
-      data-grill-state={state}
+      data-grill-state={shownState}
+      data-grill-read-only={readOnly || undefined}
       data-grill-scope={scope}
       data-grill-sending={sending || undefined}
       style={{ ...column(0), boxSizing: 'border-box', flex: '1 1 auto', minHeight: 0, height: '100%', padding: '8px 24px 24px' }}
@@ -1108,11 +1310,16 @@ export function GrillSessionView({
 /**
  * The in-app grilling modal on a milestone (Grill first) or a project (Start
  * grilling). It reads `api.grillSessions.forTarget`; Send answers calls
- * `answer`, Cancel grilling calls `cancel`, and Try again calls `start`
+ * `answer`, Finish grilling calls `finish`, Next round calls `nextRound`,
+ * Cancel grilling calls `cancel`, and Try again calls `start`
  * (after `cancel` when a stalled session is still open). Done grilling, plan
  * now calls `onFinish`, where the page cancels the open session and calls
  * milestones.finishGrilling. Close only closes: the copy promises staff can
  * come back, so the session keeps going.
+ *
+ * `readOnly` opens the transcript instead: it reads
+ * `api.grillSessions.transcriptForTarget` (every session, newest first, at
+ * most 10), shows `sessionId` or the latest, and offers only Close.
  */
 export function GrillSessionModal({
   target,
@@ -1122,6 +1329,8 @@ export function GrillSessionModal({
   onClose,
   onFinish,
   onOpenProjectDetails,
+  readOnly: readOnlyProp = false,
+  sessionId: chosenSessionId,
 }: {
   target: GrillTargetRef;
   fixtures: boolean;
@@ -1133,14 +1342,24 @@ export function GrillSessionModal({
   onFinish?: () => Promise<unknown>;
   /** No runner repository: where staff add one. */
   onOpenProjectDetails?: () => void;
+  /** The read-only transcript: every round, then the summary, and only Close. */
+  readOnly?: boolean;
+  /** Read only: the session to show first. The latest when absent. */
+  sessionId?: string;
 }) {
   const scope: GrillScope = target.kind;
   const phone = useMaxWidth(767);
   const ids = target.kind === 'milestone'
     ? { milestoneId: target.milestoneId as Id<'milestones'> }
     : { projectId: target.projectId as Id<'projects'> };
-  const query = useSafeQuery<GrillSessionData | null>(api.grillSessions.forTarget, fixtures ? 'skip' : { ...ids, hostSlug });
+  const preview = fixtures ? fixturePreview(fixtureState ?? 'questions', scope, Date.now()) : null;
+  const readOnly = preview ? preview.readOnly : readOnlyProp;
+  const query = useSafeQuery<GrillSessionData | null>(api.grillSessions.forTarget, fixtures || readOnly ? 'skip' : { ...ids, hostSlug });
+  const transcript = useSafeQuery<GrillSessionData[]>(api.grillSessions.transcriptForTarget, fixtures || !readOnly ? 'skip' : { ...ids, hostSlug });
+  const [viewing, setViewing] = useState<string | undefined>(chosenSessionId);
   const answer = useMutation(api.grillSessions.answer);
+  const nextRound = useMutation(api.grillSessions.nextRound);
+  const finishGrilling = useMutation(api.grillSessions.finish);
   const start = useMutation(api.grillSessions.start);
   const cancel = useMutation(api.grillSessions.cancel);
   const [busy, setBusy] = useState(false);
@@ -1154,12 +1373,16 @@ export function GrillSessionModal({
     return () => clearInterval(timer);
   }, []);
 
-  const preview = fixtures ? fixturePreview(fixtureState ?? 'questions', scope, now) : null;
+  const sessions: GrillSessionData[] | undefined = preview ? preview.sessions : transcript.data ?? undefined;
   const session: GrillSessionData | null | undefined = preview
-    ? preview.session
-    : query.loading
-      ? undefined
-      : (query.data ?? null);
+    ? (sessions?.find((s) => s._id === viewing) ?? preview.session)
+    : readOnly
+      ? transcript.loading
+        ? undefined
+        : (sessions?.find((s) => s._id === viewing) ?? sessions?.[0] ?? null)
+      : query.loading
+        ? undefined
+        : (query.data ?? null);
   const sessionId = session?._id as Id<'grillSessions'> | undefined;
 
   const run = async (action: () => Promise<unknown>, fallback: string) => {
@@ -1191,7 +1414,11 @@ export function GrillSessionModal({
   };
   const restart = () =>
     run(async () => {
-      if (session && sessionId && (session.status === 'queued' || session.status === 'running' || session.status === 'awaiting_answers')) {
+      if (
+        session &&
+        sessionId &&
+        (session.status === 'queued' || session.status === 'running' || session.status === 'awaiting_answers' || session.status === 'answered')
+      ) {
         await cancel({ hostSlug, sessionId, reason: 'Restarted after the runner went quiet.' });
       }
       await start({ hostSlug, ...ids });
@@ -1221,7 +1448,20 @@ export function GrillSessionModal({
         sending={preview ? preview.sending : sending}
         sendError={preview ? preview.sendError : sendError}
         noRepo={preview ? preview.noRepo : noRepo}
-        error={error ?? query.error}
+        error={error ?? (readOnly ? transcript.error : query.error)}
+        readOnly={readOnly}
+        sessions={sessions}
+        onOpenSession={setViewing}
+        onFinishGrilling={
+          sessionId || fixtures
+            ? () => void run(() => finishGrilling({ hostSlug, sessionId: sessionId as Id<'grillSessions'> }), 'Could not finish grilling.')
+            : undefined
+        }
+        onNextRound={
+          sessionId || fixtures
+            ? () => void run(() => nextRound({ hostSlug, sessionId: sessionId as Id<'grillSessions'> }), 'Could not start the next round.')
+            : undefined
+        }
         initialDrafts={preview ? preview.drafts : {}}
         initialConfirmCancel={preview ? preview.confirmCancel : false}
         onClose={onClose}

@@ -3,8 +3,10 @@
  * give in the Portal. The Portal never calls a model. These are the pure
  * rules; writes live in `grillSessionStore.ts`.
  *
- * A session moves queued, running, awaiting_answers, then back to queued when
- * a round is answered, until it is done, failed or cancelled. Starting on a
+ * A session moves queued, running, awaiting_answers, then answered when a
+ * round is answered. It waits there until staff press Next round (queued for
+ * the next round) or Finish grilling (queued with `finishRequested`, so the
+ * runner writes the summary), until it is done, failed or cancelled. Starting on a
  * milestone follows the milestone grilling rule in `milestoneGrill.ts`.
  */
 
@@ -41,17 +43,26 @@ export const QUESTION_INVALID = 'A question needs an id, a title, the question a
 export const QUESTION_ID_DUPLICATE = 'Two questions in the round share an id.';
 export const SUMMARY_EMPTY = 'A finished session needs a summary.';
 export const SUMMARY_TOO_LONG = 'The summary is longer than 8 KB.';
+export const SESSION_NOT_ANSWERED = 'This grilling session is not waiting on Next round or Finish grilling.';
+export const SESSION_FINISHING = 'This grilling session is finishing, so it takes no more questions.';
 export const GRILL_NO_REPOSITORY = 'This project has no repository for a runner, so grilling cannot start.';
 
-export type GrillSessionStatus = 'queued' | 'running' | 'awaiting_answers' | 'done' | 'failed' | 'cancelled';
+export type GrillSessionStatus = 'queued' | 'running' | 'awaiting_answers' | 'answered' | 'done' | 'failed' | 'cancelled';
 export type GrillQuestion = { id: string; title: string; question: string; choices?: string[]; recommended: string };
 export type GrillAnswer = { id: string; answer: string; acceptedRecommended: boolean };
 export type GrillRound = { questions: GrillQuestion[]; answers?: GrillAnswer[] };
-export type GrillSessionState = { status: GrillSessionStatus; rounds: GrillRound[]; summary?: string; reason?: string };
+export type GrillSessionState = {
+  status: GrillSessionStatus;
+  rounds: GrillRound[];
+  summary?: string;
+  reason?: string;
+  /** Staff pressed Finish grilling. */
+  finishRequested?: boolean;
+};
 
 type Fail = { ok: false; reason: string };
 
-const OPEN: readonly GrillSessionStatus[] = ['queued', 'running', 'awaiting_answers'];
+const OPEN: readonly GrillSessionStatus[] = ['queued', 'running', 'awaiting_answers', 'answered'];
 
 /** True while a session is still being worked or waits on staff. */
 export function isOpenSession(status: GrillSessionStatus): boolean {
@@ -104,13 +115,15 @@ function validQuestion(q: GrillQuestion): boolean {
 
 /**
  * Add the next round of questions. Only a running session takes one; it then
- * waits for answers. At most 12 rounds and 10 questions a round.
+ * waits for answers. At most 12 rounds and 10 questions a round. A session
+ * staff asked to finish takes no more questions.
  */
 export function addRoundDecision(
   session: GrillSessionState,
   questions: GrillQuestion[],
 ): { ok: true; rounds: GrillRound[]; status: 'awaiting_answers' } | Fail {
   if (session.status !== 'running') return { ok: false, reason: SESSION_NOT_RUNNING };
+  if (session.finishRequested === true) return { ok: false, reason: SESSION_FINISHING };
   if (session.rounds.length >= GRILL_MAX_ROUNDS) return { ok: false, reason: ROUNDS_FULL };
   if (questions.length === 0) return { ok: false, reason: ROUND_EMPTY };
   if (questions.length > GRILL_MAX_QUESTIONS) return { ok: false, reason: ROUND_TOO_MANY };
@@ -129,13 +142,13 @@ export function addRoundDecision(
 /**
  * Answer the latest round. Only while the session awaits answers, and every
  * question needs exactly one answer. An accepted recommendation with no text
- * stores the recommended answer. The session goes back to queued for the
- * runner's next turn.
+ * stores the recommended answer. The session then waits as answered until
+ * staff press Next round or Finish grilling. No new round starts on its own.
  */
 export function answerRoundDecision(
   session: GrillSessionState,
   answers: GrillAnswer[],
-): { ok: true; rounds: GrillRound[]; status: 'queued' } | Fail {
+): { ok: true; rounds: GrillRound[]; status: 'answered' } | Fail {
   if (session.status !== 'awaiting_answers') return { ok: false, reason: SESSION_NOT_AWAITING };
   const last = session.rounds[session.rounds.length - 1];
   if (!last || last.answers) return { ok: false, reason: SESSION_NOT_AWAITING };
@@ -155,7 +168,27 @@ export function answerRoundDecision(
   if (seen.size !== last.questions.length) return { ok: false, reason: ANSWER_MISSING };
   // Answers keep the question order, whatever order they were sent in.
   const ordered = last.questions.map((q) => cleaned.find((a) => a.id === q.id)!);
-  return { ok: true, rounds: [...session.rounds.slice(0, -1), { ...last, answers: ordered }], status: 'queued' };
+  return { ok: true, rounds: [...session.rounds.slice(0, -1), { ...last, answers: ordered }], status: 'answered' };
+}
+
+/**
+ * Next round: an answered session goes back to the queue for the runner to
+ * write the next round. Refused once the session holds 12 rounds.
+ */
+export function nextRoundDecision(session: GrillSessionState): { ok: true; status: 'queued' } | Fail {
+  if (session.status !== 'answered') return { ok: false, reason: SESSION_NOT_ANSWERED };
+  if (session.rounds.length >= GRILL_MAX_ROUNDS) return { ok: false, reason: ROUNDS_FULL };
+  return { ok: true, status: 'queued' };
+}
+
+/**
+ * Finish grilling: an answered session goes back to the queue marked to
+ * finish, so the runner writes the closing summary from every round and asks
+ * nothing more.
+ */
+export function requestFinishDecision(session: GrillSessionState): { ok: true; status: 'queued'; finishRequested: true } | Fail {
+  if (session.status !== 'answered') return { ok: false, reason: SESSION_NOT_ANSWERED };
+  return { ok: true, status: 'queued', finishRequested: true };
 }
 
 /** Cancel an open session. A cancelled one writes nothing; a done or failed one is refused. */
@@ -219,6 +252,8 @@ export function renderSessionHistory(session: { rounds: GrillRound[] }): string 
 /**
  * Why an open session is still waiting, for the grilling modal. A queued
  * session waits on a runner to claim it; a running one on the runner's turn.
+ * An awaiting_answers or answered session waits on staff, so it has no wait
+ * reason.
  */
 export type GrillWaitReason =
   | 'no_runner_online'
@@ -283,7 +318,9 @@ function canGrill(runner: GrillWaitRunner): boolean {
 /**
  * The answered rounds of an ended session, carried into the next one so Try
  * again picks up from the last round. A round still waiting on answers is
- * dropped: the runner asks it again.
+ * dropped: the runner asks it again. A session cancelled or failed after its
+ * answers were sent (answered, or queued for Next round or Finish grilling)
+ * carries every round.
  */
 export function carriedRounds(previous: { status: GrillSessionStatus; rounds: GrillRound[] } | null): GrillRound[] {
   if (!previous || (previous.status !== 'failed' && previous.status !== 'cancelled')) return [];

@@ -69,6 +69,8 @@ export async function grillSessionPayload(
     maxRounds: GRILL_MAX_ROUNDS,
     maxQuestions: GRILL_MAX_QUESTIONS,
     history: renderSessionHistory(session),
+    /** Staff pressed Finish grilling: write no questions, only the summary and saves. */
+    finish: session.finishRequested === true,
     instructions: GRILLING_INSTRUCTIONS,
     instructionsVersion: GRILLING_INSTRUCTIONS_VERSION,
   };
