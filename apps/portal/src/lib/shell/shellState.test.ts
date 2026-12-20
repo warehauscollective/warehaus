@@ -43,12 +43,23 @@ describe('shell state after a message', () => {
       kind: 'mac',
       isMacApp: true,
       appVersion: '1.2.0',
-      can: { badge: true, notify: false, openExternal: true },
+      runnerId: null,
+      can: { badge: true, notify: false, openExternal: true, runnerControl: false },
     });
   });
 
+  it('takes runner control from a hello that claims it', () => {
+    const next = shellAfterMessage(MAC_SHELL_WAITING, { ...hello, capabilities: ['badge', 'runnerControl'] });
+    assert.equal(next.can.runnerControl, true);
+  });
+
+  it('takes the runner the app supervises from its hello, and refuses a hello with a bad one', () => {
+    assert.equal(shellAfterMessage(MAC_SHELL_WAITING, { ...hello, runnerId: 'peter-mac' }).runnerId, 'peter-mac');
+    assert.equal(shellAfterMessage(MAC_SHELL_WAITING, { ...hello, runnerId: 'Peter Mac' }), MAC_SHELL_WAITING);
+  });
+
   it('promises nothing before hello', () => {
-    assert.deepEqual(MAC_SHELL_WAITING.can, { badge: false, notify: false, openExternal: false });
+    assert.deepEqual(MAC_SHELL_WAITING.can, { badge: false, notify: false, openExternal: false, runnerControl: false });
     assert.equal(shellAfterMessage(MAC_SHELL_WAITING, undefined), MAC_SHELL_WAITING);
   });
 

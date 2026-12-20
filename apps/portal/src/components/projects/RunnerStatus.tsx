@@ -43,6 +43,18 @@ import { OutlineButton, PrimaryButton } from '@/components/ui/primitives';
 import { useSafeQuery } from '@/hooks/useSafeQuery';
 import { MAC_APP_DOWNLOAD_PATH } from '@/lib/data/appDownloads';
 import { useMaxWidth } from '@/lib/design/useMaxWidth';
+import { useShell } from '@/lib/shell';
+import {
+  RUNNER_OPEN_APP,
+  runnerControlButtons,
+  runnerControlProgress,
+  runnerControlReach,
+  type RunnerControlButton,
+  type RunnerControlMode,
+  type RunnerControlReach,
+  type RunnerProgress,
+} from '@/lib/shell/runnerControl';
+import { useRunnerControl } from '@/lib/shell/useRunnerControl';
 import { RunUsageRow } from './RunUsageRow';
 import { lastRunsLine, modelLine } from './runUsageFormat';
 
@@ -703,7 +715,18 @@ export function RunnerOutOfDateBody({ view, now }: { view: RunnerHealthView; now
  * against the latest, and the one manual download. No last runs and no
  * Manage runners.
  */
-export function RunnerBehindBody({ copy, now, download }: { copy: RunnerHealthCopy; now: number; download: RunnerDownload }) {
+export function RunnerBehindBody({
+  copy,
+  now,
+  download,
+  controls,
+}: {
+  copy: RunnerHealthCopy;
+  now: number;
+  download: RunnerDownload;
+  /** Update now and Restart runner, or which Mac to open (RunnerControls). */
+  controls?: ReactNode;
+}) {
   const version = copy.version;
   if (!version) return null;
   return (
@@ -716,6 +739,7 @@ export function RunnerBehindBody({ copy, now, download }: { copy: RunnerHealthCo
         <Field label="MILESTONE" value={copy.milestone} />
       </div>
       <Helper tone="var(--warning)">{version.helper}</Helper>
+      {controls}
       {download ? (
         <a
           data-testid="runner-download-mac-app"
@@ -732,7 +756,18 @@ export function RunnerBehindBody({ copy, now, download }: { copy: RunnerHealthCo
 }
 
 /** Modal content: status, the fields, what to do on the Mac while offline, and the helper line. */
-export function RunnerStatusBody({ copy, usage, onManage }: { copy: RunnerHealthCopy; usage?: RunnerUsageCopy | null; onManage?: () => void }) {
+export function RunnerStatusBody({
+  copy,
+  usage,
+  onManage,
+  controls,
+}: {
+  copy: RunnerHealthCopy;
+  usage?: RunnerUsageCopy | null;
+  onManage?: () => void;
+  /** Offline only: Restart runner, or which Mac to open (RunnerControls). */
+  controls?: ReactNode;
+}) {
   const tone = copy.warning ? 'var(--warning)' : undefined;
   return (
     <div data-testid="runner-status-body" data-runner-state={copy.state} className="flex flex-col" style={{ gap: 16, fontFamily: 'var(--font-geist), var(--font-body)' }}>
@@ -761,6 +796,7 @@ export function RunnerStatusBody({ copy, usage, onManage }: { copy: RunnerHealth
       <p data-testid="runner-status-helper" style={{ margin: 0, fontSize: 14, lineHeight: 'normal', color: tone ?? 'var(--muted)' }}>
         {copy.helper}
       </p>
+      {controls}
       {onManage ? (
         <Actions>
           <OutlineButton testId="runner-manage" onClick={onManage}>
@@ -769,6 +805,92 @@ export function RunnerStatusBody({ copy, usage, onManage }: { copy: RunnerHealth
         </Actions>
       ) : null}
     </div>
+  );
+}
+
+const PROGRESS_TONE: Record<RunnerProgress['tone'], string> = { muted: 'var(--muted)', warning: 'var(--warning)', danger: DANGER };
+
+/**
+ * Update now, Try again and Restart runner (`here`), or the Mac to open and a
+ * warehaus:// link (`elsewhere`), with the progress line from the reported
+ * update phase and the app's answers. Presentational: RunnerControls wires it.
+ */
+export function RunnerControlsView({
+  reach,
+  buttons,
+  progress,
+  onRun,
+}: {
+  reach: RunnerControlReach;
+  buttons: RunnerControlButton[];
+  progress: RunnerProgress | null;
+  onRun: (button: RunnerControlButton) => void;
+}) {
+  const line = progress ? (
+    <p
+      data-testid="runner-control-progress"
+      data-tone={progress.tone}
+      role="status"
+      aria-live="polite"
+      aria-busy={progress.busy || undefined}
+      style={{ margin: 0, fontSize: 14, lineHeight: 'normal', color: PROGRESS_TONE[progress.tone] }}
+    >
+      {progress.text}
+    </p>
+  ) : null;
+  if (reach.kind === 'elsewhere') {
+    return (
+      <div data-testid="runner-controls" data-runner-reach="elsewhere" className="flex flex-col" style={{ gap: 8 }}>
+        {line}
+        <p data-testid="runner-control-elsewhere" style={{ margin: 0, fontSize: 14, lineHeight: 'normal', color: 'var(--muted)' }}>
+          {reach.line}
+        </p>
+        <a
+          data-testid="runner-open-app"
+          href={reach.link}
+          className={FOCUS}
+          style={{ display: 'inline-flex', alignItems: 'center', gap: 6, alignSelf: 'flex-start', fontSize: 14, color: 'var(--fg)', textDecoration: 'underline', textUnderlineOffset: 3 }}
+        >
+          <Icon name="ExportSquare" />
+          {RUNNER_OPEN_APP}
+        </a>
+      </div>
+    );
+  }
+  return (
+    <div data-testid="runner-controls" data-runner-reach="here" className="flex flex-col" style={{ gap: 12 }}>
+      <Actions>
+        {buttons.map((button) =>
+          button.primary ? (
+            <PrimaryButton key={button.action} testId={`runner-${button.action}`} disabled={button.disabled} onClick={() => onRun(button)}>
+              {button.label}
+            </PrimaryButton>
+          ) : (
+            <OutlineButton key={button.action} testId={`runner-${button.action}`} disabled={button.disabled} onClick={() => onRun(button)}>
+              {button.label}
+            </OutlineButton>
+          ),
+        )}
+      </Actions>
+      {line}
+    </div>
+  );
+}
+
+/** The controls for the runner the modal shows. Nothing when it names no runner. */
+export function RunnerControls({ mode, runner, projectId }: { mode: RunnerControlMode; runner: RunnerHealthRunner | null | undefined; projectId: string }) {
+  const shell = useShell();
+  const { state, run } = useRunnerControl();
+  const reach = runnerControlReach(shell, runner?.id, projectId);
+  if (!reach) return null;
+  const update = runner?.appUpdate ?? null;
+  return (
+    <RunnerControlsView
+      reach={reach}
+      buttons={runnerControlButtons({ mode, update, state })}
+      progress={runnerControlProgress(update, state)}
+      onRun={(button) => run(button.action)}
+    />
   );
 }
 
@@ -1119,9 +1241,19 @@ export function RunnerHealth({
   } else if (runnerOutOfDateCopy(view, now)) {
     body = <RunnerOutOfDateBody view={view} now={now} />;
   } else if (copy.version?.state === 'behind') {
-    body = <RunnerBehindBody copy={copy} now={now} download={download} />;
+    const behindRunner = view.runners.find((one) => one.id === copy.version?.runner);
+    body = (
+      <RunnerBehindBody
+        copy={copy}
+        now={now}
+        download={download}
+        controls={<RunnerControls mode="behind" runner={behindRunner} projectId={projectId} />}
+      />
+    );
   } else if (registered.length > 0) {
-    body = <RunnerStatusBody copy={copy} usage={usage} onManage={() => go('runners')} />;
+    const offline = copy.state === 'offline' || copy.state === 'offline-building';
+    const controls = offline ? <RunnerControls mode="offline" runner={latestRunner(view.runners)} projectId={projectId} /> : undefined;
+    body = <RunnerStatusBody copy={copy} usage={usage} onManage={() => go('runners')} controls={controls} />;
   }
   return (
     <>

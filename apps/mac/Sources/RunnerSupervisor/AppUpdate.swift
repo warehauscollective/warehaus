@@ -63,6 +63,12 @@ public enum AppUpdateRule {
     /// A check right after wake that can't reach the Portal (Wi-Fi still
     /// joining) tries once more after this, before the 15-minute timer.
     public static let wakeRetryDelay: TimeInterval = 60
+    /// A downloaded update waits this long for the runner to confirm its hold
+    /// while idle. Then the app sends pause again (AppUpdater).
+    public static let holdConfirmWait: TimeInterval = 3 * 60
+    /// After pause is sent again, this long for the runner to read it. Then the
+    /// update installs once no run is in progress, confirmed or not.
+    public static let holdResendGrace: TimeInterval = 30
     /// Failed checks, downloads or installs in a row before the menu shows Needs attention.
     public static let failuresBeforeAttention = 3
     public static let teamIdentifier = "7XQWUC33C7"
@@ -178,10 +184,14 @@ public enum InstallGate {
     /// progress always finishes first; a starting runner gets to say where it
     /// is before the app stops it. Idle without the hold is not enough: the
     /// runner could claim work the moment the app stops it.
-    public static func safeToInstall(_ snapshot: RunnerSnapshot) -> Bool {
+    ///
+    /// `holdResent`: the hold was never confirmed, so the app sent pause again
+    /// and gave the runner time to read it (AppUpdateRule.holdResendGrace).
+    /// Then idle is enough. A run in progress still finishes first.
+    public static func safeToInstall(_ snapshot: RunnerSnapshot, holdResent: Bool = false) -> Bool {
         switch snapshot.activity {
         case .paused, .stopped: return true
-        case .idle: return snapshot.heldForUpdate
+        case .idle: return snapshot.heldForUpdate || holdResent
         case .working, .starting: return false
         }
     }
@@ -209,6 +219,27 @@ extension UpdatePhase {
         case let .downloading(version), let .ready(version), let .installing(version): return version
         case .upToDate, .checking, .failed, .notWritable: return nil
         }
+    }
+
+    /// The line the app writes on the runner's stdin so the runner sends the
+    /// phase with each ping: `update {"phase":"ready","version":"1.2"}`
+    /// (supervisorAppUpdate in tools/runner/src/lib.mjs). Nil while checking,
+    /// which says nothing new: the Portal keeps the last phase.
+    public var runnerLine: String? {
+        var fields: [String: String]
+        switch self {
+        case .checking: return nil
+        case .upToDate: fields = ["phase": "up-to-date"]
+        case let .downloading(version): fields = ["phase": "downloading", "version": version]
+        case let .ready(version): fields = ["phase": "ready", "version": version]
+        case let .installing(version): fields = ["phase": "installing", "version": version]
+        case let .failed(reason): fields = ["phase": "failed", "reason": reason]
+        case .notWritable: fields = ["phase": "not-writable"]
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        guard let data = try? encoder.encode(fields), let json = String(data: data, encoding: .utf8) else { return nil }
+        return "update \(json)"
     }
 }
 

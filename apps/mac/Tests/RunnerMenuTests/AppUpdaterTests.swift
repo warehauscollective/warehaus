@@ -1,5 +1,6 @@
 import Combine
 import Foundation
+import NativeBridge
 import XCTest
 @testable import RunnerMenu
 @testable import RunnerSupervisor
@@ -71,6 +72,8 @@ final class AppUpdaterTests: XCTestCase {
     var starts = 0
     var holds = 0
     var releases = 0
+    var repeats = 0
+    var clock = Date(timeIntervalSince1970: 1_800_000_000)
     /// The order the updater called the runner and window hooks in.
     var calls: [String] = []
     /// A runner held for the update with nothing running.
@@ -94,9 +97,11 @@ final class AppUpdaterTests: XCTestCase {
             startRunner: { [unowned self] in self.starts += 1; self.calls.append("start") },
             holdRunner: { [unowned self] in self.holds += 1; self.calls.append("hold") },
             releaseRunner: { [unowned self] in self.releases += 1; self.calls.append("release") },
+            repeatHold: { [unowned self] in self.repeats += 1; self.calls.append("repeatHold") },
             saveWindow: { [unowned self] in self.calls.append("saveWindow") },
             system: OperatingSystemVersion(majorVersion: 15, minorVersion: 0, patchVersion: 0),
-            sleep: { [unowned self] seconds in self.slept.append(seconds); await Task.yield() }
+            sleep: { [unowned self] seconds in self.slept.append(seconds); await Task.yield() },
+            now: { [unowned self] in self.clock }
         )
     }
 
@@ -329,5 +334,207 @@ final class AppUpdaterTests: XCTestCase {
         XCTAssertEqual(swapper.swapped, 1)
         XCTAssertEqual(swapper.finished, 1)
         XCTAssertEqual(calls, ["hold", "saveWindow", "stop"])
+    }
+
+    // 2026-12-20: 1.2 downloaded and verified, the runner sat idle and never
+    // confirmed the hold, so the Mac stayed on 1.1 for 20 minutes and more.
+    func testAHoldTheRunnerNeverConfirmsIsSentAgainThenInstallsBetweenRuns() async {
+        let workspace = FakeWorkspace(facts: goodFacts, measured: (5000, sha))
+        let swapper = FakeSwapper()
+        let subject = updater(workspace, swapper, release: release)
+        let idle = RunnerSnapshot(activity: .idle)
+        subject.runnerChanged(idle)
+        await settle()
+        await subject.check()
+        await settle()
+        XCTAssertEqual(subject.phase, .ready(version: "0.1.1"))
+        XCTAssertEqual(repeats, 0, "the runner gets its moment to confirm")
+        XCTAssertTrue(slept.contains(AppUpdateRule.holdConfirmWait), "the wait is on a timer, not only on the next tick")
+
+        clock += AppUpdateRule.holdConfirmWait
+        subject.runnerChanged(idle)
+        await settle()
+        XCTAssertEqual(repeats, 1, "idle and unconfirmed too long: pause again")
+        XCTAssertEqual(swapper.swapped, 0, "the runner gets time to read the pause")
+        await subject.check()
+        await settle()
+        XCTAssertEqual(repeats, 1, "sent again once, not on every check")
+
+        // The runner claimed something before it read the pause: it finishes first.
+        clock += AppUpdateRule.holdResendGrace
+        subject.runnerChanged(RunnerSnapshot(activity: .working(WorkInfo(kind: .task, milestone: "Launch", taskOrder: 1))))
+        await settle()
+        XCTAssertEqual(swapper.swapped, 0, "a run in progress always finishes first")
+
+        subject.runnerChanged(idle)
+        await settle()
+        XCTAssertEqual(calls, ["hold", "repeatHold", "saveWindow", "stop"])
+        XCTAssertEqual(swapper.swapped, 1)
+        XCTAssertEqual(swapper.finished, 1)
+    }
+
+    func testAHoldIsNotSentAgainMidRunAndAConfirmedOneInstallsAtOnce() async {
+        let workspace = FakeWorkspace(facts: goodFacts, measured: (5000, sha))
+        let swapper = FakeSwapper()
+        let subject = updater(workspace, swapper, release: release)
+        let working = RunnerSnapshot(activity: .working(WorkInfo(kind: .task, milestone: "Launch", taskOrder: 1)))
+        subject.runnerChanged(working)
+        await settle()
+        await subject.check()
+        await settle()
+        clock += AppUpdateRule.holdConfirmWait * 2
+        await subject.check()
+        await settle()
+        XCTAssertEqual(repeats, 0, "a busy runner is not the stuck case")
+
+        subject.runnerChanged(RunnerSnapshot(activity: .idle))
+        await settle()
+        XCTAssertEqual(repeats, 1, "idle and unconfirmed past the wait: pause again")
+        XCTAssertEqual(swapper.swapped, 0)
+
+        subject.runnerChanged(held)
+        await settle()
+        XCTAssertEqual(calls, ["hold", "repeatHold", "saveWindow", "stop"], "the runner confirmed: no need to wait out the grace")
+        XCTAssertEqual(swapper.swapped, 1)
+    }
+
+    // Update now from the Portal: with 1.2 waiting and the hold never
+    // confirmed, pause goes again at once, not after holdConfirmWait.
+    func testUpdateNowSendsAnUnconfirmedHoldAgainAtOnce() async {
+        let workspace = FakeWorkspace(facts: goodFacts, measured: (5000, sha))
+        let swapper = FakeSwapper()
+        let subject = updater(workspace, swapper, release: release)
+        let idle = RunnerSnapshot(activity: .idle)
+        subject.runnerChanged(idle)
+        await settle()
+        await subject.check()
+        await settle()
+        XCTAssertEqual(repeats, 0)
+
+        await subject.updateNow()
+        await settle()
+        XCTAssertEqual(repeats, 1, "no waiting out holdConfirmWait")
+        XCTAssertEqual(swapper.swapped, 0, "the runner gets time to read the pause")
+        XCTAssertTrue(slept.contains(AppUpdateRule.holdResendGrace))
+        await subject.updateNow()
+        await settle()
+        XCTAssertEqual(repeats, 1, "sent again once")
+
+        clock += AppUpdateRule.holdResendGrace
+        subject.runnerChanged(idle)
+        await settle()
+        XCTAssertEqual(calls, ["hold", "repeatHold", "saveWindow", "stop"])
+        XCTAssertEqual(swapper.swapped, 1)
+    }
+
+    func testUpdateNowMidRunNeitherSendsTheHoldAgainNorInstalls() async {
+        let workspace = FakeWorkspace(facts: goodFacts, measured: (5000, sha))
+        let swapper = FakeSwapper()
+        let subject = updater(workspace, swapper, release: release)
+        let working = RunnerSnapshot(activity: .working(WorkInfo(kind: .task, milestone: "Launch", taskOrder: 1)))
+        subject.runnerChanged(working)
+        await settle()
+        await subject.check()
+        await settle()
+        XCTAssertEqual(subject.phase, .ready(version: "0.1.1"))
+
+        await subject.updateNow()
+        await settle()
+        XCTAssertEqual(repeats, 0, "a busy runner is not the stuck case, even from the Portal")
+        XCTAssertEqual(swapper.swapped, 0, "a run in progress always finishes first")
+        XCTAssertEqual(RunnerAppModel.outcome(of: subject.phase), .updating(version: "0.1.1"))
+
+        subject.runnerChanged(held)
+        await settle()
+        XCTAssertEqual(calls, ["hold", "saveWindow", "stop"])
+        XCTAssertEqual(swapper.swapped, 1)
+    }
+
+    func testUpdateNowWithAConfirmedHoldInstallsAtOnce() async {
+        let workspace = FakeWorkspace(facts: goodFacts, measured: (5000, sha))
+        let swapper = FakeSwapper()
+        let subject = updater(workspace, swapper, release: release)
+        // Ready while a run finishes; the runner confirms the hold as it ends.
+        subject.runnerChanged(RunnerSnapshot(activity: .working(WorkInfo(kind: .task, milestone: "Launch", taskOrder: 1))))
+        await settle()
+        await subject.check()
+        await settle()
+        var heldMidRun = RunnerSnapshot(activity: .working(WorkInfo(kind: .task, milestone: "Launch", taskOrder: 1)))
+        heldMidRun.heldForUpdate = true
+        subject.runnerChanged(heldMidRun)
+        await settle()
+        XCTAssertEqual(swapper.swapped, 0)
+
+        subject.runnerChanged(held)
+        await subject.updateNow()
+        await settle()
+        XCTAssertEqual(repeats, 0, "a confirmed hold is never sent again")
+        XCTAssertEqual(swapper.swapped, 1)
+        XCTAssertEqual(swapper.finished, 1)
+    }
+
+    // A resent hold is per download: after a failed install, the next
+    // verified download gets its own resend and installs between runs.
+    func testAFailedInstallAfterAResentHoldResendsForTheNextDownload() async {
+        let workspace = FakeWorkspace(facts: goodFacts, measured: (5000, sha))
+        let swapper = FakeSwapper()
+        swapper.checksIn = false
+        swapper.newAppRuns = false
+        let subject = updater(workspace, swapper, release: release)
+        let idle = RunnerSnapshot(activity: .idle)
+        subject.runnerChanged(idle)
+        await settle()
+        await subject.check()
+        await settle()
+        await subject.updateNow()
+        await settle()
+        XCTAssertEqual(repeats, 1)
+        clock += AppUpdateRule.holdResendGrace
+        subject.runnerChanged(idle)
+        await settle()
+        XCTAssertEqual(swapper.rolledBack, 1, "the new app didn't start")
+        XCTAssertEqual(subject.phase, .failed(reason: "the new version didn't start"))
+        XCTAssertEqual(RunnerAppModel.outcome(of: subject.phase), .failed(reason: "The update didn't go through: the new version didn't start."))
+
+        swapper.checksIn = true
+        swapper.newAppRuns = true
+        await subject.updateNow()
+        await settle()
+        XCTAssertEqual(subject.phase, .ready(version: "0.1.1"), "Try again checks and downloads again")
+        await subject.updateNow()
+        await settle()
+        XCTAssertEqual(repeats, 2, "the new download gets its own resend")
+        clock += AppUpdateRule.holdResendGrace
+        subject.runnerChanged(idle)
+        await settle()
+        XCTAssertEqual(swapper.swapped, 2)
+        XCTAssertEqual(swapper.finished, 1)
+    }
+
+    func testRestartRefusalFitsTheBridge() {
+        XCTAssertLessThanOrEqual(RunnerAppModel.installingRefusal.count, NativeBridge.runnerReasonMax)
+    }
+
+    func testUpdateNowWithNothingWaitingChecks() async {
+        let source = FakeSource(release: release)
+        let subject = updater(FakeWorkspace(facts: goodFacts, measured: (5000, sha)), FakeSwapper(), source: source)
+        subject.runnerChanged(RunnerSnapshot(activity: .working(WorkInfo(kind: .task, milestone: "Launch", taskOrder: 1))))
+        await settle()
+        await subject.updateNow()
+        XCTAssertEqual(source.asked, 1)
+        XCTAssertEqual(subject.phase, .ready(version: "0.1.1"))
+        XCTAssertEqual(RunnerAppModel.outcome(of: subject.phase), .updating(version: "0.1.1"))
+    }
+
+    func testUpdateNowOutcomes() {
+        XCTAssertEqual(RunnerAppModel.outcome(of: .upToDate), .upToDate)
+        XCTAssertEqual(RunnerAppModel.outcome(of: .checking), .updating(version: nil))
+        XCTAssertEqual(RunnerAppModel.outcome(of: .installing(version: "1.2")), .updating(version: "1.2"))
+        XCTAssertEqual(
+            RunnerAppModel.outcome(of: .failed(reason: AppUpdater.unreachable)),
+            .failed(reason: "The update didn't go through: couldn't reach the Portal.")
+        )
+        guard case let .failed(reason) = RunnerAppModel.outcome(of: .notWritable) else { return XCTFail("not writable is a failure") }
+        XCTAssertLessThanOrEqual(reason.count, NativeBridge.runnerReasonMax)
     }
 }

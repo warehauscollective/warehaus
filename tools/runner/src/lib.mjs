@@ -1,6 +1,6 @@
 // Pure helpers for the runner. No network, no child processes, no file writes.
 // RUNNER_ID_PATTERN and the deployment names must match apps/portal/convex/_lib/agentRun.ts.
-import { COMPLETE_STATUSES, PLAN_TASKS_MAX, PLAN_TASKS_MIN, RUN_CAUSES, cleanupRequests, isMilestoneBranch, outputTail } from '../../../packages/runner-protocol/index.mjs';
+import { COMPLETE_STATUSES, PLAN_TASKS_MAX, PLAN_TASKS_MIN, RUN_CAUSES, appUpdatePhase, cleanupRequests, isMilestoneBranch, outputTail } from '../../../packages/runner-protocol/index.mjs';
 
 export const RUNNER_ID_PATTERN = /^[a-z0-9][a-z0-9-]{1,39}$/;
 export const PRODUCTION_DEPLOYMENT = 'unique-turtle-383';
@@ -1409,10 +1409,48 @@ export function supervisorLine(type, fields = {}) {
   return `${SUPERVISOR_PREFIX}${JSON.stringify({ type, ...fields, at: fields.at ?? Date.now() })}\n`;
 }
 
+/**
+ * When the runner says `paused` on stdout. Once for each pause the app asks
+ * for, not once per pause spell: the app sends pause again when it has waited
+ * too long for an update hold to be confirmed, and a runner that already said
+ * paused must say it again. Owed from the start, so a runner started paused
+ * says so too.
+ */
+export function pauseConfirmations() {
+  let owed = true;
+  return {
+    /** The app wrote `pause` on stdin. */
+    asked() {
+      owed = true;
+    },
+    /** True once per pause asked for: report paused now. */
+    take() {
+      const due = owed;
+      owed = false;
+      return due;
+    },
+  };
+}
+
 /** A line the app writes on the runner's stdin: pause or resume. Anything else is ignored. */
 export function supervisorCommand(line) {
   const word = String(line ?? '').trim().toLowerCase();
   return word === 'pause' || word === 'resume' ? word : null;
+}
+
+/**
+ * The Mac app's update phase, from the line it writes on the runner's stdin
+ * whenever the phase changes: `update {"phase":"ready","version":"1.2"}`.
+ * Null for any other line or a phase that does not read (appUpdatePhase).
+ */
+export function supervisorAppUpdate(line) {
+  const match = /^\s*update\s+(\{.*\})\s*$/i.exec(String(line ?? ''));
+  if (!match) return null;
+  try {
+    return appUpdatePhase(JSON.parse(match[1]));
+  } catch {
+    return null;
+  }
 }
 
 /**

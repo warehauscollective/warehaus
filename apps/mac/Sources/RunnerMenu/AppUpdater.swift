@@ -63,9 +63,11 @@ public final class AppUpdater: ObservableObject {
     private let startRunner: () -> Void
     private let holdRunner: () -> Void
     private let releaseRunner: () -> Void
+    private let repeatHold: () -> Void
     private let saveWindow: () -> Void
     private let system: OperatingSystemVersion
     private let sleep: (TimeInterval) async -> Void
+    private let now: () -> Date
     private let log = Logger(subsystem: "co.warehaus.runner.app", category: "update")
 
     private var readyApp: URL?
@@ -73,6 +75,11 @@ public final class AppUpdater: ObservableObject {
     private var checking = false
     private var schedule = Set<AnyCancellable>()
     private var wakeCheck: Task<Void, Never>?
+    /// When the update became ready and the hold was asked for.
+    private var readySince: Date?
+    /// When pause was sent again because the hold was never confirmed.
+    private var holdResentAt: Date?
+    private var holdWatch: Task<Void, Never>?
 
     static let unreachable = "couldn't reach the Portal"
 
@@ -85,9 +92,11 @@ public final class AppUpdater: ObservableObject {
         startRunner: @escaping () -> Void,
         holdRunner: @escaping () -> Void = {},
         releaseRunner: @escaping () -> Void = {},
+        repeatHold: @escaping () -> Void = {},
         saveWindow: @escaping () -> Void = {},
         system: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion,
-        sleep: @escaping (TimeInterval) async -> Void = { try? await Task.sleep(for: .seconds($0)) }
+        sleep: @escaping (TimeInterval) async -> Void = { try? await Task.sleep(for: .seconds($0)) },
+        now: @escaping () -> Date = Date.init
     ) {
         self.current = current
         self.source = source
@@ -97,9 +106,11 @@ public final class AppUpdater: ObservableObject {
         self.startRunner = startRunner
         self.holdRunner = holdRunner
         self.releaseRunner = releaseRunner
+        self.repeatHold = repeatHold
         self.saveWindow = saveWindow
         self.system = system
         self.sleep = sleep
+        self.now = now
     }
 
     /// "Version 1.4, up to date" or "Version 1.4, updating to 1.5".
@@ -169,6 +180,7 @@ public final class AppUpdater: ObservableObject {
         switch phase {
         case .ready:
             await installIfSafe()
+            await repeatHoldIfStuck()
             return
         case .downloading, .installing: return
         default: break
@@ -198,6 +210,21 @@ public final class AppUpdater: ObservableObject {
         await download(release)
     }
 
+    /// Update now, from the Portal's Runner status modal: check now. With an
+    /// update already waiting it tries the install, and if the runner is idle
+    /// and has not confirmed its hold, sends pause again at once instead of
+    /// after AppUpdateRule.holdConfirmWait. The install follows at the next
+    /// safe moment (InstallGate); this returns without waiting for it.
+    public func updateNow() async {
+        guard case .ready = phase else { return await check() }
+        await installIfSafe()
+        guard resendHoldIfStuck(waitedEnough: true) else { return }
+        Task { [weak self] in
+            await self?.sleep(AppUpdateRule.holdResendGrace)
+            await self?.installIfSafe()
+        }
+    }
+
     private func download(_ release: AppRelease) async {
         phase = .downloading(version: release.version)
         do {
@@ -215,8 +242,11 @@ public final class AppUpdater: ObservableObject {
             }
             readyApp = app
             phase = .ready(version: release.version)
+            readySince = now()
+            holdResentAt = nil
             // Stop claiming new work; runs in progress finish first.
             holdRunner()
+            watchHold()
             await installIfSafe()
         } catch {
             log.error("Update download failed: \(error.localizedDescription, privacy: .public)")
@@ -245,12 +275,60 @@ public final class AppUpdater: ObservableObject {
     /// runner holds with no run in progress (InstallGate).
     public func runnerChanged(_ snapshot: RunnerSnapshot) {
         self.snapshot = snapshot
-        Task { await installIfSafe() }
+        Task {
+            await installIfSafe()
+            await repeatHoldIfStuck()
+        }
+    }
+
+    /// Pause was sent again and the runner has had time to read it.
+    private var holdResent: Bool {
+        guard let holdResentAt else { return false }
+        return now().timeIntervalSince(holdResentAt) >= AppUpdateRule.holdResendGrace
+    }
+
+    /// The runner should confirm the hold within moments. If it is still idle
+    /// and unconfirmed after AppUpdateRule.holdConfirmWait, pause is sent again.
+    /// A runner busy then is looked at again when it goes idle (runnerChanged).
+    private func watchHold() {
+        holdWatch?.cancel()
+        holdWatch = Task { [weak self] in
+            await self?.sleep(AppUpdateRule.holdConfirmWait)
+            guard !Task.isCancelled else { return }
+            await self?.repeatHoldIfStuck()
+        }
+    }
+
+    /// Ready, idle and unconfirmed for too long: send pause once more, wait
+    /// for the runner to read it, then install once no run is in progress
+    /// (InstallGate, holdResent), whether or not the runner confirms.
+    private func repeatHoldIfStuck() async {
+        guard resendHoldIfStuck(waitedEnough: false) else { return }
+        await sleep(AppUpdateRule.holdResendGrace)
+        await installIfSafe()
+    }
+
+    /// Sends pause once more when the update is ready, the runner idle and the
+    /// hold unconfirmed, and it was not sent again already. `waitedEnough`
+    /// skips AppUpdateRule.holdConfirmWait (Update now). True when it sent.
+    private func resendHoldIfStuck(waitedEnough: Bool) -> Bool {
+        guard case .ready = phase, holdResentAt == nil, let readySince,
+              waitedEnough || now().timeIntervalSince(readySince) >= AppUpdateRule.holdConfirmWait,
+              snapshot.activity == .idle, !snapshot.heldForUpdate else { return false }
+        log.notice("The runner hasn't confirmed the update hold. Sending pause again.")
+        holdResentAt = now()
+        repeatHold()
+        return true
     }
 
     private func installIfSafe() async {
-        guard case let .ready(version) = phase, let app = readyApp, InstallGate.safeToInstall(snapshot) else { return }
+        guard case let .ready(version) = phase, let app = readyApp,
+              InstallGate.safeToInstall(snapshot, holdResent: holdResent) else { return }
         phase = .installing(version: version)
+        holdWatch?.cancel()
+        holdWatch = nil
+        readySince = nil
+        holdResentAt = nil
         // The relaunched app opens the window where it was.
         saveWindow()
         stopRunner()

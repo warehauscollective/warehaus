@@ -122,6 +122,26 @@ final class RunnerSupervisorTests: XCTestCase {
         XCTAssertFalse(runner.updateHold)
     }
 
+    func testAnUnconfirmedHoldSendsPauseAgainAndTheNextPausedLineConfirmsIt() throws {
+        let runner = supervisor()
+        runner.repeatUpdateHold()
+        runner.start()
+        let child = try XCTUnwrap(processes.last)
+        child.emit(#"{"type":"started","runnerId":"peter-mbp-prod","production":true,"paused":false}"#)
+        child.emit(#"{"type":"idle"}"#)
+        runner.repeatUpdateHold()
+        XCTAssertTrue(child.sent.isEmpty, "no hold asked for, nothing sent again")
+
+        runner.holdForUpdate()
+        XCTAssertFalse(runner.snapshot.heldForUpdate, "waiting for the runner to say paused")
+        runner.repeatUpdateHold()
+        XCTAssertEqual(child.sent, ["pause", "pause"])
+        XCTAssertFalse(pauseStore.paused, "never saved as the person's Pause")
+        child.emit(#"{"type":"paused"}"#)
+        XCTAssertTrue(runner.snapshot.heldForUpdate)
+        XCTAssertTrue(InstallGate.safeToInstall(runner.snapshot))
+    }
+
     func testAPausedRunnerIsAlreadyHeldAndStaysPaused() throws {
         pauseStore.paused = true
         let runner = supervisor()
@@ -147,6 +167,23 @@ final class RunnerSupervisorTests: XCTestCase {
         XCTAssertTrue(runner.snapshot.heldForUpdate)
         XCTAssertEqual(runner.menu.status, .ready)
         XCTAssertFalse(pauseStore.paused)
+    }
+
+    func testTheUpdatePhaseGoesToTheRunnerOnceAndAgainAfterARestart() throws {
+        let runner = supervisor()
+        runner.reportUpdate(.ready(version: "1.2"))
+        runner.start()
+        let first = try XCTUnwrap(processes.last)
+        XCTAssertEqual(first.sent, [#"update {"phase":"ready","version":"1.2"}"#])
+        runner.reportUpdate(.ready(version: "1.2"))
+        runner.reportUpdate(.checking)
+        XCTAssertEqual(first.sent.count, 1)
+        runner.reportUpdate(.failed(reason: "macOS didn't accept it"))
+        XCTAssertEqual(first.sent.last, #"update {"phase":"failed","reason":"macOS didn't accept it"}"#)
+        runner.restart()
+        let second = try XCTUnwrap(processes.last)
+        XCTAssertFalse(first === second)
+        XCTAssertEqual(second.sent, [#"update {"phase":"failed","reason":"macOS didn't accept it"}"#])
     }
 
     func testPauseDuringARunKeepsWorkingUntilTheRunnerSaysPaused() throws {

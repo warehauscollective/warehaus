@@ -423,6 +423,41 @@ export function cleanupRequests(reply) {
   return items;
 }
 
+/**
+ * Where the Mac app's self-update stands (`UpdatePhase` in
+ * apps/mac/Sources/RunnerSupervisor/AppUpdate.swift). The app writes it on the
+ * runner's stdin, and the runner sends it with each ping so the Portal can say
+ * why a Behind runner has not updated. `ready` is downloaded and verified,
+ * waiting for the runner to confirm it holds between runs.
+ */
+export const APP_UPDATE_PHASES = Object.freeze(['up-to-date', 'downloading', 'ready', 'installing', 'failed', 'not-writable']);
+/** The phases that carry the version on its way in. */
+const APP_UPDATE_VERSIONED = new Set(['downloading', 'ready', 'installing']);
+export const APP_UPDATE_REASON_MAX = 200;
+const APP_UPDATE_VERSION = /^\d{1,3}\.\d{1,3}(?:\.\d{1,4})?$/;
+
+/**
+ * A clean update phase, `{ phase, version?, reason? }`, or null. `version`
+ * only on downloading, ready and installing; `reason` only on failed, trimmed
+ * to one line of at most APP_UPDATE_REASON_MAX characters.
+ */
+export function appUpdatePhase(value) {
+  if (!value || typeof value !== 'object') return null;
+  const { phase } = value;
+  if (!APP_UPDATE_PHASES.includes(phase)) return null;
+  const out = { phase };
+  if (APP_UPDATE_VERSIONED.has(phase)) {
+    const version = typeof value.version === 'string' ? value.version.trim() : '';
+    if (!APP_UPDATE_VERSION.test(version)) return null;
+    out.version = version;
+  }
+  if (phase === 'failed') {
+    const reason = typeof value.reason === 'string' ? value.reason.replace(/\s+/g, ' ').trim().slice(0, APP_UPDATE_REASON_MAX) : '';
+    if (reason) out.reason = reason;
+  }
+  return out;
+}
+
 /** Only `milestone/<slug>` branches are ever created or pushed. */
 export const MILESTONE_BRANCH = /^milestone\/[a-z0-9][a-z0-9-]{0,47}$/;
 
@@ -498,13 +533,17 @@ export function runnerClient({ url, token, runnerId, fetch: fetchImpl = globalTh
     // `held` is every run in progress: each one gets a sign of life (protocol 4).
     // The answer may name runs to stop (protocol 5): read it with stopRequests().
     // `appVersion` is the Mac app version on this Mac (WAREHAUS_APP_VERSION), for the chip.
-    ping: ({ paused, held, appVersion, assist } = {}) =>
-      post(RUNNER_PATHS.ping, {
+    // `appUpdate` is where the Mac app's self-update stands (appUpdatePhase), when the app said.
+    ping: ({ paused, held, appVersion, appUpdate, assist } = {}) => {
+      const update = appUpdatePhase(appUpdate);
+      return post(RUNNER_PATHS.ping, {
         ...(paused != null ? { paused } : {}),
         ...(typeof assist === 'boolean' ? { assist } : {}),
         ...(held?.length ? { held } : {}),
         ...(appVersion ? { appVersion } : {}),
-      }),
+        ...(update ? { appUpdate: update } : {}),
+      });
+    },
     // Milestone form assist: the oldest queued job for a project this runner serves (`{ job }`, or `{ job: null }`).
     // Polled apart from claim, so assist never waits behind a build. A Portal that predates it answers 404.
     assistClaim: ({ repos, paused } = {}) =>

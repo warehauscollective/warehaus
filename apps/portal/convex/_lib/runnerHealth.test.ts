@@ -13,7 +13,9 @@ import {
   RUNNER_ON_THE_MAC,
   RUNNER_SETUP_HELPER,
   type RunnerHealthView,
+  type RunnerAppUpdate,
 } from './runnerHealth';
+import { runnerAppUpdatePatch } from './runnerAppUpdate';
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), 'utf8');
 
@@ -235,5 +237,68 @@ describe('who can read runner health', () => {
     const projects = read('../projects.ts');
     const clientShape = projects.slice(projects.indexOf('function toClientProject'), projects.indexOf('export const'));
     assert.equal(/runner|agentRepo|lastSeen/i.test(clientShape), false);
+  });
+});
+
+describe('which runner the Runner status controls act on', () => {
+  const release = { version: '1.2', publishedAt: NOW - 2 * 60 * 60_000 };
+
+  it('Behind names the runner furthest behind, and its reported update phase stays on it', () => {
+    const runners = [
+      { id: 'peter-mbp-prod', lastSeenAt: NOW - 60_000, appVersion: '1.2' },
+      { id: 'studio-mini-prod', lastSeenAt: NOW - 3 * 60_000, appVersion: '1.1', appUpdate: { phase: 'ready', version: '1.2' } as const },
+    ];
+    const health = view({ runners, latestRelease: release });
+    const copy = runnerHealthCopy(health, NOW);
+    assert.equal(copy.version?.state, 'behind');
+    assert.equal(copy.version?.runner, 'studio-mini-prod');
+    const target = health.runners.find((one) => one.id === copy.version?.runner);
+    assert.deepEqual(target?.appUpdate, { phase: 'ready', version: '1.2' });
+  });
+
+  it('Behind says why from the reported update phase, not "within 15 minutes" when it is stuck', () => {
+    const behind = (appUpdate?: RunnerAppUpdate) =>
+      runnerHealthCopy(view({ runners: [{ id: 'peter-mbp-prod', lastSeenAt: NOW - 60_000, appVersion: '1.1', appUpdate }], latestRelease: release }), NOW).version
+        ?.helper;
+    assert.equal(behind(), 'peter-mbp-prod updates itself at its next check, within 15 minutes of coming online.');
+    assert.equal(behind({ phase: 'up-to-date' }), 'peter-mbp-prod updates itself at its next check, within 15 minutes of coming online.');
+    assert.equal(
+      behind({ phase: 'ready', version: '1.2' }),
+      'peter-mbp-prod downloaded 1.2 but has not installed it: it is waiting for the runner to stop between runs.',
+    );
+    assert.equal(behind({ phase: 'downloading', version: '1.2' }), 'peter-mbp-prod is downloading 1.2 now.');
+    assert.equal(behind({ phase: 'installing', version: '1.2' }), 'peter-mbp-prod is installing 1.2 now. The runner restarts on its own.');
+    assert.equal(behind({ phase: 'failed', reason: "the download didn't match" }), "peter-mbp-prod tried to update and could not: the download didn't match.");
+    assert.equal(behind({ phase: 'failed' }), 'peter-mbp-prod tried to update and could not.');
+    assert.match(behind({ phase: 'not-writable' }) ?? '', /cannot update itself where the Mac app is/);
+    for (const phase of ['ready', 'failed', 'not-writable'] as const) assert.doesNotMatch(behind({ phase, version: '1.2' }) ?? '', /15 minutes/);
+  });
+
+  it('stores an update phase from a ping only when it changed', () => {
+    assert.equal(runnerAppUpdatePatch({ phase: 'ready', version: '1.2' }, undefined), null);
+    assert.equal(runnerAppUpdatePatch({ phase: 'ready', version: '1.2' }, { phase: 'ready', version: '1.2' }), null);
+    assert.deepEqual(runnerAppUpdatePatch(undefined, { phase: 'up-to-date' }), { appUpdate: { phase: 'up-to-date' } });
+    assert.deepEqual(runnerAppUpdatePatch({ phase: 'ready', version: '1.2' }, { phase: 'installing', version: '1.2' }), {
+      appUpdate: { phase: 'installing', version: '1.2' },
+    });
+    assert.deepEqual(runnerAppUpdatePatch({ phase: 'failed', reason: 'a' }, { phase: 'failed', reason: 'b' }), { appUpdate: { phase: 'failed', reason: 'b' } });
+  });
+
+  it('inside the hour after a release it is Updating, with no Behind helper', () => {
+    const runners = [{ id: 'peter-mbp-prod', lastSeenAt: NOW - 60_000, appVersion: '1.1' }];
+    const copy = runnerHealthCopy(view({ runners, latestRelease: { version: '1.2', publishedAt: NOW - 10 * 60_000 } }), NOW);
+    assert.equal(copy.version?.state, 'updating');
+    assert.equal(copy.version?.helper, null);
+  });
+
+  it('Offline acts on the runner seen most recently', () => {
+    const runners = [
+      { id: 'studio-mini-prod', lastSeenAt: NOW - 5 * 60 * 60_000, appUpdate: { phase: 'failed', reason: 'the download didn\'t match' } as const },
+      { id: 'peter-mbp-prod', lastSeenAt: NOW - 2 * 60 * 60_000 },
+    ];
+    const health = view({ runners });
+    assert.equal(runnerHealthCopy(health, NOW).state, 'offline');
+    assert.equal(runnerHealthCopy(view({ runners, building: LAUNCH }), NOW).state, 'offline-building');
+    assert.equal(latestRunner(health.runners)?.id, 'peter-mbp-prod');
   });
 });

@@ -31,13 +31,19 @@ let package = Package(
         .target(name: "RunnerSupervisor"),
         .target(name: "PortalWindow", dependencies: [.product(name: "NativeBridge", package: "NativeBridge")]),
         .target(name: "NotificationRouting"),
-        .target(name: "RunnerMenu", dependencies: ["RunnerSupervisor", "PortalWindow", "NotificationRouting"]),
+        .target(
+            name: "RunnerMenu",
+            dependencies: ["RunnerSupervisor", "PortalWindow", "NotificationRouting", .product(name: "NativeBridge", package: "NativeBridge")]
+        ),
         .testTarget(name: "RunnerSupervisorTests", dependencies: ["RunnerSupervisor"]),
         .testTarget(name: "NotificationRoutingTests", dependencies: ["NotificationRouting"]),
         .testTarget(
             name: "PortalWindowTests",
             dependencies: ["PortalWindow", .product(name: "NativeBridge", package: "NativeBridge")]
         ),
-        .testTarget(name: "RunnerMenuTests", dependencies: ["RunnerMenu", "RunnerSupervisor"]),
+        .testTarget(
+            name: "RunnerMenuTests",
+            dependencies: ["RunnerMenu", "RunnerSupervisor", "PortalWindow", .product(name: "NativeBridge", package: "NativeBridge")]
+        ),
     ]
 )

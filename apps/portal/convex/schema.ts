@@ -2,6 +2,7 @@ import { defineSchema, defineTable } from 'convex/server';
 import { v } from 'convex/values';
 import { fieldStamp } from './_lib/outboxKind';
 import { projectListViewFields } from './_lib/projectListViewFields';
+import { runnerAppUpdateValidator } from './_lib/runnerAppUpdate';
 
 /**
  * Portal Convex schema — separate deployment from Motoko/agent.
@@ -960,6 +961,13 @@ export default defineSchema({
      * automatic updates, which does not send it.
      */
     appVersion: v.optional(v.string()),
+    /**
+     * Where the Mac app's self-update stands, from its last ping that said
+     * (`appUpdate`, cleaned by `appUpdatePhase` in packages/runner-protocol).
+     * `version` on downloading, ready and installing; `reason` on failed.
+     * Absent until an app that reports it pings. Stored only when it changed.
+     */
+    appUpdate: v.optional(runnerAppUpdateValidator),
   })
     .index('by_runnerId', ['runnerId'])
     .index('by_registeredAt', ['registeredAt']),

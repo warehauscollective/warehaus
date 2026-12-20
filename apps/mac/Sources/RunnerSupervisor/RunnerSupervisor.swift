@@ -61,6 +61,9 @@ public final class RunnerSupervisor: ObservableObject {
     private var stopping = false
     private var exits: [Date] = []
     private var restartAttempt = 0
+    /// The last update line sent, so a restarted runner hears it again and
+    /// the same phase is never sent twice.
+    private var updateLine: String?
 
     /// The process stopping this often in this window is Needs attention.
     static let keepsStoppingCount = 3
@@ -117,6 +120,7 @@ public final class RunnerSupervisor: ObservableObject {
         }
         process = child
         snapshot.activity = .starting
+        if let updateLine { child.send(updateLine) }
     }
 
     /// Quit, or before Remove. The runner gets SIGTERM; a run in progress is
@@ -167,6 +171,23 @@ public final class RunnerSupervisor: ObservableObject {
             return
         }
         process?.send("pause")
+    }
+
+    /// The hold was asked for but the runner never confirmed it: send pause
+    /// again. A runner that already said paused says it again
+    /// (pauseConfirmations in tools/runner/src/lib.mjs).
+    public func repeatUpdateHold() {
+        guard updateHold, let process else { return }
+        log.info("The runner hasn't confirmed the update hold. Sending pause again.")
+        process.send("pause")
+    }
+
+    /// Where self-update stands, for the runner to send with each ping so the
+    /// Portal can say why this Mac is behind. Sent only when it changes.
+    public func reportUpdate(_ phase: UpdatePhase) {
+        guard let line = phase.runnerLine, line != updateLine else { return }
+        updateLine = line
+        process?.send(line)
     }
 
     /// The install did not happen (it failed or rolled back): take work again
