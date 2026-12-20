@@ -166,6 +166,35 @@ describe('task commit trailer', () => {
     assert.deepEqual(repoTools().stampTaskCommits(dir, before, 'tasks:9'), { head: result.head, stamped: 0 });
   });
 
+  it("finds the task's earlier commit on the branch since its base", () => {
+    const dir = join(home, 'find');
+    gitInit(dir);
+    commit(dir, 'base.txt', 'Base');
+    const base = sh(dir, ['rev-parse', 'HEAD']);
+    sh(dir, ['update-ref', 'refs/remotes/origin/main', base]);
+    sh(dir, ['symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main']);
+    const tools = repoTools();
+    assert.equal(tools.findTaskCommit(dir, 'tasks:9'), '');
+    commit(dir, 'one.txt', 'Task one\n\nPortal-Task: tasks:1');
+    commit(dir, 'two.txt', 'Task nine\n\nPortal-Task: tasks:9');
+    const nine = sh(dir, ['rev-parse', 'HEAD']);
+    commit(dir, 'three.txt', 'Task ten\n\nPortal-Task: tasks:10');
+    assert.equal(tools.findTaskCommit(dir, 'tasks:9'), nine);
+    assert.equal(tools.findTaskCommit(dir, 'tasks:2'), '');
+    assert.equal(tools.findTaskCommit(dir, ''), '');
+  });
+
+  it('does not look past the base', () => {
+    const dir = join(home, 'find-base');
+    gitInit(dir);
+    commit(dir, 'base.txt', 'Old\n\nPortal-Task: tasks:9');
+    const base = sh(dir, ['rev-parse', 'HEAD']);
+    sh(dir, ['update-ref', 'refs/remotes/origin/main', base]);
+    sh(dir, ['symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main']);
+    commit(dir, 'one.txt', 'Other\n\nPortal-Task: tasks:1');
+    assert.equal(repoTools().findTaskCommit(dir, 'tasks:9'), '');
+  });
+
   it('leaves a run with no new commit alone', () => {
     const dir = join(home, 'stamp-none');
     gitInit(dir);

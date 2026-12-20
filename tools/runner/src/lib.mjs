@@ -1015,7 +1015,13 @@ export function figmaFrameUrls(text) {
   return urls;
 }
 
-export function taskOutcome({ before, after, blockedReason, usageLimit = null, designDone = '' }) {
+/**
+ * How a task run ended. `earlierCommit` is a commit already on the milestone
+ * branch that carries this task's `Portal-Task:` trailer, found by the caller
+ * when the run made no new commit: a Rerun after a run that committed but
+ * stalled before reporting is done with that commit instead of failing.
+ */
+export function taskOutcome({ before, after, blockedReason, usageLimit = null, designDone = '', earlierCommit = '' }) {
   const reason = (blockedReason ?? '').replace(/\s+/g, ' ').trim();
   const [done, blocked, failed] = COMPLETE_STATUSES;
   const [needsInput, runFailed] = RUN_CAUSES;
@@ -1028,6 +1034,8 @@ export function taskOutcome({ before, after, blockedReason, usageLimit = null, d
   const frames = figmaFrameUrls(designDone);
   const links = frames.length ? { figmaFrameUrls: frames } : {};
   if ((!after || after === before) && designNote) return { status: done, ...links };
+  const earlier = String(earlierCommit ?? '').trim().toLowerCase();
+  if ((!after || after === before) && /^[0-9a-f]{7,40}$/.test(earlier)) return { status: done, commitSha: earlier };
   if (!after || after === before) return { status: failed, cause: runFailed, reason: 'The run ended with no new commit' };
   return { status: done, commitSha: after, ...links };
 }

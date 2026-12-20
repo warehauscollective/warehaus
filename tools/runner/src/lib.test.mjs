@@ -531,6 +531,15 @@ describe('task outcome', () => {
     assert.equal('cause' in taskOutcome({ before: 'aaa', after: 'bbb', blockedReason: '' }), false);
   });
 
+  it("is done with the task's earlier commit when the run made no new one", () => {
+    assert.deepEqual(taskOutcome({ before: 'aaa', after: 'aaa', blockedReason: '', earlierCommit: 'CA0DA58\n' }), { status: 'done', commitSha: 'ca0da58' });
+    assert.equal(taskOutcome({ before: 'aaa', after: 'aaa', blockedReason: '', earlierCommit: '' }).status, 'failed');
+    assert.equal(taskOutcome({ before: 'aaa', after: 'aaa', blockedReason: '', earlierCommit: 'not-a-sha' }).status, 'failed');
+    // A new commit wins, and a blocked note still blocks.
+    assert.deepEqual(taskOutcome({ before: 'aaa', after: 'bbb', blockedReason: '', earlierCommit: 'ca0da58' }), { status: 'done', commitSha: 'bbb' });
+    assert.equal(taskOutcome({ before: 'aaa', after: 'aaa', blockedReason: 'stuck', earlierCommit: 'ca0da58' }).status, 'blocked');
+  });
+
   it('counts a design task done with its done note and no commit', () => {
     assert.deepEqual(taskOutcome({ before: 'aaa', after: 'aaa', blockedReason: '', designDone: 'Task card 1106:8680\n' }), {
       status: 'done',

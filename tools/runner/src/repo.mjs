@@ -6,7 +6,7 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
-import { withPortalTask, cloneFailedReason, clonePath, cloneRepoName, cloneWorktreePath, defaultBranchName, isMilestoneBranch, pullRequestBody, repoFromRemote, worktreeName } from './lib.mjs';
+import { hasPortalTask, withPortalTask, cloneFailedReason, clonePath, cloneRepoName, cloneWorktreePath, defaultBranchName, isMilestoneBranch, pullRequestBody, repoFromRemote, worktreeName } from './lib.mjs';
 
 /**
  * @param {{ exec?: typeof spawnSync, say?: (message: string) => void }} [options]
@@ -295,5 +295,23 @@ export function repoTools({ exec = spawnSync, say = () => {} } = {}) {
     return { head: parent, stamped };
   }
 
-  return { git, gh, defaultBranch, stampTaskCommits, ensureClone, ensureWorktree, worktreeDir, cleanupMilestoneBranch, ensurePullRequest, markReadyForReview, milestoneBranchOnOrigin, publishMilestoneBranch };
+  /**
+   * The newest commit on the branch since its base (the merge-base with
+   * origin's default branch) whose message carries this task's `Portal-Task:`
+   * trailer, or '' when there is none or the base cannot be found.
+   */
+  function findTaskCommit(dir, taskId) {
+    if (!taskId) return '';
+    const base = git(dir, ['merge-base', 'HEAD', `origin/${defaultBranch(dir)}`]);
+    if (!base.ok || !base.out) return '';
+    const listed = git(dir, ['log', '--format=%H%x00%B%x1e', `${base.out}..HEAD`]);
+    if (!listed.ok || !listed.out) return '';
+    for (const entry of listed.out.split('\x1e')) {
+      const [sha, message] = entry.replace(/^\s+/, '').split('\0');
+      if (sha && hasPortalTask(message, taskId)) return sha.trim();
+    }
+    return '';
+  }
+
+  return { git, gh, defaultBranch, stampTaskCommits, findTaskCommit, ensureClone, ensureWorktree, worktreeDir, cleanupMilestoneBranch, ensurePullRequest, markReadyForReview, milestoneBranchOnOrigin, publishMilestoneBranch };
 }
