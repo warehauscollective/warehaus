@@ -37,6 +37,9 @@ import {
   stopRequests,
   appUpdatePhase,
   APP_UPDATE_REASON_MAX,
+  USAGE_LIMITS_PROTOCOL,
+  USAGE_REASON_MAX,
+  usageLimitsReport,
 } from './index.mjs';
 
 function recorder(status = 200, body = { ok: true }) {
@@ -127,7 +130,7 @@ describe('run usage contract', () => {
   });
 
   it('bumps the protocol for local previews', () => {
-    assert.equal(RUNNER_PROTOCOL_VERSION, LOCAL_PREVIEW_PROTOCOL);
+    assert.ok(RUNNER_PROTOCOL_VERSION >= LOCAL_PREVIEW_PROTOCOL);
     assert.ok(LOCAL_PREVIEW_PROTOCOL > RUN_USAGE_PROTOCOL);
     assert.equal(RUNNER_PATHS.localPreview, '/agent/local-preview');
   });
@@ -559,5 +562,88 @@ describe('Cursor key block reason', () => {
     assert.equal(isCursorKeyBlock(rejected), true);
     assert.equal(isCursorKeyBlock('The Cursor agent stopped'), false);
     assert.equal(isCursorKeyBlock(null), false);
+  });
+});
+
+describe('usage limits (protocol 9)', () => {
+  const resetIso = '2026-12-20T22:00:00.000Z';
+  const resetMs = Date.parse(resetIso);
+
+  it('bumps the protocol for usage limits', () => {
+    assert.equal(RUNNER_PROTOCOL_VERSION, USAGE_LIMITS_PROTOCOL);
+    assert.equal(USAGE_LIMITS_PROTOCOL, 9);
+    assert.ok(USAGE_LIMITS_PROTOCOL > LOCAL_PREVIEW_PROTOCOL);
+  });
+
+  it('keeps the collector report, with resetsAt as epoch ms', () => {
+    const report = usageLimitsReport({
+      claude: {
+        limits: [
+          { window: 'five_hour', usedPercent: 59, resetsAt: resetIso },
+          { window: 'seven_day', usedPercent: 23, resetsAt: null },
+        ],
+      },
+      cursor: { unavailable: true, reason: 'Cursor has no reliable usage source on the runner' },
+      collectedAt: '2026-12-20T18:00:00.000Z',
+    });
+    assert.deepEqual(report, {
+      claude: {
+        limits: [
+          { window: 'five_hour', usedPercent: 59, resetsAt: resetMs },
+          { window: 'seven_day', usedPercent: 23, resetsAt: null },
+        ],
+      },
+      cursor: { unavailable: true, reason: 'Cursor has no reliable usage source on the runner' },
+    });
+  });
+
+  it('drops unknown tools and windows, clamps the percent and keeps only a number for resetsAt', () => {
+    const report = usageLimitsReport({
+      claude: {
+        limits: [
+          { window: 'five_hour', usedPercent: 140, resetsAt: resetMs, extra: 1 },
+          { window: 'five_hour', usedPercent: 5, resetsAt: resetMs },
+          { window: 'seven_day', usedPercent: -3, resetsAt: 'soon' },
+          { window: 'monthly', usedPercent: 10, resetsAt: resetMs },
+          { window: 'seven_day', usedPercent: 'lots' },
+          null,
+        ],
+      },
+      codex: { limits: [{ window: 'five_hour', usedPercent: 1 }] },
+    });
+    assert.deepEqual(report, {
+      claude: {
+        limits: [
+          { window: 'five_hour', usedPercent: 100, resetsAt: resetMs },
+          { window: 'seven_day', usedPercent: 0, resetsAt: null },
+        ],
+      },
+      cursor: { unavailable: true },
+    });
+  });
+
+  it('marks a tool with no usable limit unavailable, never guessed', () => {
+    assert.deepEqual(usageLimitsReport({ claude: { limits: [{ window: 'monthly', usedPercent: 3 }] } }).claude, { unavailable: true });
+    assert.deepEqual(usageLimitsReport({ claude: 'lots' }).claude, { unavailable: true });
+    assert.deepEqual(usageLimitsReport({ cursor: { unavailable: true, reason: `  a\n${'x'.repeat(300)}` } }).cursor.reason.length, USAGE_REASON_MAX);
+    assert.equal(usageLimitsReport({ cursor: { unavailable: true, reason: '  a\n b ' } }).cursor.reason, 'a b');
+  });
+
+  it('returns null for anything that is not a usage report', () => {
+    for (const value of [null, undefined, 'usage', 42, [], {}, { codex: {} }]) assert.equal(usageLimitsReport(value), null);
+  });
+
+  it('sends usage with a ping, cleaned, and leaves it out when there is none', async () => {
+    const { seen, fetch } = recorder();
+    const client = runnerClient({ url: 'u', token: 't', runnerId: 'r', fetch });
+    await client.ping({ usage: { claude: { limits: [{ window: 'seven_day', usedPercent: 12.5, resetsAt: resetIso }] }, other: 1 } });
+    assert.deepEqual(seen[0].body.usage, {
+      claude: { limits: [{ window: 'seven_day', usedPercent: 12.5, resetsAt: resetMs }] },
+      cursor: { unavailable: true },
+    });
+    await client.ping({ usage: 'nope' });
+    assert.equal('usage' in seen[1].body, false);
+    await client.ping({});
+    assert.equal('usage' in seen[2].body, false);
   });
 });

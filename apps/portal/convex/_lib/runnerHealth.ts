@@ -26,7 +26,61 @@ export type RunnerHealthRunner = {
    * (`appUpdatePhase` in packages/runner-protocol). Absent until the Portal stores it.
    */
   appUpdate?: RunnerAppUpdate | null;
+  /**
+   * The plan limits used by the Claude and Cursor accounts signed in on the
+   * runner's Mac (protocol 9, ADR-0012). Null until a protocol 9 runner reports.
+   */
+  usageLimits?: RunnerUsageLimits | null;
+  /** When the Portal stored `usageLimits`. Null until then. */
+  usageReportedAt?: number | null;
 };
+
+/** One plan limit: percent used (0-100) and when it resets, epoch ms or null. */
+export type RunnerUsageLimit = { window: 'five_hour' | 'seven_day'; usedPercent: number; resetsAt: number | null };
+/** One tool's usage: its limits, or unavailable with why. Never an estimate. */
+export type RunnerUsageTool = { limits: RunnerUsageLimit[] } | { unavailable: true; reason?: string };
+/** The usage a runner reported, per tool. */
+export type RunnerUsageLimits = { claude: RunnerUsageTool; cursor: RunnerUsageTool };
+
+/** The Portal stores a runner's usage at most once in this window. */
+export const RUNNER_USAGE_WRITE_MS = 5 * 60_000;
+
+function sameUsageTool(a: RunnerUsageTool, b: RunnerUsageTool): boolean {
+  if ('limits' in a && 'limits' in b) {
+    return (
+      a.limits.length === b.limits.length &&
+      a.limits.every((limit, index) => {
+        const other = b.limits[index];
+        return limit.window === other.window && limit.usedPercent === other.usedPercent && limit.resetsAt === other.resetsAt;
+      })
+    );
+  }
+  if ('unavailable' in a && 'unavailable' in b) return (a.reason ?? null) === (b.reason ?? null);
+  return false;
+}
+
+/** Whether two usage reports say the same thing. */
+export function sameRunnerUsage(a: RunnerUsageLimits, b: RunnerUsageLimits): boolean {
+  return sameUsageTool(a.claude, b.claude) && sameUsageTool(a.cursor, b.cursor);
+}
+
+/**
+ * The `agentRunners` patch for a usage report from a ping, or null. Written
+ * only when the stored report is missing or RUNNER_USAGE_WRITE_MS old or more,
+ * and only when the report differs from the stored one. A ping with no report
+ * (a runner below protocol 9) never touches the stored fields.
+ */
+export function runnerUsagePatch(
+  stored: { usageLimits?: RunnerUsageLimits | null; usageReportedAt?: number | null } | null | undefined,
+  usage: RunnerUsageLimits | null | undefined,
+  now: number,
+): { usageLimits: RunnerUsageLimits; usageReportedAt: number } | null {
+  if (!usage) return null;
+  const reportedAt = stored?.usageReportedAt;
+  if (reportedAt != null && now - reportedAt < RUNNER_USAGE_WRITE_MS) return null;
+  if (stored?.usageLimits && sameRunnerUsage(stored.usageLimits, usage)) return null;
+  return { usageLimits: usage, usageReportedAt: now };
+}
 
 /** The Mac app's self-update phase. `version` on downloading, ready and installing; `reason` on failed. */
 export type RunnerAppUpdate = {

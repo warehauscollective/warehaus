@@ -48,7 +48,9 @@ import {
   RUNNER_PAIR_PATHS,
   RUNNER_PATHS,
   RUNNER_PROTOCOL_HEADER,
+  USAGE_LIMITS_PROTOCOL,
   appUpdatePhase,
+  usageLimitsReport,
 } from '@warehaus/runner-protocol';
 import { internal } from './_generated/api';
 import { httpAction, type ActionCtx } from './_generated/server';
@@ -171,6 +173,8 @@ export const agentHttp = httpAction(async (ctx, request) => {
   // A ping says whether the runner takes assist jobs; asking for one says it does. Stored only when it changes.
   // Where the Mac app's self-update stands, on a ping only, cleaned. Stored only when it changes.
   const appUpdate = path === RUNNER_PATHS.ping ? appUpdatePhase(body.appUpdate) : null;
+  // Protocol 9: the plan limits used on the runner's Mac, on a ping only, cleaned. Stored at most once every 5 minutes, only when changed.
+  const usage = path === RUNNER_PATHS.ping && protocolVersion >= USAGE_LIMITS_PROTOCOL ? usageLimitsReport(body.usage) : null;
   const assist = path === RUNNER_PATHS.assistClaim ? true : path === RUNNER_PATHS.ping && typeof body.assist === 'boolean' ? body.assist : undefined;
   // Protocol 8: claim and ping answers list the local previews this runner hosts.
   // A claim reads them after it is made, so a preview the claim starts is in the same answer.
@@ -184,6 +188,7 @@ export const agentHttp = httpAction(async (ctx, request) => {
     ...(held.length ? { alive: held } : {}),
     ...(appVersion ? { appVersion } : {}),
     ...(appUpdate ? { appUpdate } : {}),
+    ...(usage ? { usage } : {}),
     ...(assist !== undefined ? { assist } : {}),
     ...(wantsPreviews ? { previews: true } : {}),
   });

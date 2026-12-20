@@ -3,6 +3,7 @@ import { v } from 'convex/values';
 import { fieldStamp } from './_lib/outboxKind';
 import { projectListViewFields } from './_lib/projectListViewFields';
 import { runnerAppUpdateValidator } from './_lib/runnerAppUpdate';
+import { runnerUsageLimitsValidator } from './_lib/runnerUsageLimits';
 
 /**
  * Portal Convex schema — separate deployment from Motoko/agent.
@@ -968,6 +969,16 @@ export default defineSchema({
      * Absent until an app that reports it pings. Stored only when it changed.
      */
     appUpdate: v.optional(runnerAppUpdateValidator),
+    /**
+     * Protocol 9 (ADR-0012): the plan limits used by the Claude and Cursor
+     * accounts signed in on that Mac, from a ping, cleaned by
+     * `usageLimitsReport` in packages/runner-protocol. Written at most once
+     * every 5 minutes and only when it changed (`runnerUsagePatch`). Staff
+     * only: read by the admin `runnerHealth` query, never by a client query.
+     */
+    usageLimits: v.optional(runnerUsageLimitsValidator),
+    /** When the Portal stored `usageLimits`. */
+    usageReportedAt: v.optional(v.number()),
   })
     .index('by_runnerId', ['runnerId'])
     .index('by_registeredAt', ['registeredAt']),
