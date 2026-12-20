@@ -21,7 +21,7 @@
     "test:deploy-report": "node --test scripts/deploy-report.test.mjs",
     "test:deploy-test-failure": "node --test scripts/deploy-test-failure.test.mjs",
     "runner": "node tools/runner/src/cli.mjs",
-    "test:runner": "node --test tools/runner/src/lib.test.mjs tools/runner/src/cursorFlow.test.mjs tools/runner/src/clone.test.mjs tools/runner/src/cleanup.test.mjs tools/runner/src/designCheck.test.mjs tools/runner/src/deployResolve.test.mjs packages/runner-protocol/index.test.mjs",
+    "test:runner": "node --test tools/runner/src/lib.test.mjs tools/runner/src/cursorFlow.test.mjs tools/runner/src/clone.test.mjs tools/runner/src/cleanup.test.mjs tools/runner/src/designCheck.test.mjs tools/runner/src/deployResolve.test.mjs tools/runner/src/preview.test.mjs packages/runner-protocol/index.test.mjs",
     "build": "turbo run build",
     "build:web": "turbo run build --filter=@warehaus/web",
     "build:portal": "turbo run build --filter=@warehaus/portal",

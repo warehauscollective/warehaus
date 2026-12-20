@@ -513,6 +513,15 @@ export function runnerClient({ url, token, runnerId, fetch: fetchImpl = globalTh
     assistResult: ({ jobId, text, error }) =>
       post(RUNNER_PATHS.assistResult, { jobId, ...(typeof text === 'string' ? { text } : { error: String(error ?? 'No answer') }) }),
     appRelease: () => post(RUNNER_APP_RELEASE_PATH, {}),
+    // Protocol 8: one milestone's local preview state (starting, live, stopped, failed), sent only when it changes.
+    // `port` goes with Live; `reason` with Stopped or Failed.
+    localPreview: ({ milestoneId, state, port, reason }) =>
+      post(RUNNER_PATHS.localPreview, {
+        milestoneId,
+        state,
+        ...(Number.isInteger(port) ? { port } : {}),
+        ...(typeof reason === 'string' && reason ? { reason } : {}),
+      }),
     // The runner revoking its own registration, for Remove this runner in the app.
     unpair: () => post(RUNNER_PATHS.unpair, {}),
     event: ({ runId, type, summary }) => post(RUNNER_PATHS.events, { runId, type, summary }),

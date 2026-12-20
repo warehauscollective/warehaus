@@ -9,7 +9,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { findChrome, launchChrome, signIn } from './browser.mjs';
 import {
@@ -33,6 +33,8 @@ import { collectEvidence, DEPLOY_RESOLVE_REASONS, deployResolveArgs, deployResol
 import { cursorBuild } from './drivers/cursorBuild.mjs';
 import { runInstall, runUninstall } from './install.mjs';
 import { repoTools } from './repo.mjs';
+import { hostedPreviews, previewManager, removePreviewWorktrees } from './preview.mjs';
+import { parseEnv } from '../../../scripts/preflight-portal-dev.mjs';
 import {
   deleteCursorKey,
   deleteKeychainSecret,
@@ -143,9 +145,82 @@ function honourStops(reply) {
  */
 const APP_VERSION = (process.env.WAREHAUS_APP_VERSION ?? '').trim() || undefined;
 
-/** A ping, with any stop in its answer honoured and any merged branch it names cleaned up. */
+/** A ping, with any stop in its answer honoured, any merged branch it names cleaned up, and its local previews followed. */
 async function ping(config, body) {
-  return tidy(config, honourStops(await client(config).ping({ ...body, appVersion: APP_VERSION, assist: true })));
+  return tidy(config, followPreviews(honourStops(await client(config).ping({ ...body, appVersion: APP_VERSION, assist: true }))));
+}
+
+/**
+ * Automatic local previews (protocol 8). Set once the config exists in main().
+ * Claim and ping answers list the previews this runner hosts; the manager
+ * starts, stops and restarts them in the background. See preview.mjs.
+ */
+let previews = null;
+function followPreviews(reply) {
+  const list = hostedPreviews(reply);
+  if (previews && list) previews.sync(list).catch((error) => say(`Local preview: ${error.message}`));
+  return reply;
+}
+
+/** Every clone under ~/warehaus-runner/repos/<owner>/<name>. */
+function runnerClones() {
+  const root = join(runnerHome, 'repos');
+  const out = [];
+  if (!existsSync(root)) return out;
+  for (const owner of readdirSync(root, { withFileTypes: true })) {
+    if (!owner.isDirectory()) continue;
+    for (const repo of readdirSync(join(root, owner.name), { withFileTypes: true })) {
+      if (repo.isDirectory() && existsSync(join(root, owner.name, repo.name, '.git'))) out.push(join(root, owner.name, repo.name));
+    }
+  }
+  return out;
+}
+
+/** A clone that has the milestone branch, for a preview the Portal lists before any claim named its repository. */
+function cloneWithBranch(branch) {
+  return (
+    runnerClones().find(
+      (dir) => git(dir, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${branch}`]).ok || git(dir, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]).ok,
+    ) ?? null
+  );
+}
+
+/**
+ * The shared dev settings for a preview server: the clone's apps/portal/.env.local,
+ * else the environment of this runner's design check setup. Checked by
+ * preview:pr's guard before any server starts; never printed.
+ */
+function previewSettings(clone) {
+  const envFile = join(clone, 'apps', 'portal', '.env.local');
+  if (existsSync(envFile)) return parseEnv(readFileSync(envFile, 'utf8'));
+  const loaded = loadDesignCheckSetup(runnerHome, `${basename(dirname(clone))}/${basename(clone)}`);
+  return loaded.ok ? loaded.setup.env : null;
+}
+
+function startPreviews(config) {
+  previews = previewManager({
+    git,
+    startProcess,
+    portInUse,
+    report: (body) => client(config).localPreview(body),
+    findRepo: cloneWithBranch,
+    buildDirFor: (clone, branch) => tools.worktreeDir(clone, branch),
+    readEnv: previewSettings,
+    baseEnv: childEnv(process.env, {}),
+    processEnv: process.env,
+    say,
+  });
+  // Exit, a signal, or the app going away: every preview server ends with the runner.
+  process.on('exit', () => previews?.stopAllNow());
+  process.on('SIGINT', () => process.exit(130));
+  process.on('SIGTERM', () => process.exit(143));
+}
+
+/** A claimed milestone's clone and name, so its preview knows where to run and what to call it. */
+function rememberForPreview(milestone) {
+  if (!previews || !milestone?.id) return;
+  const name = typeof milestone.repo === 'string' ? milestone.repo : '';
+  previews.remember({ ...milestone, repo: name ? clonePath(runnerHome, name) : null });
 }
 
 /** The repository and branch each run in progress works on, so a branch in use is never cleaned up. */
@@ -399,6 +474,8 @@ async function doTask(config, work) {
       });
       return;
     }
+    // The milestone's local preview takes the push: fast-forward, npm install only on a lockfile change, Next hot reloads.
+    previews?.refresh(work.milestone.id).catch((error) => say(`Local preview: ${error.message}`));
   }
   const prUrl = outcome.commitSha ? ensurePullRequest(dir, work) : null;
   // The end of Claude's output goes with a failed run only, never with a blocked or done one.
@@ -829,6 +906,8 @@ async function runRemove({ production }) {
       say(`Could not revoke ${id} in the Portal: ${env.error}`);
     }
   }
+  // Preview worktrees go with the runner, never forced. The Portal stopped their previews when it revoked the runner.
+  for (const clone of runnerClones()) removePreviewWorktrees(git, clone, say);
   runUninstall({ production, say });
   // The Cursor key goes with the runner: it is this Mac's, kept for this runner only.
   const keychainGone = deleteKeychainSecret(deployment.name, id) && deleteCursorKey();
@@ -945,6 +1024,7 @@ async function main() {
   say(`Runner ${config.id} · ${config.mode} · ${serves} · ${new URL(config.url).hostname}`);
   say(`Claude runs use ${agentLabel(config)}`);
   report('started', { runnerId: config.id, production: config.production, paused: control.paused });
+  if (!parsed.options.once) startPreviews(config);
   const slots = runSlots(parsed.options.parallel);
   heldRuns = () => slots.held();
   if (slots.size > 1) say(`Works up to ${slots.size} milestones at once`);
@@ -1031,7 +1111,11 @@ async function main() {
         await waitBusy(config);
         continue;
       }
-      if (!pausedReported) report('paused');
+      if (!pausedReported) {
+        report('paused');
+        // A paused runner hosts no previews. The Portal stops them too, with "Runner paused".
+        await previews?.stopAll().catch((error) => say(`Local preview: ${error.message}`));
+      }
       pausedReported = true;
       await ping(config, { paused: true }).catch((error) => say(error.message));
       await wakeableSleep(HEARTBEAT_MS);
@@ -1073,6 +1157,9 @@ async function main() {
           ...(supervised ? { paused: false } : {}),
         }),
       );
+      // A claim on a Building milestone makes this runner its preview host, and the answer's list already names it.
+      rememberForPreview(work.milestone);
+      followPreviews(work);
       // The claim's own run starts first, so its branch counts as in use.
       if (work.kind !== 'task' && work.kind !== 'planning' && work.kind !== 'build' && work.kind !== GRILLING_KIND) await tidy(config, work);
       failures = 0;

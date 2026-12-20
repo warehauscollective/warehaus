@@ -5,6 +5,12 @@
  * and never pushes functions.
  *
  *   npm run preview:pr -- <branch>
+ *   npm run preview:pr -- <branch> --follow
+ *
+ * --follow checks origin about every 60 seconds, fast-forwards the branch,
+ * reruns npm install only when package-lock.json changed, and leaves Next to
+ * hot reload. The runner's automatic previews (tools/runner/src/preview.mjs)
+ * use the same fastForward and lockfileChanged.
  */
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
@@ -196,6 +202,90 @@ export function switchAndInstallSteps({ branch, localExists }) {
   return steps;
 }
 
+/** How often --follow checks origin. */
+export const FOLLOW_INTERVAL_MS = 60_000;
+
+/**
+ * Reads `--follow` and the one branch from the arguments after the script.
+ * Returns `{ branch, follow }`, or throws the usage line.
+ */
+export function parsePreviewArgs(argv) {
+  const usage = 'preview: pass one branch. Usage: npm run preview:pr -- <branch> [--follow]';
+  const follow = argv.includes('--follow');
+  const rest = argv.filter((arg) => arg !== '--follow');
+  if (rest.length !== 1 || !rest[0]) throw new Error(usage);
+  assertBranchName(rest[0]);
+  return { branch: rest[0], follow };
+}
+
+/**
+ * True when package-lock.json differs between two commits, so npm install
+ * has to run again. A diff that fails counts as changed, so nothing is missed.
+ * `git(cwd, args)` answers `{ ok, out }`.
+ */
+export function lockfileChanged(git, cwd, from, to) {
+  if (!from || !to || from === to) return false;
+  const diff = git(cwd, ['diff', '--name-only', from, to, '--', 'package-lock.json']);
+  return !diff.ok || String(diff.out ?? '').trim() !== '';
+}
+
+/**
+ * Fetches the branch from origin and fast-forwards the checkout in `cwd` to it.
+ * Only `merge --ff-only`: never reset, rebase or force. Works on a branch
+ * checkout and on a detached worktree alike. A checkout already at or ahead of
+ * origin is left as it is.
+ *
+ * Returns `{ ok: true, changed, lockfileChanged, before, after }` or
+ * `{ ok: false, error }`. `git(cwd, args)` answers `{ ok, out }`.
+ */
+export function fastForward(git, cwd, branch) {
+  assertBranchName(branch);
+  const remote = `refs/remotes/origin/${branch}`;
+  if (!git(cwd, ['fetch', '--quiet', 'origin', `refs/heads/${branch}:${remote}`]).ok) {
+    return { ok: false, error: failureMessage('fetch') };
+  }
+  const head = git(cwd, ['rev-parse', 'HEAD']);
+  const target = git(cwd, ['rev-parse', '--verify', '--quiet', remote]);
+  if (!head.ok || !target.ok) return { ok: false, error: failureMessage('missing-branch') };
+  const before = String(head.out).trim();
+  const after = String(target.out).trim();
+  const same = { ok: true, changed: false, lockfileChanged: false, before, after: before };
+  if (before === after) return same;
+  // Origin is behind this checkout: nothing to take.
+  if (git(cwd, ['merge-base', '--is-ancestor', after, before]).ok) return same;
+  if (!git(cwd, ['merge-base', '--is-ancestor', before, after]).ok) return { ok: false, error: failureMessage('merge') };
+  if (!git(cwd, ['merge', '--ff-only', '--quiet', after]).ok) return { ok: false, error: failureMessage('merge') };
+  return { ok: true, changed: true, lockfileChanged: lockfileChanged(git, cwd, before, after), before, after };
+}
+
+/**
+ * --follow: every `intervalMs`, fast-forward the branch and rerun npm install
+ * when package-lock.json changed. Next hot reloads the rest. A failed check is
+ * said and tried again next time. Ends when `stopped()` is true.
+ *
+ * @param {{ git: Function, cwd: string, branch: string, install: () => Promise<boolean> | boolean,
+ *   sleep: (ms: number) => Promise<void>, stopped?: () => boolean, say?: (line: string) => void, intervalMs?: number }} options
+ */
+export async function followLoop({ git, cwd, branch, install, sleep, stopped = () => false, say = () => {}, intervalMs = FOLLOW_INTERVAL_MS }) {
+  assertBranchName(branch);
+  while (!stopped()) {
+    await sleep(intervalMs);
+    if (stopped()) return;
+    const result = fastForward(git, cwd, branch);
+    if (!result.ok) {
+      say(`${result.error} Trying again in ${Math.round(intervalMs / 1000)} seconds.`);
+      continue;
+    }
+    if (!result.changed) continue;
+    say(`Fast-forwarded ${branch} to ${result.after.slice(0, 7)}.`);
+    if (result.lockfileChanged) {
+      say('package-lock.json changed. Installing dependencies.');
+      const installed = await install();
+      say(installed ? 'Dependencies installed.' : 'preview: npm install failed. The server keeps running.');
+    }
+  }
+}
+
 export function failureMessage(kind) {
   switch (kind) {
     case 'fetch':
@@ -256,12 +346,13 @@ function runQuiet(command, args, kind) {
   );
 }
 
+function gitAt(cwd, args) {
+  const result = spawnSync('git', args, { cwd, encoding: 'utf8', env: commandEnv(), stdio: ['ignore', 'pipe', 'pipe'] });
+  return { ok: Boolean(result && !result.error && result.status === 0), out: String(result?.stdout ?? '').trim() };
+}
+
 function main() {
-  const branch = process.argv[2];
-  if (!branch || process.argv.length > 3) {
-    throw new Error('preview: pass one branch. Usage: npm run preview:pr -- <branch>');
-  }
-  assertBranchName(branch);
+  const { branch, follow } = parsePreviewArgs(process.argv.slice(2));
 
   const status = capture('git', ['status', '--porcelain']);
   assertCommand(status, 'status');
@@ -315,6 +406,23 @@ function main() {
   });
   process.on('SIGINT', () => stop(130));
   process.on('SIGTERM', () => stop(143));
+
+  if (follow) {
+    console.log(`Following origin/${branch}. Checking about every ${FOLLOW_INTERVAL_MS / 1000} seconds.`);
+    followLoop({
+      git: gitAt,
+      cwd: root,
+      branch,
+      install: () => new Promise((done) => {
+        const npm = spawn('npm', ['install'], { cwd: root, env: commandEnv(), stdio: 'ignore' });
+        npm.on('error', () => done(false));
+        npm.on('close', (code) => done(code === 0));
+      }),
+      sleep: (ms) => new Promise((done) => setTimeout(done, ms).unref()),
+      stopped: () => stopping,
+      say: (line) => console.log(line),
+    }).catch(() => console.error('preview: follow stopped. The server keeps running.'));
+  }
 }
 
 const isMain = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;

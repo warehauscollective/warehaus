@@ -130,6 +130,18 @@ describe('run usage contract', () => {
     assert.equal(RUNNER_PATHS.localPreview, '/agent/local-preview');
   });
 
+  it('reports a local preview state with its port or reason only', async () => {
+    const { seen, fetch } = recorder();
+    const api = runnerClient({ url: 'u', token: 't', runnerId: 'r', fetch });
+    await api.localPreview({ milestoneId: 'm1', state: 'live', port: 3101 });
+    await api.localPreview({ milestoneId: 'm1', state: 'stopped', reason: 'Stopped to make room for Two' });
+    await api.localPreview({ milestoneId: 'm1', state: 'starting', port: null, reason: '' });
+    assert.equal(seen[0].url, `u${RUNNER_PATHS.localPreview}`);
+    assert.deepEqual(seen[0].body, { milestoneId: 'm1', state: 'live', port: 3101 });
+    assert.deepEqual(seen[1].body, { milestoneId: 'm1', state: 'stopped', reason: 'Stopped to make room for Two' });
+    assert.deepEqual(seen[2].body, { milestoneId: 'm1', state: 'starting' });
+  });
+
   it('tidies the agent shape', () => {
     assert.deepEqual(runAgent(agent), agent);
     assert.deepEqual(runAgent({ model: 'opus', effort: 'high' }), { model: 'opus', effort: 'high' });
