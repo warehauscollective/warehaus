@@ -28,6 +28,7 @@ import {
   pauseConfirmations,
   attentionForStatus,
   SUPERVISOR_PREFIX,
+  supervisorAppUpdate,
   supervisorCommand,
   supervisorLine,
   mapCursorCommits,
@@ -879,6 +880,16 @@ describe('runner Mac app supervision', () => {
     assert.equal(supervisorCommand(' Resume '), 'resume');
     assert.equal(supervisorCommand('rm -rf /'), null);
     assert.equal(supervisorCommand(''), null);
+    assert.equal(supervisorCommand('update {"phase":"ready","version":"1.2"}'), null);
+  });
+
+  it('reads the Mac app update phase the app writes on stdin', () => {
+    assert.deepEqual(supervisorAppUpdate('update {"phase":"ready","version":"1.2"}\n'), { phase: 'ready', version: '1.2' });
+    assert.deepEqual(supervisorAppUpdate('update {"phase":"failed","reason":"macOS didn\'t accept it"}'), { phase: 'failed', reason: "macOS didn't accept it" });
+    assert.deepEqual(supervisorAppUpdate('update {"phase":"up-to-date"}'), { phase: 'up-to-date' });
+    for (const bad of ['pause', 'update', 'update {', 'update {"phase":"nope"}', 'update {"phase":"ready"}', '']) {
+      assert.equal(supervisorAppUpdate(bad), null);
+    }
   });
 
   it('confirms every pause the app asks for, even one sent while already paused', () => {

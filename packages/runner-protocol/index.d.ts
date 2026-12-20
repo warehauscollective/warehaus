@@ -128,6 +128,12 @@ export declare function stopRequests(reply: unknown): string[];
 export type BranchCleanupRequest = { milestoneId: string; repo: string; branch: string; mergedAt: number };
 export declare function cleanupRequests(reply: unknown): BranchCleanupRequest[];
 export declare const MILESTONE_BRANCH: RegExp;
+export declare const APP_UPDATE_PHASES: readonly ['up-to-date', 'downloading', 'ready', 'installing', 'failed', 'not-writable'];
+export type AppUpdatePhaseName = (typeof APP_UPDATE_PHASES)[number];
+/** Where the Mac app's self-update stands. `version` on downloading, ready and installing; `reason` on failed. */
+export type AppUpdatePhase = { phase: AppUpdatePhaseName; version?: string; reason?: string };
+export declare const APP_UPDATE_REASON_MAX: number;
+export declare function appUpdatePhase(value: unknown): AppUpdatePhase | null;
 export declare function isMilestoneBranch(value: unknown): value is string;
 
 export type RunnerClient = {
@@ -145,7 +151,7 @@ export type RunnerClient = {
     /** This runner takes milestone form assist jobs. Absent means "not saying". */
     assist?: boolean;
   }): Promise<Record<string, unknown>>;
-  ping(input?: { paused?: boolean; held?: string[]; appVersion?: string; assist?: boolean }): Promise<Record<string, unknown>>;
+  ping(input?: { paused?: boolean; held?: string[]; appVersion?: string; appUpdate?: AppUpdatePhase | null; assist?: boolean }): Promise<Record<string, unknown>>;
   /** The oldest queued milestone form assist job for a project this runner serves, or `{ job: null }`. */
   assistClaim(input?: { repos?: string[]; paused?: boolean }): Promise<Record<string, unknown>>;
   /** An assist job's answer: `text`, or `error` when Claude could not answer. */

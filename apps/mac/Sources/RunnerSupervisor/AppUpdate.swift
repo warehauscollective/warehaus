@@ -220,6 +220,27 @@ extension UpdatePhase {
         case .upToDate, .checking, .failed, .notWritable: return nil
         }
     }
+
+    /// The line the app writes on the runner's stdin so the runner sends the
+    /// phase with each ping: `update {"phase":"ready","version":"1.2"}`
+    /// (supervisorAppUpdate in tools/runner/src/lib.mjs). Nil while checking,
+    /// which says nothing new: the Portal keeps the last phase.
+    public var runnerLine: String? {
+        var fields: [String: String]
+        switch self {
+        case .checking: return nil
+        case .upToDate: fields = ["phase": "up-to-date"]
+        case let .downloading(version): fields = ["phase": "downloading", "version": version]
+        case let .ready(version): fields = ["phase": "ready", "version": version]
+        case let .installing(version): fields = ["phase": "installing", "version": version]
+        case let .failed(reason): fields = ["phase": "failed", "reason": reason]
+        case .notWritable: fields = ["phase": "not-writable"]
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        guard let data = try? encoder.encode(fields), let json = String(data: data, encoding: .utf8) else { return nil }
+        return "update \(json)"
+    }
 }
 
 // MARK: - After the swap

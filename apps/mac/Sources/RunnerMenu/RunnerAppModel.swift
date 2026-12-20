@@ -22,6 +22,8 @@ public protocol RunnerControl: AnyObject {
     func repeatUpdateHold()
     /// The update did not install: take work again unless paused.
     func releaseUpdateHold()
+    /// Where self-update stands, sent on to the runner for its pings.
+    func reportUpdate(_ phase: UpdatePhase)
 }
 
 extension RunnerSupervisor: RunnerControl {
@@ -92,6 +94,11 @@ public final class RunnerAppModel: ObservableObject {
         versionLine = updater.versionLine
         updater.$phase
             .sink { [weak self] _ in DispatchQueue.main.async { self?.refresh() } }
+            .store(in: &bag)
+        // The runner sends the phase with each ping, so the Portal can say why this Mac is behind.
+        updater.$phase
+            .removeDuplicates()
+            .sink { [weak self] phase in DispatchQueue.main.async { self?.control.reportUpdate(phase) } }
             .store(in: &bag)
 
         control.state

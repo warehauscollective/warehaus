@@ -77,6 +77,8 @@ public final class FixtureControl: RunnerControl {
         holdForUpdate()
     }
 
+    public func reportUpdate(_ phase: UpdatePhase) {}
+
     public func releaseUpdateHold() {
         var (snapshot, paused) = subject.value
         snapshot.heldForUpdate = false

@@ -78,6 +78,7 @@ import {
   pauseConfirmations,
   selectDriver,
   STOPPED,
+  supervisorAppUpdate,
   supervisorCommand,
   supervisorLine,
   taskOutcome,
@@ -105,7 +106,11 @@ function report(type, fields = {}) {
  * every heartbeat; a run in progress finishes first ("Pause after this run").
  * `wake` cuts a wait short so Pause and Resume take effect at once.
  */
-const control = { paused: false, wake: null, changed: 0 };
+/**
+ * `appUpdate` is the Mac app's self-update phase from its last `update` line on
+ * stdin, sent with each ping. Null until the app says, and outside the app.
+ */
+const control = { paused: false, wake: null, changed: 0, appUpdate: null };
 
 /**
  * The runs in progress, sent with every ping so each gets a sign of life
@@ -146,7 +151,7 @@ const APP_VERSION = (process.env.WAREHAUS_APP_VERSION ?? '').trim() || undefined
 
 /** A ping, with any stop in its answer honoured and any merged branch it names cleaned up. */
 async function ping(config, body) {
-  return tidy(config, honourStops(await client(config).ping({ ...body, appVersion: APP_VERSION, assist: true })));
+  return tidy(config, honourStops(await client(config).ping({ ...body, appVersion: APP_VERSION, appUpdate: control.appUpdate, assist: true })));
 }
 
 /** The repository and branch each run in progress works on, so a branch in use is never cleaned up. */
@@ -191,6 +196,12 @@ const pauses = pauseConfirmations();
 function listenForCommands() {
   const lines = createInterface({ input: process.stdin });
   lines.on('line', (line) => {
+    // The update phase rides on the next ping; it does not wake the runner.
+    const update = supervisorAppUpdate(line);
+    if (update) {
+      control.appUpdate = update;
+      return;
+    }
     const command = supervisorCommand(line);
     if (!command) return;
     control.paused = command === 'pause';

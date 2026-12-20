@@ -271,10 +271,30 @@ export function runnerVersionCopy(view: RunnerHealthView, now: number): RunnerVe
     meta: `${onMac} on ${pick.id} · latest ${latest.version}`,
     field: `Mac app ${onMac} on this Mac · latest ${latest.version}`,
     // An app that sends no version is from before automatic updates and needs the one manual download.
-    helper: pick.appVersion
-      ? `${pick.id} updates itself at its next check, within 15 minutes of coming online.`
-      : RUNNER_BEFORE_AUTO_UPDATES,
+    helper: pick.appVersion ? runnerBehindHelper(pick.id, pick.appUpdate) : RUNNER_BEFORE_AUTO_UPDATES,
   };
+}
+
+/**
+ * Why a Behind runner that updates itself has not, from the update phase its
+ * last ping reported. With no phase, or up to date (its last check found
+ * nothing newer), it was asleep or offline and updates at its next check.
+ */
+export function runnerBehindHelper(runner: string, update: RunnerAppUpdate | null | undefined): string {
+  switch (update?.phase) {
+    case 'downloading':
+      return `${runner} is downloading ${update.version ?? 'the update'} now.`;
+    case 'ready':
+      return `${runner} downloaded ${update.version ?? 'the update'} but has not installed it: it is waiting for the runner to stop between runs.`;
+    case 'installing':
+      return `${runner} is installing ${update.version ?? 'the update'} now. The runner restarts on its own.`;
+    case 'failed':
+      return `${runner} tried to update and could not${update.reason ? `: ${update.reason}` : ''}.`;
+    case 'not-writable':
+      return `${runner} cannot update itself where the Mac app is. Move Warehaus Portal to Applications, or download the Mac app again.`;
+    default:
+      return `${runner} updates itself at its next check, within 15 minutes of coming online.`;
+  }
 }
 
 /** The second line of one runner in the Runners list: "Version 1.4 · up to date · seen 4 min ago". */

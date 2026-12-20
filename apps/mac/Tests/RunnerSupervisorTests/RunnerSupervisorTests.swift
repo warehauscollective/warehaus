@@ -169,6 +169,23 @@ final class RunnerSupervisorTests: XCTestCase {
         XCTAssertFalse(pauseStore.paused)
     }
 
+    func testTheUpdatePhaseGoesToTheRunnerOnceAndAgainAfterARestart() throws {
+        let runner = supervisor()
+        runner.reportUpdate(.ready(version: "1.2"))
+        runner.start()
+        let first = try XCTUnwrap(processes.last)
+        XCTAssertEqual(first.sent, [#"update {"phase":"ready","version":"1.2"}"#])
+        runner.reportUpdate(.ready(version: "1.2"))
+        runner.reportUpdate(.checking)
+        XCTAssertEqual(first.sent.count, 1)
+        runner.reportUpdate(.failed(reason: "macOS didn't accept it"))
+        XCTAssertEqual(first.sent.last, #"update {"phase":"failed","reason":"macOS didn't accept it"}"#)
+        runner.restart()
+        let second = try XCTUnwrap(processes.last)
+        XCTAssertFalse(first === second)
+        XCTAssertEqual(second.sent, [#"update {"phase":"failed","reason":"macOS didn't accept it"}"#])
+    }
+
     func testPauseDuringARunKeepsWorkingUntilTheRunnerSaysPaused() throws {
         let runner = supervisor()
         runner.start()
