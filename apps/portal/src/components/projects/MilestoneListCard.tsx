@@ -23,6 +23,7 @@ import {
   fieldStyle,
 } from './milestoneChrome';
 import { statusGrillAction } from './milestoneGrillView';
+import { OpenInMogbotButton } from './OpenInMogbotButton';
 import { LocalPreviewLink, LocalPreviewPanel, type LocalPreviewFacts } from './LocalPreview';
 import { AWAITING_MERGE_LINE, milestoneTileHeadline, milestoneTileStatus, ProgressCopy, tileMetaLine, StaffOnlyChip, taskTotal, boardTaskCounts } from './milestoneTile';
 
@@ -632,10 +633,12 @@ export function MilestoneListCard({
             />
           ) : null}
           {mogbotUrl ? (
-            <a data-testid="milestone-open-in-mogbot" className={narrow ? undefined : 'lg:order-1'} href={mogbotUrl} style={linkButtonStyle(false)}>
-              <Icon name="Code" />
-              Open in Mogbot
-            </a>
+            <OpenInMogbotButton
+              className={narrow ? undefined : 'lg:order-1'}
+              url={mogbotUrl}
+              runActive={milestone.runActive === true}
+              narrow={narrow || viewportSheet}
+            />
           ) : null}
           {staff && figmaUrl ? (
             <a data-testid="milestone-figma" className="lg:order-3" href={figmaUrl} target="_blank" rel="noreferrer" style={linkButtonStyle(false)}>

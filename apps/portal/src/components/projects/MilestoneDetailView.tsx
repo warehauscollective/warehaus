@@ -45,7 +45,8 @@ import {
 import { type RoadmapProject, type MilestoneActivityItem, type ResourceChoice, type FixturePatch, lastReviewLabel, resourceAudienceLine, taskTotal, boardTaskCounts, nestedCopy, milestoneDetachOptions, inclusiveProgressCopy, fixtureOwnerChoices } from './milestoneTile';
 import { ActivityList } from './roadmapParts';
 import { MoreMenu, EditDialog } from './MilestoneForms';
-import { MilestoneLoopLive, fixtureLoopModel, loopSubtitleLine, milestoneLoopSubtitle } from './MilestoneLoop';
+import { MilestoneLoopLive, fixtureLoopModel, loopHoldsMogbot, loopSubtitleLine, milestoneLoopSubtitle } from './MilestoneLoop';
+import { OpenInMogbotButton } from './OpenInMogbotButton';
 import type { MilestoneTaskActions } from './milestoneBoard';
 import { milestoneNestedToOpen, milestoneTaskToOpen } from './milestoneBoard';
 import { MilestoneTaskBoard, type MoveTaskStatus } from './MilestoneTaskBoard';
@@ -677,6 +678,10 @@ export function MilestoneDetailView({
             {edits.fields}
           </div>
           <div className="flex min-w-0 flex-1 flex-col gap-6">
+            {/* Open in Mogbot sits in the loop's Branch · PR while it builds; at any other status but Shipped it leads the column. */}
+            {staff && milestone.mogbotUrl && !(loop && loopHoldsMogbot(milestone, fixtures, loopPreview)) ? (
+              <OpenInMogbotButton url={milestone.mogbotUrl} runActive={milestone.runActive === true} narrow={phone} />
+            ) : null}
             {loop}
             {staff ? (
               <MilestoneGrillCard

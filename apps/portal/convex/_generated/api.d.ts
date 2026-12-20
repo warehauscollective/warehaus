@@ -99,6 +99,7 @@ import type * as deploys from "../deploys.js";
 import type * as devMailbox from "../devMailbox.js";
 import type * as grillSessions from "../grillSessions.js";
 import type * as http from "../http.js";
+import type * as integrationPrefs from "../integrationPrefs.js";
 import type * as invites from "../invites.js";
 import type * as invitesSync from "../invitesSync.js";
 import type * as mail from "../mail.js";
@@ -252,6 +253,7 @@ declare const fullApi: ApiFromModules<{
   devMailbox: typeof devMailbox;
   grillSessions: typeof grillSessions;
   http: typeof http;
+  integrationPrefs: typeof integrationPrefs;
   invites: typeof invites;
   invitesSync: typeof invitesSync;
   mail: typeof mail;

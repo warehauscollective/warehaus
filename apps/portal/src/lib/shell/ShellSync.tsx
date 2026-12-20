@@ -6,7 +6,7 @@ import { useFixturePreview } from '@/components/providers/FixturePreviewProvider
 import { usePortalData } from '@/hooks/usePortalData';
 import { useSafeQuery } from '@/hooks/useSafeQuery';
 import { isConvexConfigured } from '@/lib/convex/client';
-import { useShell } from './ShellProvider';
+import { useShell, useShellPosterSlot } from './ShellProvider';
 import { attentionAdapterFor, postToShell, type AttentionFeedView } from './attentionSync';
 import { pageActivity, webUpdateMessage } from './shellState';
 
@@ -33,6 +33,7 @@ const WEB_UPDATE_REPORT_MS = 30_000;
  */
 export function ShellSync() {
   const shell = useShell();
+  const setPoster = useShellPosterSlot();
   const { data } = usePortalData();
   const fixtures = useFixturePreview();
   const staff = data.tenant.mode === 'team';
@@ -40,6 +41,12 @@ export function ShellSync() {
   const feed = useSafeQuery<AttentionFeedView>(api.attention.feed, enabled ? {} : 'skip').data;
   const watchWeb = enabled && shell.isMacApp && BUILD_SHA !== '';
   const deployedSha = useSafeQuery<{ sha: string } | null>(api.deploys.webCommit, watchWeb ? {} : 'skip').data?.sha ?? null;
+
+  // useShell().openExternal posts through here: this module is the only one that touches postToShell.
+  useEffect(() => {
+    setPoster((message) => postToShell(window, message));
+    return () => setPoster(null);
+  }, [setPoster]);
 
   useEffect(() => {
     if (!feed) return;
