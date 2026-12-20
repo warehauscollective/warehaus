@@ -437,15 +437,17 @@ export const STOP_RUNNER_TOO_OLD = 'That runner cannot be stopped from the Porta
 export const STOP_KIND_INVALID = 'Only a task run can be stopped.';
 
 /**
- * Whether staff may stop a run. Only a running task run, and only on a runner
- * that honours stop (protocol 5): an older runner would keep working and push.
+ * Whether staff may stop a run. Only a running run of a kind that can be
+ * stopped (a task by default; a deploy diagnosis passes its own kind), and only
+ * on a runner that honours stop (protocol 5): an older runner would keep working.
  */
 export function stopRunDecision(input: {
   run: { status: string; kind: string } | null | undefined;
   runnerProtocol: number | null | undefined;
+  kind?: 'task' | 'deploy_resolve';
 }): { ok: true } | { ok: false; reason: string } {
   if (!input.run || input.run.status !== 'running') return { ok: false, reason: STOP_NO_RUN };
-  if (input.run.kind !== 'task') return { ok: false, reason: STOP_KIND_INVALID };
+  if (input.run.kind !== (input.kind ?? 'task')) return { ok: false, reason: STOP_KIND_INVALID };
   if ((input.runnerProtocol ?? 0) < STOP_RUN_PROTOCOL) return { ok: false, reason: STOP_RUNNER_TOO_OLD };
   return { ok: true };
 }

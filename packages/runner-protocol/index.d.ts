@@ -56,8 +56,23 @@ export declare const DEPLOY_DIAGNOSIS_CATEGORIES: readonly ['transient', 'operat
 export type DeployDiagnosisCategory = (typeof DEPLOY_DIAGNOSIS_CATEGORIES)[number];
 export declare const DEPLOY_DIAGNOSIS_SUMMARY_MAX: number;
 export declare const DEPLOY_DIAGNOSIS_ACTION_MAX: number;
+export declare const DEPLOY_DIAGNOSIS_PLAN_MAX: number;
+export declare const DEPLOY_DIAGNOSIS_FILES_MAX: number;
+export declare const DEPLOY_DIAGNOSIS_FILE_MAX: number;
+export declare const DEPLOY_DIAGNOSIS_STEPS_MAX: number;
+export declare const DEPLOY_DIAGNOSIS_STEP_MAX: number;
 /** Why a deploy failed and what Peter does next. */
-export type DeployDiagnosis = { category: DeployDiagnosisCategory; summary: string; nextAction: string };
+export type DeployDiagnosis = {
+  category: DeployDiagnosisCategory;
+  summary: string;
+  nextAction: string;
+  /** On a `code_fix`: what the fix changes, line breaks kept. */
+  plan?: string;
+  /** On a `code_fix`: repository-relative paths it expects to change. */
+  expectedFiles?: string[];
+  /** On an `operator`: the steps Peter takes by hand, unnumbered. */
+  manualSteps?: string[];
+};
 export declare function deployDiagnosis(input: unknown): { ok: true; diagnosis: DeployDiagnosis } | { ok: false; error: string };
 /** One question in a grilling round. `recommended` is worded so that yes accepts it. */
 export type GrillQuestion = { id: string; title: string; question: string; choices?: string[]; recommended: string };

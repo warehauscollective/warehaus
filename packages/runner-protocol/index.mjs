@@ -144,17 +144,54 @@ export const DEPLOY_RESOLVE_KIND = 'deploy_resolve';
 
 /**
  * What a diagnosis says went wrong: `transient` (press Retry as it is),
- * `operator` (Peter has to do something first), or `code_fix` (the code on
- * `main` has to change).
+ * `operator` (Peter has to do something by hand first, in `manualSteps`), or
+ * `code_fix` (the code on `main` has to change, as `plan` says, in about the
+ * `expectedFiles`).
  */
 export const DEPLOY_DIAGNOSIS_CATEGORIES = Object.freeze(['transient', 'operator', 'code_fix']);
 /** The most characters in a diagnosis's summary and next action. Longer text is cut. */
 export const DEPLOY_DIAGNOSIS_SUMMARY_MAX = 1000;
 export const DEPLOY_DIAGNOSIS_ACTION_MAX = 400;
+/** The most characters in a code fix's plan. Longer text is cut. Line breaks are kept. */
+export const DEPLOY_DIAGNOSIS_PLAN_MAX = 4000;
+/** The most files a code fix names, and characters in each path. Further files are dropped. */
+export const DEPLOY_DIAGNOSIS_FILES_MAX = 20;
+export const DEPLOY_DIAGNOSIS_FILE_MAX = 200;
+/** The most manual steps, and characters in each. Further steps are dropped. */
+export const DEPLOY_DIAGNOSIS_STEPS_MAX = 10;
+export const DEPLOY_DIAGNOSIS_STEP_MAX = 400;
+
+const cutText = (text, max) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
+
+/** A repository-relative path, or '' for anything else: absolute, `..`, a URL, or not a string. */
+function repoPath(value) {
+  const path = oneLine(value).replace(/^\.\//, '');
+  if (!path || path.length > DEPLOY_DIAGNOSIS_FILE_MAX || path.startsWith('/') || /^[a-z]+:/i.test(path)) return '';
+  if (path.split('/').some((part) => part === '..' || part === '')) return '';
+  return path;
+}
+
+/** Plain lines from a list of strings: trimmed, one line each, cut, empty ones dropped, at most `count`. */
+function lines(value, count, max, tidy = (line) => line) {
+  if (!Array.isArray(value)) return [];
+  const out = [];
+  for (const item of value) {
+    const line = tidy(oneLine(item));
+    if (line && !out.includes(line)) out.push(cutText(line, max));
+    if (out.length === count) break;
+  }
+  return out;
+}
+
+/** A step without the number the model put in front of it: the Portal numbers them. */
+const unnumbered = (line) => line.replace(/^(?:step\s*)?\d+[.):]\s*/i, '').trim();
 
 /**
- * Checks and tidies a deploy diagnosis: `{ category, summary, nextAction }`.
- * Both sides use it: the runner before it sends, the Portal before it stores.
+ * Checks and tidies a deploy diagnosis: `{ category, summary, nextAction }`,
+ * plus `plan` and `expectedFiles` on a `code_fix` and `manualSteps` on an
+ * `operator`. A code fix needs a plan and an operator diagnosis needs at least
+ * one step; the other fields are dropped for the other categories. Both sides
+ * use it: the runner before it sends, the Portal before it stores.
  * Returns `{ ok: true, diagnosis }` or `{ ok: false, error }`.
  */
 export function deployDiagnosis(input) {
@@ -162,15 +199,24 @@ export function deployDiagnosis(input) {
   if (!DEPLOY_DIAGNOSIS_CATEGORIES.includes(input.category)) {
     return { ok: false, error: `The category is one of ${DEPLOY_DIAGNOSIS_CATEGORIES.join(', ')}` };
   }
-  const cut = (value, max) => {
-    const line = oneLine(value);
-    return line.length > max ? `${line.slice(0, max - 1)}…` : line;
-  };
+  const cut = (value, max) => cutText(oneLine(value), max);
   const summary = cut(input.summary, DEPLOY_DIAGNOSIS_SUMMARY_MAX);
   if (!summary) return { ok: false, error: 'A diagnosis says what went wrong' };
   const nextAction = cut(input.nextAction, DEPLOY_DIAGNOSIS_ACTION_MAX);
   if (!nextAction) return { ok: false, error: 'A diagnosis says what to do next' };
-  return { ok: true, diagnosis: { category: input.category, summary, nextAction } };
+  const diagnosis = { category: input.category, summary, nextAction };
+  if (input.category === 'code_fix') {
+    const plan = typeof input.plan === 'string' ? cutText(input.plan.replace(/\r\n?/g, '\n').replace(/\n{3,}/g, '\n\n').trim(), DEPLOY_DIAGNOSIS_PLAN_MAX) : '';
+    if (!plan) return { ok: false, error: 'A code fix says what it will change (plan)' };
+    const expectedFiles = lines(input.expectedFiles, DEPLOY_DIAGNOSIS_FILES_MAX, DEPLOY_DIAGNOSIS_FILE_MAX, repoPath);
+    return { ok: true, diagnosis: { ...diagnosis, plan, expectedFiles } };
+  }
+  if (input.category === 'operator') {
+    const manualSteps = lines(input.manualSteps, DEPLOY_DIAGNOSIS_STEPS_MAX, DEPLOY_DIAGNOSIS_STEP_MAX, unnumbered);
+    if (manualSteps.length === 0) return { ok: false, error: 'A diagnosis that needs Peter lists the steps (manualSteps)' };
+    return { ok: true, diagnosis: { ...diagnosis, manualSteps } };
+  }
+  return { ok: true, diagnosis };
 }
 
 /** Whether a claim's answer is a job this protocol knows, and not `none` or a kind from a newer Portal. */

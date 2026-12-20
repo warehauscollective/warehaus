@@ -8,7 +8,8 @@
 import type { Doc, Id } from '../_generated/dataModel';
 import type { MutationCtx } from '../_generated/server';
 import { eventType, shortSha } from './agentRun';
-import { deployFailureLine, stepsDoneOf } from './deploy';
+import { closeAsk, openAsk, projectAskMilestone } from './askStore';
+import { deployFailureLine, deployPartlyDeployed, stepsDoneOf } from './deploy';
 import { uniqueMilestoneBranch } from './milestoneBranchStore';
 import { PORTAL_MILESTONE_TASK_SOURCE } from './milestoneTasks';
 
@@ -117,4 +118,53 @@ export async function openDeployFix(
   });
   await note(milestoneId, 'Opened by Resolve with Claude on a failed deploy');
   return milestoneId;
+}
+
+/** The Ask body for a diagnosis that needs Peter: what failed, then the steps, numbered. Pure. */
+export function deployStepsAskBody(deploy: Pick<Doc<'deployRuns'>, 'sha' | 'workflowUrl'>, diagnosis: { summary: string; manualSteps: readonly string[] }): string {
+  const commit = shortSha(deploy.sha) ?? deploy.sha;
+  return [
+    `Deploy to main of ${commit} needs you. ${diagnosis.summary}`,
+    'Steps to take by hand:',
+    ...diagnosis.manualSteps.map((step, index) => `${index + 1}. ${step}`),
+    'Then press Retry on the project page.',
+    ...(deploy.workflowUrl ? [`Workflow log: ${deploy.workflowUrl}`] : []),
+  ].join('\n');
+}
+
+/**
+ * The Ask on Peter for an `operator` diagnosis: its body is the manual steps,
+ * numbered. It goes on the milestone the failed deploy releases, else the
+ * project's newest one, and is urgent when the deploy is Partly deployed. An
+ * open steps Ask from an earlier diagnosis of the same deploy is closed, so
+ * Peter reads only the newest steps. Null when the deploy run or a milestone
+ * to hold the Ask is gone.
+ */
+export async function openDeployStepsAsk(
+  ctx: MutationCtx,
+  resolution: Doc<'deployResolutions'>,
+  diagnosis: { summary: string; manualSteps: readonly string[] },
+  now: number,
+): Promise<Id<'milestoneNotes'> | null> {
+  const deploy = await ctx.db.get(resolution.runId);
+  if (!deploy || deploy.status === 'done') return null;
+  const earlier = await ctx.db
+    .query('deployResolutions')
+    .withIndex('by_runId', (q) => q.eq('runId', deploy._id))
+    .order('desc')
+    .take(EARLIER_SCAN);
+  for (const row of earlier) {
+    const ask = row._id !== resolution._id && row.askId ? await ctx.db.get(row.askId) : null;
+    if (ask && ask.open === true) await closeAsk(ctx, ask);
+  }
+  const first = deploy.milestoneIds[0] ? await ctx.db.get(deploy.milestoneIds[0]) : null;
+  const milestone = first && first.archivedAt == null ? first : await projectAskMilestone(ctx, deploy.projectId);
+  if (!milestone) return null;
+  return openAsk(ctx, milestone, {
+    reason: 'blocked',
+    body: deployStepsAskBody(deploy, diagnosis),
+    addedBy: 'Troubleshoot & fix',
+    at: now,
+    urgent: deployPartlyDeployed(deploy),
+  });
 }

@@ -1,19 +1,21 @@
 /**
- * Resolve with Claude on a failed Deploy to main run. Peter asks, and the
- * queued row is the `deploy_resolve` job a runner takes to diagnose the
- * failure. Nothing here starts, retries or finishes a deploy.
+ * Troubleshoot & fix on a failed Deploy to main run. Any staff member asks,
+ * and the queued row is the `deploy_resolve` job a runner takes to diagnose
+ * the failure, read only. Staff can stop it. Nothing here starts, retries or
+ * finishes a deploy.
  */
 
 import { v } from 'convex/values';
 import type { Doc, Id } from './_generated/dataModel';
 import type { QueryCtx } from './_generated/server';
+import { STOP_RUNNER_TOO_OLD, stopRunDecision, stoppedReason } from './_lib/agentRun';
 import { DEPLOY_NO_TARGET, deployTargetFor } from './_lib/deploy';
-import { isPeterEmail } from './_lib/milestoneReview';
+import { failResolution } from './_lib/deployResolutionStore';
 import { adminMutation } from './_lib/wrappers';
 
-export const RESOLVE_ONLY_PETER = 'Only Peter can resolve a deploy with Claude';
 export const RESOLVE_NO_RUN = 'This deploy run was not found';
 export const RESOLVE_NOT_FAILED = 'Only a failed deploy can be resolved with Claude';
+export const RESOLVE_NOTHING_TO_STOP = 'No diagnosis is going on for this deploy';
 
 type RequestResult =
   | { ok: true; resolutionId: Id<'deployResolutions'>; created: boolean }
@@ -33,15 +35,12 @@ async function openResolution(ctx: QueryCtx, runId: Id<'deployRuns'>): Promise<D
 }
 
 /**
- * Queues a diagnosis of a failed run. Peter only. While one is open, asking
- * again returns it and queues nothing.
+ * Queues a diagnosis of a failed run (Troubleshoot & fix). Any staff member.
+ * While one is open, asking again returns it and queues nothing.
  */
 export const request = adminMutation({
   args: { runId: v.id('deployRuns') },
   handler: async (ctx, args): Promise<RequestResult> => {
-    if (ctx.identity.role !== 'Warehaus Staff' || !isPeterEmail(ctx.identity.email)) {
-      return { ok: false, error: RESOLVE_ONLY_PETER };
-    }
     const run = await ctx.db.get(args.runId);
     if (!run) return { ok: false, error: RESOLVE_NO_RUN };
     if (run.status !== 'failed') return { ok: false, error: RESOLVE_NOT_FAILED };
@@ -69,5 +68,47 @@ export const request = adminMutation({
       updatedAt: now,
     });
     return { ok: true, resolutionId, created: true };
+  },
+});
+
+type StopResult = { ok: true; stopped: boolean } | { ok: false; error: string };
+
+/**
+ * Stop run on a diagnosis. Any staff member. A queued one is closed before a
+ * runner takes it. A running one is ended through the Stop run path: its run
+ * is cancelled and marked stopped, and the runner is told on its next claim
+ * or ping and reports nothing further. Either way the resolution fails with
+ * "Stopped by <name>", and staff can press Troubleshoot & fix again. A second
+ * press writes nothing.
+ */
+export const stop = adminMutation({
+  args: { runId: v.id('deployRuns') },
+  handler: async (ctx, args): Promise<StopResult> => {
+    const open = await openResolution(ctx, args.runId);
+    if (!open) {
+      const last = await ctx.db
+        .query('deployResolutions')
+        .withIndex('by_runId', (q) => q.eq('runId', args.runId))
+        .order('desc')
+        .first();
+      if (last?.stoppedBy != null) return { ok: true, stopped: false };
+      return { ok: false, error: RESOLVE_NOTHING_TO_STOP };
+    }
+    const now = Date.now();
+    const why = stoppedReason(ctx.identity.name);
+    const run = open.status === 'running' && open.agentRunId ? await ctx.db.get(open.agentRunId) : null;
+    if (run && run.status === 'running') {
+      const runner = await ctx.db
+        .query('agentRunners')
+        .withIndex('by_runnerId', (q) => q.eq('runnerId', run.runnerId))
+        .unique();
+      const decision = stopRunDecision({ run, runnerProtocol: runner?.protocolVersion, kind: 'deploy_resolve' });
+      // The diagnosis is read only, so an older runner finishing it is harmless, but its result would be lost.
+      if (!decision.ok) return { ok: false, error: decision.reason === STOP_RUNNER_TOO_OLD ? STOP_RUNNER_TOO_OLD : RESOLVE_NOTHING_TO_STOP };
+      await ctx.db.patch(run._id, { status: 'cancelled', endedAt: now, stoppedAt: now, blockedReason: why });
+    }
+    await failResolution(ctx, open, why, now);
+    await ctx.db.patch(open._id, { stoppedBy: ctx.identity.contactId as Id<'contacts'> });
+    return { ok: true, stopped: true };
   },
 });

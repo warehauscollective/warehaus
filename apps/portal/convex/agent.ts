@@ -120,7 +120,7 @@ import { grillHoldsPlanning, milestoneBrief } from './_lib/milestoneGrill';
 import { runnerSources } from './_lib/sourceLinks';
 import { pendingBranchCleanups, reportBranchCleanup } from './_lib/branchCleanupStore';
 import { GRILL_DEFAULT_FAILURE, GRILL_NOT_A_GRILL, readGrillReport, savedCounts } from './_lib/grillRun';
-import { openDeployFix } from './_lib/deployFix';
+import { openDeployStepsAsk } from './_lib/deployFix';
 import { deployResolvePayload, failResolution, nextDeployResolution, requeueDeployResolution, runResolution } from './_lib/deployResolutionStore';
 import { failLostTarget, grillSessionPayload, grillTargetRows, requeueGrillSession, writeGrillSaves } from './_lib/grillRunStore';
 import { SESSION_NOT_RUNNING, addRoundDecision, failSessionDecision, finishSessionDecision } from './_lib/grillSession';
@@ -1451,11 +1451,13 @@ export const RESOLVE_NOT_OPEN = 'That deploy resolution is no longer open';
 const RESOLVE_DEFAULT_FAILURE = 'The diagnosis failed';
 
 /**
- * Ends a deploy diagnosis (Resolve with Claude): its category, summary and
+ * Ends a deploy diagnosis (Troubleshoot & fix): its category, summary and
  * next action, or the reason there is none. Credentials are masked. A code fix
- * also opens the fix milestone (`openDeployFix`) and links it on the
- * resolution. The deploy run is not touched, and nothing is dispatched. A repeat for a run that already ended
- * writes nothing.
+ * stores its plan and expected files and opens nothing: the fix milestone
+ * waits for a staff member to approve the plan. A diagnosis that needs Peter
+ * stores the manual steps and opens an Ask on Peter whose body is those steps,
+ * numbered. The deploy run is not touched, and nothing is dispatched. A repeat
+ * for a run that already ended writes nothing.
  */
 export const reportDeployResolve = internalMutation({
   args: {
@@ -1485,19 +1487,25 @@ export const reportDeployResolve = internalMutation({
       return failure(409, RESOLVE_NOT_OPEN);
     }
     if (read) {
-      const { category, nextAction } = read.diagnosis;
+      const { category } = read.diagnosis;
       const summary = redactSecrets(read.diagnosis.summary);
-      const fixMilestoneId = category === 'code_fix' ? await openDeployFix(ctx, resolution, { summary }, now) : null;
+      const nextAction = redactSecrets(read.diagnosis.nextAction);
+      const plan = read.diagnosis.plan ? redactSecrets(read.diagnosis.plan) : undefined;
+      const expectedFiles = read.diagnosis.expectedFiles?.map(redactSecrets);
+      const manualSteps = read.diagnosis.manualSteps?.map(redactSecrets);
+      const askId = category === 'operator' && manualSteps ? await openDeployStepsAsk(ctx, resolution, { summary, manualSteps }, now) : null;
       await ctx.db.patch(resolution._id, {
         status: 'done',
         category,
         summary,
-        nextAction: redactSecrets(nextAction),
-        ...(fixMilestoneId ? { fixMilestoneId } : {}),
+        nextAction,
+        ...(plan ? { plan, expectedFiles: expectedFiles ?? [] } : {}),
+        ...(manualSteps ? { manualSteps } : {}),
+        ...(askId ? { askId } : {}),
         updatedAt: now,
       });
       await ctx.db.patch(run._id, { status: 'succeeded', endedAt: now, settledAt: now, ...agent.patch });
-      return { ok: true as const, duplicate: false, status: 'done' as const, fixMilestoneId };
+      return { ok: true as const, duplicate: false, status: 'done' as const, askId };
     }
     const reason = eventSummary(args.reason);
     const why = reason.ok ? reason.summary : RESOLVE_DEFAULT_FAILURE;

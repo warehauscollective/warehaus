@@ -117,7 +117,7 @@ describe('a runner holding a deploy diagnosis', () => {
     assert.equal(guarded(), before);
   });
 
-  it('stores each category, and only a code fix adds a milestone', async () => {
+  it('stores each category with its plan or steps, adds no milestone, and only a diagnosis that needs Peter adds an Ask', async () => {
     for (const category of ['transient', 'operator', 'code_fix']) {
       const { t, deployId, milestoneId, resolutionId, landed, post, claim } = await world();
       const runId = await claim();
@@ -129,6 +129,9 @@ describe('a runner holding a deploy diagnosis', () => {
         category,
         summary: 'npm timed out.',
         nextAction: 'Press Retry.',
+        plan: 'Send mac_version.',
+        expectedFiles: ['apps/portal/convex/deploys.ts'],
+        manualSteps: ['Press Retry.'],
         // Not part of a diagnosis: dropped, not stored or acted on.
         status: 'done',
         prUrl: PR,
@@ -138,8 +141,12 @@ describe('a runner holding a deploy diagnosis', () => {
       const row = t.row(resolutionId);
       assert.deepEqual([row?.status, row?.category, row?.summary, row?.nextAction], ['done', category, 'npm timed out.', 'Press Retry.']);
       assert.equal(row?.agentRunId, runId);
-      assert.equal(t.rows('milestones').length, category === 'code_fix' ? 2 : 1);
-      assert.equal(row?.fixMilestoneId != null, category === 'code_fix');
+      assert.equal(t.rows('milestones').length, 1);
+      assert.equal(row?.fixMilestoneId, undefined);
+      assert.equal(row?.plan, category === 'code_fix' ? 'Send mac_version.' : undefined);
+      assert.deepEqual(row?.expectedFiles, category === 'code_fix' ? ['apps/portal/convex/deploys.ts'] : undefined);
+      assert.deepEqual(row?.manualSteps, category === 'operator' ? ['Press Retry.'] : undefined);
+      assert.equal(row?.askId != null, category === 'operator');
       // Still failed, on the same attempt: Peter presses Retry or Deploy.
       assert.deepEqual(t.row(deployId), deploy);
       assert.deepEqual(t.row(milestoneId), milestone);

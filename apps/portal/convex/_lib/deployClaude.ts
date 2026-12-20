@@ -17,6 +17,14 @@ export type DeployResolutionView = {
   category: 'transient' | 'operator' | 'code_fix' | null;
   summary: string | null;
   nextAction: string | null;
+  /** On a code fix: what the fix will change, waiting for approval. */
+  plan: string | null;
+  /** On a code fix: the files it expects to change. */
+  expectedFiles: string[];
+  /** On a diagnosis that needs Peter: the steps to take by hand, in order. */
+  manualSteps: string[];
+  /** When staff approved the plan. Null until then. */
+  approvedAt: number | null;
   /** Why there is no diagnosis, on a failed one. */
   failure: string | null;
   /** The fix milestone of a code fix. `pr` is null until the runner opens the pull request. */
@@ -148,6 +156,10 @@ export function resolutionFixture(state: ResolutionFixtureState): DeployResoluti
     category: null,
     summary: null,
     nextAction: null,
+    plan: null,
+    expectedFiles: [],
+    manualSteps: [],
+    approvedAt: null,
     failure: null,
     fix: null,
   };

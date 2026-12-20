@@ -541,8 +541,10 @@ async function doDeployResolve(config, work) {
   }
   const sent = await api.reportDeployDiagnosis({ runId: work.runId, ...read.diagnosis, agent });
   say(`Diagnosis sent · ${read.diagnosis.category} · ${read.diagnosis.nextAction}`);
-  // The fix itself is an ordinary task: the next claim hands it out, with its branch and pull request.
-  if (sent.fixMilestoneId) say('The Portal opened a fix milestone. Its task is claimed like any other.');
+  // Nothing is changed here. A code fix waits for staff to approve the plan in the Portal;
+  // a diagnosis that needs Peter opened an Ask with the steps.
+  if (read.diagnosis.category === 'code_fix') say(`Plan sent · ${read.diagnosis.expectedFiles.length} file(s) expected · waiting for approval in the Portal`);
+  if (sent.askId) say('The Portal opened an Ask on Peter with the steps to take by hand.');
   return 'done';
 }
 

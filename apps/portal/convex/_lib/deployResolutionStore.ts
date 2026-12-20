@@ -40,6 +40,10 @@ export async function deployResolutionView(ctx: QueryCtx, deploy: Doc<'deployRun
     category: last.category ?? null,
     summary: last.summary ?? null,
     nextAction: last.nextAction ?? null,
+    plan: last.plan ?? null,
+    expectedFiles: last.expectedFiles ?? [],
+    manualSteps: last.manualSteps ?? [],
+    approvedAt: last.approvedAt ?? null,
     failure: last.failure ?? null,
     fix:
       fix && fix.archivedAt == null
@@ -48,7 +52,7 @@ export async function deployResolutionView(ctx: QueryCtx, deploy: Doc<'deployRun
   };
 }
 
-/** Closes a resolution with no diagnosis, so no claim takes it again. Peter can ask again. */
+/** Closes a resolution with no diagnosis, so no claim takes it again. Staff can ask again. */
 export async function failResolution(ctx: MutationCtx, resolution: Doc<'deployResolutions'>, reason: string, now: number): Promise<void> {
   await ctx.db.patch(resolution._id, { status: 'failed', failure: reason, updatedAt: now });
 }
@@ -93,8 +97,9 @@ export async function runResolution(ctx: MutationCtx, run: Doc<'agentRuns'>): Pr
 }
 
 /**
- * What the runner is told: the failed run's step, reason and workflow run, and
- * the commit production runs, to compare with `main`. Null when the resolution
+ * What the runner is told: the failed run's step, its failure record (reason,
+ * log, whether Convex deployed) and workflow run, and the commit production
+ * runs, to compare with `main`. Null when the resolution
  * is no longer this run's to work.
  */
 export async function deployResolvePayload(ctx: MutationCtx, run: Doc<'agentRuns'>) {
@@ -126,6 +131,12 @@ export async function deployResolvePayload(ctx: MutationCtx, run: Doc<'agentRuns
         /** The workflow's own reason, for any step, or the Portal's note. */
         reason: storedFailureReason(deploy),
         workflowUrl: deploy.workflowUrl ?? null,
+        /** The failure record: the workflow's own one-line reason, as stored. */
+        failureReason: deploy.failureReason ?? null,
+        /** The failure record's log: about the last 4 KB of the failed step, tokens masked. */
+        failureLog: deploy.failureLog ?? null,
+        /** Production Convex already runs this commit (Partly deployed when Vercel failed). */
+        convexDone: stepsDone.includes('convex'),
       },
       /** The commit production web runs. */
       deployedSha: deployedCommitOf(project, target),

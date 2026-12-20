@@ -630,6 +630,19 @@ export default defineSchema({
     category: v.optional(v.union(v.literal('transient'), v.literal('operator'), v.literal('code_fix'))),
     summary: v.optional(v.string()),
     nextAction: v.optional(v.string()),
+    /** On a `code_fix` row: what the fix will change. Waits for a staff approval before any milestone opens. */
+    plan: v.optional(v.string()),
+    /** On a `code_fix` row: the files the fix expects to change, repository relative, capped (`DEPLOY_DIAGNOSIS_FILES_MAX`). */
+    expectedFiles: v.optional(v.array(v.string())),
+    /** On an `operator` row: the steps Peter takes by hand, in order. Also the body of the Ask on Peter. */
+    manualSteps: v.optional(v.array(v.string())),
+    /** The open Ask on Peter an `operator` diagnosis opened. */
+    askId: v.optional(v.id('milestoneNotes')),
+    /** The staff member who approved the plan (the second press), and when. */
+    approvedBy: v.optional(v.id('contacts')),
+    approvedAt: v.optional(v.number()),
+    /** The staff member who stopped the diagnosis, on a `failed` row. */
+    stoppedBy: v.optional(v.id('contacts')),
     /**
      * The fix milestone, on a `code_fix` row. Its `prUrl` is the pull request,
      * set when the runner opens it, so the link is read from there.

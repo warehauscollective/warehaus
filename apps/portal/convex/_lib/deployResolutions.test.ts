@@ -1,8 +1,8 @@
-/** Resolve with Claude through the real handler: who may ask, on which runs, and what is queued. */
+/** Troubleshoot & fix through the real handler: who may ask and stop, on which runs, and what is queued. */
 
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { RESOLVE_NO_RUN, RESOLVE_NOT_FAILED, RESOLVE_ONLY_PETER, request } from '../deployResolutions';
+import { RESOLVE_NO_RUN, RESOLVE_NOT_FAILED, RESOLVE_NOTHING_TO_STOP, request, stop } from '../deployResolutions';
 import { DEPLOY_NO_TARGET } from './deploy';
 import { PortalAuthError } from './identity';
 import { memoryCtx } from './memoryCtx.testkit';
@@ -48,12 +48,14 @@ describe('resolve a failed deploy with Claude', () => {
     assert.deepEqual(t.reads.unbounded(), []);
   });
 
-  it('refuses other staff, clients and anyone signed out', async () => {
+  it('queues for any staff member, and refuses clients and anyone signed out', async () => {
     const { t, runId, ask } = world();
     await assert.rejects(t.call(request, { runId }), PortalAuthError);
-    assert.deepEqual(await ask('staff'), { ok: false, error: RESOLVE_ONLY_PETER });
     await assert.rejects(ask('client'), PortalAuthError);
     assert.equal(t.rows('deployResolutions').length, 0);
+    const result = await ask('staff');
+    assert.ok(result.ok && result.created);
+    assert.notEqual(t.row(result.resolutionId)?.requestedBy, undefined);
   });
 
   it('refuses a run that is not failed', async () => {
@@ -107,5 +109,30 @@ describe('resolve a failed deploy with Claude', () => {
     assert.ok(first.ok && second.ok && second.created);
     assert.notEqual(second.resolutionId, first.resolutionId);
     assert.equal(t.row(second.resolutionId)?.runId, other);
+  });
+});
+
+type StopResult = { ok: true; stopped: boolean } | { ok: false; error: string };
+
+describe('stop a diagnosis', () => {
+  it('closes a queued one for any staff member, with who stopped it, and a second press writes nothing', async () => {
+    const { t, runId, ask } = world();
+    const first = await ask('staff');
+    assert.ok(first.ok);
+    await assert.rejects(t.call(stop, { runId }, { as: 'client' }), PortalAuthError);
+    assert.deepEqual(await t.call<StopResult>(stop, { runId }, { as: 'staff' }), { ok: true, stopped: true });
+    const row = t.row(first.resolutionId);
+    assert.equal(row?.status, 'failed');
+    assert.match(String(row?.failure), /^Stopped by /);
+    assert.notEqual(row?.stoppedBy, undefined);
+    assert.deepEqual(await t.call<StopResult>(stop, { runId }, { as: 'staff' }), { ok: true, stopped: false });
+    // Stopped is not open: Troubleshoot & fix can be pressed again.
+    const again = await ask('staff');
+    assert.ok(again.ok && again.created);
+  });
+
+  it('refuses when nothing is going on', async () => {
+    const { runId, t } = world();
+    assert.deepEqual(await t.call<StopResult>(stop, { runId }, { as: 'staff' }), { ok: false, error: RESOLVE_NOTHING_TO_STOP });
   });
 });

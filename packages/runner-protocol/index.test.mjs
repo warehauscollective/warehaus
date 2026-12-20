@@ -14,6 +14,9 @@ import {
   FAILURE_OUTPUT_BYTES,
   GRILLING_KIND,
   DEPLOY_DIAGNOSIS_ACTION_MAX,
+  DEPLOY_DIAGNOSIS_FILES_MAX,
+  DEPLOY_DIAGNOSIS_PLAN_MAX,
+  DEPLOY_DIAGNOSIS_STEPS_MAX,
   DEPLOY_DIAGNOSIS_SUMMARY_MAX,
   deployDiagnosis,
   RUN_KINDS,
@@ -417,6 +420,38 @@ describe('deploy diagnosis contract', () => {
   it('refuses an unknown category and a missing summary or next action', () => {
     for (const bad of [null, [], 'x', {}, { ...diagnosis, category: 'deploy' }, { ...diagnosis, summary: '' }, { ...diagnosis, nextAction: 3 }]) {
       assert.equal(deployDiagnosis(bad).ok, false);
+    }
+  });
+
+  it('keeps a code fix plan with its line breaks, and only repository paths, capped', () => {
+    const files = ['apps/portal/convex/deploys.ts', './scripts/deploy-report.mjs', '/etc/passwd', '../x', 'https://x.y/z', 'a//b', 7, 'apps/portal/convex/deploys.ts'];
+    const read = deployDiagnosis({ ...diagnosis, category: 'code_fix', plan: ' 1. Send mac_version.\r\n\n\n\n2. Add a test. ', expectedFiles: files, manualSteps: ['dropped'] });
+    assert.deepEqual(read, {
+      ok: true,
+      diagnosis: {
+        ...diagnosis,
+        category: 'code_fix',
+        plan: '1. Send mac_version.\n\n2. Add a test.',
+        expectedFiles: ['apps/portal/convex/deploys.ts', 'scripts/deploy-report.mjs'],
+      },
+    });
+    const many = deployDiagnosis({ ...diagnosis, category: 'code_fix', plan: 'p'.repeat(9000), expectedFiles: Array.from({ length: 50 }, (_, i) => `f${i}.ts`) });
+    assert.equal(many.diagnosis.plan.length, DEPLOY_DIAGNOSIS_PLAN_MAX);
+    assert.equal(many.diagnosis.expectedFiles.length, DEPLOY_DIAGNOSIS_FILES_MAX);
+    assert.deepEqual(deployDiagnosis({ ...diagnosis, category: 'code_fix', plan: 'Fix it.' }).diagnosis.expectedFiles, []);
+  });
+
+  it('keeps manual steps unnumbered and capped, and drops plan fields from other categories', () => {
+    const read = deployDiagnosis({ ...diagnosis, category: 'operator', manualSteps: ['1. Open GitHub settings.', ' Step 2: Add\n the secret ', '', 3], plan: 'x' });
+    assert.deepEqual(read.diagnosis, { ...diagnosis, category: 'operator', manualSteps: ['Open GitHub settings.', 'Add the secret'] });
+    const many = deployDiagnosis({ ...diagnosis, category: 'operator', manualSteps: Array.from({ length: 30 }, (_, i) => `Do ${i}`) });
+    assert.equal(many.diagnosis.manualSteps.length, DEPLOY_DIAGNOSIS_STEPS_MAX);
+    assert.deepEqual(deployDiagnosis({ ...diagnosis, plan: 'x', manualSteps: ['y'], expectedFiles: ['z'] }).diagnosis, diagnosis);
+  });
+
+  it('refuses a code fix with no plan and an operator diagnosis with no steps', () => {
+    for (const bad of [{ category: 'code_fix' }, { category: 'code_fix', plan: '  ' }, { category: 'operator' }, { category: 'operator', manualSteps: [' ', null] }]) {
+      assert.equal(deployDiagnosis({ ...diagnosis, ...bad }).ok, false);
     }
   });
 });

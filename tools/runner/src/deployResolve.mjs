@@ -1,7 +1,10 @@
-// Resolve with Claude: diagnosing a failed Deploy to main run. The rules that
-// keep it a diagnosis live here. The runner may start only the read commands
-// `allowedCommand` names, and the agent gets no shell at all, so neither can
-// start a workflow, deploy Convex or Vercel, push or merge.
+// Troubleshoot & fix: diagnosing a failed Deploy to main run, read only. The
+// rules that keep it a diagnosis live here. The runner may start only the read
+// commands `allowedCommand` names, and the agent gets no shell at all, so
+// neither can start a workflow, call the GitHub API, deploy Convex or Vercel,
+// make a branch or commit, push or merge. It returns a plan and the files it
+// expects to change (code fix), or the steps Peter takes by hand (operator);
+// the fix itself waits for a staff approval in the Portal.
 
 import { spawnSync } from 'node:child_process';
 import { deployDiagnosis } from '../../../packages/runner-protocol/index.mjs';
@@ -20,7 +23,7 @@ export const DEPLOY_CODE_PATHS = Object.freeze([
 ]);
 
 /** The most of each piece of evidence the prompt carries, in characters. */
-export const EVIDENCE_LIMITS = Object.freeze({ log: 40_000, overview: 6_000, commits: 6_000, diff: 60_000 });
+export const EVIDENCE_LIMITS = Object.freeze({ record: 8_000, log: 40_000, overview: 6_000, commits: 6_000, diff: 60_000 });
 
 const SHA = /^[0-9a-f]{40}$/;
 const COMMAND_TIMEOUT_MS = 2 * 60_000;
@@ -80,8 +83,26 @@ const keepEnd = (text, max) => (text.length > max ? `${CUT}\n${text.slice(-max)}
 const keepStart = (text, max) => (text.length > max ? `${text.slice(0, max)}\n${CUT}` : text);
 
 /**
- * Reads what the diagnosis works from, in `dir`, a checkout of `main`. A piece
- * that could not be read says so in its place: the diagnosis goes on and knows
+ * The failure record the Portal stored for the run, as the workflow reported
+ * it: the failed step, whether Convex already deployed, the workflow's reason,
+ * and about the last 4 KB of the failed step's log. Masked again here. Pure.
+ */
+export function failureRecord(deploy) {
+  const log = cleanOutput(deploy?.failureLog);
+  return [
+    `Failed step: ${deploy?.step ?? 'dispatch'}`,
+    `Convex already deployed this commit: ${deploy?.convexDone === true ? 'yes (Partly deployed: production Convex is ahead of the web)' : 'no'}`,
+    `Reason: ${cleanOutput(deploy?.failureReason) || '(none stored)'}`,
+    `Workflow run: ${deploy?.workflowUrl ?? '(none recorded)'}`,
+    'Log tail of the failed step:',
+    log ? keepEnd(log, EVIDENCE_LIMITS.record) : '(no log was stored)',
+  ].join('\n');
+}
+
+/**
+ * Reads what the diagnosis works from, in `dir`, a checkout of `main`: the
+ * stored failure record, then the full workflow log from GitHub. A piece that
+ * could not be read says so in its place: the diagnosis goes on and knows
  * what it is missing.
  */
 export function collectEvidence(commands, dir, resolve) {
@@ -97,6 +118,7 @@ export function collectEvidence(commands, dir, resolve) {
   const range = SHA.test(resolve.deployedSha) ? `${resolve.deployedSha}..HEAD` : null;
   const compare = (args, empty, keep) => (range ? read('git', [...args, range, '--', ...DEPLOY_CODE_PATHS], empty, keep) : '(the deployed commit is not known)');
   return {
+    record: failureRecord(resolve.deploy),
     overview: view('--verbose', '(empty)', (text) => keepStart(text, EVIDENCE_LIMITS.overview)),
     log: view('--log-failed', '(no failed step wrote a log)', (text) => keepEnd(text, EVIDENCE_LIMITS.log)),
     commits: compare(['log', '--no-color', '--oneline'], '(none)', (text) => keepStart(text, EVIDENCE_LIMITS.commits)),
@@ -147,6 +169,7 @@ export function deployResolvePrompt(template, work, evidence) {
     workflow: String(workflow ?? 'portal-deploy.yml'),
     paths: DEPLOY_CODE_PATHS.map((path) => `\`${path}\``).join(', '),
     run: fenceUntrusted('RUN', run),
+    record: fenceUntrusted('RECORD', evidence.record ?? failureRecord(deploy)),
     overview: fenceUntrusted('OVERVIEW', evidence.overview),
     log: fenceUntrusted('LOG', evidence.log),
     commits: fenceUntrusted('COMMITS', evidence.commits),
@@ -155,7 +178,12 @@ export function deployResolvePrompt(template, work, evidence) {
   return template.replace(/\{\{(\w+)\}\}/g, (_, key) => values[key] ?? '');
 }
 
-/** Reads the diagnosis from the `claude -p` result: one JSON object, with prose around it ignored. */
+/**
+ * Reads the diagnosis from the `claude -p` result: one JSON object, with prose
+ * around it ignored. `deployDiagnosis` checks it: a code fix needs a `plan` and
+ * keeps only repository paths in `expectedFiles`; a diagnosis that needs Peter
+ * needs at least one of `manualSteps`.
+ */
 export function parseDiagnosisOutput(out) {
   const raw = claudeText(out);
   const start = raw.indexOf('{');
