@@ -149,7 +149,7 @@ export function fixtureMilestones(
 
 /** The deep link the server would build for the fixture branch (buildMogbotLink). */
 export const FIXTURE_MOGBOT_URL =
-  'mogbot://open?repo=warehauscollective%2Fwarehaus&branch=milestone%2Forder-ahead&milestone=m-launch&local=http%3A%2F%2Flocalhost%3A3200';
+  'mogbot://open?repo=warehauscollective%2Fwarehaus&branch=milestone%2Forder-ahead';
 
 const PREVIEW_REVIEW_AT = Date.parse('2026-11-03T15:00:00Z');
 

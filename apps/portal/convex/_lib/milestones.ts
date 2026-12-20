@@ -19,7 +19,6 @@ import { blockedCause, type BlockedCause } from './troubleshoot';
 import type { MilestoneCreatedVia, TaskOrigin } from './milestoneTasks';
 import { classifyMilestoneTasks, roadmapCounts, taskSetGroups } from './milestoneTaskSet';
 import { mergeFailureLine, mergeFault, mergeRunActive, type MergeFailureKind, type MergeRunStatus } from './shipMerge';
-import { assertStaffPreviewLink, reviewPreviews } from './previewLink';
 
 export const MILESTONE_APPROVALS = ['unreviewed', 'approved', 'changes_requested'] as const;
 
@@ -555,6 +554,7 @@ const CLIENT_ROADMAP_OMIT = [
   'updatedAt',
   'mergeRun',
   'mogbotUrl',
+  'runActive',
   'deployFix',
 ] as const;
 
@@ -614,45 +614,28 @@ export function mergeRunView(
   };
 }
 
-/** The statuses that offer Open in Mogbot: the build loop and the review before Shipped. */
+/** The statuses that offer Open in Mogbot: every one except Shipped, Parked included. */
 export function mogbotStatus(status: string): boolean {
-  return status === 'Building' || status === 'Ready to Ship';
+  return status !== 'Shipped';
 }
 
 /**
  * The Mogbot deep link for the staff view (docs/mogbot.md). Null for clients,
- * outside Building and Ready to Ship, without the project's repository or the
- * milestone's branch, and when a stored preview fails its check. The Vercel
- * link has to pass the staff attach check; an older localhost value in
- * `previewUrl` reads as the local preview.
+ * for a staff member who has not connected Mogbot on the Account page, on
+ * Shipped, and without the project's repository or the milestone's branch.
  */
 export function milestoneMogbotUrl(input: {
   audience: 'staff' | 'client';
   status: string;
-  milestoneId: string;
   agentRepo?: string | null;
   branch?: string | null;
-  previewUrl?: string | null;
-  localPreviewUrl?: string | null;
+  connected: boolean;
 }): string | null {
-  if (input.audience !== 'staff' || !mogbotStatus(input.status)) return null;
+  if (input.audience !== 'staff' || !input.connected || !mogbotStatus(input.status)) return null;
   const repo = input.agentRepo?.trim();
   const branch = input.branch?.trim();
   if (!repo || !branch) return null;
-  const previews = reviewPreviews(input);
-  let vercel: string | null = null;
-  if (previews.vercel) {
-    const checked = assertStaffPreviewLink(previews.vercel);
-    if (!checked.ok) return null;
-    vercel = checked.href;
-  }
-  return buildMogbotLink({
-    repo,
-    branch,
-    milestoneId: input.milestoneId,
-    previewUrl: vercel,
-    localPreviewUrl: previews.local,
-  });
+  return buildMogbotLink({ repo, branch });
 }
 
 /**
@@ -777,11 +760,17 @@ export type MilestoneRoadmapView = {
    */
   deployFix?: DeployFixLink;
   /**
-   * Staff only: the `mogbot://open` link (docs/mogbot.md). Null outside
-   * Building and Ready to Ship, or without a repo or branch. Absent for
-   * clients, including the key.
+   * Staff only: the `mogbot://open` link (docs/mogbot.md). Null when the
+   * viewer has not connected Mogbot, on Shipped, or without a repo or branch.
+   * Absent for clients, including the key.
    */
   mogbotUrl?: string | null;
+  /**
+   * Staff only: a run is going on the milestone (an agent run running, a
+   * planning run queued or running, or Building work queued for the runner).
+   * Open in Mogbot warns that pushing now may conflict. Absent for clients.
+   */
+  runActive?: boolean;
   /** Staff only, and only while Planning or Building. When the milestone last changed. */
   updatedAt?: number;
   /**

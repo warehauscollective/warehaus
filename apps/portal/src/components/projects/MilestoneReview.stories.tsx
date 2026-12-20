@@ -65,7 +65,7 @@ const approved: ReviewSurfaceModel = {
 };
 const openInMogbot: ReviewSurfaceModel = {
   ...ready,
-  mogbotUrl: 'mogbot://open?repo=warehauscollective%2Fwarehaus&branch=feat%2Fclient-project-create&milestone=story-milestone&local=http%3A%2F%2Flocalhost%3A3100',
+  mogbotUrl: 'mogbot://open?repo=warehauscollective%2Fwarehaus&branch=milestone%2Fclient-project-create',
 };
 
 const desktopModes = {

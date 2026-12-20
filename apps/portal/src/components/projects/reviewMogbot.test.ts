@@ -7,7 +7,7 @@ import { MilestoneReviewSurface, OPEN_IN_MOGBOT, mogbotHelper, reviewModelFromMi
 
 Object.assign(globalThis, { React });
 
-const MOGBOT = 'mogbot://open?repo=warehauscollective%2Fwarehaus&branch=milestone%2Fx&milestone=m';
+const MOGBOT = 'mogbot://open?repo=warehauscollective%2Fwarehaus&branch=milestone%2Fx';
 
 const base: ReviewSurfaceModel = {
   milestoneId: 'm',

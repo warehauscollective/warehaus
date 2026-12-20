@@ -1,47 +1,54 @@
 # Mogbot deep link
 
-Mogbot is an outside app on Peter's Mac, the successor to Ship Studio. It opens
-a milestone branch's live preview so Peter can review it, edit it, and push his
-edits back to the same branch before the milestone moves to Shipped. The Portal
-hands Mogbot a deep link. It never runs Mogbot, and Mogbot never writes to the
-Portal directly: the branch is the only channel between them.
+Mogbot is an outside app, on the desktop and on the phone (github.com/native-io-team/mogbot).
+A staff member's Open in Mogbot button opens the milestone's branch in Mogbot
+for more rounds of editing, and Mogbot pushes the edits back to the same
+branch. The Portal hands Mogbot a deep link. It never runs Mogbot, and Mogbot
+never writes to the Portal: the branch is the only channel between them.
 
 Built by `buildMogbotLink` in `packages/logic/src/mogbot.ts`.
 
 ## The link
 
 ```
-mogbot://open?repo=<owner/name>&branch=<milestone/slug>&milestone=<id>[&preview=<https url>][&local=<localhost url>]
+mogbot://open?repo=<owner/name>&branch=<milestone/slug>
 ```
 
-- Scheme `mogbot`, host `open`. Mogbot registers the scheme on macOS.
-- Parameters come in the order above. Every value is URL-encoded with
+- Scheme `mogbot`, host `open`. Mogbot registers the scheme on desktop and mobile.
+- Two parameters, in this order. Both values are URL-encoded with
   `encodeURIComponent`, so `/` in the repo and branch reads `%2F`.
+- No token, no Portal ids, no preview URLs. Mogbot handles its own sign-in.
 
-| Parameter   | Required | Value |
-| ----------- | -------- | ----- |
-| `repo`      | yes      | The project's GitHub repository, `owner/name` (the project's `agentRepo`). Same rule as the runner's `REPO_PATTERN`. |
-| `branch`    | yes      | The milestone's one branch, `milestone/<slug>`. Same rule as the runner's `isMilestoneBranch`: lowercase letters, digits and `-`, 1 to 48 characters after `milestone/`. |
-| `milestone` | yes      | The Portal milestone id. Mogbot shows it and may link back to the milestone page with it. |
-| `preview`   | no       | The Vercel branch preview. https only, and it has to pass the Portal's staff attach check (`assertStaffPreviewLink` in `apps/portal/convex/_lib/previewLink.ts`). |
-| `local`     | no       | The local preview on Peter's Mac (`npm run preview:pr -- <branch>`), http or https on `localhost` or `127.0.0.1` only. |
+| Parameter | Value |
+| --------- | ----- |
+| `repo`    | The project's GitHub repository, `owner/name` (the project's `agentRepo`). Same rule as the runner's `REPO_PATTERN`. |
+| `branch`  | The milestone's one branch, `milestone/<slug>`. Same rule as the runner's `isMilestoneBranch`: lowercase letters, digits and `-`, 1 to 48 characters after `milestone/`. |
 
-Mogbot ignores parameters it does not know, so new optional ones can be added
-without breaking it.
+The builder returns null instead of a partial link when the repo is not
+`owner/name` or the branch fails the `milestone/<slug>` rule.
 
-## When the link is null
+## What Mogbot does with it
 
-The builder returns null instead of a partial link when:
+- The repo is missing locally: Mogbot clones it, then fetches and checks out
+  the branch.
+- There are uncommitted local changes: Mogbot asks before switching and never
+  throws them away.
+- The branch is missing on GitHub: Mogbot shows an error and does nothing else.
 
-- the repo is not `owner/name`,
-- the branch fails the `milestone/<slug>` rule,
-- the milestone id is empty or holds spaces or URL delimiters,
-- either preview names production: the `unique-turtle-383` deployment, a
-  `prod:` deploy key, a Convex cloud or site host, or the production alias,
-- the Vercel preview is not https, or the local preview is not localhost.
+## Connecting Mogbot
 
-Production is never reachable from Mogbot. Both previews run against shared
-dev Convex `graceful-mastiff-960`.
+Connecting is a per-user switch on the Account page, in the staff-only
+Integrations section (Add or Remove). It stores no secret: one row in
+`integrationPrefs` (`contactId`, `mogbot`, `updatedAt`), kept off `contacts`,
+which syncs to Notion. The switch is per person, not per device: it applies on
+every computer and phone that staff member uses. The Portal does not check
+whether Mogbot is installed.
+
+- `integrationPrefs.mine` returns `{ mogbot }` for the signed-in staff member:
+  one indexed read, false when there is no row.
+- `integrationPrefs.setMogbot({ connected })` upserts that member's row only
+  and skips a write that changes nothing.
+- Both are staff only. Clients are refused.
 
 ## Where the Portal shows it
 
@@ -49,19 +56,28 @@ The staff milestone view carries `mogbotUrl: string | null`
 (`milestoneMogbotUrl` in `apps/portal/convex/_lib/milestones.ts`). It is filled
 only:
 
-- for staff,
-- while the milestone is Building or Ready to Ship,
-- when the project has `agentRepo` and the milestone has `branch`.
+- for staff who have connected Mogbot (read once per query, not per milestone),
+- while the milestone is not Shipped (Parked and Idea included),
+- when the project has `agentRepo` and the milestone has `branch`. The Portal
+  never creates a branch just to open Mogbot.
 
-Otherwise it is null. Clients never get the key: it is in the client omit list
-and a test reads it through the real query.
+Otherwise it is null and the button is hidden. Removing the connection hides
+it at once. Clients never get the key: it is in the client omit list and a
+test reads it through the real query.
+
+The staff view also carries `runActive: boolean`: a run is going on the
+milestone (an agent run running, a planning run queued or running, or Building
+work queued for the runner). While it is true the button warns that pushing
+now may conflict; the click still works.
 
 ## Pushing back from Mogbot
 
-Mogbot commits Peter's edits and pushes them to the same `milestone/<slug>`
-branch on `repo`. It never pushes to `main`, never force-pushes, never opens a
-second branch or pull request, and never merges. The milestone keeps its one
-pull request.
+Mogbot commits the edits and pushes them to the same `milestone/<slug>` branch
+on `repo`. It never pushes to `main`, never force-pushes, never opens a second
+branch or pull request, and never merges. The milestone keeps its one pull
+request. Mogbot is one more editor on the branch: no runner changes and no sync
+back into the Portal. Staff record Mogbot edits as tasks or iteration tasks and
+avoid editing while a run is going.
 
 The Portal learns about the push the same way it learns about runner pushes:
 
