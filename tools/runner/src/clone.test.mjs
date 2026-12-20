@@ -135,3 +135,71 @@ describe('an existing milestone worktree before a run', () => {
     neverRewrites(calls);
   });
 });
+
+describe('task commit trailer', () => {
+  const sh = (dir, args, env = {}) => spawnSync('git', args, { cwd: dir, encoding: 'utf8', env: { ...process.env, ...env } }).stdout.trim();
+  const who = { GIT_AUTHOR_NAME: 'Agent', GIT_AUTHOR_EMAIL: 'agent@example.com', GIT_COMMITTER_NAME: 'Agent', GIT_COMMITTER_EMAIL: 'agent@example.com' };
+  const commit = (dir, file, message) => {
+    writeFileSync(join(dir, file), file);
+    sh(dir, ['add', file]);
+    sh(dir, ['commit', '--quiet', '-m', message], who);
+  };
+
+  it('stamps every commit the run made with Portal-Task and keeps trees and authors', () => {
+    const dir = join(home, 'stamp');
+    gitInit(dir);
+    commit(dir, 'base.txt', 'Base');
+    const before = sh(dir, ['rev-parse', 'HEAD']);
+    commit(dir, 'one.txt', 'First change');
+    commit(dir, 'two.txt', 'Second change\n\nPortal-Task: tasks:9');
+    const tree = sh(dir, ['rev-parse', 'HEAD^{tree}']);
+    const result = repoTools().stampTaskCommits(dir, before, 'tasks:9');
+    assert.equal(result.stamped, 1);
+    assert.equal(sh(dir, ['rev-parse', 'HEAD']), result.head);
+    assert.equal(sh(dir, ['rev-parse', 'HEAD^{tree}']), tree);
+    assert.equal(sh(dir, ['rev-parse', 'HEAD~2']), before);
+    const messages = sh(dir, ['log', '--format=%B%x1e', `${before}..HEAD`]).split('\x1e').map((m) => m.trim()).filter(Boolean);
+    assert.deepEqual(messages, ['Second change\n\nPortal-Task: tasks:9', 'First change\n\nPortal-Task: tasks:9']);
+    assert.equal(sh(dir, ['log', '-1', '--format=%an <%ae>', 'HEAD~1']), 'Agent <agent@example.com>');
+    assert.equal(sh(dir, ['status', '--porcelain']), '');
+    // A second pass finds nothing to change.
+    assert.deepEqual(repoTools().stampTaskCommits(dir, before, 'tasks:9'), { head: result.head, stamped: 0 });
+  });
+
+  it("finds the task's earlier commit on the branch since its base", () => {
+    const dir = join(home, 'find');
+    gitInit(dir);
+    commit(dir, 'base.txt', 'Base');
+    const base = sh(dir, ['rev-parse', 'HEAD']);
+    sh(dir, ['update-ref', 'refs/remotes/origin/main', base]);
+    sh(dir, ['symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main']);
+    const tools = repoTools();
+    assert.equal(tools.findTaskCommit(dir, 'tasks:9'), '');
+    commit(dir, 'one.txt', 'Task one\n\nPortal-Task: tasks:1');
+    commit(dir, 'two.txt', 'Task nine\n\nPortal-Task: tasks:9');
+    const nine = sh(dir, ['rev-parse', 'HEAD']);
+    commit(dir, 'three.txt', 'Task ten\n\nPortal-Task: tasks:10');
+    assert.equal(tools.findTaskCommit(dir, 'tasks:9'), nine);
+    assert.equal(tools.findTaskCommit(dir, 'tasks:2'), '');
+    assert.equal(tools.findTaskCommit(dir, ''), '');
+  });
+
+  it('does not look past the base', () => {
+    const dir = join(home, 'find-base');
+    gitInit(dir);
+    commit(dir, 'base.txt', 'Old\n\nPortal-Task: tasks:9');
+    const base = sh(dir, ['rev-parse', 'HEAD']);
+    sh(dir, ['update-ref', 'refs/remotes/origin/main', base]);
+    sh(dir, ['symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main']);
+    commit(dir, 'one.txt', 'Other\n\nPortal-Task: tasks:1');
+    assert.equal(repoTools().findTaskCommit(dir, 'tasks:9'), '');
+  });
+
+  it('leaves a run with no new commit alone', () => {
+    const dir = join(home, 'stamp-none');
+    gitInit(dir);
+    commit(dir, 'base.txt', 'Base');
+    const before = sh(dir, ['rev-parse', 'HEAD']);
+    assert.deepEqual(repoTools().stampTaskCommits(dir, before, 'tasks:9'), { head: before, stamped: 0 });
+  });
+});

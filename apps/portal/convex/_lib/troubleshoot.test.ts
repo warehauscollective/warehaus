@@ -101,7 +101,7 @@ describe('Blocked card', () => {
       resourceCount: 0,
       publishToWarehaus: true,
       hidden: false,
-      blockedReason: 'The run ended with no new commit',
+      blockedReason: "The run changed nothing. Check whether the branch already has this task's work, then mark it Done or Rerun.",
       blockedCause: 'failed',
     };
     const client = buildRoadmap({ audience: 'client', milestoneId: 'm1', tasks: [task], projectVisibleToClient: true }).rows[0];
@@ -189,12 +189,12 @@ describe('taskTroubleshoot', () => {
       runId: run.runId,
       status: 'failed',
       cause: 'failed',
-      reason: 'The run ended with no new commit',
+      reason: "The run changed nothing. Check whether the branch already has this task's work, then mark it Done or Rerun.",
       output: 'Error: typecheck failed',
     });
     const failed = await view(t, taskIds[0]!);
     assert.equal(failed?.state, 'failed');
-    assert.equal(failed?.reason, 'The run ended with no new commit');
+    assert.equal(failed?.reason, "The run changed nothing. Check whether the branch already has this task's work, then mark it Done or Rerun.");
     assert.equal(failed?.output, 'Error: typecheck failed');
     assert.equal(failed?.commit, 'a1b2c3d');
     assert.equal(failed?.canStop, false);

@@ -61,7 +61,7 @@ Top to bottom:
 - Rerun never shows on a Done task.
 - Out of scope, so not drawn: planning runs, Cursor builds, full logs, live output.
 
-Sample event text in the frames: "Run started on peteroqs-laptop-prod", "Commit a1b2c3d pushed", "Sign of life", "Last sign of life", "Blocked · needs input", "Blocked · run ended with no new commit", "Blocked · no sign of life for 15 minutes".
+Sample event text in the frames: "Run started on peteroqs-laptop-prod", "Commit a1b2c3d pushed", "Sign of life", "Last sign of life", "Blocked · needs input", "Blocked · the run changed nothing", "Blocked · no sign of life for 15 minutes".
 
 ![Troubleshoot states](screenshots/run-troubleshooting-section-states.png)
 

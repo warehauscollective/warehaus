@@ -160,17 +160,17 @@ describe('Blocked cause', () => {
       runId: run.runId,
       status: 'failed',
       cause: 'failed',
-      reason: 'The run ended with no new commit',
+      reason: "The run changed nothing. Check whether the branch already has this task's work, then mark it Done or Rerun.",
       output: 'Error: typecheck failed\n  at convex/agent.ts',
     });
     const task = rowOf(t, taskIds[0]!);
     assert.equal(task.status, 'Blocked');
     assert.equal(task.blockedCause, 'failed');
-    assert.equal(task.blockedReason, 'The run ended with no new commit');
+    assert.equal(task.blockedReason, "The run changed nothing. Check whether the branch already has this task's work, then mark it Done or Rerun.");
     const stored = rowOf(t, run.runId);
     assert.equal(stored.status, 'failed');
     assert.equal(stored.failureOutput, 'Error: typecheck failed\n  at convex/agent.ts');
-    assert.equal(stored.blockedReason, 'The run ended with no new commit');
+    assert.equal(stored.blockedReason, "The run changed nothing. Check whether the branch already has this task's work, then mark it Done or Rerun.");
     assertBounded(t);
   });
 
