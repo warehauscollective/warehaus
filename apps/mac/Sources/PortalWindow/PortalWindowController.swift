@@ -244,8 +244,13 @@ public final class PortalWindowController: NSObject {
         }
     }
 
+    /// The runner's id changed: tell the page in a new hello.
+    public func runnerIdChanged() {
+        if pageReady { sendHello() }
+    }
+
     func sendHello() {
-        send(ShellScript.hello(appVersion: appVersion, permission: permission, runnerControl: runnerActions != nil))
+        send(ShellScript.hello(appVersion: appVersion, permission: permission, runnerControl: runnerActions != nil, runnerId: runnerActions?.runnerId))
     }
 
     fileprivate func received(_ message: WKScriptMessage) {

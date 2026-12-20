@@ -16,14 +16,16 @@ export type ShellState = {
   can: { badge: boolean; notify: boolean; openExternal: boolean; runnerControl: boolean };
   /** The Mac app version from its hello, or null on the web and before hello. */
   appVersion: string | null;
+  /** The runner this Mac app supervises, from its hello. Null on the web, before hello, or with no runner set up. */
+  runnerId: string | null;
 };
 
 const NONE = Object.freeze({ badge: false, notify: false, openExternal: false, runnerControl: false });
 
-export const WEB_SHELL: ShellState = Object.freeze({ kind: 'web', isMacApp: false, can: NONE, appVersion: null });
+export const WEB_SHELL: ShellState = Object.freeze({ kind: 'web', isMacApp: false, can: NONE, appVersion: null, runnerId: null });
 
 /** Inside the Mac app before its hello arrives: the window CSS applies, nothing else is promised. */
-export const MAC_SHELL_WAITING: ShellState = Object.freeze({ kind: 'mac', isMacApp: true, can: NONE, appVersion: null });
+export const MAC_SHELL_WAITING: ShellState = Object.freeze({ kind: 'mac', isMacApp: true, can: NONE, appVersion: null, runnerId: null });
 
 /** The `data-shell` value the head boot script set on <html>. Anything else is the web. */
 export function shellKindFromAttribute(value: string | null | undefined): ShellKind {
@@ -46,11 +48,12 @@ export function shellAfterMessage(current: ShellState, value: unknown): ShellSta
   if (current.kind !== 'mac') return current;
   const decoded = decodeShellMessage(value);
   if (!decoded.ok || decoded.message.type !== 'shell.hello') return current;
-  const { appVersion, capabilities } = decoded.message;
+  const { appVersion, capabilities, runnerId } = decoded.message;
   return {
     kind: 'mac',
     isMacApp: true,
     appVersion,
+    runnerId: runnerId ?? null,
     can: {
       badge: capabilities.includes('badge'),
       notify: capabilities.includes('notify'),

@@ -59,6 +59,7 @@ final class ContractTests: XCTestCase {
     func testShellMessagesRoundTripThroughTheDecoder() throws {
         let sent: [ShellMessage] = [
             .hello(appVersion: "1.0.0", capabilities: [.badge, .notify, .openExternal]),
+            .hello(appVersion: "1.2.0", capabilities: [.runnerControl], runnerId: "peter-mac"),
             .navigate(url: "warehaus://milestone/abc"),
             .runnerActionResult(action: .updateNow, outcome: .upToDate),
             .runnerActionResult(action: .updateNow, outcome: .updating(version: "1.2")),

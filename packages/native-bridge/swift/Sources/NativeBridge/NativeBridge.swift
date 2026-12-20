@@ -14,6 +14,11 @@ public enum NativeBridge {
     /// Longest `reason` and `version` in a runner action result.
     public static let runnerReasonMax = 200
     public static let runnerVersionMax = 32
+
+    /// A runner id as the runner and the Portal accept it (RUNNER_ID in index.mjs).
+    public static func isRunnerId(_ value: String) -> Bool {
+        value.range(of: #"^[a-z0-9][a-z0-9-]{1,39}$"#, options: .regularExpression) != nil
+    }
 }
 
 public enum ShellCapability: String, Codable, CaseIterable, Sendable {
@@ -89,7 +94,8 @@ public enum RunnerActionOutcome: Equatable, Sendable {
 
 /// Messages the shell sends to the page.
 public enum ShellMessage: Equatable, Sendable {
-    case hello(appVersion: String, capabilities: [ShellCapability])
+    /// `runnerId` is the runner this app supervises, when it has one.
+    case hello(appVersion: String, capabilities: [ShellCapability], runnerId: String? = nil)
     case navigate(url: String)
     /// The answer to `updateNow` or `restartRunner`.
     case runnerActionResult(action: RunnerAction, outcome: RunnerActionOutcome)
@@ -97,14 +103,16 @@ public enum ShellMessage: Equatable, Sendable {
     /// The JSON object to post into the page.
     public func jsonObject() -> [String: Any] {
         switch self {
-        case let .hello(appVersion, capabilities):
-            return [
+        case let .hello(appVersion, capabilities, runnerId):
+            var object: [String: Any] = [
                 "type": "shell.hello",
                 "bridgeVersion": NativeBridge.bridgeVersion,
                 "platform": "macos",
                 "appVersion": appVersion,
                 "capabilities": capabilities.map(\.rawValue),
             ]
+            if let runnerId { object["runnerId"] = runnerId }
+            return object
         case let .navigate(url):
             return ["type": "navigate", "url": url]
         case let .runnerActionResult(action, outcome):
@@ -184,7 +192,14 @@ public enum BridgeDecoder {
             }
             if !capabilities.contains(capability) { capabilities.append(capability) }
         }
-        return .success(.hello(appVersion: appVersion, capabilities: capabilities))
+        var runnerId: String?
+        if let raw = m["runnerId"] {
+            guard let id = raw as? String, NativeBridge.isRunnerId(id) else {
+                return refuse("runnerId must be a runner id like peter-mac")
+            }
+            runnerId = id
+        }
+        return .success(.hello(appVersion: appVersion, capabilities: capabilities, runnerId: runnerId))
     }
 
     private static func decodeAttention(_ m: [String: Any]) -> Result<PageMessage, BridgeRefusal> {

@@ -21,6 +21,18 @@ export type RunnerHealthRunner = {
   paused?: boolean;
   /** The Mac app version from its last ping. Null for an app from before automatic updates. */
   appVersion?: string | null;
+  /**
+   * Where the Mac app's self-update stands, from its last ping that said
+   * (`appUpdatePhase` in packages/runner-protocol). Absent until the Portal stores it.
+   */
+  appUpdate?: RunnerAppUpdate | null;
+};
+
+/** The Mac app's self-update phase. `version` on downloading, ready and installing; `reason` on failed. */
+export type RunnerAppUpdate = {
+  phase: 'up-to-date' | 'downloading' | 'ready' | 'installing' | 'failed' | 'not-writable';
+  version?: string;
+  reason?: string;
 };
 export type RunnerHealthMilestone = { milestoneId: string; milestoneName: string };
 

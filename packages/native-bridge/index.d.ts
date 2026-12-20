@@ -3,6 +3,7 @@ export declare const SHELL_CAPABILITIES: readonly ShellCapability[];
 export declare const ALERT_KINDS: readonly AlertKind[];
 export declare const ALERT_CAUSES: readonly AlertCause[];
 export declare const PORTAL_LINK_SCHEME: 'warehaus:';
+export declare const RUNNER_ID: RegExp;
 export declare const MAX_ALERTS: number;
 export declare const RUNNER_ACTIONS: readonly RunnerAction[];
 export declare const RUNNER_ACTION_OUTCOMES: {
@@ -29,6 +30,8 @@ export type ShellHello = {
   platform: 'macos';
   appVersion: string;
   capabilities: ShellCapability[];
+  /** The runner this app supervises, when it has one. Lets a page tell whether the runner it shows is this Mac's. */
+  runnerId?: string;
 };
 
 export type Navigate = { type: 'navigate'; url: PortalLink };

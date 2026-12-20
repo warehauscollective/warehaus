@@ -18,6 +18,8 @@ import { MAC_APP_DOWNLOAD_PATH } from '@/lib/data/appDownloads';
 import {
   RunnerBehindBody,
   RunnerConfirmBody,
+  RunnerControls,
+  RunnerControlsView,
   RunnerListBody,
   RunnerOutOfDateBody,
   RunnerPairedBody,
@@ -493,5 +495,50 @@ describe('Mac app version on the runner chip', () => {
       }),
     );
     assert.match(text(html), /peter-mbp-prod Version 1.5 · up to date · seen 4 min ago Revoke studio-mini-prod Version 1.3 · behind · seen 3 days ago Revoke/);
+  });
+});
+
+describe('runner status modal controls', () => {
+  const here = { kind: 'here' } as const;
+
+  it('shows Update now and Restart runner with the progress line inside the Mac app', () => {
+    const html = renderToStaticMarkup(
+      createElement(RunnerControlsView, {
+        reach: here,
+        buttons: [
+          { action: 'updateNow', label: 'Update now', primary: true, disabled: false },
+          { action: 'restartRunner', label: 'Restart runner', primary: false, disabled: false },
+        ],
+        progress: { text: '1.2 is downloaded. It installs as soon as the runner is between runs.', tone: 'muted', busy: true },
+        onRun: () => undefined,
+      }),
+    );
+    assert.match(text(html), /^Update now Restart runner 1\.2 is downloaded\./);
+    assert.match(html, /data-testid="runner-updateNow"/);
+    assert.match(html, /data-testid="runner-restartRunner"/);
+    assert.match(html, /role="status"/);
+  });
+
+  it('elsewhere says which Mac to open and links into the app, with no buttons', () => {
+    const html = renderToStaticMarkup(
+      createElement(RunnerControlsView, {
+        reach: { kind: 'elsewhere', line: 'Open this page on the Mac that runs peter-mac.', link: 'warehaus://project/p1' },
+        buttons: [{ action: 'updateNow', label: 'Update now', primary: true, disabled: false }],
+        progress: null,
+        onRun: () => undefined,
+      }),
+    );
+    assert.match(text(html), /^Open this page on the Mac that runs peter-mac\. Open in the Mac app$/);
+    assert.ok(html.includes('href="warehaus://project/p1"'));
+    assert.doesNotMatch(html, /runner-updateNow/);
+  });
+
+  it('on the web the Behind body names the Mac and shows the reported phase', () => {
+    const view = runnerVersionFixture('version-behind', NOW);
+    const copy = runnerHealthCopy(view, NOW);
+    const runner = { ...view.runners.find((one) => one.id === copy.version?.runner)!, appUpdate: { phase: 'ready', version: '1.5' } as const };
+    const controls = createElement(RunnerControls, { mode: 'behind', runner, projectId: 'p1' });
+    const html = renderToStaticMarkup(createElement(RunnerBehindBody, { copy, now: NOW, download: null, controls }));
+    assert.match(text(html), /1\.5 is downloaded\. It installs as soon as the runner is between runs\. To update or restart studio-mini-prod, open this page in the Warehaus Portal app on the Mac that runs studio-mini-prod\. Open in the Mac app$/);
   });
 });

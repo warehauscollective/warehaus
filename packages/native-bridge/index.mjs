@@ -20,6 +20,8 @@ export const ALERT_KINDS = Object.freeze(['ask', 'readyToShip']);
 /** Why a blocked Ask's task stopped (its Blocked cause). Only on an `ask` alert for a Blocked task. */
 export const ALERT_CAUSES = Object.freeze(['needs_input', 'failed', 'stalled']);
 export const PORTAL_LINK_SCHEME = 'warehaus:';
+/** A runner id in the hello: the same shape the runner and the Portal accept (RUNNER_ID_PATTERN). */
+export const RUNNER_ID = /^[a-z0-9][a-z0-9-]{1,39}$/;
 /** At most this many alerts in one attention message. */
 export const MAX_ALERTS = 20;
 /** What a staff page can ask the Mac app to do to its runner. */
@@ -67,6 +69,9 @@ function decodeHello(m) {
   if (!Array.isArray(m.capabilities) || !m.capabilities.every((c) => SHELL_CAPABILITIES.includes(c))) {
     return fail(`capabilities must be from ${SHELL_CAPABILITIES.join(', ')}`);
   }
+  if (m.runnerId !== undefined && (typeof m.runnerId !== 'string' || !RUNNER_ID.test(m.runnerId))) {
+    return fail('runnerId must be a runner id like peter-mac');
+  }
   return {
     ok: true,
     message: {
@@ -75,6 +80,7 @@ function decodeHello(m) {
       platform: 'macos',
       appVersion: m.appVersion,
       capabilities: [...new Set(m.capabilities)],
+      ...(m.runnerId !== undefined ? { runnerId: m.runnerId } : {}),
     },
   };
 }

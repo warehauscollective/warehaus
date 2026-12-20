@@ -34,6 +34,17 @@ final class ShellScriptTests: XCTestCase {
         )
     }
 
+    func testHelloNamesItsRunnerOnlyWhenTheIdIsValid() throws {
+        XCTAssertEqual(
+            ShellScript.hello(appVersion: "1.2.0", permission: .denied, runnerControl: true, runnerId: "peter-mac"),
+            .hello(appVersion: "1.2.0", capabilities: [.badge, .openExternal, .runnerControl], runnerId: "peter-mac")
+        )
+        XCTAssertEqual(
+            ShellScript.hello(appVersion: "1.2.0", permission: .denied, runnerControl: true, runnerId: "Peter's Mac"),
+            .hello(appVersion: "1.2.0", capabilities: [.badge, .openExternal, .runnerControl])
+        )
+    }
+
     func testRunnerActionResultScripts() throws {
         let results: [ShellMessage] = [
             .runnerActionResult(action: .updateNow, outcome: .updating(version: "1.2")),

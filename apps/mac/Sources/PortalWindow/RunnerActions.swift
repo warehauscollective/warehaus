@@ -6,6 +6,8 @@ import NativeBridge
 /// The window itself knows nothing about the runner.
 @MainActor
 public protocol RunnerActionHandling: AnyObject {
+    /// The runner's id, sent in the hello. Nil before the runner is set up.
+    var runnerId: String? { get }
     /// Does `action` and says how it ended. Update now returns once the check
     /// is done; the install itself waits for the next safe moment.
     func perform(_ action: RunnerAction) async -> RunnerActionOutcome

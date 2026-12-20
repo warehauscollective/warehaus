@@ -221,7 +221,10 @@ public final class RunnerAppModel: ObservableObject {
     private func received(_ snapshot: RunnerSnapshot, paused: Bool) {
         self.snapshot = snapshot
         pauseRequested = paused
-        runnerId = snapshot.runnerId
+        if runnerId != snapshot.runnerId {
+            runnerId = snapshot.runnerId
+            PortalWindowController.shared.runnerIdChanged()
+        }
         refresh()
         notifyIfNeeded(snapshot.attention)
         updater.runnerChanged(snapshot)

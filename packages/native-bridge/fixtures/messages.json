@@ -12,6 +12,18 @@
       }
     },
     {
+      "name": "shell hello naming its runner",
+      "direction": "shellToPage",
+      "message": {
+        "type": "shell.hello",
+        "bridgeVersion": 1,
+        "platform": "macos",
+        "appVersion": "1.2.0",
+        "capabilities": ["badge", "runnerControl"],
+        "runnerId": "peter-mac"
+      }
+    },
+    {
       "name": "shell hello with no capabilities",
       "direction": "shellToPage",
       "message": {
@@ -155,6 +167,11 @@
       "name": "hello from a newer bridge",
       "direction": "shellToPage",
       "message": { "type": "shell.hello", "bridgeVersion": 2, "platform": "macos", "appVersion": "2.0.0", "capabilities": [] }
+    },
+    {
+      "name": "hello with a bad runner id",
+      "direction": "shellToPage",
+      "message": { "type": "shell.hello", "bridgeVersion": 1, "platform": "macos", "appVersion": "1.0.0", "capabilities": [], "runnerId": "Peter's Mac" }
     },
     {
       "name": "hello with an unknown capability",

@@ -15,8 +15,19 @@ public enum ShellScript {
     /// notification permission changes. Capabilities come from
     /// `NotificationPermission.capabilities`: only what the window handles now.
     /// `runnerControl` is claimed only when a runner takes `updateNow` and `restartRunner`.
-    public static func hello(appVersion: String, permission: NotificationPermission, runnerControl: Bool = false) -> ShellMessage {
-        .hello(appVersion: appVersion, capabilities: permission.capabilities + (runnerControl ? [.runnerControl] : []))
+    /// `runnerId` names that runner so the page can tell whether the runner it shows is this Mac's;
+    /// one that is not a valid runner id is left out.
+    public static func hello(
+        appVersion: String,
+        permission: NotificationPermission,
+        runnerControl: Bool = false,
+        runnerId: String? = nil
+    ) -> ShellMessage {
+        .hello(
+            appVersion: appVersion,
+            capabilities: permission.capabilities + (runnerControl ? [.runnerControl] : []),
+            runnerId: runnerId.flatMap { NativeBridge.isRunnerId($0) ? $0 : nil }
+        )
     }
 
     /// The app version for the hello. The page refuses a hello whose version
