@@ -65,6 +65,11 @@ export async function readProjectContext(ctx: QueryCtx | MutationCtx, projectId:
   return { projectId, projectName: project.name, sourceLinks, ...buildContextView(rows) };
 }
 
+/** Glossary term rows only, through the index, capped. Decisions are never read. */
+export async function readGlossaryTerms(ctx: QueryCtx | MutationCtx, projectId: Id<'projects'>, limit: number) {
+  return byKind(ctx, projectId, 'term').take(limit);
+}
+
 /** Set, change, or clear brief fields. A field left out is not touched; an empty one is cleared. */
 export async function writeBrief(
   ctx: MutationCtx,

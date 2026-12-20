@@ -22,6 +22,7 @@ import {
   type AssistPrompt,
   type GlossaryTerm,
 } from './_lib/milestoneAssist';
+import { readGlossaryTerms } from './_lib/projectContextStore';
 
 /**
  * Milestone form assist (staff only). Improve brief and Generate from Brief.
@@ -69,10 +70,7 @@ export const prepare = internalQuery({
     const project = await ctx.db.get(args.projectId);
     if (!project) throw new ConvexError('Project not found');
 
-    const rows = await ctx.db
-      .query('projectContextEntries')
-      .withIndex('by_projectId_kind_key', (q) => q.eq('projectId', args.projectId).eq('kind', 'term'))
-      .take(GLOSSARY_TERM_LIMIT);
+    const rows = await readGlossaryTerms(ctx, args.projectId, GLOSSARY_TERM_LIMIT);
     return { glossary: glossaryFromRows(rows) };
   },
 });

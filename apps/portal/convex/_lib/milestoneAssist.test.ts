@@ -212,12 +212,12 @@ describe('milestoneAssist action source', () => {
 
   it('authorizes before reading the glossary and reads terms through the index', () => {
     const auth = source.indexOf('authorizeMilestoneAssist(identity)');
-    const read = source.indexOf(".query('projectContextEntries')");
+    const read = source.indexOf('readGlossaryTerms(ctx, args.projectId, GLOSSARY_TERM_LIMIT)');
     assert.ok(auth > 0 && read > auth);
-    assert.match(source, /withIndex\('by_projectId_kind_key'/);
-    assert.match(source, /\.eq\('kind', 'term'\)/);
-    assert.match(source, /\.take\(GLOSSARY_TERM_LIMIT\)/);
-    assert.doesNotMatch(source, /'decision'/);
+    assert.doesNotMatch(source, /'projectContextEntries'|'decision'/);
+    const store = readFileSync(new URL('./projectContextStore.ts', import.meta.url), 'utf8');
+    const fn = store.slice(store.indexOf('export async function readGlossaryTerms'));
+    assert.match(fn.slice(0, fn.indexOf('\n}')), /byKind\(ctx, projectId, 'term'\)\.take\(limit\)/);
   });
 
   it('writes nothing and keeps the key on the server', () => {
