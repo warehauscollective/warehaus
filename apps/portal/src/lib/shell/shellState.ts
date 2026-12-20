@@ -12,12 +12,13 @@ export type ShellState = {
   kind: ShellKind;
   isMacApp: boolean;
   /** What the shell said it can do in its hello. All false until then. */
-  can: { badge: boolean; notify: boolean; openExternal: boolean };
+  /** `runnerControl`: the app takes Update now and Restart runner from a staff page. */
+  can: { badge: boolean; notify: boolean; openExternal: boolean; runnerControl: boolean };
   /** The Mac app version from its hello, or null on the web and before hello. */
   appVersion: string | null;
 };
 
-const NONE = Object.freeze({ badge: false, notify: false, openExternal: false });
+const NONE = Object.freeze({ badge: false, notify: false, openExternal: false, runnerControl: false });
 
 export const WEB_SHELL: ShellState = Object.freeze({ kind: 'web', isMacApp: false, can: NONE, appVersion: null });
 
@@ -54,6 +55,7 @@ export function shellAfterMessage(current: ShellState, value: unknown): ShellSta
       badge: capabilities.includes('badge'),
       notify: capabilities.includes('notify'),
       openExternal: capabilities.includes('openExternal'),
+      runnerControl: capabilities.includes('runnerControl'),
     },
   };
 }

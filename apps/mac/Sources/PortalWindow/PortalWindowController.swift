@@ -43,6 +43,13 @@ public final class PortalWindowController: NSObject {
     private var idleTimer: Timer?
     /// The page to open first instead of home, after an update relaunch.
     private var restoreURL: URL?
+    /// Carries out Update now and Restart runner. Set by the menu bar app;
+    /// while nil the hello does not claim `runnerControl`.
+    public weak var runnerActions: RunnerActionHandling? {
+        didSet { if pageReady { sendHello() } }
+    }
+    /// Whether this page is a staff page, and which runner actions are running.
+    private(set) var runnerGate = RunnerActionGate()
 
     public init(
         origins: PortalOrigins?,
@@ -237,6 +244,10 @@ public final class PortalWindowController: NSObject {
         }
     }
 
+    func sendHello() {
+        send(ShellScript.hello(appVersion: appVersion, permission: permission, runnerControl: runnerActions != nil))
+    }
+
     fileprivate func received(_ message: WKScriptMessage) {
         // Only the Portal's own main frame may talk to the shell.
         guard message.frameInfo.isMainFrame, let origins, let url = message.frameInfo.request.url, origins.isPortal(url) else {
@@ -245,8 +256,11 @@ public final class PortalWindowController: NSObject {
         }
         switch PageAction.from(message.body) {
         case let .openExternal(url): openInBrowser(url)
-        case let .attention(count, alerts): handleAttention(count: count, alerts: alerts)
+        case let .attention(count, alerts):
+            runnerGate.attentionReceived()
+            handleAttention(count: count, alerts: alerts)
         case let .webUpdateReady(commit, activity): handleWebUpdate(commit: commit, activity: activity)
+        case let .runnerAction(action): handleRunnerAction(action)
         case let .refuse(reason): log.notice("Refused a page message: \(reason, privacy: .public)")
         }
     }
@@ -282,7 +296,28 @@ extension PortalWindowController {
     private func setPermission(_ value: NotificationPermission) {
         guard value != permission else { return }
         permission = value
-        if pageReady { send(ShellScript.hello(appVersion: appVersion, permission: value)) }
+        if pageReady { sendHello() }
+    }
+}
+
+// MARK: - Runner actions
+
+extension PortalWindowController {
+    /// Update now or Restart runner from a staff page. The page always hears
+    /// back with `runnerActionResult`, refused or not.
+    func handleRunnerAction(_ action: RunnerAction) {
+        if let reason = runnerGate.start(action, hasRunner: runnerActions != nil) {
+            log.notice("Refused \(action.rawValue, privacy: .public): \(reason, privacy: .public)")
+            send(.runnerActionResult(action: action, outcome: .refused(reason: reason)))
+            return
+        }
+        log.info("\(action.rawValue, privacy: .public) from the Portal")
+        Task { [weak self] in
+            guard let self else { return }
+            let outcome = await runnerActions?.perform(action) ?? .refused(reason: RunnerActionGate.noRunner)
+            runnerGate.finished(action)
+            send(.runnerActionResult(action: action, outcome: outcome))
+        }
     }
 }
 
@@ -311,12 +346,13 @@ extension PortalWindowController: WKNavigationDelegate {
 
     public func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         pageReady = false
+        runnerGate.pageChanged()
         webUpdate.pageChanged()
     }
 
     public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard let url = webView.url, origins?.isPortal(url) == true else { return }
-        send(ShellScript.hello(appVersion: appVersion, permission: permission))
+        sendHello()
         pageReady = true
         let links = pendingLinks
         pendingLinks.removeAll()
@@ -332,6 +368,7 @@ extension PortalWindowController: WKNavigationDelegate {
     public func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         log.error("Web content process ended; reloading the Portal")
         pageReady = false
+        runnerGate.pageChanged()
         reloadFresh()
     }
 }

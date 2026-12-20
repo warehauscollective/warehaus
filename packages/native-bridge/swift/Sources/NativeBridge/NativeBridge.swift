@@ -1,6 +1,6 @@
 import Foundation
 
-/// The Swift copy of `packages/native-bridge/index.mjs`. Same five messages,
+/// The Swift copy of `packages/native-bridge/index.mjs`. Same eight messages,
 /// same rules, checked against the same `fixtures/messages.json`.
 public enum NativeBridge {
     /// Bump only with a matching TypeScript change.
@@ -11,12 +11,17 @@ public enum NativeBridge {
     public static let handlerName = "warehaus"
     /// The window CustomEvent name the shell dispatches into the page; `detail` is the message.
     public static let eventName = "warehaus:shell"
+    /// Longest `reason` and `version` in a runner action result.
+    public static let runnerReasonMax = 200
+    public static let runnerVersionMax = 32
 }
 
 public enum ShellCapability: String, Codable, CaseIterable, Sendable {
     case badge
     case notify
     case openExternal
+    /// Takes `updateNow` and `restartRunner` from a staff page.
+    case runnerControl
 }
 
 public enum AlertKind: String, Codable, Sendable {
@@ -42,10 +47,52 @@ public struct AttentionAlert: Codable, Equatable, Sendable {
     public let cause: AlertCause?
 }
 
+/// What a staff page can ask the Mac app to do to its runner.
+public enum RunnerAction: String, Codable, CaseIterable, Sendable {
+    /// Check for a new Mac app and install it at the next safe moment.
+    case updateNow
+    /// The supervisor stops the runner and starts it again.
+    case restartRunner
+}
+
+/// The shell's answer to a runner action.
+public enum RunnerActionOutcome: Equatable, Sendable {
+    /// updateNow: nothing newer.
+    case upToDate
+    /// updateNow: an update is on its way in and installs at the next safe moment.
+    case updating(version: String?)
+    /// restartRunner: stopped and started again.
+    case restarted
+    case failed(reason: String)
+    /// Not taken, for example off a staff page.
+    case refused(reason: String)
+
+    var name: String {
+        switch self {
+        case .upToDate: return "upToDate"
+        case .updating: return "updating"
+        case .restarted: return "restarted"
+        case .failed: return "failed"
+        case .refused: return "refused"
+        }
+    }
+
+    /// Whether `action` can end this way.
+    public func fits(_ action: RunnerAction) -> Bool {
+        switch (self, action) {
+        case (.upToDate, .updateNow), (.updating, .updateNow), (.restarted, .restartRunner),
+             (.failed, _), (.refused, _): return true
+        default: return false
+        }
+    }
+}
+
 /// Messages the shell sends to the page.
 public enum ShellMessage: Equatable, Sendable {
     case hello(appVersion: String, capabilities: [ShellCapability])
     case navigate(url: String)
+    /// The answer to `updateNow` or `restartRunner`.
+    case runnerActionResult(action: RunnerAction, outcome: RunnerActionOutcome)
 
     /// The JSON object to post into the page.
     public func jsonObject() -> [String: Any] {
@@ -60,6 +107,14 @@ public enum ShellMessage: Equatable, Sendable {
             ]
         case let .navigate(url):
             return ["type": "navigate", "url": url]
+        case let .runnerActionResult(action, outcome):
+            var object: [String: Any] = ["type": "runnerActionResult", "action": action.rawValue, "outcome": outcome.name]
+            switch outcome {
+            case let .updating(version?): object["version"] = version
+            case let .failed(reason), let .refused(reason): object["reason"] = reason
+            default: break
+            }
+            return object
         }
     }
 }
@@ -71,6 +126,10 @@ public enum PageMessage: Equatable, Sendable {
     /// A newer web Portal is live at `commit`. Reload on the next focus or
     /// when idle, never while the page says it is `typing` or has a modal open.
     case webUpdateReady(commit: String, typing: Bool, modalOpen: Bool)
+    /// Check for a new Mac app now and install it at the next safe moment. Staff pages only.
+    case updateNow
+    /// Stop the runner and start it again. Staff pages only.
+    case restartRunner
 }
 
 public struct BridgeRefusal: Error, Equatable, Sendable {
@@ -85,7 +144,9 @@ public enum BridgeDecoder {
         case "attention": return decodeAttention(m)
         case "openExternal": return decodeOpenExternal(m)
         case "webUpdateReady": return decodeWebUpdateReady(m)
-        case "shell.hello", "navigate":
+        case "updateNow": return .success(.updateNow)
+        case "restartRunner": return .success(.restartRunner)
+        case "shell.hello", "navigate", "runnerActionResult":
             return refuse("\(m["type"]!) is not a page to shell message")
         default: return refuse("unknown message type")
         }
@@ -100,7 +161,8 @@ public enum BridgeDecoder {
         case "navigate":
             guard let url = m["url"] as? String, isPortalLink(url) else { return refuse("url must be a warehaus:// link") }
             return .success(.navigate(url: url))
-        case "attention", "openExternal", "webUpdateReady":
+        case "runnerActionResult": return decodeRunnerActionResult(m)
+        case "attention", "openExternal", "webUpdateReady", "updateNow", "restartRunner":
             return refuse("\(m["type"]!) is not a shell to page message")
         default: return refuse("unknown message type")
         }
@@ -118,7 +180,7 @@ public enum BridgeDecoder {
         var capabilities: [ShellCapability] = []
         for item in raw {
             guard let name = item as? String, let capability = ShellCapability(rawValue: name) else {
-                return refuse("capabilities must be from badge, notify, openExternal")
+                return refuse("capabilities must be from badge, notify, openExternal, runnerControl")
             }
             if !capabilities.contains(capability) { capabilities.append(capability) }
         }
@@ -169,6 +231,40 @@ public enum BridgeDecoder {
             return refuse("typing and modalOpen must be true or false")
         }
         return .success(.webUpdateReady(commit: commit, typing: typing, modalOpen: modalOpen))
+    }
+
+    private static func decodeRunnerActionResult(_ m: [String: Any]) -> Result<ShellMessage, BridgeRefusal> {
+        guard let name = m["action"] as? String, let action = RunnerAction(rawValue: name) else {
+            return refuse("action must be from updateNow, restartRunner")
+        }
+        let outcome: RunnerActionOutcome
+        switch m["outcome"] as? String {
+        case "upToDate": outcome = .upToDate
+        case "restarted": outcome = .restarted
+        case "updating":
+            if let raw = m["version"], !(raw is NSNull) {
+                guard let version = shortText(raw, max: NativeBridge.runnerVersionMax) else {
+                    return refuse("version must be text of at most \(NativeBridge.runnerVersionMax) characters")
+                }
+                outcome = .updating(version: version)
+            } else {
+                outcome = .updating(version: nil)
+            }
+        case let kind? where kind == "failed" || kind == "refused":
+            guard let reason = shortText(m["reason"], max: NativeBridge.runnerReasonMax) else {
+                return refuse("\(kind) needs a reason of at most \(NativeBridge.runnerReasonMax) characters")
+            }
+            outcome = kind == "failed" ? .failed(reason: reason) : .refused(reason: reason)
+        default: return refuse("unknown outcome")
+        }
+        guard outcome.fits(action) else { return refuse("outcome \(outcome.name) does not fit \(action.rawValue)") }
+        return .success(.runnerActionResult(action: action, outcome: outcome))
+    }
+
+    /// Non-blank text of at most `max` characters (UTF-16, as JavaScript counts).
+    private static func shortText(_ value: Any?, max: Int) -> String? {
+        guard let text = value as? String, !text.trimmingCharacters(in: .whitespaces).isEmpty, text.utf16.count <= max else { return nil }
+        return text
     }
 
     /// JSON booleans arrive as NSNumber backed by CFBoolean; plain numbers are refused.

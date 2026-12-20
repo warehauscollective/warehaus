@@ -8,7 +8,7 @@
         "bridgeVersion": 1,
         "platform": "macos",
         "appVersion": "1.0.0",
-        "capabilities": ["badge", "notify", "openExternal"]
+        "capabilities": ["badge", "notify", "openExternal", "runnerControl"]
       }
     },
     {
@@ -88,6 +88,46 @@
       "name": "web update ready while typing in a modal",
       "direction": "pageToShell",
       "message": { "type": "webUpdateReady", "commit": "1debf1f0c2a9e6b3d4f5a6b7c8d9e0f1a2b3c4d5", "typing": true, "modalOpen": true }
+    },
+    {
+      "name": "update now",
+      "direction": "pageToShell",
+      "message": { "type": "updateNow" }
+    },
+    {
+      "name": "restart runner",
+      "direction": "pageToShell",
+      "message": { "type": "restartRunner" }
+    },
+    {
+      "name": "update now found nothing newer",
+      "direction": "shellToPage",
+      "message": { "type": "runnerActionResult", "action": "updateNow", "outcome": "upToDate" }
+    },
+    {
+      "name": "update now installs at the next safe moment",
+      "direction": "shellToPage",
+      "message": { "type": "runnerActionResult", "action": "updateNow", "outcome": "updating", "version": "1.2" }
+    },
+    {
+      "name": "update now still checking",
+      "direction": "shellToPage",
+      "message": { "type": "runnerActionResult", "action": "updateNow", "outcome": "updating" }
+    },
+    {
+      "name": "update now failed",
+      "direction": "shellToPage",
+      "message": { "type": "runnerActionResult", "action": "updateNow", "outcome": "failed", "reason": "The update check couldn't reach the Portal." }
+    },
+    {
+      "name": "runner restarted",
+      "direction": "shellToPage",
+      "message": { "type": "runnerActionResult", "action": "restartRunner", "outcome": "restarted" }
+    },
+    {
+      "name": "restart refused off a staff page",
+      "direction": "shellToPage",
+      "message": { "type": "runnerActionResult", "action": "restartRunner", "outcome": "refused", "reason": "Only staff can control the runner from the Portal." }
     }
   ],
   "invalid": [
@@ -210,6 +250,66 @@
       "name": "web update ready sent by the shell",
       "direction": "shellToPage",
       "message": { "type": "webUpdateReady", "commit": "1debf1f0c2a9e6b3d4f5a6b7c8d9e0f1a2b3c4d5", "typing": false, "modalOpen": false }
+    },
+    {
+      "name": "update now sent by the shell",
+      "direction": "shellToPage",
+      "message": { "type": "updateNow" }
+    },
+    {
+      "name": "restart runner sent by the shell",
+      "direction": "shellToPage",
+      "message": { "type": "restartRunner" }
+    },
+    {
+      "name": "runner action result sent by the page",
+      "direction": "pageToShell",
+      "message": { "type": "runnerActionResult", "action": "restartRunner", "outcome": "restarted" }
+    },
+    {
+      "name": "runner action result for an unknown action",
+      "direction": "shellToPage",
+      "message": { "type": "runnerActionResult", "action": "removeRunner", "outcome": "failed", "reason": "No" }
+    },
+    {
+      "name": "restart runner reported as up to date",
+      "direction": "shellToPage",
+      "message": { "type": "runnerActionResult", "action": "restartRunner", "outcome": "upToDate" }
+    },
+    {
+      "name": "update now reported as restarted",
+      "direction": "shellToPage",
+      "message": { "type": "runnerActionResult", "action": "updateNow", "outcome": "restarted" }
+    },
+    {
+      "name": "runner action failed with no reason",
+      "direction": "shellToPage",
+      "message": { "type": "runnerActionResult", "action": "updateNow", "outcome": "failed" }
+    },
+    {
+      "name": "runner action refused with a blank reason",
+      "direction": "shellToPage",
+      "message": { "type": "runnerActionResult", "action": "restartRunner", "outcome": "refused", "reason": "  " }
+    },
+    {
+      "name": "runner action failed with a long reason",
+      "direction": "shellToPage",
+      "message": { "type": "runnerActionResult", "action": "updateNow", "outcome": "failed", "reason": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" }
+    },
+    {
+      "name": "update now updating with an empty version",
+      "direction": "shellToPage",
+      "message": { "type": "runnerActionResult", "action": "updateNow", "outcome": "updating", "version": "" }
+    },
+    {
+      "name": "update now updating with a numeric version",
+      "direction": "shellToPage",
+      "message": { "type": "runnerActionResult", "action": "updateNow", "outcome": "updating", "version": 1.2}
+    },
+    {
+      "name": "hello with an unknown runner capability",
+      "direction": "shellToPage",
+      "message": { "type": "shell.hello", "bridgeVersion": 1, "platform": "macos", "appVersion": "1.0.0", "capabilities": ["runner"]}
     }
   ]
 }

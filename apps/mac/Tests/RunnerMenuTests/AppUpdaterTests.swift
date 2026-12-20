@@ -1,5 +1,6 @@
 import Combine
 import Foundation
+import NativeBridge
 import XCTest
 @testable import RunnerMenu
 @testable import RunnerSupervisor
@@ -395,5 +396,57 @@ final class AppUpdaterTests: XCTestCase {
         await settle()
         XCTAssertEqual(calls, ["hold", "repeatHold", "saveWindow", "stop"], "the runner confirmed: no need to wait out the grace")
         XCTAssertEqual(swapper.swapped, 1)
+    }
+
+    // Update now from the Portal: with 1.2 waiting and the hold never
+    // confirmed, pause goes again at once, not after holdConfirmWait.
+    func testUpdateNowSendsAnUnconfirmedHoldAgainAtOnce() async {
+        let workspace = FakeWorkspace(facts: goodFacts, measured: (5000, sha))
+        let swapper = FakeSwapper()
+        let subject = updater(workspace, swapper, release: release)
+        let idle = RunnerSnapshot(activity: .idle)
+        subject.runnerChanged(idle)
+        await settle()
+        await subject.check()
+        await settle()
+        XCTAssertEqual(repeats, 0)
+
+        await subject.updateNow()
+        await settle()
+        XCTAssertEqual(repeats, 1, "no waiting out holdConfirmWait")
+        XCTAssertEqual(swapper.swapped, 0, "the runner gets time to read the pause")
+        XCTAssertTrue(slept.contains(AppUpdateRule.holdResendGrace))
+        await subject.updateNow()
+        await settle()
+        XCTAssertEqual(repeats, 1, "sent again once")
+
+        clock += AppUpdateRule.holdResendGrace
+        subject.runnerChanged(idle)
+        await settle()
+        XCTAssertEqual(calls, ["hold", "repeatHold", "saveWindow", "stop"])
+        XCTAssertEqual(swapper.swapped, 1)
+    }
+
+    func testUpdateNowWithNothingWaitingChecks() async {
+        let source = FakeSource(release: release)
+        let subject = updater(FakeWorkspace(facts: goodFacts, measured: (5000, sha)), FakeSwapper(), source: source)
+        subject.runnerChanged(RunnerSnapshot(activity: .working(WorkInfo(kind: .task, milestone: "Launch", taskOrder: 1))))
+        await settle()
+        await subject.updateNow()
+        XCTAssertEqual(source.asked, 1)
+        XCTAssertEqual(subject.phase, .ready(version: "0.1.1"))
+        XCTAssertEqual(RunnerAppModel.outcome(of: subject.phase), .updating(version: "0.1.1"))
+    }
+
+    func testUpdateNowOutcomes() {
+        XCTAssertEqual(RunnerAppModel.outcome(of: .upToDate), .upToDate)
+        XCTAssertEqual(RunnerAppModel.outcome(of: .checking), .updating(version: nil))
+        XCTAssertEqual(RunnerAppModel.outcome(of: .installing(version: "1.2")), .updating(version: "1.2"))
+        XCTAssertEqual(
+            RunnerAppModel.outcome(of: .failed(reason: AppUpdater.unreachable)),
+            .failed(reason: "The update didn't go through: couldn't reach the Portal.")
+        )
+        guard case let .failed(reason) = RunnerAppModel.outcome(of: .notWritable) else { return XCTFail("not writable is a failure") }
+        XCTAssertLessThanOrEqual(reason.count, NativeBridge.runnerReasonMax)
     }
 }

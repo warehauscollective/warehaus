@@ -23,6 +23,29 @@ final class ShellScriptTests: XCTestCase {
         XCTAssertEqual(try decoded.get(), .hello(appVersion: "0.1.0", capabilities: [.badge, .notify, .openExternal]))
     }
 
+    func testHelloClaimsRunnerControlOnlyWithARunner() throws {
+        XCTAssertEqual(
+            ShellScript.hello(appVersion: "1.2.0", permission: .denied, runnerControl: true),
+            .hello(appVersion: "1.2.0", capabilities: [.badge, .openExternal, .runnerControl])
+        )
+        XCTAssertEqual(
+            ShellScript.hello(appVersion: "1.2.0", permission: .denied),
+            .hello(appVersion: "1.2.0", capabilities: [.badge, .openExternal])
+        )
+    }
+
+    func testRunnerActionResultScripts() throws {
+        let results: [ShellMessage] = [
+            .runnerActionResult(action: .updateNow, outcome: .updating(version: "1.2")),
+            .runnerActionResult(action: .restartRunner, outcome: .restarted),
+            .runnerActionResult(action: .restartRunner, outcome: .refused(reason: RunnerActionGate.notStaff)),
+        ]
+        for message in results {
+            let decoded = BridgeDecoder.decodeShellMessage(try detail(of: ShellScript.dispatch(message)))
+            XCTAssertEqual(try decoded.get(), message)
+        }
+    }
+
     func testNavigateScriptCarriesTheRawLink() throws {
         let link = #"warehaus://milestone/abc?task=3&note="hi"</script>"#
         let script = ShellScript.dispatch(.navigate(url: link))
@@ -52,6 +75,12 @@ final class ShellScriptTests: XCTestCase {
         XCTAssertEqual(PageAction.from(["type": "openExternal", "url": "file:///etc/passwd"]), .refuse("url must be an https link"))
         XCTAssertEqual(PageAction.from(["type": "navigate", "url": "warehaus://x"]), .refuse("navigate is not a page to shell message"))
         XCTAssertEqual(PageAction.from("hello"), .refuse("message must be an object"))
+        XCTAssertEqual(PageAction.from(["type": "updateNow"]), .runnerAction(.updateNow))
+        XCTAssertEqual(PageAction.from(["type": "restartRunner", "extra": true]), .runnerAction(.restartRunner))
+        XCTAssertEqual(
+            PageAction.from(["type": "runnerActionResult", "action": "updateNow", "outcome": "upToDate"]),
+            .refuse("runnerActionResult is not a page to shell message")
+        )
     }
 
     func testConvexGuardBlocksProductionOnly() throws {

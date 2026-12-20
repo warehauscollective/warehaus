@@ -93,6 +93,14 @@ notifications on top of both (ADR-0006, decision 8):
   window reloads the page it is on at the next focus, or after 2 minutes
   with no input (`WebReload`), never while typing or with a modal open, and
   at most once per deployed commit.
+  Runner actions: the Runner status modal sends `updateNow` (check now, and
+  with an update waiting send the runner's hold again at once, so it installs
+  at the next safe moment) or `restartRunner` (supervisor stop and start).
+  The window takes them only from the Portal's main frame on a staff page
+  (one that sent `attention` since it loaded, `RunnerActionGate`), hands them
+  to `RunnerAppModel` through `RunnerActionHandling`, and always answers with
+  `runnerActionResult`. The hello claims `runnerControl` only while a runner
+  model is attached.
 - **NotificationRouting** is the one `UNUserNotificationCenter` delegate.
   The window tags its notifications `source: portal`, the runner menu tags
   its act-only ones `source: runner`, and the app delegate registers a click

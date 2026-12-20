@@ -210,6 +210,21 @@ public final class AppUpdater: ObservableObject {
         await download(release)
     }
 
+    /// Update now, from the Portal's Runner status modal: check now. With an
+    /// update already waiting it tries the install, and if the runner is idle
+    /// and has not confirmed its hold, sends pause again at once instead of
+    /// after AppUpdateRule.holdConfirmWait. The install follows at the next
+    /// safe moment (InstallGate); this returns without waiting for it.
+    public func updateNow() async {
+        guard case .ready = phase else { return await check() }
+        await installIfSafe()
+        guard resendHoldIfStuck(waitedEnough: true) else { return }
+        Task { [weak self] in
+            await self?.sleep(AppUpdateRule.holdResendGrace)
+            await self?.installIfSafe()
+        }
+    }
+
     private func download(_ release: AppRelease) async {
         phase = .downloading(version: release.version)
         do {
@@ -288,14 +303,22 @@ public final class AppUpdater: ObservableObject {
     /// for the runner to read it, then install once no run is in progress
     /// (InstallGate, holdResent), whether or not the runner confirms.
     private func repeatHoldIfStuck() async {
+        guard resendHoldIfStuck(waitedEnough: false) else { return }
+        await sleep(AppUpdateRule.holdResendGrace)
+        await installIfSafe()
+    }
+
+    /// Sends pause once more when the update is ready, the runner idle and the
+    /// hold unconfirmed, and it was not sent again already. `waitedEnough`
+    /// skips AppUpdateRule.holdConfirmWait (Update now). True when it sent.
+    private func resendHoldIfStuck(waitedEnough: Bool) -> Bool {
         guard case .ready = phase, holdResentAt == nil, let readySince,
-              now().timeIntervalSince(readySince) >= AppUpdateRule.holdConfirmWait,
-              snapshot.activity == .idle, !snapshot.heldForUpdate else { return }
+              waitedEnough || now().timeIntervalSince(readySince) >= AppUpdateRule.holdConfirmWait,
+              snapshot.activity == .idle, !snapshot.heldForUpdate else { return false }
         log.notice("The runner hasn't confirmed the update hold. Sending pause again.")
         holdResentAt = now()
         repeatHold()
-        await sleep(AppUpdateRule.holdResendGrace)
-        await installIfSafe()
+        return true
     }
 
     private func installIfSafe() async {
