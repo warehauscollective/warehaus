@@ -57,14 +57,25 @@ const STATE_LABEL: Record<BuildRunState, string> = {
  * it still too (`still` forces it). The state reads from the label and the
  * " · Queued" style suffix.
  */
-export function BuildingIndicator({ state, size = 12, still = false }: { state: BuildRunState; size?: number; still?: boolean }) {
+export function BuildingIndicator({
+  state,
+  size = 12,
+  still = false,
+  label,
+}: {
+  state: BuildRunState;
+  size?: number;
+  still?: boolean;
+  /** Accessible name when the loader stands for other work, such as an AI assist job. */
+  label?: string;
+}) {
   return (
     <span
       className="building-indicator"
       data-testid="building-indicator"
       data-state={state}
       role="img"
-      aria-label={STATE_LABEL[state]}
+      aria-label={label ?? STATE_LABEL[state]}
       style={{ width: size, height: size }}
     >
       <DotMatrix size={size} still={still || state === 'blocked' || state === 'stalled'} />

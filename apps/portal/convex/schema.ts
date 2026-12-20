@@ -927,6 +927,12 @@ export default defineSchema({
      */
     grilling: v.optional(v.boolean()),
     /**
+     * Whether the runner's last claim or ping said it takes milestone form
+     * assist jobs (`assist: true`). An older runner app leaves this absent, and
+     * the form then says the runner needs updating.
+     */
+    assist: v.optional(v.boolean()),
+    /**
      * The Mac app version on that Mac, from its last ping (`appVersion`, set by
      * the app as `WAREHAUS_APP_VERSION`). Absent for an app from before
      * automatic updates, which does not send it.
@@ -1645,6 +1651,39 @@ export default defineSchema({
    * Shared-dev inbox for password reset and verification mail when Resend
    * is not configured. Empty unless DEV_MAILBOX_ENABLED is exactly "true".
    */
+  /**
+   * Milestone form AI assist (Improve brief, Generate from Brief). Staff queue
+   * one; a ready runner that serves the project claims it, runs Claude Code
+   * under its own sign-in with no checkout and no tools, and posts the text
+   * back. Nothing is written to the milestone. Expired after 2 minutes. The
+   * owner's finished rows are deleted on their next request.
+   */
+  assistJobs: defineTable({
+    orgId: v.id('clients'),
+    projectId: v.id('projects'),
+    kind: v.union(v.literal('improve_brief'), v.literal('done_when')),
+    status: v.union(
+      v.literal('queued'),
+      v.literal('running'),
+      v.literal('done'),
+      v.literal('failed'),
+      v.literal('cancelled'),
+      v.literal('expired'),
+    ),
+    /** The built system and user text. Name, brief and glossary terms only; never decisions. */
+    prompt: v.object({ system: v.string(), user: v.string() }),
+    /** The parsed improved brief, or the Done when lines joined by newlines. */
+    result: v.optional(v.string()),
+    error: v.optional(v.string()),
+    /** The runner that claimed it. Absent while queued. */
+    runnerId: v.optional(v.string()),
+    createdBy: v.string(),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  })
+    .index('by_status', ['status', 'createdAt'])
+    .index('by_createdBy', ['createdBy']),
+
   devMailbox: defineTable({
     to: v.string(),
     subject: v.string(),
