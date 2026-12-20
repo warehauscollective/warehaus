@@ -39,6 +39,10 @@
  *   build; production makes no Vercel call and leaves that to the workflow's
  *   `cleanup` job when the pull request closes.
  * - Entering Planning: queue planning. Leaving it: drop a queued plan.
+ * - Entering any status but Building and Ready to Ship: a Starting or Live
+ *   automatic local preview goes to Stopped with the reason, so its runner
+ *   drops it. The default-link write on entering Ready to Ship stays for
+ *   older runners.
  */
 
 import { internal } from '../_generated/api';
@@ -57,6 +61,7 @@ import { writeMilestoneActivity } from './milestones';
 import { assertReviewConvexUrl, previewCleanupAtShipped } from './reviewPreview';
 import { SHIPPED_NEEDS_DONE, STATUS_ACTIVITY, transitionMilestone, type MilestoneStatus, type TransitionFailure } from './milestoneStatus';
 import { loadMilestoneTaskSet } from './milestoneTaskSet';
+import { localPreviewStopPatch, localPreviewStopReason } from './localPreview';
 import { SHIP_MERGED_LOCKED, SHIP_ONLY_PETER, SHIP_RUNNING, hasOpenPull, mergeRunActive } from './shipMerge';
 
 export type StatusChangeCause = 'set' | 'advance' | 'complete' | 'merge' | 'request_changes' | 'design_check_fail';
@@ -238,6 +243,10 @@ export async function changeMilestoneStatus(
   if (from === 'Building' || to === 'Building') {
     await syncDesignAsk(ctx, current, { addedBy: input.noteAuthor ?? input.actorName, at: input.at });
   }
+  // The automatic local preview runs only at Building and Ready to Ship. Leaving them stops it.
+  const previewStop = localPreviewStopReason(to);
+  const stopPatch = previewStop ? localPreviewStopPatch(current, previewStop) : null;
+  if (stopPatch) await ctx.db.patch(current._id, stopPatch);
   if (to === 'Ready to Ship' && from !== 'Shipped') await enterReadyToShip(ctx, current, input);
   if (to === 'Shipped') await endPreviewAtShipped(ctx, current);
   // Merged and Shipped: the runners that worked it remove their copies of the branch.

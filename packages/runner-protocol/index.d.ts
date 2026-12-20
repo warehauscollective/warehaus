@@ -11,6 +11,7 @@ export declare const RUNNER_PATHS: Readonly<{
   grillRound: '/agent/grill-round';
   assistClaim: '/agent/assist-claim';
   assistResult: '/agent/assist-result';
+  localPreview: '/agent/local-preview';
 }>;
 export declare const RUNNER_APP_RELEASE_PATH: '/agent/app-release';
 export declare const RUNNER_PAIR_QUERY: 'runnerPair';
@@ -25,6 +26,7 @@ export declare const STOP_RUN_PROTOCOL: number;
 export declare const DESIGN_CHECK_PROTOCOL: number;
 export declare const RUN_USAGE_PROTOCOL: number;
 export declare const GRILLING_PROTOCOL: number;
+export declare const LOCAL_PREVIEW_PROTOCOL: number;
 export declare const RUN_USAGE_COUNTS: readonly [
   'inputTokens',
   'outputTokens',

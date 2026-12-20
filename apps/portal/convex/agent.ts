@@ -9,7 +9,7 @@
 import { v } from 'convex/values';
 import type { Doc, Id } from './_generated/dataModel';
 import type { MutationCtx, QueryCtx } from './_generated/server';
-import { internalMutation } from './_generated/server';
+import { internalMutation, internalQuery } from './_generated/server';
 import {
   PLAN_NOT_PLANNING,
   RUNNER_NEEDS_REPO,
@@ -67,8 +67,17 @@ import {
   usageAverages,
   type UsageTotals,
   FEED_RUNS,
+  LOCAL_PREVIEW_DEFAULT,
 } from './_lib/agentRun';
 import { runRows } from './_lib/runRows';
+import {
+  LOCAL_PREVIEW_BAD_REPORT,
+  LOCAL_PREVIEW_PAUSED_REASON,
+  localPreviewClaimPatch,
+  localPreviewReportDecision,
+  readLocalPreviewReport,
+} from './_lib/localPreview';
+import { hostedPreviews, stopRunnerPreviews } from './_lib/localPreviewStore';
 import { TROUBLESHOOT_EVENTS, troubleshootView, type TroubleshootView } from './_lib/troubleshoot';
 import { closeAsk, closeAsksOnMilestone, openAsk, openAsks, openAsksOnMilestone, runnerOwnerContactId, type AskReason } from './_lib/askStore';
 import { proposedTasksDecision } from './_lib/milestoneBot';
@@ -273,8 +282,10 @@ export const touchRunner = internalMutation({
     assist: v.optional(v.boolean()),
     /** Where the Mac app's self-update stands, from the ping body. Stored only when it changed. */
     appUpdate: v.optional(runnerAppUpdateValidator),
+    /** Protocol 8, on a claim or a ping: answer with the local previews this runner hosts. */
+    previews: v.optional(v.boolean()),
   },
-  handler: async (ctx, { runnerId, tokenHash, protocolVersion, paused, alive, appVersion, assist, appUpdate }) => {
+  handler: async (ctx, { runnerId, tokenHash, protocolVersion, paused, alive, appVersion, assist, appUpdate, previews }) => {
     const now = Date.now();
     const row = await ctx.db
       .query('agentRunners')
@@ -301,6 +312,10 @@ export const touchRunner = internalMutation({
     const app = appChanged ? { appVersion } : {};
     const assistPatch = runnerAssistPatch(row?.assist, assist);
     const updatePatch = runnerAppUpdatePatch(row?.appUpdate, appUpdate);
+    // Pausing stops the previews this runner hosts, once, as the pause is stored.
+    if (pause?.pausedAt != null) await stopRunnerPreviews(ctx, runnerId, LOCAL_PREVIEW_PAUSED_REASON);
+    const hosted = previews && paused !== true ? await hostedPreviews(ctx, runnerId) : null;
+    const previewList = hosted ? { previews: hosted } : {};
     if (!decision.write) {
       if (row && (versionChanged || pause || appChanged || assistPatch || updatePatch)) {
         await ctx.db.patch(row._id, {
@@ -311,7 +326,7 @@ export const touchRunner = internalMutation({
           ...(updatePatch ?? {}),
         });
       }
-      return { ok: true as const, registered, ...stops, ...cleanup };
+      return { ok: true as const, registered, ...stops, ...cleanup, ...previewList };
     }
     const version = protocolVersion != null ? { protocolVersion } : {};
     if (row) {
@@ -347,7 +362,7 @@ export const touchRunner = internalMutation({
         ...(appUpdate ? { appUpdate } : {}),
       });
     }
-    return { ok: true as const, registered, ...stops, ...cleanup };
+    return { ok: true as const, registered, ...stops, ...cleanup, ...previewList };
   },
 });
 
@@ -542,6 +557,8 @@ export const claimNext = internalMutation({
     deployResolve: v.optional(v.boolean()),
     /** The runner takes milestone form assist jobs. Absent means "not saying". */
     assist: v.optional(v.boolean()),
+    /** Protocol 8: the runner hosts the local preview of a Building milestone it works. */
+    localPreviews: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     // The grilling modal reads this to tell staff when no online runner can grill.
@@ -799,6 +816,7 @@ export const claimNext = internalMutation({
             : `Cursor agent started · ${args.runnerId} · ${open.length} tasks`,
           at: now,
         });
+        await claimLocalPreview(ctx, milestone, args.runnerId, args.localPreviews === true);
         for (const { doc: task } of open) {
           await ctx.db.patch(task._id, {
             status: 'In Progress',
@@ -815,6 +833,7 @@ export const claimNext = internalMutation({
       }
       if (!claim.nextClaimable) continue;
       const task = claim.nextClaimable.doc;
+      await claimLocalPreview(ctx, milestone, args.runnerId, args.localPreviews === true);
       await ctx.db.patch(task._id, {
         status: 'In Progress',
         claimedBy: args.runnerId,
@@ -849,6 +868,49 @@ export const claimNext = internalMutation({
     }
     return { ok: true as const, resumed: false, kind: 'none' as const };
   },
+});
+
+/**
+ * A claim on a Building milestone. A protocol 8 runner becomes the host of
+ * its local preview, which goes to Starting unless it already starts or runs
+ * there. An older runner gets the default link when none is stored.
+ */
+async function claimLocalPreview(ctx: MutationCtx, milestone: Doc<'milestones'>, runnerId: string, automatic: boolean) {
+  const patch = localPreviewClaimPatch(milestone, { runnerId, automatic, defaultUrl: LOCAL_PREVIEW_DEFAULT });
+  if (patch) await ctx.db.patch(milestone._id, patch);
+}
+
+/**
+ * Protocol 8: the runner's word on one milestone's local preview, sent only
+ * when it changes. Only the runner that hosts it is heard, and only a change
+ * of state, port or reason is written. The link follows the port unless staff
+ * typed it by hand.
+ */
+export const localPreviewReport = internalMutation({
+  args: {
+    runnerId: v.string(),
+    milestoneId: v.string(),
+    state: v.any(),
+    port: v.optional(v.any()),
+    reason: v.optional(v.any()),
+  },
+  handler: async (ctx, args) => {
+    const report = readLocalPreviewReport(args);
+    if (!report) return failure(400, LOCAL_PREVIEW_BAD_REPORT);
+    const id = ctx.db.normalizeId('milestones', args.milestoneId);
+    const milestone = id ? await ctx.db.get(id) : null;
+    if (!milestone) return failure(404, 'Milestone not found');
+    const decision = localPreviewReportDecision(milestone, args.runnerId, report);
+    if (!decision.ok) return failure(decision.status, decision.error);
+    if (decision.patch) await ctx.db.patch(milestone._id, decision.patch);
+    return { ok: true as const, wrote: decision.patch != null };
+  },
+});
+
+/** Protocol 8: the local previews a runner hosts, for its claim answer. Two indexed reads, each limited. */
+export const hostedLocalPreviews = internalQuery({
+  args: { runnerId: v.string() },
+  handler: async (ctx, { runnerId }) => hostedPreviews(ctx, runnerId),
 });
 
 /**

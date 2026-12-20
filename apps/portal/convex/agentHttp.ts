@@ -17,6 +17,9 @@
  *                         Its answer, and a claim's, names held runs staff stopped (protocol 5)
  *                         Both answers also list merged milestone branches the runner still has to remove (`cleanup`)
  *   POST /agent/branch-cleanup  the runner's word on one of those: cleaned, or kept with why
+ *   POST /agent/local-preview   protocol 8: one milestone's local preview state (starting, live, stopped, failed),
+ *                         its port and reason, sent only when it changes. Claim and ping answers list the
+ *                         `previews` the runner hosts
  *   POST /agent/app-release  the latest runner app build, for the app to update itself between runs
  *   POST /agent/unpair    a registered runner revoking itself (Remove this runner in the Mac app)
  *   POST /agent/assist-claim   the oldest queued milestone form assist job for a project the runner serves, or none.
@@ -40,6 +43,7 @@ import {
   DESIGN_CHECK_SCREENSHOT_MAX_BYTES,
   DESIGN_CHECK_SCREENSHOT_PATH,
   GRILLING_KIND,
+  LOCAL_PREVIEW_PROTOCOL,
   RUNNER_APP_RELEASE_PATH,
   RUNNER_PAIR_PATHS,
   RUNNER_PATHS,
@@ -76,6 +80,7 @@ export const AGENT_ROUTES = [
   RUNNER_PATHS.grillRound,
   RUNNER_PATHS.assistClaim,
   RUNNER_PATHS.assistResult,
+  RUNNER_PATHS.localPreview,
   RUNNER_APP_RELEASE_PATH,
 ] as const;
 export const AGENT_PAIR_ROUTES = [RUNNER_PAIR_PATHS.start, RUNNER_PAIR_PATHS.poll] as const;
@@ -167,6 +172,10 @@ export const agentHttp = httpAction(async (ctx, request) => {
   // Where the Mac app's self-update stands, on a ping only, cleaned. Stored only when it changes.
   const appUpdate = path === RUNNER_PATHS.ping ? appUpdatePhase(body.appUpdate) : null;
   const assist = path === RUNNER_PATHS.assistClaim ? true : path === RUNNER_PATHS.ping && typeof body.assist === 'boolean' ? body.assist : undefined;
+  // Protocol 8: claim and ping answers list the local previews this runner hosts.
+  // A claim reads them after it is made, so a preview the claim starts is in the same answer.
+  const localPreviews = protocolVersion >= LOCAL_PREVIEW_PROTOCOL;
+  const wantsPreviews = localPreviews && path === RUNNER_PATHS.ping;
   const alive = await ctx.runMutation(internal.agent.touchRunner, {
     runnerId,
     tokenHash: await sha256Hex(bearer),
@@ -176,6 +185,7 @@ export const agentHttp = httpAction(async (ctx, request) => {
     ...(appVersion ? { appVersion } : {}),
     ...(appUpdate ? { appUpdate } : {}),
     ...(assist !== undefined ? { assist } : {}),
+    ...(wantsPreviews ? { previews: true } : {}),
   });
   if (!alive.ok) return json({ error: alive.error }, alive.status);
 
@@ -184,7 +194,18 @@ export const agentHttp = httpAction(async (ctx, request) => {
   const stop = 'stop' in alive && alive.stop?.length ? { stop: alive.stop } : {};
   // Merged milestone branches this runner still has to remove from its Mac.
   const cleanup = 'cleanup' in alive && alive.cleanup?.length ? { cleanup: alive.cleanup } : {};
-  if (path === '/agent/ping') return json({ ok: true, ...stop, ...cleanup }, 200);
+  const previews = 'previews' in alive && alive.previews ? { previews: alive.previews } : {};
+  if (path === '/agent/ping') return json({ ok: true, ...stop, ...cleanup, ...previews }, 200);
+  if (path === RUNNER_PATHS.localPreview) {
+    const result = await ctx.runMutation(internal.agent.localPreviewReport, {
+      runnerId,
+      milestoneId: field(body, 'milestoneId'),
+      state: body.state ?? null,
+      ...(body.port !== undefined ? { port: body.port } : {}),
+      ...(body.reason !== undefined ? { reason: body.reason } : {}),
+    });
+    return result.ok ? json(result, 200) : json({ error: result.error }, result.status);
+  }
   if (path === RUNNER_PATHS.branchCleanup) {
     const result = await ctx.runMutation(internal.agent.branchCleanup, {
       runnerId,
@@ -229,6 +250,8 @@ export const agentHttp = httpAction(async (ctx, request) => {
     // A paused runner app takes no new work. It still finishes the run it holds.
     if (paused === true) return json({ ok: true, resumed: false, kind: 'none', reason: RUNNER_PAUSED }, 200);
     const result = await ctx.runMutation(internal.agent.claimNext, {
+      // Protocol 8: the runner hosts the local preview of a Building milestone it works.
+      ...(localPreviews ? { localPreviews: true } : {}),
       runnerId,
       mode: field(body, 'mode') || undefined,
       // The project setting picks the agent. A tool on the request is ignored.
@@ -245,7 +268,8 @@ export const agentHttp = httpAction(async (ctx, request) => {
       ...(body.deployResolve === true ? { deployResolve: true } : {}),
       ...(typeof body.assist === 'boolean' ? { assist: body.assist } : {}),
     });
-    return json({ ...result, ...stop, ...cleanup }, 200);
+    const hosted = localPreviews ? { previews: await ctx.runQuery(internal.agent.hostedLocalPreviews, { runnerId }) } : {};
+    return json({ ...result, ...stop, ...cleanup, ...hosted }, 200);
   }
   if (path === '/agent/events') {
     const result = await ctx.runMutation(internal.agent.recordEvent, {

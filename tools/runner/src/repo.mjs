@@ -247,5 +247,5 @@ export function repoTools({ exec = spawnSync, say = () => {} } = {}) {
     return { ok: true };
   }
 
-  return { git, gh, defaultBranch, ensureClone, ensureWorktree, cleanupMilestoneBranch, ensurePullRequest, markReadyForReview, milestoneBranchOnOrigin, publishMilestoneBranch };
+  return { git, gh, defaultBranch, ensureClone, ensureWorktree, worktreeDir, cleanupMilestoneBranch, ensurePullRequest, markReadyForReview, milestoneBranchOnOrigin, publishMilestoneBranch };
 }

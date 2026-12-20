@@ -481,6 +481,27 @@ export default defineSchema({
      */
     localPreviewUrl: v.optional(v.string()),
     /**
+     * Automatic local preview (runner protocol 8, `_lib/localPreview.ts`).
+     * Staff only. Written only when it changes: on a claim, a runner report,
+     * a status change out of Building and Ready to Ship, a pause or removal of
+     * the runner, or Start again. Never timed writes.
+     */
+    localPreviewState: v.optional(
+      v.union(v.literal('starting'), v.literal('live'), v.literal('stopped'), v.literal('failed')),
+    ),
+    /** Why the preview Stopped or Failed. */
+    localPreviewReason: v.optional(v.string()),
+    /** The runner that builds the milestone and hosts its preview. */
+    localPreviewRunnerId: v.optional(v.string()),
+    /** That runner's display name, for the "opens only on that Mac" note. */
+    localPreviewHost: v.optional(v.string()),
+    /** The port the runner serves the preview on, 3100 up. */
+    localPreviewPort: v.optional(v.number()),
+    /** Who wrote localPreviewUrl. A `staff` link is never overwritten by the runner. */
+    localPreviewSource: v.optional(v.union(v.literal('runner'), v.literal('staff'))),
+    /** Set by staff Start again. The runner restarts a preview it started before this time. */
+    localPreviewRestartAt: v.optional(v.number()),
+    /**
      * Staff-only Figma link shown on the milestone tile. Read with the
      * milestone. No index. Clients never receive it.
      */
@@ -541,7 +562,8 @@ export default defineSchema({
     .index('by_previewBackend', ['previewBackend'])
     .index('by_status', ['status'])
     .index('by_planning', ['planning'])
-    .index('by_branch', ['branch']),
+    .index('by_branch', ['branch'])
+    .index('by_localPreviewRunner', ['localPreviewRunnerId', 'localPreviewState']),
 
   /**
    * One Deploy to main run on a project (ADR-0009). Staff only. The Portal

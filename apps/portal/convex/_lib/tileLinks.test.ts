@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { figmaFrameLabel, firstFigmaLink, localPreviewHint, tileLinkChangeDecision } from './tileLinks';
+import { figmaFrameLabel, firstFigmaLink, localPreviewHint, localPreviewView, tileLinkChangeDecision } from './tileLinks';
+import { LOCAL_PREVIEW_LEGACY_NOTE } from './localPreview';
 
 describe('tile links', () => {
   it('stores a localhost preview and skips the same value', () => {
@@ -75,4 +76,81 @@ describe('tile links', () => {
     assert.equal(firstFigmaLink(undefined, undefined), null);
     assert.equal(firstFigmaLink('  ', stored), stored[0]);
   });
+});
+
+describe('local preview view', () => {
+  const branch = 'milestone/local-preview';
+  const command = 'npm run preview:pr -- milestone/local-preview';
+  const hostNote = 'Runs on studio-mini. The link opens only on that Mac.';
+
+  it('is dimmed outside Building and Ready to Ship, whatever the state', () => {
+    for (const status of ['Idea', 'Planning', 'Awaiting Go', 'Shipped', 'Parked']) {
+      for (const state of [null, 'starting', 'live', 'stopped', 'failed']) {
+        const view = localPreviewView({ status, state, url: 'http://localhost:3101/', host: 'studio-mini', branch, source: 'runner' });
+        assert.deepEqual(view, { mode: 'dimmed', href: null, hostNote: null, command: null, reason: null }, `${status} ${state}`);
+      }
+      assert.equal(localPreviewView({ status, url: 'http://localhost:3200/', source: 'staff' }).mode, 'dimmed');
+    }
+  });
+
+  for (const status of ['Building', 'Ready to Ship']) {
+    it(`${status}: starting is not clickable`, () => {
+      assert.deepEqual(localPreviewView({ status, state: 'starting', host: 'studio-mini', branch }), {
+        mode: 'starting',
+        href: null,
+        hostNote,
+        command: null,
+        reason: null,
+      });
+    });
+
+    it(`${status}: live opens the runner's port link and names the Mac`, () => {
+      assert.deepEqual(localPreviewView({ status, state: 'live', url: 'http://localhost:3101/', host: 'studio-mini', branch, source: 'runner' }), {
+        mode: 'live',
+        href: 'http://localhost:3101/',
+        hostNote,
+        command: null,
+        reason: null,
+      });
+    });
+
+    it(`${status}: stopped and failed show the reason and the command`, () => {
+      for (const state of ['stopped', 'failed'] as const) {
+        assert.deepEqual(localPreviewView({ status, state, reason: 'Oldest preview stopped', host: 'studio-mini', branch, url: 'http://localhost:3100/' }), {
+          mode: state,
+          href: null,
+          hostNote,
+          command,
+          reason: 'Oldest preview stopped',
+        });
+      }
+    });
+
+    it(`${status}: no state falls back to the default link and the command`, () => {
+      assert.deepEqual(localPreviewView({ status, branch }), {
+        mode: 'legacy',
+        href: 'http://localhost:3100/',
+        hostNote: null,
+        command,
+        reason: LOCAL_PREVIEW_LEGACY_NOTE,
+      });
+    });
+
+    it(`${status}: an older runner is legacy even with a state`, () => {
+      const view = localPreviewView({ status, state: 'starting', branch, runnerProtocol: 7, url: 'http://localhost:3100/' });
+      assert.equal(view.mode, 'legacy');
+      assert.equal(view.href, 'http://localhost:3100/');
+      assert.equal(localPreviewView({ status, state: 'starting', branch, runnerProtocol: 8 }).mode, 'starting');
+    });
+
+    it(`${status}: a link staff typed opens as it is`, () => {
+      assert.deepEqual(localPreviewView({ status, state: 'failed', reason: 'x', url: 'http://localhost:3200/', source: 'staff', host: 'studio-mini' }), {
+        mode: 'manual',
+        href: 'http://localhost:3200/',
+        hostNote: null,
+        command: null,
+        reason: null,
+      });
+    });
+  }
 });

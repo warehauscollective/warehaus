@@ -89,6 +89,7 @@ import {
   type MilestoneCreatedVia,
 } from './_lib/milestoneTasks';
 import { tileLinkChangeDecision, type TileLinkField } from './_lib/tileLinks';
+import { localPreviewStaffLinkPatch, localPreviewStartAgainDecision } from './_lib/localPreview';
 import { closeAsksOnMilestone, peterContactId } from './_lib/askStore';
 import {
   MILESTONE_ONE_NAME,
@@ -502,6 +503,8 @@ async function toRoadmap(
     ownerName: await ownerNameFor(ctx, milestone),
     dueDate: milestone.dueDate ?? null,
     ...(audience === 'staff' && milestone.localPreviewUrl ? { localPreviewUrl: milestone.localPreviewUrl } : {}),
+    // The automatic local preview (protocol 8). Staff only; clients never receive it.
+    ...(audience === 'staff' ? staffLocalPreview(milestone) : {}),
     ...(audience === 'staff' && milestone.figmaUrl ? { figmaUrl: milestone.figmaUrl } : {}),
     ...(audience === 'staff' && milestone.figmaFrameUrls?.length ? { figmaFrameUrls: milestone.figmaFrameUrls } : {}),
     ...(audience === 'staff' && milestone.designApprovedAt ? { designApprovedAt: milestone.designApprovedAt } : {}),
@@ -1009,10 +1012,28 @@ export const setTileLink = adminMutation({
     if (!decision.ok) fail(decision.reason);
     if (!decision.wrote) return { ok: true as const, wrote: false as const };
     if (field === 'localPreview') {
-      await ctx.db.patch(milestone._id, { localPreviewUrl: decision.url ?? undefined });
+      // A typed link is the staff's: the runner never replaces it. Clearing it hands the link back.
+      await ctx.db.patch(milestone._id, localPreviewStaffLinkPatch(decision.url));
     } else {
       await ctx.db.patch(milestone._id, { figmaUrl: decision.url ?? undefined });
     }
+    return { ok: true as const, wrote: true as const };
+  },
+});
+
+/**
+ * Start again on a Stopped or Failed local preview. Its runner sees the
+ * restart time in its next claim or ping answer and starts the preview. Only
+ * at Building and Ready to Ship. A preview already starting or live writes nothing.
+ */
+export const startLocalPreviewAgain = adminMutation({
+  args: { milestoneId: v.id('milestones') },
+  handler: async (ctx, args) => {
+    const milestone = await loadMilestone(ctx, args.milestoneId);
+    const decision = localPreviewStartAgainDecision(milestone, Date.now());
+    if (!decision.ok) fail(decision.reason);
+    if (!decision.patch) return { ok: true as const, wrote: false as const };
+    await ctx.db.patch(milestone._id, decision.patch);
     return { ok: true as const, wrote: true as const };
   },
 });
@@ -1569,6 +1590,18 @@ async function applyMilestoneReview(
 }
 
 /** The deploy mark for staff. A milestone with nothing to mark carries no key. */
+/** The automatic local preview fields, staff view only. Absent fields are left out. */
+function staffLocalPreview(milestone: Doc<'milestones'>) {
+  return {
+    ...(milestone.localPreviewState ? { localPreviewState: milestone.localPreviewState } : {}),
+    ...(milestone.localPreviewReason ? { localPreviewReason: milestone.localPreviewReason } : {}),
+    ...(milestone.localPreviewRunnerId ? { localPreviewRunnerId: milestone.localPreviewRunnerId } : {}),
+    ...(milestone.localPreviewHost ? { localPreviewHost: milestone.localPreviewHost } : {}),
+    ...(milestone.localPreviewPort != null ? { localPreviewPort: milestone.localPreviewPort } : {}),
+    ...(milestone.localPreviewSource ? { localPreviewSource: milestone.localPreviewSource } : {}),
+  };
+}
+
 function roadmapDeployMark(milestone: Doc<'milestones'>): { deploy?: 'not-deployed' | 'deployed' } {
   const mark = deployMark(milestone);
   return mark === 'none' ? {} : { deploy: mark };
