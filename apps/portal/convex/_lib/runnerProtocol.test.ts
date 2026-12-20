@@ -28,8 +28,10 @@ function wired() {
     runnerId: 'mac-mini',
     fetch: ((url: string, init: RequestInit) => t.callHttp(agentHttp, new Request(url, init), { respond })) as typeof fetch,
   });
-  const landed = () => calls.filter((call) => !call.name.endsWith('touchRunner')).map((call) => [call.name, call.args]);
-  return { client, landed };
+  // The local preview list a protocol 8 claim reads is a read, like the touch: left out of what landed.
+  const quiet = (name: string) => name.endsWith('touchRunner') || name.endsWith('hostedLocalPreviews');
+  const landed = () => calls.filter((call) => !quiet(call.name)).map((call) => [call.name, call.args]);
+  return { client, landed, calls };
 }
 
 describe('runner protocol', () => {
@@ -53,6 +55,15 @@ describe('runner protocol', () => {
     await client.completeTask({ runId: 'run5', status: 'done', figmaFrameUrls: [frame] });
     assert.deepEqual((landed()[7]![1] as Record<string, unknown>).figmaFrameUrls, [frame]);
     assert.deepEqual((landed()[0]![1] as { repos: string[] }).repos, ['warehauscollective/warehaus']);
+  });
+
+  it('a protocol 8 claim hosts local previews and reads the previews the runner hosts', async () => {
+    const { client, landed, calls } = wired();
+    await client.claim({ mode: 'headless', repos: ['warehauscollective/warehaus'] });
+    assert.equal((landed()[0]![1] as { localPreviews?: boolean }).localPreviews, true);
+    const names = calls.map((call) => String(call.name).split(/[:.]/).pop());
+    assert.deepEqual(names, ['touchRunner', 'claimNext', 'hostedLocalPreviews']);
+    assert.deepEqual(calls[2]!.args, { runnerId: 'mac-mini' });
   });
 
   it('carries the run\'s agent to every mutation that closes a run, and leaves it out for an older runner', async () => {

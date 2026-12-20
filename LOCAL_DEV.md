@@ -137,7 +137,12 @@ From a clean repo root, this fetches the branch, checks it out, installs, and st
 
 ```bash
 npm run preview:pr -- <branch>
+npm run preview:pr -- <branch> --follow
 ```
+
+`--follow` keeps the preview on the branch as it moves: about every 60 seconds it checks origin, fast-forwards, reruns `npm install` only when `package-lock.json` changed, and lets Next hot reload.
+
+A runner on protocol 8 starts the same preview by itself for each milestone it builds, from its own worktree of the branch, on ports from 3100 up, at most 2 at once. The milestone tile shows its state (Starting, Live, Stopped, Failed). Run the command by hand only for an older runner or on another Mac.
 
 The portal is [http://localhost:3100](http://localhost:3100) unless `PORTAL_PORT` is set. The command reads `apps/portal/.env.local` and refuses to start unless `CONVEX_DEPLOYMENT` is `dev:graceful-mastiff-960` and the Convex URL is that shared dev host. Production `unique-turtle-383`, a `prod:` deployment, a Vercel host, and any other Convex host are refused. Nothing from the env file is printed.
 

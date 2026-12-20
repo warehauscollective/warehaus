@@ -64,6 +64,20 @@ The runner deletes nothing on GitHub; the merge workflow already deleted the bra
 
 A kept branch is tried again 10 minutes later at the earliest, and the same reason is written to the feed once. To clear one by hand, fix what the reason names (commit or discard the changes, push or drop the commits) and leave the runner on; it removes the copies on a later check. A runner that predates branch cleanup ignores the list.
 
+### Local previews (protocol 8)
+
+The runner that builds a milestone hosts its local preview on its own Mac, so staff can watch the build as it happens. Code: `src/preview.mjs`.
+
+- **When.** A claim on a Building milestone makes this runner its preview host. Every claim and ping answer lists the previews the runner hosts (`previews`: milestone, branch, and a Start again time). The runner starts what is listed and not running, and stops what is running and no longer listed: the milestone moved to Shipped, Parked, Planning or Awaiting Go. It also stops every preview when it is paused, when it exits, and on Remove this runner. A milestone back in Building starts again on its next claim.
+- **Where.** Each preview runs from its own worktree, `<build worktree>-preview`, detached at `origin/<branch>`. It is never the runner's build folder. On stop the worktree is removed with `git worktree remove`, never forced: one with changes stays, and the log says so.
+- **Ports.** The lowest free port from 3100 up. At most 2 previews run at once. When a third would start, the one that started first stops and is reported Stopped with "Stopped to make room for <milestone>". It waits for Start again; it does not push another out. The rule is `pickEviction` in `src/preview.mjs`.
+- **Updates.** After every push in a task run, the runner fast-forwards the preview worktree (`merge --ff-only` only) and reruns `npm install` only when `package-lock.json` changed. Next hot reloads the rest. Convex function changes show only once the Vercel branch preview has pushed them to shared dev.
+- **Guards.** The same as `npm run preview:pr` (`scripts/preview-pr.mjs`): the server runs `scripts/dev-app.mjs portal` (Next only) against shared dev `graceful-mastiff-960`. A production Convex URL is refused and the preview is reported Failed with the reason. The runner never runs `convex dev`, never pushes Convex functions and never starts a Vercel build.
+- **Settings.** The clone's `apps/portal/.env.local`, else the environment in this runner's design check setup file. Without either the preview fails with "This runner has no shared dev settings for the preview". The Notion token on shared dev is still the production one (the open item in `CLAUDE.md`).
+- **Reports.** `POST /agent/local-preview` with Starting, Live (with the port, once it answers), Stopped or Failed (with the reason), and only when the state changes. A preview the Portal already stopped is not reported again, so its reason stays. There are no timed writes.
+
+To follow a branch by hand instead, `npm run preview:pr -- <branch> --follow` checks origin about every 60 seconds, fast-forwards, and reruns `npm install` only when `package-lock.json` changed.
+
 ## Set up from the CLI
 
 The Mac app does all of this for staff. From a checkout, pair a host with the Portal once per deployment (ADR-0005 amendment). Nobody copies a token by hand.
@@ -319,4 +333,4 @@ This section records each dry run of the runner on shared dev. To add a later ru
 npm run test:runner
 ```
 
-The main files: `src/lib.test.mjs` for the pure helpers, `src/designCheck.test.mjs` for the design check's rules, `src/deployResolve.test.mjs` for the deploy diagnosis and its guard, `src/cursorFlow.test.mjs` for the Cursor branch flow and the manual check script against a throwaway repository, and `src/clone.test.mjs` for the runner's own clones and the fast-forward of an existing worktree before a run. Portal CI runs them.
+The main files: `src/lib.test.mjs` for the pure helpers, `src/designCheck.test.mjs` for the design check's rules, `src/deployResolve.test.mjs` for the deploy diagnosis and its guard, `src/cursorFlow.test.mjs` for the Cursor branch flow and the manual check script against a throwaway repository, `src/clone.test.mjs` for the runner's own clones and the fast-forward of an existing worktree before a run, and `src/preview.test.mjs` for the local preview manager (ports, the limit of 2, change-only reports, stops, the production guard, installs only on a lockfile change). `node --test scripts/preview-pr.test.mjs` covers `preview:pr` and its follow mode. Portal CI runs them.

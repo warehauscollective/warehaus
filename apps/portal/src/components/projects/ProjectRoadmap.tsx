@@ -242,6 +242,7 @@ export function ProjectRoadmap({
   const setMilestoneStatus = useMutation(api.milestones.setStatus);
   const advanceMilestone = useMutation(api.milestones.advance);
   const setTileLink = useMutation(api.milestones.setTileLink);
+  const startLocalPreviewAgain = useMutation(api.milestones.startLocalPreviewAgain);
   const shipMilestone = useMutation(api.milestones.ship);
   const retryShip = useMutation(api.merges.retryShip);
   const [patches, setPatches] = useState<Record<string, FixturePatch>>({});
@@ -649,7 +650,9 @@ export function ProjectRoadmap({
         if (fixtures) {
           patchMilestone(
             milestone.id,
-            field === 'localPreview' ? { localPreviewUrl: url } : { figmaUrl: url },
+            field === 'localPreview'
+              ? { localPreviewUrl: url, localPreviewSource: url ? 'staff' : undefined }
+              : { figmaUrl: url },
           );
           return;
         }
@@ -659,6 +662,13 @@ export function ProjectRoadmap({
           field,
           url,
         });
+      }}
+      onStartLocalPreview={async () => {
+        if (fixtures) {
+          patchMilestone(milestone.id, { localPreviewState: 'starting', localPreviewReason: undefined });
+          return;
+        }
+        await startLocalPreviewAgain({ hostSlug, milestoneId: milestone.id as Id<'milestones'> });
       }}
     />
   );

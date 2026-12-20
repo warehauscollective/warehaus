@@ -4,6 +4,10 @@
  * Empty input clears the field. The same stored value writes nothing.
  */
 
+import { LOCAL_PREVIEW_PROTOCOL } from '@warehaus/runner-protocol';
+import { LOCAL_PREVIEW_DEFAULT, localPreviewCommand } from './agentRun';
+import { LOCAL_PREVIEW_LEGACY_NOTE, localPreviewRuns } from './localPreview';
+
 export const LOCAL_PREVIEW_INVALID = 'Use a localhost link, like http://localhost:3200.';
 export const FIGMA_LINK_INVALID = 'Use an https figma.com link.';
 
@@ -79,6 +83,68 @@ export function localPreviewHint(url: string | null | undefined): string {
     return parsed.port ? `${parsed.hostname}:${parsed.port}` : parsed.hostname;
   } catch {
     return 'preview not running';
+  }
+}
+
+export type LocalPreviewMode = 'dimmed' | 'starting' | 'live' | 'stopped' | 'failed' | 'legacy' | 'manual';
+
+export type LocalPreviewView = {
+  mode: LocalPreviewMode;
+  /** The link the button opens. Null when the button is not clickable. */
+  href: string | null;
+  /** Names the Mac that hosts the preview: the link opens only there. */
+  hostNote: string | null;
+  /** The command to copy, for an older runner or a preview that is not running. */
+  command: string | null;
+  /** Why it Stopped or Failed, or the note that the runner needs updating. */
+  reason: string | null;
+};
+
+/**
+ * What the Local preview button on the tile shows, staff only. It belongs to
+ * Building and Ready to Ship and is dimmed at every other status. A link staff
+ * typed by hand opens as it is. A runner on protocol 8 reports Starting, Live,
+ * Stopped or Failed; the button is clickable only at Live. With no state, or
+ * an older runner, it falls back to the default link and the command.
+ */
+export function localPreviewView(input: {
+  status: string;
+  url?: string | null;
+  state?: string | null;
+  reason?: string | null;
+  source?: string | null;
+  host?: string | null;
+  branch?: string | null;
+  /** The hosting runner's protocol version, when known. */
+  runnerProtocol?: number | null;
+}): LocalPreviewView {
+  const url = input.url?.trim() || null;
+  const host = input.host?.trim() || null;
+  const hostNote = host ? `Runs on ${host}. The link opens only on that Mac.` : null;
+  const command = input.branch?.trim() ? localPreviewCommand(input.branch.trim()) : null;
+  const none = { href: null, hostNote: null, command: null, reason: null };
+  if (!localPreviewRuns(input.status)) return { mode: 'dimmed', ...none };
+  if (input.source === 'staff' && url) return { mode: 'manual', href: url, hostNote: null, command: null, reason: null };
+  const older = input.runnerProtocol != null && input.runnerProtocol < LOCAL_PREVIEW_PROTOCOL;
+  const state = older ? null : input.state;
+  const reason = input.reason?.trim() || null;
+  switch (state) {
+    case 'starting':
+      return { mode: 'starting', href: null, hostNote, command: null, reason: null };
+    case 'live':
+      return { mode: 'live', href: url ?? LOCAL_PREVIEW_DEFAULT, hostNote, command: null, reason: null };
+    case 'stopped':
+      return { mode: 'stopped', href: null, hostNote, command, reason };
+    case 'failed':
+      return { mode: 'failed', href: null, hostNote, command, reason };
+    default:
+      return {
+        mode: 'legacy',
+        href: url ?? LOCAL_PREVIEW_DEFAULT,
+        hostNote: null,
+        command,
+        reason: LOCAL_PREVIEW_LEGACY_NOTE,
+      };
   }
 }
 

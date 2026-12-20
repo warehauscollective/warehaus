@@ -6,13 +6,18 @@ import { fileURLToPath } from 'node:url';
 import { describe, it } from 'node:test';
 import { portOverrideCommand } from './dev-app.mjs';
 import {
+  FOLLOW_INTERVAL_MS,
   PROD_SLUG,
   SHARED_DEV_SLUG,
   assertBranchName,
   assertPreviewTarget,
   failureMessage,
+  fastForward,
+  followLoop,
   isProductionConvexHost,
   isProductionDeployment,
+  lockfileChanged,
+  parsePreviewArgs,
   previewBanner,
   previewEnv,
   previewUrl,
@@ -289,5 +294,116 @@ describe('protocol text', () => {
   it('keeps the Eurostile brand block in CLAUDE.md', () => {
     const text = readFileSync(new URL('../CLAUDE.md', import.meta.url), 'utf8');
     assert.match(text, /<!-- BRAND-GUIDELINES-START -->[\s\S]*Eurostile[\s\S]*<!-- BRAND-GUIDELINES-END -->/);
+  });
+});
+
+/**
+ * A fake git for one checkout: `head` is where the checkout is, `origin` is
+ * where origin's branch is, and `history` is the commit order. Commits listed
+ * in `lockAt` changed package-lock.json.
+ */
+function fakeGit({ head, origin, history, lockAt = [], fetchFails = false }) {
+  const state = { head, origin, calls: [] };
+  const index = (sha) => history.indexOf(sha);
+  const git = (cwd, args) => {
+    state.calls.push(args.join(' '));
+    const [command] = args;
+    if (command === 'fetch') return { ok: !fetchFails, out: '' };
+    if (command === 'rev-parse') return args.includes('HEAD') ? { ok: true, out: state.head } : { ok: true, out: state.origin };
+    if (command === 'merge-base') return { ok: index(args[2]) <= index(args[3]), out: '' };
+    if (command === 'merge') {
+      state.head = args.at(-1);
+      return { ok: true, out: '' };
+    }
+    if (command === 'diff') {
+      const [from, to] = [index(args[2]), index(args[3])];
+      const touched = lockAt.filter((sha) => index(sha) > from && index(sha) <= to);
+      return { ok: true, out: touched.length ? 'package-lock.json' : '' };
+    }
+    return { ok: false, out: '' };
+  };
+  return { state, git };
+}
+
+describe('preview follow', () => {
+  it('reads --follow and one branch', () => {
+    assert.deepEqual(parsePreviewArgs(['milestone/x', '--follow']), { branch: 'milestone/x', follow: true });
+    assert.deepEqual(parsePreviewArgs(['milestone/x']), { branch: 'milestone/x', follow: false });
+    assert.throws(() => parsePreviewArgs(['--follow']), /pass one branch/);
+    assert.throws(() => parsePreviewArgs(['a', 'b']), /pass one branch/);
+  });
+
+  it('fast-forwards only, and says when package-lock.json changed', () => {
+    const { state, git } = fakeGit({ head: 'a', origin: 'c', history: ['a', 'b', 'c'], lockAt: ['b'] });
+    const result = fastForward(git, '/repo', 'milestone/x');
+    assert.deepEqual(result, { ok: true, changed: true, lockfileChanged: true, before: 'a', after: 'c' });
+    assert.equal(state.head, 'c');
+    assert.ok(state.calls.some((call) => call === 'merge --ff-only --quiet c'));
+    assert.equal(state.calls.some((call) => /reset|rebase|--force/.test(call)), false);
+  });
+
+  it('leaves a checkout at or ahead of origin alone, and refuses a diverged one', () => {
+    const level = fakeGit({ head: 'b', origin: 'b', history: ['a', 'b'] });
+    assert.equal(fastForward(level.git, '/repo', 'milestone/x').changed, false);
+    const ahead = fakeGit({ head: 'b', origin: 'a', history: ['a', 'b'] });
+    assert.equal(fastForward(ahead.git, '/repo', 'milestone/x').changed, false);
+    assert.equal(ahead.state.calls.some((call) => call.startsWith('merge ')), false);
+    const diverged = fakeGit({ head: 'x', origin: 'b', history: ['a', 'b'] });
+    diverged.git = ((inner) => (cwd, args) => (args[0] === 'merge-base' ? { ok: false, out: '' } : inner(cwd, args)))(diverged.git);
+    assert.deepEqual(fastForward(diverged.git, '/repo', 'milestone/x'), { ok: false, error: failureMessage('merge') });
+  });
+
+  it('lockfileChanged is false for the same commit', () => {
+    assert.equal(lockfileChanged(() => ({ ok: true, out: 'package-lock.json' }), '/repo', 'a', 'a'), false);
+  });
+
+  it('checks every interval, installs only when the lockfile changed, and stops', async () => {
+    const { state, git } = fakeGit({ head: 'a', origin: 'a', history: ['a', 'b', 'c', 'd'], lockAt: ['c'] });
+    // Fake clock: each sleep is one tick, and origin moves on between some ticks.
+    const moves = { 1: 'b', 2: 'c', 4: 'd' };
+    let ticks = 0;
+    const slept = [];
+    let installs = 0;
+    const lines = [];
+    await followLoop({
+      git,
+      cwd: '/repo',
+      branch: 'milestone/x',
+      install: async () => {
+        installs += 1;
+        return true;
+      },
+      sleep: async (ms) => {
+        slept.push(ms);
+        ticks += 1;
+        if (moves[ticks]) state.origin = moves[ticks];
+      },
+      stopped: () => ticks >= 5,
+      say: (line) => lines.push(line),
+    });
+    assert.deepEqual(slept, [FOLLOW_INTERVAL_MS, FOLLOW_INTERVAL_MS, FOLLOW_INTERVAL_MS, FOLLOW_INTERVAL_MS, FOLLOW_INTERVAL_MS]);
+    assert.equal(state.head, 'd');
+    // b (no lockfile), c (lockfile), nothing, d (no lockfile).
+    assert.equal(installs, 1);
+    assert.equal(lines.filter((line) => line.startsWith('Fast-forwarded')).length, 3);
+  });
+
+  it('says a failed fetch and keeps following', async () => {
+    const { git } = fakeGit({ head: 'a', origin: 'a', history: ['a'], fetchFails: true });
+    let ticks = 0;
+    const lines = [];
+    await followLoop({
+      git,
+      cwd: '/repo',
+      branch: 'milestone/x',
+      install: () => true,
+      sleep: async () => {
+        ticks += 1;
+      },
+      stopped: () => ticks >= 2,
+      say: (line) => lines.push(line),
+    });
+    assert.equal(lines.length, 1);
+    assert.match(lines[0], /git fetch failed/);
   });
 });
