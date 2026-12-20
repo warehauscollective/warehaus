@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
-import { EVENTS, REASON_MAX, STEPS, failureReason, reportBody, runUrl } from './deploy-report.mjs';
+import { EVENTS, LOG_MAX_BYTES, REASON_MAX, STEPS, cleanLog, failureLog, failureReason, reportBody, runUrl } from './deploy-report.mjs';
 
 const sha = 'a'.repeat(40);
 const env = {
@@ -105,4 +105,33 @@ test('the workflow sends the reason file and the run link to every report', () =
   const workflow = readFileSync(new URL('../.github/workflows/portal-deploy.yml', import.meta.url), 'utf8');
   assert.match(workflow, /DEPLOY_FAILURE_REASON_FILE: apps\/mac\/build\/failure-reason\.txt/);
   assert.match(workflow, /WORKFLOW_URL: /);
+});
+
+test('a failure sends the failed step log: the last 4096 bytes, tokens masked', () => {
+  const raw = `${'z'.repeat(6000)}\nAuthorization: Bearer abcdefghijklmnop1234\nVERCEL_TOKEN=Abc123def456ghi789jkl\n\u001b[31mError: build failed\u001b[0m\n`;
+  const read = (path) => {
+    if (path === '/tmp/deploy-vercel.log') return raw;
+    throw new Error('ENOENT');
+  };
+  const log = failureLog({ DEPLOY_FAILURE_LOG_FILE: '/tmp/deploy-vercel.log' }, read);
+  assert.ok(Buffer.byteLength(log, 'utf8') <= LOG_MAX_BYTES);
+  assert.match(log, /Error: build failed$/);
+  assert.ok(!log.includes('abcdefghijklmnop1234'));
+  assert.ok(!log.includes('Abc123def456'));
+  assert.match(log, /VERCEL_TOKEN=\[masked\]/);
+  assert.equal(failureLog({ DEPLOY_FAILURE_LOG_FILE: '/tmp/none.log' }, read), null);
+  assert.equal(failureLog({}, read), null);
+  assert.ok(cleanLog('a'.repeat(40)).includes('a'.repeat(40)), 'a commit sha is kept');
+
+  const body = reportBody('failed', { ...env, DEPLOY_STEP: 'vercel' }, 'Vercel build failed', log);
+  assert.equal(body.log, log);
+  assert.equal(reportBody('vercel_ok', env, null, log).log, undefined);
+});
+
+test('the web job tees Convex and Vercel to the log the failure report sends', () => {
+  const workflow = readFileSync(new URL('../.github/workflows/portal-deploy.yml', import.meta.url), 'utf8');
+  assert.match(workflow, /npx convex deploy --yes 2>&1 \| tee "\$RUNNER_TEMP\/deploy-convex\.log"/);
+  assert.match(workflow, /\| tee "\$RUNNER_TEMP\/deploy-vercel\.log"/);
+  assert.match(workflow, /log="\$RUNNER_TEMP\/deploy-\$DEPLOY_STEP\.log"/);
+  assert.match(workflow, /export DEPLOY_FAILURE_LOG_FILE="\$log"/);
 });

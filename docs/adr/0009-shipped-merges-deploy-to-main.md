@@ -203,3 +203,33 @@ R1. **A `code_fix` diagnosis opens a fix milestone at Building.** Peter pressing
 R2. **The fix is an ordinary milestone.** The runner claims its task, works on its branch and opens its pull request, under the same rules as any other. Peter reviews and ships it, then presses Retry or Deploy to main. Nothing in this path merges, deploys or starts a workflow.
 
 R3. **One open fix milestone per deploy run.** Asking again links the one still open and adds the new diagnosis to its feed. Once it is Shipped, Parked or archived, a new code fix opens a new one.
+
+## Amendment, 2026-12-20: Troubleshoot & fix
+
+Built in the Portal milestone "Deployment Troubleshooting Flow", whose brief staff grilled before planning; Peter approved its design in the Portal on 2026-12-20. For a failed web deploy it replaces Resolve with Claude (amendment of 2026-12-15) with Troubleshoot & fix and widens who may press it; a failed Mac app release keeps Resolve with Claude. Scope is Deploy to main only: the `portal-deploy` workflow, Convex then Vercel from one `main` commit. Shipped merge failures keep decision 10 and A5, and the staff Vercel preview and the Mac app release are out of scope.
+
+T1. **Failure record.** A failed deploy run keeps the commit, the failed step (Convex or Vercel), the workflow run link and about the last 4 KB of the failed step's log, tokens masked (`deployRuns.failureReason`, `failureLog`). The workflow reports it with the existing `DEPLOY_REPORT_SECRET`. Staff only.
+
+T2. **Partly deployed.** When Convex deployed and Vercel failed, the deployed commit does not move and the run reads Partly deployed, urgent, on Peter. Any retry or fix redeploys both from one `main` commit. There is no automatic rollback.
+
+T3. **Every failed deploy opens an Ask on Peter** in the Attention feed, urgent when Partly deployed. The project page's Deploy to main area shows the cause, the run link and Troubleshoot & fix.
+
+T4. **Two presses.** Any staff member presses Troubleshoot & fix. The runner first diagnoses, on the project's production runner, shown on the failed deploy as a run with the Building indicator and Stop run. It reads the failure record and the full workflow log from GitHub, read only, and makes no branch, commit or settings change. The diagnosis is kept on the failure record, staff only. Its outcome is one of: a code fix (the plan and the files it expects to change), a transient outage (Retry shown, no runner needed), or needs Peter by hand (a missing secret, a setting or a limit: an Ask on Peter with the exact steps). With no code fix the runner names the cause and changes nothing. A second press by any staff member, Approve fix, approves the plan.
+
+T5. **Deploy fix milestone.** Approve fix opens "Deploy fix: <short commit>" at Building with one Build task holding the approved plan; that approval is its Go. It has no design task, so no design gate and no Product Design Lead check. It goes through Ready to Ship, Peter's approval and the Shipped merge like any milestone, and links back to the failure (`milestones.deployRunId`). One open Deploy fix per failed deploy. A new failure after the fix is a new record that needs a new press. Nothing loops automatically.
+
+T6. **Runner permissions.** The runner reads the failure, fixes code or config on the milestone's branch and opens a pull request. It never pushes to `main` and never changes production settings, secrets or data. Claude never runs `vercel` or `convex deploy` and never starts the deploy workflow directly.
+
+T7. **Redeploy after a Deploy fix merges.** When a Deploy fix milestone's merge lands (`merges.ts`, the merged report), and the failed run it fixes is still failed and still the newest run, the Portal compares the deployed commit with `main` once, through the bounded compare `refreshMain` uses (`deploys.redeployAfterFix`). Only when the sole commit after the failed deploy's commit is this merge does it start a new web run from that commit, recorded as started by the Portal on Peter's behalf (`deployRuns.startedVia = 'deploy_fix'`, `startedBy` Peter), and the failed run's Ask closes. Otherwise it posts "Deploy fix merged · press Deploy to main" on the milestone and the Ask, and waits for Peter's press. It runs once per merge and never on a later failure: a redeploy that fails is a new failure record with its own Ask.
+
+T8. **Proof on shared dev only.** A test failure record (a recorded failed run, `scripts/deploy-test-failure.mjs` with the fixture log in `scripts/fixtures/`) is sent to `graceful-mastiff-960` against a run seeded by `deploys.seedTestFailureRun`, which is refused on production. The seeded run is marked `testFailure`: nothing dispatches it, and Retry and the automatic redeploy refuse it. Diagnosis, plan approval and the Deploy fix milestone must each work there end to end, short of the redeploy. The first real production failure fixed this way confirms the redeploy step. No failure is staged on production.
+
+Still open after round 3 of the grilling:
+
+- Staff Retry on a transient outage and the automatic redeploy against the Peter-only deploy rule: whether this amendment, or a further one, makes them exceptions to "only Peter presses Deploy to main".
+- Which commit Retry deploys when `main` has moved on since the failure.
+- What a Deploy to main press does while a failure record is open.
+- Rejecting a plan: what a staff member does with a code fix plan they do not approve.
+- No runner available: what Troubleshoot & fix shows when no production runner can take the diagnosis.
+- Who is told the outcome of a diagnosis, a Deploy fix or a redeploy, and where.
+- The names of the new terms (Troubleshoot & fix, Deploy fix, Partly deployed, failure record).

@@ -1,0 +1,21 @@
+Run npx convex deploy --cmd 'npm run build -w @warehaus/portal'
+✔ Deployed Convex functions to https://example-convex.convex.cloud
+Run vercel deploy --prebuilt --prod
+Vercel CLI 39.1.2
+Retrieving project…
+Deploying warehauscollective/warehaus-portal
+Uploading [====================] (2.1MB/2.1MB)
+Inspect: https://vercel.com/warehaus/warehaus-portal/AbCdEf [2s]
+Building…
+> @warehaus/portal@0.0.0 build
+> next build
+   ▲ Next.js 15.1.0
+   Creating an optimized production build ...
+Failed to compile.
+
+./src/components/projects/DeployToMain.tsx
+Module not found: Can't resolve '@/lib/data/deployFixture'
+
+> Build failed because of webpack errors
+Error: Command "npm run build" exited with 1
+Error: Process completed with exit code 1.

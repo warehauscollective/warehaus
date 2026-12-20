@@ -83,8 +83,24 @@ One run of the GitHub workflow that Deploy to main starts: deploy Convex, then V
 _Avoid_: deploy job, ship run
 
 **Deploy resolution**:
-Peter's request, made with Resolve with Claude on a failed deploy run, for a runner to diagnose the failure. It ends with a category (transient, operator or code fix), a summary and the next action. A code fix also opens a fix milestone, whose pull request a runner writes. A deploy run has at most one open resolution at a time. It never deploys, retries or merges: Peter still presses Retry or Deploy to main.
+One request for a runner to diagnose a failed deploy run, made with Troubleshoot & fix (a failed web deploy) or Resolve with Claude (a failed Mac app release). It ends with a category (transient, operator or code fix), a summary and the next action. A deploy run has at most one open resolution at a time. It never deploys, retries or merges.
 _Avoid_: auto-fix, deploy repair
+
+**Troubleshoot & fix**:
+The button on a failed or Partly deployed Deploy to main run that any staff member can press. The project's production runner diagnoses the failure read only, from the failure record and the full workflow log, and shows its plan: a code fix (the plan and the files it expects to change), a transient outage (Retry), or needs Peter (an Ask with exact steps). For a code fix, a second press, Approve fix, opens the Deploy fix milestone. ADR-0009, amendment of 2026-12-20.
+_Avoid_: auto-fix, self-heal, Resolve with Claude (kept only for a failed Mac app release)
+
+**Deploy fix**:
+The milestone Approve fix opens, named "Deploy fix: <short commit>". It starts at Building with one build task holding the approved plan, has no design task, links back to the failure, and ships like any milestone. One open Deploy fix per failed deploy. When it merges and `main` holds nothing new except the fix, the Portal starts the redeploy by itself on Peter's behalf; otherwise it waits for Peter's Deploy to main press.
+_Avoid_: hotfix, fix milestone (older name)
+
+**Partly deployed**:
+A deploy run where Convex deployed and Vercel failed. The deployed commit does not move, the Ask on Peter is urgent, and any retry or fix redeploys both from one `main` commit. Nothing rolls back.
+_Avoid_: half deployed, partial deploy
+
+**Failure record**:
+What a failed deploy run keeps: the commit, the failed step (Convex or Vercel), the workflow run link and about the last 4 KB of the failed step's log, tokens masked, plus the diagnosis once Troubleshoot & fix runs. Staff only. A test failure record is a recorded failed run sent to shared dev only, which never deploys.
+_Avoid_: crash report, error log
 
 **Deploy notes**:
 What a milestone's release needs beyond its code, such as a new table, a new secret or a one-off migration. The runner writes them at Ready to Ship and staff can edit them. A note can mark a manual step, which Peter must tick in the Deploy to main confirm step before the button works.

@@ -9,10 +9,10 @@
 import { paginationOptsValidator } from 'convex/server';
 import { v } from 'convex/values';
 import type { Doc, Id } from './_generated/dataModel';
-import type { MutationCtx, QueryCtx } from './_generated/server';
+import type { ActionCtx, MutationCtx, QueryCtx } from './_generated/server';
 import { httpAction, internalAction, internalMutation, internalQuery } from './_generated/server';
 import { internal } from './_generated/api';
-import { closeAsk, openAsk } from './_lib/askStore';
+import { closeAsk, markAskUrgent, openAsk, peterContactId, projectAskMilestone } from './_lib/askStore';
 import {
   DEPLOY_CHECK_MIN_MS,
   DEPLOY_DID_NOT_START,
@@ -32,10 +32,13 @@ import {
   NO_DEPLOY_PARTS,
   applyDeployReport,
   cleanCommitSha,
+  cleanFailureLog,
   cleanFailureReason,
   defaultDeployTargets,
   deployFailureLine,
   deployMark,
+  deployPartlyDeployed,
+  deployRetryRefusal,
   deployParts,
   deployRunActive,
   deploySkipSteps,
@@ -61,9 +64,10 @@ import {
   type DeploySummary,
   type DeployWorkStep,
 } from './_lib/deploy';
+import { DEPLOY_FIX_WAITS, deployFixAloneOnMain, deployFixRedeployLine, deployFixStarter } from './_lib/deployFix';
 import { deployResolutionView } from './_lib/deployResolutionStore';
 import { isPeterEmail } from './_lib/milestoneReview';
-import { authorizeReviewPreview } from './_lib/reviewPreview';
+import { PRODUCTION_DEPLOYMENT, authorizeReviewPreview } from './_lib/reviewPreview';
 import { adminMutation, adminQuery } from './_lib/wrappers';
 import { latestMacRelease, latestVersion } from './runnerApp';
 
@@ -233,12 +237,14 @@ export const summary = adminQuery({
       defaultTargets: defaultDeployTargets(parts, ahead),
       macDisabledReason: macDisabledReason(viewerIsPeter),
       failureReason: shown && shown.status === 'failed' ? storedFailureReason(shown) : null,
+      failureLog: shown && shown.status === 'failed' ? (shown.failureLog ?? null) : null,
       run: shown
         ? {
             id: shown._id,
             status: shown.status === 'done' ? 'running' : shown.status,
             step: shown.step ?? null,
             convexDone: stepsDoneOf(shown).includes('convex'),
+            partlyDeployed: deployPartlyDeployed(shown),
             sha: shortSha(shown.sha),
             milestoneCount: shown.milestoneIds.length,
             failure: shown.status === 'failed' ? runFailureLine(shown) : null,
@@ -304,7 +310,7 @@ export const history = adminQuery({
         attempt: run.attempt,
         startedAt: run.startedAt,
         finishedAt: run.finishedAt ?? null,
-        startedBy: starter?.name ?? null,
+        startedBy: run.startedVia === 'deploy_fix' ? deployFixStarter(starter?.name ?? null) : (starter?.name ?? null),
         workflowUrl: run.workflowUrl ?? null,
         looseCount: run.looseCount,
         failure: run.status === 'failed' ? runFailureLine(run) : null,
@@ -388,42 +394,51 @@ async function compareWithMain(token: string, repo: string, base: string): Promi
 export const refreshMain = internalAction({
   args: { projectId: v.id('projects') },
   handler: async (ctx, args): Promise<{ ok: boolean }> => {
-    const token = process.env[DEPLOY_GITHUB_TOKEN_ENV]?.trim();
-    if (!token) return { ok: false };
-    const context = await ctx.runQuery(internal.deploys.deployContext, { projectId: args.projectId });
-    if (!context) return { ok: false };
-    const askedAt = Date.now();
-    const compare = await compareWithMain(token, context.repo, context.deployed);
-    if (!compare) return { ok: false };
-    const head = compare.commits[compare.commits.length - 1]?.sha ?? context.deployed;
-    // A file list GitHub may have cut short could hide a part, so every part counts as changed.
-    const parts = compare.filesComplete ? deployParts(compare.files) : { ...ALL_DEPLOY_PARTS };
-    let macChanged: boolean;
-    if (!context.macBase) {
-      // No release records its commit, so the Mac app on Macs was never built from a known `main`.
-      macChanged = true;
-    } else if (context.macBase === context.deployed) {
-      macChanged = compare.total > 0 && parts.macApp;
-    } else if (context.macBase === head) {
-      macChanged = false;
-    } else {
-      const mac = await compareWithMain(token, context.repo, context.macBase);
-      macChanged = !mac || !mac.filesComplete || deployParts(mac.files).macApp;
-    }
-    await ctx.runMutation(internal.deploys.storePending, {
-      projectId: args.projectId,
-      deployed: context.deployed,
-      sha: head,
-      total: compare.total,
-      commits: compare.commits,
-      parts,
-      macChanged,
-      ...(context.macBase ? { macBase: context.macBase } : {}),
-      askedAt,
-    });
-    return { ok: true };
+    const result = await compareMainAndStore(ctx, args.projectId);
+    return { ok: result.ok };
   },
 });
+
+type MainCompare = { ok: false } | { ok: true; deployed: string; total: number; commits: DeployCommit[] };
+
+/** The body of `refreshMain`: one bounded compare (two with the Mac app), stored. Returns what it compared. */
+async function compareMainAndStore(ctx: ActionCtx, projectId: Id<'projects'>): Promise<MainCompare> {
+  const token = process.env[DEPLOY_GITHUB_TOKEN_ENV]?.trim();
+  if (!token) return { ok: false };
+  const context = await ctx.runQuery(internal.deploys.deployContext, { projectId });
+  if (!context) return { ok: false };
+  const askedAt = Date.now();
+  const compare = await compareWithMain(token, context.repo, context.deployed);
+  if (!compare) return { ok: false };
+  const head = compare.commits[compare.commits.length - 1]?.sha ?? context.deployed;
+  // A file list GitHub may have cut short could hide a part, so every part counts as changed.
+  const parts = compare.filesComplete ? deployParts(compare.files) : { ...ALL_DEPLOY_PARTS };
+  let macChanged: boolean;
+  if (!context.macBase) {
+    // No release records its commit, so the Mac app on Macs was never built from a known `main`.
+    macChanged = true;
+  } else if (context.macBase === context.deployed) {
+    macChanged = compare.total > 0 && parts.macApp;
+  } else if (context.macBase === head) {
+    macChanged = false;
+  } else {
+    const mac = await compareWithMain(token, context.repo, context.macBase);
+    macChanged = !mac || !mac.filesComplete || deployParts(mac.files).macApp;
+  }
+  const stored: { wrote: boolean } = await ctx.runMutation(internal.deploys.storePending, {
+    projectId,
+    deployed: context.deployed,
+    sha: head,
+    total: compare.total,
+    commits: compare.commits,
+    parts,
+    macChanged,
+    ...(context.macBase ? { macBase: context.macBase } : {}),
+    askedAt,
+  });
+  if (!stored.wrote) return { ok: false };
+  return { ok: true, deployed: context.deployed, total: compare.total, commits: compare.commits };
+}
 
 export const storePending = internalMutation({
   args: {
@@ -476,6 +491,118 @@ export const storePending = internalMutation({
       }
     }
     return { wrote: true };
+  },
+});
+
+/**
+ * The failed deploy a just-merged Deploy fix milestone fixes, while that run
+ * is still failed and still the project's newest run. Null otherwise.
+ */
+export const fixRedeployContext = internalQuery({
+  args: { milestoneId: v.id('milestones') },
+  handler: async (ctx, args): Promise<{ projectId: Id<'projects'>; failedSha: string } | null> => {
+    const milestone = await ctx.db.get(args.milestoneId);
+    const run = milestone?.deployRunId ? await ctx.db.get(milestone.deployRunId) : null;
+    if (!run || run.status !== 'failed') return null;
+    const last = await latestRun(ctx, run.projectId);
+    if (!last || last._id !== run._id) return null;
+    return { projectId: run.projectId, failedSha: run.sha };
+  },
+});
+
+/**
+ * A Deploy fix milestone merged (ADR-0009, Troubleshoot & fix amendment).
+ * Compares the deployed commit with `main` once, through the same bounded
+ * compare as `refreshMain`. Only when the sole commit after the failed deploy's
+ * is this merge does it start a new web run for Peter; otherwise it says on
+ * the milestone and the Ask that Peter presses Deploy to main. Scheduled once
+ * per merge, never on a later failure, and never by Claude.
+ */
+export const redeployAfterFix = internalAction({
+  args: { milestoneId: v.id('milestones'), sha: v.string() },
+  handler: async (ctx, args): Promise<{ started: boolean }> => {
+    const fix = await ctx.runQuery(internal.deploys.fixRedeployContext, { milestoneId: args.milestoneId });
+    if (!fix) return { started: false };
+    const main = await compareMainAndStore(ctx, fix.projectId);
+    const onlyFix =
+      main.ok &&
+      deployFixAloneOnMain({ deployed: main.deployed, failedSha: fix.failedSha, mergeSha: args.sha, total: main.total, commits: main.commits });
+    const settled: { outcome: FixMergeOutcome } = await ctx.runMutation(internal.deploys.settleFixMerge, {
+      milestoneId: args.milestoneId,
+      sha: args.sha,
+      onlyFix,
+    });
+    return { started: settled.outcome === 'started' };
+  },
+});
+
+type FixMergeOutcome = 'started' | 'waits' | 'skipped';
+
+/** Notes on one milestone read to skip a repeat of the same line. */
+const FIX_NOTE_SCAN = 20;
+
+async function postFixNote(ctx: MutationCtx, milestone: Doc<'milestones'>, body: string, at: number): Promise<void> {
+  const recent = await ctx.db
+    .query('milestoneNotes')
+    .withIndex('by_milestone_createdAt', (q) => q.eq('milestoneId', milestone._id))
+    .order('desc')
+    .take(FIX_NOTE_SCAN);
+  if (recent.some((note) => note.body === body)) return;
+  await ctx.db.insert('milestoneNotes', { orgId: milestone.orgId, milestoneId: milestone._id, body, addedBy: 'Deploy to main', createdAt: at });
+}
+
+/**
+ * Starts the redeploy after a Deploy fix merged, or says it waits for Peter.
+ * Checked again here: the failed run is still the newest run, `main` as stored
+ * is the merge commit and ahead of production, and both secrets are set. The
+ * run deploys the web from that one commit, started by the Portal on Peter's
+ * behalf (`startedVia`). The failed run's Ask closes; if the redeploy fails,
+ * that is a new failure with its own Ask, and nothing starts again by itself.
+ */
+export const settleFixMerge = internalMutation({
+  args: { milestoneId: v.id('milestones'), sha: v.string(), onlyFix: v.boolean() },
+  handler: async (ctx, args): Promise<{ outcome: FixMergeOutcome }> => {
+    const milestone = await ctx.db.get(args.milestoneId);
+    const run = milestone?.deployRunId ? await ctx.db.get(milestone.deployRunId) : null;
+    if (!milestone || !run || run.status !== 'failed') return { outcome: 'skipped' };
+    const project = await ctx.db.get(run.projectId);
+    const target = project ? deployTargetFor(project.agentRepo) : null;
+    if (!project || !target) return { outcome: 'skipped' };
+    const last = await latestRun(ctx, project._id);
+    if (!last || last._id !== run._id) return { outcome: 'skipped' };
+    const now = Date.now();
+    const ask = run.askId ? await ctx.db.get(run.askId) : null;
+    const pending = project.deployPending ?? null;
+    const sha = cleanCommitSha(args.sha);
+    const peter = args.onlyFix ? await peterContactId(ctx) : null;
+    if (sha && peter && !run.testFailure && deploySetUp() && pending?.sha === sha && mainIsAhead(pending, deployedCommitOf(project, target))) {
+      const split = await splitPending(ctx, project._id, pending.commits);
+      const runId = await ctx.db.insert('deployRuns', {
+        orgId: project.orgId,
+        projectId: project._id,
+        sha,
+        status: 'starting',
+        step: 'dispatch',
+        targets: ['web'],
+        startedBy: peter,
+        startedVia: 'deploy_fix',
+        startedAt: now,
+        attempt: 1,
+        milestoneIds: split.milestones.map((row) => row._id),
+        looseCount: Math.max(0, pending.total - split.milestones.length),
+      });
+      if (ask && ask.open === true) await closeAsk(ctx, ask);
+      if (run.askId) await ctx.db.patch(run._id, { askId: undefined });
+      await postFixNote(ctx, milestone, deployFixRedeployLine(sha), now);
+      await ctx.scheduler.runAfter(0, internal.deploys.dispatch, { runId });
+      await ctx.scheduler.runAfter(DEPLOY_RUN_TIMEOUT_MS, internal.deploys.expire, { runId, attempt: 1 });
+      return { outcome: 'started' };
+    }
+    await postFixNote(ctx, milestone, DEPLOY_FIX_WAITS, now);
+    if (ask && ask.open === true && !ask.body.includes(DEPLOY_FIX_WAITS)) {
+      await ctx.db.patch(ask._id, { body: `${ask.body}\n${DEPLOY_FIX_WAITS}` });
+    }
+    return { outcome: 'waits' };
   },
 });
 
@@ -552,14 +679,31 @@ async function supersededByMain(ctx: MutationCtx, run: Doc<'deployRuns'>): Promi
 export const retry = adminMutation({
   args: { runId: v.id('deployRuns') },
   handler: async (ctx, args): Promise<Outcome> => {
-    if (!isPeter(ctx.identity)) return { ok: false, error: DEPLOY_ONLY_PETER };
-    if (!deploySetUp()) return { ok: false, error: DEPLOY_NOT_SET_UP };
+    const peter = isPeter(ctx.identity);
     const run = await ctx.db.get(args.runId);
+    // Other staff may retry a transient outage that Troubleshoot & fix diagnosed.
+    const resolution =
+      peter || !run
+        ? null
+        : await ctx.db
+            .query('deployResolutions')
+            .withIndex('by_runId', (q) => q.eq('runId', run._id))
+            .order('desc')
+            .first();
+    const refused = deployRetryRefusal({ isPeter: peter, attempt: run?.attempt ?? 0, resolution });
+    if (refused) return { ok: false, error: refused };
+    if (!deploySetUp()) return { ok: false, error: DEPLOY_NOT_SET_UP };
     if (!run) return { ok: false, error: DEPLOY_NOTHING };
+    if (run.testFailure) return { ok: false, error: DEPLOY_TEST_FAILURE };
     const last = await latestRun(ctx, run.projectId);
     if (!last || last._id !== run._id || run.status !== 'failed') return { ok: false, error: DEPLOY_RUNNING };
     if (await supersededByMain(ctx, run)) return { ok: false, error: DEPLOY_STALE };
     const attempt = run.attempt + 1;
+    // Convex and Vercel redeploy together from one commit: unless both are done,
+    // a Convex that deployed (Partly deployed) runs again with Vercel.
+    const done = stepsDoneOf(run);
+    const webDone = done.includes('convex') && done.includes('vercel');
+    const stepsDone = webDone ? done : done.filter((step) => !WEB_STEPS.includes(step));
     await ctx.db.patch(run._id, {
       status: 'starting',
       step: 'dispatch',
@@ -567,6 +711,9 @@ export const retry = adminMutation({
       workflowUrl: undefined,
       macFailure: undefined,
       failureReason: undefined,
+      failureLog: undefined,
+      failureLogAt: undefined,
+      ...(webDone ? {} : { convexDone: undefined, stepsDone: stepsDone.length > 0 ? stepsDone : undefined }),
       attempt,
     });
     await ctx.scheduler.runAfter(0, internal.deploys.dispatch, { runId: run._id });
@@ -589,6 +736,7 @@ export const retryMac = adminMutation({
     if (!deploySetUp()) return { ok: false, error: DEPLOY_NOT_SET_UP };
     const run = await ctx.db.get(args.runId);
     if (!run) return { ok: false, error: DEPLOY_NOTHING };
+    if (run.testFailure) return { ok: false, error: DEPLOY_TEST_FAILURE };
     const last = await latestRun(ctx, run.projectId);
     if (!last || last._id !== run._id || run.status !== 'failed') return { ok: false, error: DEPLOY_RUNNING };
     if (await supersededByMain(ctx, run)) return { ok: false, error: DEPLOY_STALE };
@@ -602,6 +750,8 @@ export const retryMac = adminMutation({
       workflowUrl: undefined,
       macFailure: undefined,
       failureReason: undefined,
+      failureLog: undefined,
+      failureLogAt: undefined,
       stepsDone,
       macVersion: nextMacVersion(await latestVersion(ctx)),
       attempt,
@@ -616,7 +766,8 @@ export const runForDispatch = internalQuery({
   args: { runId: v.id('deployRuns') },
   handler: async (ctx, args) => {
     const run = await ctx.db.get(args.runId);
-    if (!run || run.status !== 'starting') return null;
+    // A test failure record never starts the real workflow.
+    if (!run || run.status !== 'starting' || run.testFailure) return null;
     const project = await ctx.db.get(run.projectId);
     const target = project ? deployTargetFor(project.agentRepo) : null;
     if (!target) return null;
@@ -728,23 +879,52 @@ async function finishRun(ctx: MutationCtx, run: Doc<'deployRuns'>, now: number, 
   }
 }
 
-async function failRunNow(ctx: MutationCtx, run: Doc<'deployRuns'>, step: DeployStep, now: number, note?: string, reason?: string | null) {
+/**
+ * Fails a run and keeps its failure record: the step, the reason and, from the
+ * workflow, about the last 4 KB of the failed step's log. Every failure opens
+ * an Ask on Peter: on the run's first milestone, or on the project's newest
+ * milestone when the run released none. Partly deployed (Convex deployed,
+ * Vercel failed) makes it urgent. Nothing is rolled back.
+ */
+async function failRunNow(
+  ctx: MutationCtx,
+  run: Doc<'deployRuns'>,
+  step: DeployStep,
+  now: number,
+  note?: string,
+  reason?: string | null,
+  log?: string | null,
+) {
   const line = note ?? deployFailureLine(step, stepsDoneOf(run).includes('convex'), run.targets);
+  const urgent = deployPartlyDeployed({ ...run, status: 'failed', step });
   let askId = run.askId;
+  const existing = askId ? await ctx.db.get(askId) : null;
+  if (existing && existing.open !== true) askId = undefined;
+  if (existing && askId && urgent) await markAskUrgent(ctx, existing);
   if (!askId) {
     const first = run.milestoneIds[0] ? await ctx.db.get(run.milestoneIds[0]) : null;
-    if (first) {
-      askId = await openAsk(ctx, first, {
+    const milestone = first ?? (await projectAskMilestone(ctx, run.projectId));
+    if (milestone) {
+      const lead = `${urgent ? 'Partly deployed' : 'Deploy to main failed'} · ${shortSha(run.sha)}. ${line}`;
+      askId = await openAsk(ctx, milestone, {
         reason: 'blocked',
-        body: `Deploy to main failed · ${shortSha(run.sha)}. ${line}${reason ? ` Reason: ${reason}` : ''} Retry from the project page.${run.workflowUrl ? `\nWorkflow log: ${run.workflowUrl}` : ''}`,
+        body: `${lead}${reason ? ` Reason: ${reason}` : ''} Retry from the project page.${run.workflowUrl ? `\nWorkflow log: ${run.workflowUrl}` : ''}`,
         addedBy: 'Deploy to main',
         at: now,
+        urgent,
       });
     }
   }
   // The workflow's reason (first failing test or error line), else the Portal's own note.
   const failureReason = reason ?? note ?? null;
-  await ctx.db.patch(run._id, { status: 'failed', step, finishedAt: now, ...(askId ? { askId } : {}), ...(failureReason ? { failureReason } : {}) });
+  await ctx.db.patch(run._id, {
+    status: 'failed',
+    step,
+    finishedAt: now,
+    ...(askId ? { askId } : {}),
+    ...(failureReason ? { failureReason } : {}),
+    ...(log ? { failureLog: log, failureLogAt: now } : {}),
+  });
 }
 
 export const failRun = internalMutation({
@@ -773,6 +953,50 @@ export const expire = internalMutation({
   },
 });
 
+/** A test failure record refuses Retry and the automatic redeploy: it never starts the real workflow. */
+export const DEPLOY_TEST_FAILURE = 'A test failure record never deploys';
+export const DEPLOY_TEST_ONLY_SHARED_DEV = 'Test failure records are for shared dev only';
+
+/**
+ * Seeds the deploy run a test failure record reports against, on shared dev
+ * only (`scripts/deploy-test-failure.mjs`, Troubleshoot & fix proof). The row
+ * is marked `testFailure`: nothing dispatches it, and Retry and the automatic
+ * redeploy refuse it. It takes the commit Deploy to main would take now, so
+ * the project page shows it. Refused on production, while a run is active, or
+ * with no Peter contact. Run with `npx convex run` against graceful-mastiff-960.
+ */
+export const seedTestFailureRun = internalMutation({
+  args: { projectId: v.id('projects') },
+  handler: async (ctx, args): Promise<Outcome<{ runId: Id<'deployRuns'>; sha: string }>> => {
+    if ((process.env.CONVEX_CLOUD_URL ?? '').includes(PRODUCTION_DEPLOYMENT)) return { ok: false, error: DEPLOY_TEST_ONLY_SHARED_DEV };
+    const project = await ctx.db.get(args.projectId);
+    const target = project ? deployTargetFor(project.agentRepo) : null;
+    if (!project || !target) return { ok: false, error: DEPLOY_NO_TARGET };
+    const last = await latestRun(ctx, project._id);
+    if (last && deployRunActive(last.status)) return { ok: false, error: DEPLOY_RUNNING };
+    const peter = await peterContactId(ctx);
+    if (!peter) return { ok: false, error: DEPLOY_ONLY_PETER };
+    const pending = project.deployPending ?? null;
+    const deployed = deployedCommitOf(project, target);
+    const sha = pending && mainIsAhead(pending, deployed) ? pending.sha : deployed;
+    const runId = await ctx.db.insert('deployRuns', {
+      orgId: project.orgId,
+      projectId: project._id,
+      sha,
+      status: 'starting',
+      step: 'dispatch',
+      targets: ['web'],
+      startedBy: peter,
+      startedAt: Date.now(),
+      attempt: 1,
+      milestoneIds: [],
+      looseCount: 0,
+      testFailure: true,
+    });
+    return { ok: true, runId, sha };
+  },
+});
+
 /** One step report from the deploy workflow. A repeat, or a report for another commit, writes nothing. */
 export const report = internalMutation({
   args: {
@@ -783,6 +1007,8 @@ export const report = internalMutation({
     url: v.optional(v.string()),
     /** Why a step failed, from the workflow. Kept for every step. */
     reason: v.optional(v.string()),
+    /** The failed step's log tail, from the workflow. Cleaned and capped again here. */
+    log: v.optional(v.string()),
   },
   handler: async (ctx, args): Promise<{ ok: boolean; wrote: boolean }> => {
     const runId = ctx.db.normalizeId('deployRuns', args.runId);
@@ -805,7 +1031,7 @@ export const report = internalMutation({
     if (result.next.status === 'done') {
       await finishRun(ctx, current, now, result.next.stepsDone ?? []);
     } else if (result.next.status === 'failed') {
-      await failRunNow(ctx, current, result.next.step ?? 'dispatch', now, undefined, cleanFailureReason(args.reason));
+      await failRunNow(ctx, current, result.next.step ?? 'dispatch', now, undefined, cleanFailureReason(args.reason), cleanFailureLog(args.log));
     } else {
       await ctx.db.patch(run._id, {
         status: result.next.status,
@@ -826,7 +1052,7 @@ export const deployRunHttp = httpAction(async (ctx, request) => {
   });
   if (auth === 'unconfigured') return new Response('Deploy to main is not configured', { status: 503 });
   if (auth === 'unauthorized') return new Response('Unauthorized', { status: 401 });
-  let body: { runId?: unknown; sha?: unknown; event?: unknown; step?: unknown; url?: unknown; reason?: unknown };
+  let body: { runId?: unknown; sha?: unknown; event?: unknown; step?: unknown; url?: unknown; reason?: unknown; log?: unknown };
   try {
     body = (await request.json()) as typeof body;
   } catch {
@@ -843,6 +1069,7 @@ export const deployRunHttp = httpAction(async (ctx, request) => {
     ...(isDeployStep(body.step) ? { step: body.step } : {}),
     ...(typeof body.url === 'string' ? { url: body.url } : {}),
     ...(cleanFailureReason(body.reason) ? { reason: cleanFailureReason(body.reason)! } : {}),
+    ...(body.event === 'failed' && cleanFailureLog(body.log) ? { log: cleanFailureLog(body.log)! } : {}),
   });
   return new Response(JSON.stringify(result), {
     status: result.ok ? 200 : 404,

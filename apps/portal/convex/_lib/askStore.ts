@@ -19,6 +19,9 @@ export type AskReason = 'approval' | 'blocked' | 'design';
 /** Open Asks a single read returns. */
 export const OPEN_ASK_LIMIT = 20;
 
+/** Newest milestones read to find one that is not archived for a project-level Ask. */
+const PROJECT_ASK_SCAN = 20;
+
 /** Open Asks read for one milestone. A milestone holds a handful at most. */
 const MILESTONE_ASK_LIMIT = 20;
 
@@ -49,6 +52,8 @@ export async function openAsk(
     at: number;
     taskId?: Id<'tasks'>;
     waitingOn?: Id<'contacts'>;
+    /** Shown first and marked urgent in the Attention feed. */
+    urgent?: boolean;
   },
 ): Promise<Id<'milestoneNotes'>> {
   const waitingOn = input.waitingOn ?? (await peterContactId(ctx));
@@ -62,7 +67,29 @@ export async function openAsk(
     reason: input.reason,
     ...(waitingOn ? { waitingOn } : {}),
     ...(input.taskId ? { taskId: input.taskId } : {}),
+    ...(input.urgent ? { urgent: true as const } : {}),
   });
+}
+
+/** Marks an open Ask urgent. A closed or already urgent Ask is left as it is. */
+export async function markAskUrgent(ctx: MutationCtx, ask: Doc<'milestoneNotes'>): Promise<void> {
+  if (ask.open !== true || ask.urgent === true) return;
+  await ctx.db.patch(ask._id, { urgent: true });
+}
+
+/**
+ * The project's newest milestone that is not archived, for an Ask about the
+ * project as a whole (a failed Deploy to main that released no milestone).
+ * Asks live on milestones, so it goes on the newest one. One indexed read,
+ * at most `PROJECT_ASK_SCAN` rows.
+ */
+export async function projectAskMilestone(ctx: QueryCtx, projectId: Id<'projects'>): Promise<Doc<'milestones'> | null> {
+  const rows = await ctx.db
+    .query('milestones')
+    .withIndex('by_projectId', (q) => q.eq('projectId', projectId))
+    .order('desc')
+    .take(PROJECT_ASK_SCAN);
+  return rows.find((row) => row.archivedAt == null) ?? null;
 }
 
 /** The open Asks on one milestone, whoever they wait on. */

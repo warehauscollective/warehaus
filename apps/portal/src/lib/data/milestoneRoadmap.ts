@@ -432,6 +432,15 @@ export function applyFixtureMilestonePreview(
       };
     });
   }
+  // `?details=deploy-fix` (or `deploy-fix-partly`): the first milestone as a Deploy fix, with its back-link.
+  const details = params.get('details');
+  if ((details === 'deploy-fix' || details === 'deploy-fix-partly') && next[0]) {
+    const partly = details === 'deploy-fix-partly';
+    next = [
+      { ...next[0], name: 'Deploy fix: 37c0fcf', status: 'Building', deployFix: { sha: '37c0fcf', partly, at: Date.UTC(2026, 11, 14, 20, 40) } },
+      ...next.slice(1),
+    ];
+  }
   const ship = params.get('ship');
   if (ship && next[0]) next = [withShipFixture(next[0], ship), ...next.slice(1)];
   const gatePhase = params.get('gate');

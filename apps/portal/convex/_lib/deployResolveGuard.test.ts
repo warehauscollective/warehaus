@@ -1,5 +1,5 @@
 /**
- * Resolve with Claude, the guard: what a runner holding a diagnosis can reach.
+ * Troubleshoot & fix, the guard: what a runner holding a diagnosis can reach.
  * Its requests go through the real agentHttp handler to the real mutations, on
  * one in-memory ctx, so a route that could deploy, retry or merge shows up here.
  */
@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, it } from 'node:test';
 import { RUNNER_PATHS, RUNNER_PROTOCOL_HEADER, RUNNER_PROTOCOL_VERSION } from '@warehaus/runner-protocol';
 import * as agent from '../agent';
 import { agentHttp } from '../agentHttp';
-import { request } from '../deployResolutions';
+import { approveFix, request } from '../deployResolutions';
 import { deployRunHttp } from '../deploys';
 import { mergeRunHttp } from '../merges';
 import { DEPLOY_REPORT_SECRET_ENV } from './deploy';
@@ -110,14 +110,14 @@ describe('a runner holding a deploy diagnosis', () => {
     const runId = await claim();
     const before = guarded();
     landed.length = 0;
-    for (const path of ['/agent/deploy', '/agent/retry', '/agent/merge', '/agent/ship', '/agent/dispatch', '/deploy-run', '/merge-run']) {
+    for (const path of ['/agent/deploy', '/agent/retry', '/agent/merge', '/agent/ship', '/agent/dispatch', '/agent/approve-fix', '/deploy-run', '/merge-run']) {
       assert.equal((await post(path, { runId, deployId, milestoneId, sha: SHA })).status, 404, path);
     }
     assert.deepEqual(landed, []);
     assert.equal(guarded(), before);
   });
 
-  it('stores each category, and only a code fix adds a milestone', async () => {
+  it('stores each category with its plan or steps, adds no milestone, and only a diagnosis that needs Peter adds an Ask', async () => {
     for (const category of ['transient', 'operator', 'code_fix']) {
       const { t, deployId, milestoneId, resolutionId, landed, post, claim } = await world();
       const runId = await claim();
@@ -129,6 +129,9 @@ describe('a runner holding a deploy diagnosis', () => {
         category,
         summary: 'npm timed out.',
         nextAction: 'Press Retry.',
+        plan: 'Send mac_version.',
+        expectedFiles: ['apps/portal/convex/deploys.ts'],
+        manualSteps: ['Press Retry.'],
         // Not part of a diagnosis: dropped, not stored or acted on.
         status: 'done',
         prUrl: PR,
@@ -138,14 +141,47 @@ describe('a runner holding a deploy diagnosis', () => {
       const row = t.row(resolutionId);
       assert.deepEqual([row?.status, row?.category, row?.summary, row?.nextAction], ['done', category, 'npm timed out.', 'Press Retry.']);
       assert.equal(row?.agentRunId, runId);
-      assert.equal(t.rows('milestones').length, category === 'code_fix' ? 2 : 1);
-      assert.equal(row?.fixMilestoneId != null, category === 'code_fix');
+      assert.equal(t.rows('milestones').length, 1);
+      assert.equal(row?.fixMilestoneId, undefined);
+      assert.equal(row?.plan, category === 'code_fix' ? 'Send mac_version.' : undefined);
+      assert.deepEqual(row?.expectedFiles, category === 'code_fix' ? ['apps/portal/convex/deploys.ts'] : undefined);
+      assert.deepEqual(row?.manualSteps, category === 'operator' ? ['Press Retry.'] : undefined);
+      assert.equal(row?.askId != null, category === 'operator');
       // Still failed, on the same attempt: Peter presses Retry or Deploy.
       assert.deepEqual(t.row(deployId), deploy);
       assert.deepEqual(t.row(milestoneId), milestone);
       assert.deepEqual(t.scheduled, []);
       assert.deepEqual(landed, ['agent.claimNext', 'agent.reportDeployResolve']);
     }
+  });
+});
+
+describe('approving the plan of a runner diagnosis', () => {
+  it('needs a staff press, and opens one Building Deploy fix with one build task while the deploy stays failed', async () => {
+    const { t, deployId, resolutionId, post, claim } = await world();
+    const runId = await claim();
+    await post(RUNNER_PATHS.complete, {
+      kind: 'deploy_resolve',
+      runId,
+      category: 'code_fix',
+      summary: 'deploys.ts sends no mac_version.',
+      nextAction: 'Approve the plan.',
+      plan: 'Send mac_version.',
+      expectedFiles: ['apps/portal/convex/deploys.ts'],
+    });
+    const before = { ...t.row(deployId) };
+    const milestones = t.rows('milestones').length;
+    const result = await t.call<{ ok: boolean; milestoneId?: string }>(approveFix, { runId: deployId }, { as: 'staff' });
+    assert.ok(result.ok && result.milestoneId);
+    assert.equal(t.rows('milestones').length, milestones + 1);
+    const fix = t.row(result.milestoneId);
+    assert.equal(fix?.status, 'Building');
+    assert.equal(fix?.name, 'Deploy fix: bbbbbbb');
+    const tasks = t.rows('tasks').filter((row) => row.milestoneId === result.milestoneId);
+    assert.deepEqual(tasks.map((row) => row.kind), ['build']);
+    assert.equal(t.row(resolutionId)?.fixMilestoneId, result.milestoneId);
+    assert.deepEqual({ ...t.row(deployId) }, before);
+    assert.deepEqual(t.scheduled, []);
   });
 });
 

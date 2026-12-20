@@ -6,9 +6,12 @@
 
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { claimNext, completeTask, releaseRun, releaseStuckRuns, reportDeployResolve, RESOLVE_NOT_A_RESOLVE, RESOLVE_NOT_OPEN } from '../agent';
-import { request } from '../deployResolutions';
+import { STOP_RUN_PROTOCOL } from '@warehaus/runner-protocol';
+import type { MutationCtx } from '../_generated/server';
+import { claimNext, completeTask, releaseRun, releaseStuckRuns, reportDeployResolve, RESOLVE_NOT_A_RESOLVE, RESOLVE_NOT_OPEN, touchRunner } from '../agent';
+import { request, stop } from '../deployResolutions';
 import { RUN_SILENT_BLOCK_AFTER_MS } from './buildRun';
+import { openDeployFix } from './deployFix';
 import { RESOLUTION_RUN_MOVED_ON } from './deployResolutionStore';
 import { memoryCtx } from './memoryCtx.testkit';
 import { seedContact, seedMilestoneWorld } from './seedRows.testkit';
@@ -22,12 +25,30 @@ type Resolve = {
   project: { name: string; repo: string };
   workflow: string;
   deployedSha: string;
-  deploy: { sha: string; step: string; attempt: number; stepsDone: string[]; targets: string[]; failure: string; reason: string | null; workflowUrl: string | null };
+  deploy: {
+    sha: string;
+    step: string;
+    attempt: number;
+    stepsDone: string[];
+    targets: string[];
+    failure: string;
+    reason: string | null;
+    workflowUrl: string | null;
+    failureReason: string | null;
+    failureLog: string | null;
+    convexDone: boolean;
+  };
 };
 type Claim = { kind: string; resumed: boolean; runId?: string; resolve?: Resolve };
-type Outcome = { ok: boolean; duplicate?: boolean; status?: number | string; error?: string };
+type Outcome = { ok: boolean; duplicate?: boolean; status?: number | string; error?: string; askId?: string | null };
 
-const diagnosis = { category: 'operator', summary: 'The Portal sent no version.', nextAction: 'Press Retry Mac release.' };
+const diagnosis = {
+  category: 'operator',
+  summary: 'The Portal sent no version.',
+  nextAction: 'Press Retry Mac release.',
+  manualSteps: ['Open the project page.', 'Press Retry Mac release.'],
+};
+const LOG = 'npm ERR! code E401\nError: Process completed with exit code 1.';
 
 async function world() {
   const t = memoryCtx();
@@ -41,6 +62,7 @@ async function world() {
     stepsDone: ['convex', 'vercel'],
     targets: ['web', 'mac'],
     failureReason: 'The Portal sent no Mac app version.',
+    failureLog: LOG,
     workflowUrl: URL,
     startedBy: seedContact(t, orgId),
     startedAt: 1000,
@@ -73,6 +95,10 @@ describe('claiming a deploy diagnosis', () => {
     assert.equal(deploy.reason, 'The Portal sent no Mac app version.');
     assert.match(deploy.failure, /The Mac app was not published/);
     assert.equal(deploy.workflowUrl, URL);
+    // The stored failure record goes with it.
+    assert.equal(deploy.failureReason, 'The Portal sent no Mac app version.');
+    assert.equal(deploy.failureLog, LOG);
+    assert.equal(deploy.convexDone, true);
     assert.equal(t.row(resolutionId)?.status, 'running');
     assert.equal(t.row(resolutionId)?.agentRunId, work.runId);
     assert.deepEqual(t.reads.unindexed(), []);
@@ -129,17 +155,25 @@ describe('reporting a deploy diagnosis', () => {
     assert.equal(row?.category, 'operator');
     assert.equal(row?.summary, 'Refused [redacted]');
     assert.equal(row?.nextAction, diagnosis.nextAction);
+    assert.deepEqual(row?.manualSteps, diagnosis.manualSteps);
     assert.equal(t.row(runId!)?.status, 'succeeded');
     assert.deepEqual({ ...t.row(deployId) }, before);
     assert.deepEqual(t.scheduled, []);
-    assert.equal((await report(runId!, { diagnosis: { ...diagnosis, category: 'code_fix' } })).duplicate, true);
+    assert.equal((await report(runId!, { diagnosis: { ...diagnosis, category: 'code_fix', plan: 'x' } })).duplicate, true);
     assert.equal(t.row(resolutionId)?.category, 'operator');
   });
 
   it('refuses a bad report, another runner, and a run of another kind', async () => {
     const { t, resolutionId, claim, report } = await world();
     const { runId } = await claim();
-    for (const bad of [{ ...diagnosis, category: 'deploy' }, { ...diagnosis, summary: ' ' }, { ...diagnosis, nextAction: undefined }, 'text']) {
+    for (const bad of [
+      { ...diagnosis, category: 'deploy' },
+      { ...diagnosis, summary: ' ' },
+      { ...diagnosis, nextAction: undefined },
+      { ...diagnosis, manualSteps: [] },
+      { ...diagnosis, category: 'code_fix' },
+      'text',
+    ]) {
       assert.equal((await report(runId!, { diagnosis: bad })).status, 400);
     }
     assert.equal((await t.call<Outcome>(reportDeployResolve, { runnerId: 'other-mac', runId, diagnosis })).status, 403);
@@ -148,7 +182,7 @@ describe('reporting a deploy diagnosis', () => {
     assert.equal((await report(runId!, { diagnosis })).error, RESOLVE_NOT_A_RESOLVE);
   });
 
-  it('records why there is no diagnosis, and Peter can ask again', async () => {
+  it('records why there is no diagnosis, and staff can ask again', async () => {
     const { t, resolutionId, ask, claim, report } = await world();
     const { runId } = await claim();
     await report(runId!, { reason: 'The diagnosis did not return a result' });
@@ -188,66 +222,145 @@ describe('a diagnosis that is lost goes back to the queue', () => {
   });
 });
 
-describe('a code fix opens a fix milestone', () => {
-  const codeFix = { category: 'code_fix', summary: 'deploys.ts sends no mac_version.', nextAction: 'Ship the fix, then press Deploy to main.' };
+describe('a code fix stores its plan and opens nothing', () => {
+  const codeFix = {
+    category: 'code_fix',
+    summary: 'deploys.ts sends no mac_version.',
+    nextAction: 'Approve the plan.',
+    plan: '1. Send mac_version from deploys.ts.\n2. Add a test.',
+    expectedFiles: ['apps/portal/convex/deploys.ts', '/etc/passwd', 'apps/portal/convex/_lib/deploy.test.ts'],
+  };
   const fixes = (t: Awaited<ReturnType<typeof world>>['t']) => t.rows('milestones').filter((row) => row.createdVia === 'claude');
 
-  it('links it, and the next claim works it to a pull request without merging or deploying', async () => {
+  it('keeps the plan and the files, masked, and opens no milestone, task or Ask', async () => {
     const { t, deployId, resolutionId, claim, report } = await world();
     const before = { ...t.row(deployId) };
+    const notes = t.rows('milestoneNotes').length;
     const token = `ghp_${'a'.repeat(36)}`;
     t.reads.reset();
-    assert.equal((await report((await claim()).runId!, { diagnosis: { ...codeFix, summary: `${codeFix.summary} ${token}` } })).ok, true);
+    const outcome = await report((await claim()).runId!, { diagnosis: { ...codeFix, plan: `${codeFix.plan} ${token}` } });
+    assert.equal(outcome.ok, true);
     assert.deepEqual(t.reads.unindexed(), []);
     assert.deepEqual(t.reads.unbounded(), []);
+    const row = t.row(resolutionId);
+    assert.equal(row?.status, 'done');
+    assert.equal(row?.category, 'code_fix');
+    assert.equal(row?.plan, `${codeFix.plan} [redacted]`);
+    assert.deepEqual(row?.expectedFiles, ['apps/portal/convex/deploys.ts', 'apps/portal/convex/_lib/deploy.test.ts']);
+    assert.equal(row?.fixMilestoneId, undefined);
+    assert.equal(row?.approvedAt, undefined);
+    assert.equal(fixes(t).length, 0);
+    assert.equal(t.rows('milestoneNotes').length, notes);
+    assert.deepEqual({ ...t.row(deployId) }, before);
+    assert.deepEqual(t.scheduled, []);
+    // Nothing for a runner to claim: the fix waits for the plan to be approved.
+    assert.equal((await claim()).kind, 'none');
+  });
+});
+
+describe('a diagnosis that needs Peter opens an Ask with the steps', () => {
+  it('numbers the steps in the Ask, urgent when Partly deployed, and replaces an earlier one', async () => {
+    const { t, deployId, resolutionId, ask, claim, report } = await world();
+    await t.db.patch(deployId, { step: 'vercel', stepsDone: ['convex'], targets: ['web'] });
+    const first = await report((await claim()).runId!, { diagnosis: { ...diagnosis, manualSteps: ['1. Add the VERCEL_TOKEN secret.', 'Press Retry.'] } });
+    assert.ok(first.askId);
+    assert.equal(t.row(resolutionId)?.askId, first.askId);
+    const note = t.row(first.askId!);
+    assert.equal(note?.open, true);
+    assert.equal(note?.reason, 'blocked');
+    assert.equal(note?.urgent, true);
+    assert.match(String(note?.body), /\n1\. Add the VERCEL_TOKEN secret\.\n2\. Press Retry\.\n/);
+    assert.ok(String(note?.body).includes(URL));
+
+    await ask();
+    const second = await report((await claim()).runId!, { diagnosis });
+    assert.notEqual(second.askId, first.askId);
+    assert.equal(t.row(first.askId!)?.open, undefined);
+    assert.equal(t.row(second.askId!)?.open, true);
+  });
+
+  it('opens no Ask for a transient outage', async () => {
+    const { t, resolutionId, claim, report } = await world();
+    const notes = t.rows('milestoneNotes').length;
+    const outcome = await report((await claim()).runId!, { diagnosis: { category: 'transient', summary: 'npm timed out.', nextAction: 'Press Retry.', manualSteps: ['x'] } });
+    assert.equal(outcome.askId, null);
+    assert.equal(t.rows('milestoneNotes').length, notes);
+    assert.equal(t.row(resolutionId)?.manualSteps, undefined);
+  });
+});
+
+describe('stopping a running diagnosis', () => {
+  it('cancels the run as stopped, fails the resolution, and drops a late report', async () => {
+    const { t, resolutionId, claim, report } = await world();
+    const { runId } = await claim();
+    const tokenHash = 'h'.repeat(64);
+    const registered = { windowStart: 0, count: 0, tokenHash, registeredAt: 1, lastSeenAt: undefined, protocolVersion: STOP_RUN_PROTOCOL };
+    const runner = t.rows('agentRunners').find((row) => row.runnerId === RUNNER);
+    if (runner) await t.db.patch(runner._id as string, registered);
+    else t.seed('agentRunners', { runnerId: RUNNER, ...registered });
+    const deployId = t.row(resolutionId)!.runId as string;
+    assert.deepEqual(await t.call(stop, { runId: deployId }, { as: 'staff' }), { ok: true, stopped: true });
+    assert.equal(t.row(runId!)?.status, 'cancelled');
+    assert.notEqual(t.row(runId!)?.stoppedAt, undefined);
+    assert.equal(t.row(resolutionId)?.status, 'failed');
+    assert.match(String(t.row(resolutionId)?.failure), /^Stopped by /);
+    // The runner is told on its next ping.
+    const ping = await t.call<{ stop?: string[] }>(touchRunner, { runnerId: RUNNER, tokenHash, protocolVersion: STOP_RUN_PROTOCOL, alive: [runId!] });
+    assert.deepEqual(ping.stop, [runId]);
+    assert.equal((await report(runId!, { diagnosis })).duplicate, true);
+    assert.equal(t.row(resolutionId)?.category, undefined);
+  });
+});
+
+describe('the fix milestone, once a plan is approved', () => {
+  const summary = 'deploys.ts sends no mac_version.';
+  const fixes = (t: Awaited<ReturnType<typeof world>>['t']) => t.rows('milestones').filter((row) => row.createdVia === 'claude');
+  const open = async (w: Awaited<ReturnType<typeof world>>) => {
+    const resolution = w.t.row(w.resolutionId)!;
+    const fix = await openDeployFix({ db: w.t.db } as unknown as MutationCtx, resolution as never, { summary, plan: 'Send mac_version.', expectedFiles: [] }, Date.now());
+    return fix?.milestoneId ?? null;
+  };
+
+  it('opens at Building, and the next claim works it to a pull request without merging or deploying', async () => {
+    const w = await world();
+    const { t, deployId, claim } = w;
+    await t.db.patch(w.resolutionId, { status: 'done' });
+    const before = { ...t.row(deployId) };
+    const fixId = await open(w);
     const [fix] = fixes(t);
-    assert.equal(t.row(resolutionId)?.fixMilestoneId, fix?._id);
+    assert.equal(fix?._id, fixId);
     assert.equal(fix?.status, 'Building');
     assert.equal(fix?.approval, 'unreviewed');
     assert.equal(fix?.publishToWarehaus, false);
-    assert.equal(fix?.branch, 'milestone/fix-the-failed-deploy-of-bbbbbbb');
-    assert.ok(!JSON.stringify([fix, t.rows('tasks')]).includes(token));
+    assert.equal(fix?.branch, 'milestone/deploy-fix-bbbbbbb');
 
     const work = (await claim()) as Claim & { milestone?: { id: string; branch: string }; task?: { detail: string } };
     assert.equal(work.kind, 'task');
-    assert.equal(work.milestone?.id, fix?._id);
+    assert.equal(work.milestone?.id, fixId);
     assert.match(work.task!.detail, /sends no mac_version/);
     assert.ok(work.task!.detail.includes(URL));
     const prUrl = `https://github.com/${REPO}/pull/300`;
     await t.call(completeTask, { runnerId: RUNNER, runId: work.runId, status: 'done', commitSha: 'c'.repeat(40), prUrl });
-    assert.equal(t.row(String(fix?._id))?.prUrl, prUrl);
-    assert.equal(t.row(String(fix?._id))?.status, 'Ready to Ship');
-    assert.equal(t.row(String(fix?._id))?.mergedAt, undefined);
+    assert.equal(t.row(String(fixId))?.prUrl, prUrl);
+    assert.equal(t.row(String(fixId))?.status, 'Ready to Ship');
+    assert.equal(t.row(String(fixId))?.mergedAt, undefined);
     assert.deepEqual({ ...t.row(deployId) }, before);
     assert.deepEqual(t.scheduled, []);
   });
 
-  it('opens none for the other categories, or once a retry has succeeded', async () => {
-    const other = await world();
-    await other.report((await other.claim()).runId!, { diagnosis });
-    assert.equal(fixes(other.t).length, 0);
-
+  it('opens none once a retry has succeeded, and reuses the open one for the same deploy', async () => {
     const late = await world();
-    const { runId } = await late.claim();
     await late.t.db.patch(late.deployId, { status: 'done' });
-    await late.report(runId!, { diagnosis: codeFix });
-    assert.equal(late.t.row(late.resolutionId)?.status, 'done');
-    assert.equal(fixes(late.t).length, 0);
-  });
+    assert.equal(await open(late), null);
 
-  it('links the open one when asked again, and opens a new one after it shipped', async () => {
-    const { t, ask, claim, report } = await world();
-    await report((await claim()).runId!, { diagnosis: codeFix });
-    const first = fixes(t)[0]!;
-    const again = await ask();
-    await report((await claim()).runId!, { diagnosis: codeFix });
-    assert.equal(fixes(t).length, 1);
-    assert.equal(t.row(again)?.fixMilestoneId, first._id);
-    await t.db.patch(first._id as string, { status: 'Shipped' });
-    const third = await ask();
-    await report((await claim()).runId!, { diagnosis: codeFix });
-    assert.equal(fixes(t).length, 2);
-    assert.notEqual(t.row(third)?.fixMilestoneId, first._id);
-    assert.equal(t.row(String(t.row(third)?.fixMilestoneId))?.branch, `${first.branch}-2`);
+    const w = await world();
+    const first = await open(w);
+    await w.t.db.patch(w.resolutionId, { fixMilestoneId: first! });
+    assert.equal(await open(w), first);
+    assert.equal(fixes(w.t).length, 1);
+    await w.t.db.patch(first as string, { status: 'Shipped' });
+    const second = await open(w);
+    assert.notEqual(second, first);
+    assert.equal(w.t.row(String(second))?.branch, `${w.t.row(String(first))?.branch}-2`);
   });
 });

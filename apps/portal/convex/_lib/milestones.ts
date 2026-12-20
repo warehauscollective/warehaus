@@ -555,7 +555,21 @@ const CLIENT_ROADMAP_OMIT = [
   'updatedAt',
   'mergeRun',
   'mogbotUrl',
+  'deployFix',
 ] as const;
+
+/** The failed deploy a Deploy fix milestone links back to. */
+export type DeployFixLink = { sha: string; partly: boolean; at: number };
+
+/** The back-link line under a Deploy fix milestone's header (Figma P03, Deploy fix header). */
+export function deployFixLinkLine(link: DeployFixLink): string {
+  const date = new Date(link.at);
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const day = `${months[date.getUTCMonth()]} ${date.getUTCDate()}`;
+  return `Fixes the failed deploy of ${link.sha} · ${link.partly ? 'Partly deployed' : 'Failed'} · ${day}`;
+}
+
+export const DEPLOY_FIX_LINK = 'View the failed deploy';
 
 /**
  * The merge run as staff see it (ADR-0009, A8). `merging` locks the status.
@@ -742,6 +756,11 @@ export type MilestoneRoadmapView = {
   prUrl?: string;
   /** Staff only. The merge run: merging, failed, or merged and not deployed. Absent for clients, including the key. */
   mergeRun?: MergeRunView;
+  /**
+   * Staff only. On a Deploy fix milestone: the failed Deploy to main it fixes,
+   * for the back-link under the header. `sha` is short.
+   */
+  deployFix?: DeployFixLink;
   /**
    * Staff only: the `mogbot://open` link (docs/mogbot.md). Null outside
    * Building and Ready to Ship, or without a repo or branch. Absent for
