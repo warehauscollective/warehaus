@@ -63,6 +63,12 @@ public enum AppUpdateRule {
     /// A check right after wake that can't reach the Portal (Wi-Fi still
     /// joining) tries once more after this, before the 15-minute timer.
     public static let wakeRetryDelay: TimeInterval = 60
+    /// A downloaded update waits this long for the runner to confirm its hold
+    /// while idle. Then the app sends pause again (AppUpdater).
+    public static let holdConfirmWait: TimeInterval = 3 * 60
+    /// After pause is sent again, this long for the runner to read it. Then the
+    /// update installs once no run is in progress, confirmed or not.
+    public static let holdResendGrace: TimeInterval = 30
     /// Failed checks, downloads or installs in a row before the menu shows Needs attention.
     public static let failuresBeforeAttention = 3
     public static let teamIdentifier = "7XQWUC33C7"
@@ -178,10 +184,14 @@ public enum InstallGate {
     /// progress always finishes first; a starting runner gets to say where it
     /// is before the app stops it. Idle without the hold is not enough: the
     /// runner could claim work the moment the app stops it.
-    public static func safeToInstall(_ snapshot: RunnerSnapshot) -> Bool {
+    ///
+    /// `holdResent`: the hold was never confirmed, so the app sent pause again
+    /// and gave the runner time to read it (AppUpdateRule.holdResendGrace).
+    /// Then idle is enough. A run in progress still finishes first.
+    public static func safeToInstall(_ snapshot: RunnerSnapshot, holdResent: Bool = false) -> Bool {
         switch snapshot.activity {
         case .paused, .stopped: return true
-        case .idle: return snapshot.heldForUpdate
+        case .idle: return snapshot.heldForUpdate || holdResent
         case .working, .starting: return false
         }
     }

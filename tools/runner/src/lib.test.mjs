@@ -25,6 +25,7 @@ import {
   idleWait,
   isMilestoneBranch,
   parseArgs,
+  pauseConfirmations,
   attentionForStatus,
   SUPERVISOR_PREFIX,
   supervisorCommand,
@@ -878,6 +879,21 @@ describe('runner Mac app supervision', () => {
     assert.equal(supervisorCommand(' Resume '), 'resume');
     assert.equal(supervisorCommand('rm -rf /'), null);
     assert.equal(supervisorCommand(''), null);
+  });
+
+  it('confirms every pause the app asks for, even one sent while already paused', () => {
+    // Before: one paused line per pause spell. A pause the app sent again to
+    // confirm an update hold got no answer, so the update never installed.
+    const pauses = pauseConfirmations();
+    assert.equal(pauses.take(), true, 'a runner started paused says so');
+    assert.equal(pauses.take(), false, 'said once, not on every heartbeat');
+    pauses.asked();
+    assert.equal(pauses.take(), true, 'a pause sent again while paused is confirmed again');
+    assert.equal(pauses.take(), false);
+    pauses.asked();
+    pauses.asked();
+    assert.equal(pauses.take(), true);
+    assert.equal(pauses.take(), false);
   });
 
   it('needs a person only for a revoked or out-of-date runner', () => {

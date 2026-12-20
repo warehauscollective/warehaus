@@ -1362,6 +1362,29 @@ export function supervisorLine(type, fields = {}) {
   return `${SUPERVISOR_PREFIX}${JSON.stringify({ type, ...fields, at: fields.at ?? Date.now() })}\n`;
 }
 
+/**
+ * When the runner says `paused` on stdout. Once for each pause the app asks
+ * for, not once per pause spell: the app sends pause again when it has waited
+ * too long for an update hold to be confirmed, and a runner that already said
+ * paused must say it again. Owed from the start, so a runner started paused
+ * says so too.
+ */
+export function pauseConfirmations() {
+  let owed = true;
+  return {
+    /** The app wrote `pause` on stdin. */
+    asked() {
+      owed = true;
+    },
+    /** True once per pause asked for: report paused now. */
+    take() {
+      const due = owed;
+      owed = false;
+      return due;
+    },
+  };
+}
+
 /** A line the app writes on the runner's stdin: pause or resume. Anything else is ignored. */
 export function supervisorCommand(line) {
   const word = String(line ?? '').trim().toLowerCase();

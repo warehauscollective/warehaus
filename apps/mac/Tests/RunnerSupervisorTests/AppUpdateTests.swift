@@ -97,6 +97,13 @@ final class InstallGateTests: XCTestCase {
         idle.heldForUpdate = true
         XCTAssertTrue(InstallGate.safeToInstall(idle))
     }
+
+    func testAResentHoldInstallsWhenIdleButNeverMidRun() {
+        XCTAssertTrue(InstallGate.safeToInstall(RunnerSnapshot(activity: .idle), holdResent: true))
+        let work = WorkInfo(kind: .task, milestone: "Launch", taskOrder: 3)
+        XCTAssertFalse(InstallGate.safeToInstall(RunnerSnapshot(activity: .working(work)), holdResent: true))
+        XCTAssertFalse(InstallGate.safeToInstall(RunnerSnapshot(activity: .starting), holdResent: true))
+    }
 }
 
 final class UpdateScheduleTests: XCTestCase {

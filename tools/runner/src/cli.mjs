@@ -75,6 +75,7 @@ import {
   RUNNER_HOME_DIR,
   runSlots,
   runStops,
+  pauseConfirmations,
   selectDriver,
   STOPPED,
   supervisorCommand,
@@ -184,12 +185,16 @@ async function tidy(config, reply) {
   return reply;
 }
 
+/** Each pause the app asks for gets its own paused line (pauseConfirmations). */
+const pauses = pauseConfirmations();
+
 function listenForCommands() {
   const lines = createInterface({ input: process.stdin });
   lines.on('line', (line) => {
     const command = supervisorCommand(line);
     if (!command) return;
     control.paused = command === 'pause';
+    if (command === 'pause') pauses.asked();
     control.wake?.();
   });
   // The app went away: stop with it rather than run unsupervised.
@@ -1022,7 +1027,6 @@ async function main() {
 
   let empty = 0;
   let failures = 0;
-  let pausedReported = false;
   let usageWaiting = false;
   for (;;) {
     if (control.paused) {
@@ -1031,13 +1035,11 @@ async function main() {
         await waitBusy(config);
         continue;
       }
-      if (!pausedReported) report('paused');
-      pausedReported = true;
+      if (pauses.take()) report('paused');
       await ping(config, { paused: true }).catch((error) => say(error.message));
       await wakeableSleep(HEARTBEAT_MS);
       continue;
     }
-    pausedReported = false;
     if (!githubReady()) {
       report('attention', { reason: 'github' });
       await wakeableSleep(RECHECK_MS);

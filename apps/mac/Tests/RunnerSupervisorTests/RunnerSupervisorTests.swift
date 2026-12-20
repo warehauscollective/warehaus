@@ -122,6 +122,26 @@ final class RunnerSupervisorTests: XCTestCase {
         XCTAssertFalse(runner.updateHold)
     }
 
+    func testAnUnconfirmedHoldSendsPauseAgainAndTheNextPausedLineConfirmsIt() throws {
+        let runner = supervisor()
+        runner.repeatUpdateHold()
+        runner.start()
+        let child = try XCTUnwrap(processes.last)
+        child.emit(#"{"type":"started","runnerId":"peter-mbp-prod","production":true,"paused":false}"#)
+        child.emit(#"{"type":"idle"}"#)
+        runner.repeatUpdateHold()
+        XCTAssertTrue(child.sent.isEmpty, "no hold asked for, nothing sent again")
+
+        runner.holdForUpdate()
+        XCTAssertFalse(runner.snapshot.heldForUpdate, "waiting for the runner to say paused")
+        runner.repeatUpdateHold()
+        XCTAssertEqual(child.sent, ["pause", "pause"])
+        XCTAssertFalse(pauseStore.paused, "never saved as the person's Pause")
+        child.emit(#"{"type":"paused"}"#)
+        XCTAssertTrue(runner.snapshot.heldForUpdate)
+        XCTAssertTrue(InstallGate.safeToInstall(runner.snapshot))
+    }
+
     func testAPausedRunnerIsAlreadyHeldAndStaysPaused() throws {
         pauseStore.paused = true
         let runner = supervisor()

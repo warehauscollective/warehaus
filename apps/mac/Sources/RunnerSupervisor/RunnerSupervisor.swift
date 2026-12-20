@@ -169,6 +169,15 @@ public final class RunnerSupervisor: ObservableObject {
         process?.send("pause")
     }
 
+    /// The hold was asked for but the runner never confirmed it: send pause
+    /// again. A runner that already said paused says it again
+    /// (pauseConfirmations in tools/runner/src/lib.mjs).
+    public func repeatUpdateHold() {
+        guard updateHold, let process else { return }
+        log.info("The runner hasn't confirmed the update hold. Sending pause again.")
+        process.send("pause")
+    }
+
     /// The install did not happen (it failed or rolled back): take work again
     /// unless the person paused.
     public func releaseUpdateHold() {

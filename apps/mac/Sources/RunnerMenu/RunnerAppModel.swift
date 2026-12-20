@@ -17,6 +17,8 @@ public protocol RunnerControl: AnyObject {
     func remove() async -> RemoveOutcome
     /// An update is downloaded: take no new work, let runs finish.
     func holdForUpdate()
+    /// The hold was never confirmed: ask the runner to pause again.
+    func repeatUpdateHold()
     /// The update did not install: take work again unless paused.
     func releaseUpdateHold()
 }
@@ -156,6 +158,7 @@ public final class RunnerAppModel: ObservableObject {
             startRunner: { control.start() },
             holdRunner: { control.holdForUpdate() },
             releaseRunner: { control.releaseUpdateHold() },
+            repeatHold: { control.repeatUpdateHold() },
             saveWindow: { PortalWindowController.shared.saveForRelaunch() }
         )
         UpdateCheckIn.writeIfAsked(arguments: arguments)
