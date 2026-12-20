@@ -1,6 +1,6 @@
 # ADR-0012: Runner usage limits
 
-Status: Accepted for the sources (spike, 2026-12-20, Portal milestone "Runner indicator usage", task 02). The two items under "Proposed for Peter" are not decided.
+Status: Accepted (sources: spike, 2026-12-20, Portal milestone "Runner indicator usage", task 02; which limit the bar shows: Peter's design approval, 2026-12-20).
 
 ## Context
 
@@ -43,12 +43,16 @@ This spike checked each tool's CLI commands and public docs on a runner Mac (Cla
 
 It never throws or rejects: any failure becomes `unavailable`. One collection runs at most once every 5 minutes, and calls inside that window, including calls made while one is running, share the cached result. Tests use recorded and hand-written fixtures (`usageLimits.test.mjs`).
 
-## Proposed for Peter (not decided)
+## Which limit the bar shows (decided)
 
-These items are open in the brief. They are proposals only, and the build follows Peter's answer.
+Peter approved the Runner chip usage design in the Portal on 2026-12-20 (Molecule/RunnerStatus, Usage property, Portal - Component Library). The design settles the two items the spike left open, and replaces the spike's proposals:
 
-1. **Does Claude's 5-hour limit count toward "shortest reset window"?** Proposed: yes. It is the limit that stops a runner mid-milestone, and `/usage` reports it as reliably as the weekly one. If Peter says no, the bar shows the weekly limit (`seven_day`), and the 5-hour figure stays in the report.
-2. **Tie-break when Claude and Cursor both have figures.** Proposed: the limit with the earliest `resetsAt` wins. If both reset at the same time, the one with the higher `usedPercent` wins. Until Cursor has a source this never comes up.
+1. **Claude's 5-hour session does not count.** The bar shows the limit with the shortest reset window among the Claude and Cursor accounts signed in on that Mac, with Claude's 5-hour session left out: daily or weekly by default. Today that is the weekly limit (`seven_day`). The 5-hour figure stays in the report.
+2. **Tie-break.** When both tools have a limit on the same window, the higher `usedPercent` shows.
+
+The bar names the tool and window (`Claude · weekly`) and shows the percent and the reset time. `runnerUsageBars` in `apps/portal/convex/_lib/runnerHealth.ts` holds the rule.
+
+Because an identical report is never rewritten, `usageReportedAt` is when the figures last changed. A runner on protocol 9 or later sends its report on every ping, so the hover's "as of" is the later of `usageReportedAt` and the runner's last ping, and the bar is muted when the runner is offline or that time is more than 15 minutes old.
 
 ## Consequences
 

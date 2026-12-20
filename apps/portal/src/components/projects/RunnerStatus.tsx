@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { useMutation } from 'convex/react';
 import { useSearchParams } from 'next/navigation';
 import { api } from '@convex/_generated/api';
@@ -21,12 +21,17 @@ import {
   RUNNER_SERVES,
   RUNNER_SETUP_HELPER,
   RUNNER_SETUP_TITLE,
+  RUNNER_USAGE_DETAILS,
+  RUNNER_USAGE_HEADING,
+  RUNNER_USAGE_NONE,
+  RUNNER_USAGE_UPDATE,
   agoLabel,
   agoLabelLong,
   latestRunner,
   runnerHealthCopy,
   runnerOutOfDateCopy,
   runnerRevokeHelper,
+  runnerUsageBars,
   runnerVersionCopy,
   runnerVersionRowLine,
   type RunnerHealthRunner,
@@ -34,6 +39,11 @@ import {
   type RunnerHealthCopy,
   type RunnerHealthState,
   type RunnerHealthView,
+  type RunnerUsageBar,
+  type RunnerUsageLimits,
+  usageNotAvailableLine,
+  usagePercentLabel,
+  usageResetLabel,
 } from '@convex/_lib/runnerHealth';
 import { addUsage, emptyUsageTotals, usageAverages, type RunRow } from '@convex/_lib/agentRun';
 import { DotMatrix } from '@/components/ui/DotMatrix';
@@ -125,6 +135,65 @@ export function runnerVersionFixture(state: RunnerVersionFixture, now: number): 
     runners: [{ ...mbp, appVersion: '1.5' }, { ...mini, appVersion: '1.3' }],
     latestRelease: { version: '1.5', publishedAt: now - 2 * 24 * 60 * 60_000 },
   };
+}
+
+/**
+ * `?runner=` usage fixtures: the Runner chip's usage popover states on the
+ * Portal - Projects frames. Ready, Mac app 1.4 up to date, protocol 9.
+ */
+export const RUNNER_USAGE_FIXTURES = ['usage-one', 'usage-several', 'usage-tool-missing', 'usage-none', 'usage-update', 'usage-muted'] as const;
+export type RunnerUsageFixture = (typeof RUNNER_USAGE_FIXTURES)[number];
+
+export function runnerUsageFixtureState(value: string | null | undefined): RunnerUsageFixture | null {
+  return RUNNER_USAGE_FIXTURES.find((state) => state === value) ?? null;
+}
+
+const DAY_MS = 24 * 60 * 60_000;
+const CURSOR_NONE = { unavailable: true as const, reason: 'no usage source' };
+
+/** Claude weekly at `usedPercent`, resetting in `days`, with the 5-hour session the bar leaves out. */
+function fixtureClaude(usedPercent: number, now: number, days: number): RunnerUsageLimits['claude'] {
+  return {
+    limits: [
+      { window: 'five_hour', usedPercent: 41, resetsAt: now + 3 * 60 * 60_000 },
+      { window: 'seven_day', usedPercent, resetsAt: now + days * DAY_MS },
+    ],
+  };
+}
+
+export function runnerUsageViewFixture(state: RunnerUsageFixture, now: number): RunnerHealthView {
+  const view = runnerVersionFixture('version-current', now);
+  const [mbp, mini] = view.runners as [RunnerHealthRunner, RunnerHealthRunner];
+  const seen = (ago: number, usageLimits: RunnerUsageLimits | null, reportedAgo = ago): RunnerHealthRunner => ({
+    ...mbp,
+    protocolVersion: 9,
+    lastSeenAt: now - ago,
+    usageLimits,
+    usageReportedAt: usageLimits ? now - reportedAgo : null,
+  });
+  const claudeOnly = { claude: fixtureClaude(62, now, 3), cursor: CURSOR_NONE };
+  // Both tools on the weekly window: the higher percent shows, so no line for the other.
+  const both = (claude: number, cursor: number): RunnerUsageLimits => ({
+    claude: fixtureClaude(claude, now, 3),
+    cursor: { limits: [{ window: 'seven_day', usedPercent: cursor, resetsAt: now + 12 * DAY_MS }] },
+  });
+  if (state === 'usage-one') return { ...view, runners: [seen(2 * 60_000, both(62, 18))] };
+  if (state === 'usage-several') {
+    return {
+      ...view,
+      runners: [
+        seen(2 * 60_000, both(62, 18)),
+        { ...mini, protocolVersion: 9, lastSeenAt: now - 6 * 60_000, usageLimits: both(12, 18), usageReportedAt: now - 6 * 60_000 },
+      ],
+    };
+  }
+  if (state === 'usage-none') {
+    return { ...view, runners: [seen(2 * 60_000, { claude: { unavailable: true, reason: 'not signed in' }, cursor: CURSOR_NONE })] };
+  }
+  if (state === 'usage-update') return { ...view, runners: [{ ...mbp, protocolVersion: 8, lastSeenAt: now - 2 * 60_000 }] };
+  if (state === 'usage-muted') return { ...view, runners: [seen(2 * 60 * 60_000, claudeOnly)] };
+  // One runner, Claude only: Cursor: not available.
+  return { ...view, runners: [seen(2 * 60_000, claudeOnly)] };
 }
 
 /** Runs the LAST RUNS line adds up, and the rows the modal lists under it (Runner status frames). */
@@ -257,6 +326,8 @@ export function RunnerStatusChip({
   onOpen,
   onAddRepo,
   floating = false,
+  describedBy,
+  expanded,
 }: {
   copy: RunnerHealthCopy;
   compact?: boolean;
@@ -264,6 +335,10 @@ export function RunnerStatusChip({
   onAddRepo?: () => void;
   /** The floating hover line: surface fill and the elevated shadow. */
   floating?: boolean;
+  /** The usage popover's id while it shows. Absent at rest, so the chip is unchanged. */
+  describedBy?: string;
+  /** On touch, whether the tap-opened usage popover shows. Absent unless the chip opens one. */
+  expanded?: boolean;
 }) {
   const link = !compact && copy.state === 'no-repo' && onAddRepo != null;
   const label = compact ? copy.compactLabel : copy.label;
@@ -310,6 +385,8 @@ export function RunnerStatusChip({
         data-testid="runner-status-open"
         aria-haspopup="dialog"
         aria-label={`${copy.label}. ${link ? '' : `${copy.meta}. `}Open runner status`}
+        aria-describedby={describedBy}
+        aria-expanded={expanded}
         onClick={onOpen}
         className={FOCUS}
         style={{ ...plainButton, gap: 4, minWidth: 0 }}
@@ -978,6 +1055,146 @@ export function runnerIdPrefill({
   return found.proposedRunnerId;
 }
 
+const USAGE_MONO: CSSProperties = { fontSize: 11, fontWeight: 400, lineHeight: 'normal', whiteSpace: 'nowrap' };
+const USAGE_TEXT: CSSProperties = { fontSize: 12, fontWeight: 400, lineHeight: 'normal', margin: 0 };
+
+/** The bar: one colour at every level, muted when the runner is offline or the report is stale. */
+function UsageLimit({ bar, footer }: { bar: RunnerUsageBar; footer: string | null }) {
+  const fg = bar.muted ? 'var(--muted)' : 'var(--fg)';
+  const percent = bar.usedPercent ?? 0;
+  return (
+    <div data-testid="runner-usage-bar" style={{ display: 'flex', flexDirection: 'column', gap: 6, width: '100%' }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, color: fg, whiteSpace: 'nowrap' }}>
+        <span style={{ fontSize: 12, fontWeight: 500, lineHeight: 'normal' }}>{bar.label}</span>
+        <span className="ds-mono" style={USAGE_MONO}>
+          {usagePercentLabel(percent)}
+        </span>
+      </div>
+      <div
+        role="meter"
+        aria-label={bar.label ?? undefined}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={Math.round(percent)}
+        style={{ height: 4, width: '100%', borderRadius: 2, background: 'var(--border)', overflow: 'hidden' }}
+      >
+        <div data-usage-fill style={{ height: 4, width: `${percent}%`, borderRadius: 2, background: fg }} />
+      </div>
+      {footer ? (
+        <span className="ds-mono" style={{ ...USAGE_MONO, color: 'var(--muted)' }}>
+          {footer}
+        </span>
+      ) : null}
+    </div>
+  );
+}
+
+/** One runner's lines. With several runners its name heads them and `as of` joins the reset line. */
+function UsageRunner({ bar, now, several, timeZone }: { bar: RunnerUsageBar; now: number; several: boolean; timeZone?: string }) {
+  const fg = bar.muted ? 'var(--muted)' : 'var(--fg)';
+  const asOf = bar.asOf != null ? `as of ${agoLabel(bar.asOf, now)}` : null;
+  const reset = usageResetLabel(bar.resetsAt, now, timeZone);
+  const mono = (line: string) => (
+    <span key={line} className="ds-mono" style={{ ...USAGE_MONO, color: 'var(--muted)' }}>
+      {line}
+    </span>
+  );
+  const missing = bar.state === 'ok' ? bar.notAvailable.map((tool) => mono(usageNotAvailableLine(tool))) : [];
+  let main: ReactNode;
+  if (bar.state === 'update') main = <p style={{ ...USAGE_TEXT, color: fg }}>{RUNNER_USAGE_UPDATE}</p>;
+  else if (bar.state === 'none') main = <p style={{ ...USAGE_TEXT, color: fg }}>{RUNNER_USAGE_NONE}</p>;
+  else main = <UsageLimit bar={bar} footer={several ? [reset, asOf].filter(Boolean).join(' · ') || null : reset} />;
+  if (several) {
+    return (
+      <div data-testid="runner-usage-runner" style={{ display: 'flex', flexDirection: 'column', gap: 6, width: '100%' }}>
+        <span className="ds-mono" style={{ ...USAGE_MONO, color: fg }}>
+          {bar.name}
+        </span>
+        {main}
+        {missing}
+        {bar.state === 'none' && asOf ? mono(asOf) : null}
+      </div>
+    );
+  }
+  return (
+    <>
+      {main}
+      {missing}
+      {asOf ? mono(asOf) : null}
+    </>
+  );
+}
+
+/**
+ * The usage popover under the Runner chip (staff only, ADR-0012). One bar
+ * per runner; a single runner has no name. On touch it ends with Runner
+ * details, which opens the runner modal.
+ */
+export function RunnerUsagePopover({
+  id,
+  bars,
+  now,
+  width = 288,
+  onDetails,
+  timeZone,
+}: {
+  id?: string;
+  bars: RunnerUsageBar[];
+  now: number;
+  width?: number;
+  /** Touch only: the Runner details button. */
+  onDetails?: () => void;
+  timeZone?: string;
+}) {
+  const several = bars.length > 1;
+  return (
+    <div
+      id={id}
+      role={onDetails ? 'dialog' : 'tooltip'}
+      aria-label={onDetails ? 'Runner usage' : undefined}
+      data-testid="runner-usage-popover"
+      style={{
+        boxSizing: 'border-box',
+        width,
+        display: 'flex',
+        flexDirection: 'column',
+        alignItems: 'flex-start',
+        gap: 12,
+        padding: 12,
+        borderRadius: 12,
+        border: '1px solid var(--border)',
+        background: 'var(--surface-elevated)',
+        boxShadow: '0 24px 48px rgba(0, 0, 0, 0.45)',
+        fontFamily: 'var(--font-geist), var(--font-body)',
+        textAlign: 'left',
+      }}
+    >
+      <span className="ds-mono" style={{ fontSize: 10, fontWeight: 400, lineHeight: 'normal', color: 'var(--muted)' }}>
+        {RUNNER_USAGE_HEADING}
+      </span>
+      {bars.map((bar, index) => (
+        <UsageGroup key={bar.name} divider={several && index > 0}>
+          <UsageRunner bar={bar} now={now} several={several} timeZone={timeZone} />
+        </UsageGroup>
+      ))}
+      {onDetails ? (
+        <OutlineButton onClick={onDetails} width={width - 26} testId="runner-usage-details">
+          {RUNNER_USAGE_DETAILS}
+        </OutlineButton>
+      ) : null}
+    </div>
+  );
+}
+
+function UsageGroup({ divider, children }: { divider: boolean; children: ReactNode }) {
+  return (
+    <>
+      {divider ? <div aria-hidden="true" style={{ height: 1, width: '100%', background: 'var(--border)' }} /> : null}
+      {children}
+    </>
+  );
+}
+
 /** Whether the expanded line shows. Only at 1440, on hover or while focus is inside the chip. */
 export function runnerChipExpanded({ hover, hovered, focused }: { hover: boolean; hovered: boolean; focused: boolean }): boolean {
   return hover && (hovered || focused);
@@ -992,27 +1209,45 @@ export function runnerChipExpanded({ hover, hovered, focused }: { hover: boolean
  * cannot hold focus. So when Tab lands on the compact chip, focus moves to
  * the expanded line's button, where Enter opens the modal. When a modal
  * opened by keyboard closes, focus comes back to the chip.
+ *
+ * Usage (staff only, ADR-0012): with `usage`, the usage popover shows under
+ * the expanded line on hover and focus, described by the chip's button, and
+ * Escape hides it until the pointer or focus leaves. A click still opens the
+ * modal. On touch a tap opens the popover instead, and its Runner details
+ * button opens the modal. At rest nothing about usage shows.
  */
-function HoverChip({
+export function HoverChip({
   copy,
   hover,
   modalOpen = false,
   onOpen,
   onAddRepo,
+  usage = null,
+  now = 0,
 }: {
   copy: RunnerHealthCopy;
   hover: boolean;
   modalOpen?: boolean;
   onOpen: () => void;
   onAddRepo?: () => void;
+  /** One bar per runner, or null for no usage popover (no runner, or not staff). */
+  usage?: RunnerUsageBar[] | null;
+  now?: number;
 }) {
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
+  const [dismissed, setDismissed] = useState(false);
+  const [tapped, setTapped] = useState(false);
+  const popoverId = useId();
+  const wrapperRef = useRef<HTMLSpanElement>(null);
   const compactRef = useRef<HTMLSpanElement>(null);
   const expandedRef = useRef<HTMLSpanElement>(null);
   const openedByKeyboard = useRef(false);
   const wasModalOpen = useRef(modalOpen);
   const shown = runnerChipExpanded({ hover, hovered, focused });
+  const hasUsage = usage != null && usage.length > 0;
+  const popover = shown && hasUsage && !dismissed && !modalOpen;
+  const touchPopover = !hover && hasUsage && tapped && !modalOpen;
 
   // Before paint, so the browser never drops focus from the hidden compact chip.
   useLayoutEffect(() => {
@@ -1031,25 +1266,77 @@ function HoverChip({
     wasModalOpen.current = modalOpen;
   }, [modalOpen]);
 
+  // A tap outside the touch popover closes it.
+  useEffect(() => {
+    if (!touchPopover) return;
+    const close = (event: PointerEvent) => {
+      if (!wrapperRef.current?.contains(event.target as Node | null)) setTapped(false);
+    };
+    document.addEventListener('pointerdown', close);
+    return () => document.removeEventListener('pointerdown', close);
+  }, [touchPopover]);
+
+  const leave = () => {
+    setHovered(false);
+    setDismissed(false);
+  };
+
   return (
     <span
+      ref={wrapperRef}
       data-testid="runner-status-hover"
       style={{ position: 'relative', display: 'inline-flex', minWidth: 0 }}
       onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => setHovered(false)}
+      onMouseLeave={leave}
       onFocus={() => setFocused(true)}
-      onBlur={(event) => (event.currentTarget.contains(event.relatedTarget as Node | null) ? undefined : setFocused(false))}
+      onBlur={(event) => {
+        if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
+        setFocused(false);
+        setDismissed(false);
+      }}
+      onKeyDown={(event) => {
+        if (event.key !== 'Escape') return;
+        if (popover) setDismissed(true);
+        if (touchPopover) {
+          setTapped(false);
+          compactRef.current?.querySelector<HTMLElement>('button')?.focus();
+        }
+      }}
       // A click with no pointer behind it (detail 0) is Enter or Space.
       onClickCapture={(event) => {
         openedByKeyboard.current = event.detail === 0;
       }}
     >
       <span ref={compactRef} style={{ visibility: shown ? 'hidden' : 'visible', display: 'inline-flex', minWidth: 0 }}>
-        <RunnerStatusChip copy={copy} compact onOpen={onOpen} />
+        <RunnerStatusChip
+          copy={copy}
+          compact
+          onOpen={!hover && hasUsage ? () => setTapped((open) => !open) : onOpen}
+          describedBy={touchPopover ? popoverId : undefined}
+          expanded={touchPopover ? true : undefined}
+        />
       </span>
       {shown ? (
-        <span ref={expandedRef} style={{ position: 'absolute', top: 0, right: 0, zIndex: 20, display: 'inline-flex' }}>
-          <RunnerStatusChip copy={copy} floating onOpen={onOpen} onAddRepo={onAddRepo} />
+        <span
+          ref={expandedRef}
+          style={{ position: 'absolute', top: 0, right: 0, zIndex: 20, display: 'inline-flex', flexDirection: 'column', alignItems: 'flex-end', gap: 8 }}
+        >
+          <RunnerStatusChip copy={copy} floating onOpen={onOpen} onAddRepo={onAddRepo} describedBy={popover ? popoverId : undefined} />
+          {popover && usage ? <RunnerUsagePopover id={popoverId} bars={usage} now={now} /> : null}
+        </span>
+      ) : null}
+      {touchPopover && usage ? (
+        <span style={{ position: 'absolute', top: 'calc(100% + 8px)', right: 0, zIndex: 20, display: 'inline-flex' }}>
+          <RunnerUsagePopover
+            id={popoverId}
+            bars={usage}
+            now={now}
+            width={280}
+            onDetails={() => {
+              setTapped(false);
+              onOpen();
+            }}
+          />
         </span>
       ) : null}
     </span>
@@ -1135,13 +1422,17 @@ export function RunnerHealth({
 
   if (!staff || now == null) return null;
   const versionFixture = fixtures ? runnerVersionFixtureState(params.get('runner')) : null;
+  const usageFixture = fixtures ? runnerUsageFixtureState(params.get('runner')) : null;
   const view = fixtures
-    ? versionFixture
-      ? runnerVersionFixture(versionFixture, now)
-      : runnerHealthFixture(runnerFixtureState(params.get('runner')), now)
+    ? usageFixture
+      ? runnerUsageViewFixture(usageFixture, now)
+      : versionFixture
+        ? runnerVersionFixture(versionFixture, now)
+        : runnerHealthFixture(runnerFixtureState(params.get('runner')), now)
     : query.data;
   if (!view) return null;
   const copy = runnerHealthCopy(view, now);
+  const usageBars = view.runners.length > 0 ? runnerUsageBars(view, now) : null;
   const download: RunnerDownload = fixtures ? FIXTURE_DOWNLOAD : release.data;
   const usage =
     copy.state === 'ready' || copy.state === 'working'
@@ -1257,7 +1548,7 @@ export function RunnerHealth({
   }
   return (
     <>
-      <HoverChip copy={copy} hover={!phone} modalOpen={open} onOpen={() => setOpen(true)} onAddRepo={addRepo} />
+      <HoverChip copy={copy} hover={!phone} modalOpen={open} onOpen={() => setOpen(true)} onAddRepo={addRepo} usage={usageBars} now={now} />
       {open ? (
         <RunnerStatusModal copy={copy} narrow={narrow} onClose={close} onAddRepo={addRepo}>
           {body}

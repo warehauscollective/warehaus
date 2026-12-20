@@ -12,8 +12,12 @@ import {
   runnerHealthState,
   RUNNER_ON_THE_MAC,
   RUNNER_SETUP_HELPER,
+  RUNNER_USAGE_STALE_MS,
   RUNNER_USAGE_WRITE_MS,
+  runnerUsageBars,
   runnerUsagePatch,
+  usageResetLabel,
+  type RunnerHealthRunner,
   type RunnerHealthView,
   type RunnerAppUpdate,
 } from './runnerHealth';
@@ -404,5 +408,113 @@ describe('runner usage limits on the runner record (protocol 9)', () => {
       usageReportedAt: START + RUNNER_USAGE_WRITE_MS,
     });
     assert.deepEqual(runnerUsagePatch(null, report(1), START), { usageLimits: report(1), usageReportedAt: START });
+  });
+});
+
+describe('runnerUsageBars', () => {
+  const MIN = 60_000;
+  const view = (...runners: RunnerHealthRunner[]): RunnerHealthView => ({
+    repoSet: true,
+    repo: 'o/r',
+    production: false,
+    runnerAllowed: true,
+    runners,
+    working: null,
+    building: null,
+  });
+  const runner = (id: string, usageLimits: Usage | null, extra: Partial<RunnerHealthRunner> = {}): RunnerHealthRunner => ({
+    id,
+    lastSeenAt: NOW - MIN,
+    protocolVersion: 9,
+    usageLimits,
+    usageReportedAt: usageLimits ? NOW - 2 * MIN : null,
+    ...extra,
+  });
+  const weekly = (usedPercent: number, resetsAt: number | null = NOW + 3 * 24 * 60 * MIN) => ({ window: 'seven_day' as const, usedPercent, resetsAt });
+  const fiveHour = (usedPercent: number) => ({ window: 'five_hour' as const, usedPercent, resetsAt: NOW + 60 * MIN });
+  const none = { unavailable: true as const };
+
+  it('picks the shortest window, leaving out the 5-hour session, and the higher percent on the same window', () => {
+    const [bar] = runnerUsageBars(view(runner('mbp', { claude: { limits: [fiveHour(91), weekly(62)] }, cursor: { limits: [weekly(18)] } })), NOW);
+    assert.deepEqual(bar, {
+      name: 'mbp',
+      label: 'Claude · weekly',
+      usedPercent: 62,
+      resetsAt: NOW + 3 * 24 * 60 * MIN,
+      notAvailable: [],
+      muted: false,
+      state: 'ok',
+      asOf: NOW - MIN,
+    });
+    const [cursor] = runnerUsageBars(view(runner('mbp', { claude: { limits: [weekly(12)] }, cursor: { limits: [weekly(18, null)] } })), NOW);
+    assert.equal(cursor.label, 'Cursor · weekly');
+    assert.equal(cursor.usedPercent, 18);
+    assert.equal(cursor.resetsAt, null);
+  });
+
+  it('lists a tool with no figures as not available', () => {
+    const [bar] = runnerUsageBars(view(runner('mbp', { claude: { limits: [weekly(62)] }, cursor: none })), NOW);
+    assert.equal(bar.state, 'ok');
+    assert.deepEqual(bar.notAvailable, ['Cursor']);
+    // Only a 5-hour figure gives the bar nothing from that tool.
+    const [five] = runnerUsageBars(view(runner('mbp', { claude: { limits: [fiveHour(40)] }, cursor: { limits: [weekly(5)] } })), NOW);
+    assert.equal(five.label, 'Cursor · weekly');
+    assert.deepEqual(five.notAvailable, ['Claude']);
+  });
+
+  it('shows no figures at all as none, never an estimate', () => {
+    const [bar] = runnerUsageBars(view(runner('mbp', { claude: none, cursor: none })), NOW);
+    assert.equal(bar.state, 'none');
+    assert.equal(bar.usedPercent, null);
+    assert.equal(bar.label, null);
+    assert.equal(bar.asOf, NOW - MIN);
+    // A protocol 9 runner that has not reported yet has no figures and no time.
+    const [pending] = runnerUsageBars(view(runner('mbp', null)), NOW);
+    assert.equal(pending.state, 'none');
+    assert.equal(pending.asOf, null);
+  });
+
+  it('asks for an update below the usage protocol', () => {
+    for (const protocolVersion of [8, null, undefined]) {
+      const [bar] = runnerUsageBars(view(runner('mbp', null, { protocolVersion })), NOW);
+      assert.equal(bar.state, 'update');
+      assert.equal(bar.asOf, null);
+    }
+  });
+
+  it('mutes the bar when the runner is offline or the report is stale', () => {
+    const usage = { claude: { limits: [weekly(62)] }, cursor: none };
+    const offline = runnerUsageBars(view(runner('mbp', usage, { lastSeenAt: NOW - RUNNER_READY_WITHIN_MS, usageReportedAt: NOW - RUNNER_READY_WITHIN_MS })), NOW)[0];
+    assert.equal(offline.muted, true);
+    assert.equal(offline.state, 'ok');
+    // The figures last changed long ago, but every recent ping confirmed them.
+    const confirmed = runnerUsageBars(view(runner('mbp', usage, { usageReportedAt: NOW - 3 * 60 * MIN })), NOW)[0];
+    assert.equal(confirmed.muted, false);
+    assert.equal(confirmed.asOf, NOW - MIN);
+    const atLimit = runnerUsageBars(view(runner('mbp', usage, { lastSeenAt: NOW - RUNNER_USAGE_STALE_MS, usageReportedAt: NOW - RUNNER_USAGE_STALE_MS })), NOW)[0];
+    assert.equal(atLimit.muted, true, 'offline after 10 minutes');
+    const stale = runnerUsageBars(view(runner('mbp', usage, { lastSeenAt: NOW - MIN, usageReportedAt: NOW - RUNNER_USAGE_STALE_MS - 1 })), NOW)[0];
+    assert.equal(stale.muted, false, 'a fresh ping confirms the stored figures');
+  });
+
+  it('gives one bar per runner, labelled with its name', () => {
+    const bars = runnerUsageBars(
+      view(runner('mbp', { claude: { limits: [weekly(62)] }, cursor: none }), runner('mini', null, { protocolVersion: 8 })),
+      NOW,
+    );
+    assert.deepEqual(
+      bars.map((bar) => [bar.name, bar.state]),
+      [
+        ['mbp', 'ok'],
+        ['mini', 'update'],
+      ],
+    );
+  });
+
+  it('reads the reset time as a weekday inside the week and a date after it', () => {
+    const thu9 = Date.UTC(2027, 0, 7, 14, 0); // Thu Jan 7 2027, 9:00 AM New York
+    assert.equal(usageResetLabel(thu9, thu9 - 2 * 24 * 60 * MIN, 'America/New_York'), 'Resets Thu 9:00 AM');
+    assert.equal(usageResetLabel(thu9, thu9 - 10 * 24 * 60 * MIN, 'America/New_York'), 'Resets Jan 7');
+    assert.equal(usageResetLabel(null, NOW), null);
   });
 });
