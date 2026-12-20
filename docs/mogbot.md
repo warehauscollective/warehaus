@@ -27,13 +27,50 @@ mogbot://open?repo=<owner/name>&branch=<milestone/slug>
 The builder returns null instead of a partial link when the repo is not
 `owner/name` or the branch fails the `milestone/<slug>` rule.
 
-## What Mogbot does with it
+## Mogbot side
 
-- The repo is missing locally: Mogbot clones it, then fetches and checks out
-  the branch.
-- There are uncommitted local changes: Mogbot asks before switching and never
-  throws them away.
-- The branch is missing on GitHub: Mogbot shows an error and does nothing else.
+Built by hand in github.com/native-io-team/mogbot, outside the runner. Its
+pull request is this milestone's one allowed second pull request (Mogbot
+Integration Updates only). The Portal does not depend on it to build: without
+it the button is a link nothing answers.
+
+Registering the scheme:
+
+- Desktop (macOS): `CFBundleURLTypes` in the app's bundle config registers
+  `mogbot`, and the app handles the open-URL event, also when the link starts
+  the app.
+- Mobile: iOS URL types register `mogbot`; Android, if it ships there, gets an
+  intent filter for scheme `mogbot`, host `open`. A tap on the phone opens the
+  branch in the Mogbot mobile app.
+
+Parsing the link. The parser accepts the link only when:
+
+- the scheme is `mogbot` and the host is `open`,
+- `repo` decodes to `owner/name` (one slash, GitHub name characters, no `..`),
+- `branch` decodes to a non-empty name.
+
+Unknown parameters are ignored. Anything else is refused, and Mogbot does
+nothing with it. The link carries no token, so a refused or forged link can at
+most open a branch the user could already open.
+
+The flow, on desktop:
+
+1. The repo is missing locally: Mogbot clones it (with its own sign-in), then
+   goes on.
+2. Mogbot fetches from GitHub. The branch is missing there: Mogbot shows an
+   error naming the repo and branch and does nothing else: no checkout, no new
+   branch.
+3. There are uncommitted local changes: Mogbot asks before switching. Cancel
+   leaves everything as it was. It never discards, resets or stashes them
+   away without the user's choice.
+4. Mogbot checks out the branch, tracking `origin/<branch>`, and opens it for
+   editing.
+
+Mogbot never pushes to `main`, never force-pushes and writes nothing to the
+Portal (see Pushing back from Mogbot). Tests in the Mogbot repo cover the
+parser (valid link, wrong scheme or host, bad repo, empty branch, unknown
+parameters) and each branch of the flow (clone, already cloned, missing
+branch, uncommitted changes with confirm and with cancel).
 
 ## Connecting Mogbot
 
