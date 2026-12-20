@@ -5,7 +5,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type 
 import { createPortal } from 'react-dom';
 import { peterMayApproveDeploy } from '@convex/_lib/previewLink';
 import { DESIGN_APPROVAL_STATUSES, peterMayApproveDesign } from '@convex/_lib/designApproval';
-import { firstFigmaLink, localPreviewHint, tileLinkChangeDecision, type TileLinkField } from '@convex/_lib/tileLinks';
+import { firstFigmaLink, localPreviewView, tileLinkChangeDecision, type TileLinkField } from '@convex/_lib/tileLinks';
 import { userFacingErrorMessage } from '@convex/_lib/userFacingError';
 import { nextStatus, statusOptionLock, type MilestoneStatus } from '@convex/_lib/milestoneStatus';
 import type { MilestoneRoadmapView } from '@convex/_lib/milestones';
@@ -23,6 +23,7 @@ import {
   fieldStyle,
 } from './milestoneChrome';
 import { statusGrillAction } from './milestoneGrillView';
+import { LocalPreviewLink, LocalPreviewPanel, type LocalPreviewFacts } from './LocalPreview';
 import { AWAITING_MERGE_LINE, milestoneTileHeadline, milestoneTileStatus, ProgressCopy, tileMetaLine, StaffOnlyChip, taskTotal, boardTaskCounts } from './milestoneTile';
 
 const TILE_MENU_WIDTH = 320;
@@ -161,6 +162,7 @@ export function MilestoneListCard({
   onGrill,
   grillError = null,
   onSetLink,
+  onStartLocalPreview,
   onShip,
   onRetryShip,
   shipPreview = null,
@@ -194,6 +196,8 @@ export function MilestoneListCard({
   grillError?: string | null;
   /** Staff set or clear a tile link. Empty url clears it. */
   onSetLink?: (field: TileLinkField, url: string | null) => void | Promise<unknown>;
+  /** Staff Start again on a Stopped or Failed local preview. */
+  onStartLocalPreview?: () => void | Promise<unknown>;
   /** Peter's Ship: starts the merge run. Rejects when the server refuses. */
   onShip?: () => void | Promise<unknown>;
   /** Peter's Retry after a failed merge. */
@@ -218,6 +222,10 @@ export function MilestoneListCard({
   const [linkDraft, setLinkDraft] = useState('');
   const [linkError, setLinkError] = useState<string | null>(null);
   const [linkBusy, setLinkBusy] = useState(false);
+  // The Local preview panel: Edit link or Set link by hand shows the editor.
+  const [previewEditing, setPreviewEditing] = useState(false);
+  const [previewStartBusy, setPreviewStartBusy] = useState(false);
+  const [previewStartError, setPreviewStartError] = useState<string | null>(null);
   const viewportSheet = useMaxWidth(767);
   // The tile chip switches at lg (1024). Below that, the phone pill is the one on screen.
   const tilePhone = useMaxWidth(1023);
@@ -240,6 +248,7 @@ export function MilestoneListCard({
   useEffect(() => {
     if (!fixtures || (linkPreview !== 'focus' && linkPreview !== 'error')) return;
     setLinkField('localPreview');
+    setPreviewEditing(true);
     setLinkDraft(linkPreview === 'error' ? 'http://localhost:3200' : '');
     setLinkError(linkPreview === 'error' ? TILE_LINK_SAVE_ERROR : null);
   }, [fixtures, linkPreview]);
@@ -347,14 +356,42 @@ export function MilestoneListCard({
   });
   const showStaffOnly = staff && milestone.publishToWarehaus === false;
   const localUrl = staff ? milestone.localPreviewUrl ?? null : null;
+  // Staff only. What the Local preview button shows (docs/design/local-preview.md).
+  const preview: LocalPreviewFacts | null = staff
+    ? {
+        view: localPreviewView({
+          status: moves.shown,
+          url: localUrl,
+          state: milestone.localPreviewState,
+          reason: milestone.localPreviewReason,
+          source: milestone.localPreviewSource,
+          host: milestone.localPreviewHost,
+          branch: milestone.branch,
+        }),
+        host: milestone.localPreviewHost?.trim() || null,
+        port: milestone.localPreviewPort ?? null,
+        branch: milestone.branch?.trim() || null,
+        status: moves.shown,
+      }
+    : null;
+  const previewCanStart = Boolean(onStartLocalPreview) && (preview?.view.mode === 'stopped' || preview?.view.mode === 'failed');
+  const startPreviewAgain = () => {
+    if (!onStartLocalPreview || previewStartBusy) return;
+    setPreviewStartBusy(true);
+    setPreviewStartError(null);
+    void Promise.resolve(onStartLocalPreview())
+      .catch((err) => setPreviewStartError(userFacingErrorMessage(err, 'Couldn’t start the preview again. Nothing changed.')))
+      .finally(() => setPreviewStartBusy(false));
+  };
   const figmaUrl = staff ? milestone.figmaUrl ?? null : null;
   // Staff only, and only when the server built the link (docs/mogbot.md).
   const mogbotUrl = staff ? milestone.mogbotUrl ?? null : null;
   // The Figma icon beside Approve designs opens the first link the Details panel lists.
   const firstFigma = staff ? firstFigmaLink(milestone.figmaUrl, milestone.figmaFrameUrls) : null;
-  const previewHint = staff ? localPreviewHint(localUrl) : null;
   const openLinkEditor = (field: TileLinkField) => {
     setLinkError(null);
+    setPreviewEditing(false);
+    setPreviewStartError(null);
     setLinkDraft(field === 'localPreview' ? (localUrl ?? '') : (figmaUrl ?? ''));
     setLinkField(field);
   };
@@ -365,6 +402,7 @@ export function MilestoneListCard({
     try {
       await onSetLink?.(field, url);
       setLinkField(null);
+      setPreviewEditing(false);
     } catch (err) {
       setLinkError(userFacingErrorMessage(err, TILE_LINK_SAVE_ERROR));
     } finally {
@@ -583,28 +621,15 @@ export function MilestoneListCard({
               'Open milestone'
             )}
           </MilestoneListButton>
-          {staff ? (
-            localUrl ? (
-              <a data-testid="milestone-local-preview" className={narrow ? undefined : 'lg:order-1'} href={localUrl} style={linkButtonStyle(false)}>
-                <Icon name="Monitor" />
-                {narrow ? 'Preview' : (
-                  <>
-                    <span className="lg:hidden">Preview</span>
-                    <span className="hidden lg:inline">Local preview</span>
-                  </>
-                )}
-              </a>
-            ) : (
-              <button type="button" data-testid="milestone-local-preview" className={narrow ? undefined : 'lg:order-1'} onClick={() => openLinkEditor('localPreview')} style={linkButtonStyle(true)}>
-                <Icon name="Monitor" />
-                {narrow ? 'Preview' : (
-                  <>
-                    <span className="lg:hidden">Preview</span>
-                    <span className="hidden lg:inline">Local preview</span>
-                  </>
-                )}
-              </button>
-            )
+          {preview ? (
+            <LocalPreviewLink
+              facts={preview}
+              narrow={narrow}
+              buttonStyle={linkButtonStyle}
+              onDetails={() => openLinkEditor('localPreview')}
+              onStartAgain={previewCanStart ? startPreviewAgain : undefined}
+              startBusy={previewStartBusy}
+            />
           ) : null}
           {mogbotUrl ? (
             <a data-testid="milestone-open-in-mogbot" className={narrow ? undefined : 'lg:order-1'} href={mogbotUrl} style={linkButtonStyle(false)}>
@@ -617,11 +642,6 @@ export function MilestoneListCard({
               <Icon name="Figma" color="muted" />
               Figma
             </a>
-          ) : null}
-          {previewHint ? (
-            <span data-testid="milestone-preview-hint" className="lg:order-2" style={{ fontSize: 12, lineHeight: '18px', color: 'var(--muted)' }}>
-              {previewHint}
-            </span>
           ) : null}
         </div>
       </div>
@@ -712,10 +732,61 @@ export function MilestoneListCard({
           )}
         </span>
       </div>
-      {linkField ? (
+      {linkField === 'localPreview' && preview ? (
+        <PortalModal
+          testId="milestone-local-preview-panel"
+          label="Local preview"
+          onClose={() => {
+            if (linkBusy) return;
+            setLinkField(null);
+            setPreviewEditing(false);
+          }}
+          narrow={viewportSheet}
+          sheet="bottom"
+          width={520}
+          showFooter={false}
+          blueFocus
+          locked={linkBusy}
+        >
+          <LocalPreviewPanel
+            facts={preview}
+            editing={previewEditing}
+            onEdit={() => {
+              setLinkError(null);
+              setLinkDraft(localUrl ?? '');
+              setPreviewEditing(true);
+            }}
+            onStartAgain={previewCanStart ? startPreviewAgain : undefined}
+            startBusy={previewStartBusy}
+            startError={previewStartError}
+            editor={{
+              draft: linkDraft,
+              error: linkError,
+              busy: linkBusy,
+              stored: preview.view.mode === 'manual',
+              onDraft: (value) => {
+                setLinkDraft(value);
+                if (linkError) setLinkError(null);
+              },
+              onSave: saveLink,
+              onClear: () => {
+                if (!linkBusy) void writeLink('localPreview', null);
+              },
+              onCancel: () => {
+                if (linkBusy) return;
+                setLinkError(null);
+                // A hand link always shows the editor: Cancel closes the panel.
+                if (preview.view.mode === 'manual') setLinkField(null);
+                setPreviewEditing(false);
+              },
+            }}
+          />
+        </PortalModal>
+      ) : null}
+      {linkField === 'figma' ? (
         <PortalModal
           testId="milestone-tile-link"
-          label={linkField === 'localPreview' ? 'Local preview' : 'Figma'}
+          label="Figma"
           onClose={() => {
             if (!linkBusy) setLinkField(null);
           }}
@@ -734,7 +805,7 @@ export function MilestoneListCard({
                 setLinkDraft(event.target.value);
                 if (linkError) setLinkError(null);
               }}
-              placeholder={linkField === 'localPreview' ? 'http://localhost:3200' : 'https://www.figma.com/design/…'}
+              placeholder="https://www.figma.com/design/…"
               style={{ ...fieldStyle, width: '100%' }}
               disabled={linkBusy}
             />
@@ -744,7 +815,7 @@ export function MilestoneListCard({
               </p>
             ) : null}
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-              {(linkField === 'localPreview' ? localUrl : figmaUrl) ? (
+              {figmaUrl ? (
                 <OutlineButton
                   nowrap
                   onClick={() => {

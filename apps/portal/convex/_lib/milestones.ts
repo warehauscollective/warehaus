@@ -724,6 +724,21 @@ export type MilestoneRoadmapView = {
    * the key. Not the Vercel review link.
    */
   localPreviewUrl?: string | null;
+  /**
+   * Staff only, the automatic local preview (runner protocol 8). Written only
+   * when it changes. Absent for clients, including the keys.
+   */
+  localPreviewState?: 'starting' | 'live' | 'stopped' | 'failed';
+  /** Staff only. Why the preview Stopped or Failed. */
+  localPreviewReason?: string;
+  /** Staff only. The runner that hosts the preview. */
+  localPreviewRunnerId?: string;
+  /** Staff only. That runner's Mac name: the link opens only there. */
+  localPreviewHost?: string;
+  /** Staff only. The port the runner serves the preview on, 3100 up. */
+  localPreviewPort?: number;
+  /** Staff only. `staff` when the link was typed by hand; the runner never overwrites it. */
+  localPreviewSource?: 'runner' | 'staff';
   /** Staff-only Figma link on the tile. Absent for clients, including the key. */
   figmaUrl?: string | null;
   /** Staff-only Figma section links from finished design tasks. Absent for clients, including the key. */

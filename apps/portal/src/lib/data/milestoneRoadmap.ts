@@ -393,6 +393,72 @@ export function withShipFixture(milestone: MilestoneRoadmapView, state: string):
   return base;
 }
 
+export const LOCAL_PREVIEW_FIXTURES = ['dimmed', 'starting', 'live', 'live-other-mac', 'stopped', 'failed', 'legacy', 'manual'] as const;
+export type LocalPreviewFixture = (typeof LOCAL_PREVIEW_FIXTURES)[number];
+const LOCAL_PREVIEW_FIXTURE_BRANCH = 'milestone/local-preview';
+const LOCAL_PREVIEW_FIXTURE_HOST = 'studio-mini';
+
+/**
+ * `?localPreview=<state>`: the first milestone's Local preview button in one
+ * state (docs/design/local-preview.md). `live-other-mac` is the same Live
+ * preview hosted on another Mac than the viewer's: the link still opens, and
+ * the panel says it opens only on that Mac.
+ */
+export function withLocalPreviewFixture(milestone: MilestoneRoadmapView, state: string): MilestoneRoadmapView {
+  if (!(LOCAL_PREVIEW_FIXTURES as readonly string[]).includes(state)) return milestone;
+  const base: MilestoneRoadmapView = { ...milestone, status: 'Building', branch: LOCAL_PREVIEW_FIXTURE_BRANCH };
+  delete base.localPreviewUrl;
+  delete base.localPreviewState;
+  delete base.localPreviewReason;
+  delete base.localPreviewRunnerId;
+  delete base.localPreviewHost;
+  delete base.localPreviewPort;
+  delete base.localPreviewSource;
+  const runner = {
+    localPreviewRunnerId: 'runner-studio-mini',
+    localPreviewHost: LOCAL_PREVIEW_FIXTURE_HOST,
+    localPreviewPort: 3101,
+    localPreviewSource: 'runner' as const,
+  };
+  switch (state as LocalPreviewFixture) {
+    case 'dimmed':
+      return { ...base, status: 'Planning' };
+    case 'starting':
+      return { ...base, ...runner, localPreviewState: 'starting' };
+    case 'live':
+      return { ...base, ...runner, status: 'Ready to Ship', localPreviewState: 'live', localPreviewUrl: 'http://localhost:3101/' };
+    case 'live-other-mac':
+      return {
+        ...base,
+        ...runner,
+        localPreviewHost: 'build-mini-2',
+        localPreviewPort: 3102,
+        localPreviewState: 'live',
+        localPreviewUrl: 'http://localhost:3102/',
+      };
+    case 'stopped':
+      return {
+        ...base,
+        ...runner,
+        localPreviewState: 'stopped',
+        localPreviewReason: 'Stopped to make room for Deploy fix',
+        localPreviewUrl: 'http://localhost:3101/',
+      };
+    case 'failed':
+      return {
+        ...base,
+        ...runner,
+        localPreviewState: 'failed',
+        localPreviewReason: 'npm install failed in the preview worktree',
+        localPreviewUrl: 'http://localhost:3101/',
+      };
+    case 'legacy':
+      return base;
+    case 'manual':
+      return { ...base, localPreviewUrl: 'http://localhost:3200', localPreviewSource: 'staff' };
+  }
+}
+
 export function applyFixtureMilestonePreview(
   milestones: readonly MilestoneRoadmapView[],
   search: string,
@@ -441,6 +507,8 @@ export function applyFixtureMilestonePreview(
       ...next.slice(1),
     ];
   }
+  const localPreview = params.get('localPreview');
+  if (localPreview && next[0]) next = [withLocalPreviewFixture(next[0], localPreview), ...next.slice(1)];
   const ship = params.get('ship');
   if (ship && next[0]) next = [withShipFixture(next[0], ship), ...next.slice(1)];
   const gatePhase = params.get('gate');

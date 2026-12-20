@@ -5,7 +5,7 @@ import React, { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { MilestoneRoadmapView } from '@convex/_lib/milestones';
 import { FIXTURE_TASKS } from '@/lib/data/fixtures';
-import { applyFixtureMilestonePreview, FIXTURE_MOGBOT_URL, fixtureMilestones } from '@/lib/data/milestoneRoadmap';
+import { applyFixtureMilestonePreview, FIXTURE_MOGBOT_URL, fixtureMilestones, LOCAL_PREVIEW_FIXTURES } from '@/lib/data/milestoneRoadmap';
 import {
   inclusiveProgressCopy,
   lastReviewLabel,
@@ -33,6 +33,7 @@ function renderTile(input: {
   phone?: boolean;
   stagePreview?: 'menu' | null;
   isPeter?: boolean;
+  onStartLocalPreview?: () => void;
 }): string {
   return renderToStaticMarkup(
     createElement(MilestoneListCard, {
@@ -41,6 +42,7 @@ function renderTile(input: {
       isPeter: input.isPeter,
       phone: input.phone,
       stagePreview: input.stagePreview,
+      onStartLocalPreview: input.onStartLocalPreview,
       onOpen: () => undefined,
     }),
   );
@@ -416,7 +418,8 @@ describe('roadmap markup', () => {
     assert.match(linked, /Local preview/);
     assert.match(linked, /data-testid="milestone-figma"/);
     assert.match(linked, /href="http:\/\/localhost:3200"/);
-    assert.match(linked, /data-testid="milestone-preview-hint"[^>]*>localhost:3200</);
+    // A link with no runner state: an older runner, the link opens with the update note.
+    assert.match(linked, /data-testid="milestone-preview-hint"[\s\S]*?localhost:3200 · <span[^>]*>update the runner</);
     assert.match(linked, /data-testid="milestone-due"[^>]*>Due Nov 20</);
     assert.match(linked, /data-testid="milestone-status-chip"[^>]*>[\s\S]*Ready to Ship</);
     assert.match(linked, /Milestone Details/);
@@ -455,7 +458,9 @@ describe('roadmap markup', () => {
     assert.match(readyApprove, /Milestone Details/);
     const unlinked = renderTile({ staff: true, milestone: tileMilestone({}) });
     assert.match(unlinked, /data-testid="milestone-local-preview"/);
-    assert.match(unlinked, /preview not running/);
+    // Building with an older runner: the default link opens.
+    assert.match(unlinked, /href="http:\/\/localhost:3100\/"/);
+    assert.match(unlinked, /data-testid="milestone-local-preview-details"[^>]*aria-label="Preview details"/);
     assert.equal(unlinked.includes('data-testid="milestone-figma"'), false);
     const clientLinked = renderTile({
       staff: false,
@@ -466,7 +471,8 @@ describe('roadmap markup', () => {
     });
     assert.equal(clientLinked.includes('milestone-local-preview'), false);
     assert.equal(clientLinked.includes('milestone-figma'), false);
-    assert.equal(clientLinked.includes('preview not running'), false);
+    assert.equal(clientLinked.includes('milestone-preview-hint'), false);
+    assert.equal(clientLinked.includes('Preview details'), false);
     const mogbot = renderTile({
       staff: true,
       milestone: tileMilestone({ localPreviewUrl: 'http://localhost:3200', mogbotUrl: FIXTURE_MOGBOT_URL }),
@@ -900,5 +906,76 @@ describe('design gate on the tile', () => {
     const tile = { ...gateTile('designs') };
     const client = renderTile({ staff: false, milestone: tile });
     assert.doesNotMatch(client, /building-phase|tile-approve-designs/);
+  });
+});
+
+describe('local preview on the tile', () => {
+  const staff = fixtureMilestones(site, FIXTURE_TASKS, 'staff');
+  const tileFor = (state: string, asStaff = true) => {
+    const first = applyFixtureMilestonePreview(staff, `?localPreview=${state}`)[0]!;
+    return { milestone: first, html: renderTile({ staff: asStaff, milestone: first, onStartLocalPreview: () => undefined }) };
+  };
+  const button = (html: string) => /data-testid="milestone-local-preview" data-state="([a-z]+)"/.exec(html)?.[1];
+
+  it('puts each fixture state on the first milestone, only behind the query', () => {
+    assert.equal(applyFixtureMilestonePreview(staff, '?localPreview=nope')[0]?.localPreviewState, staff[0]?.localPreviewState);
+    for (const state of LOCAL_PREVIEW_FIXTURES) {
+      const { milestone } = tileFor(state);
+      assert.equal(milestone.status, state === 'dimmed' ? 'Planning' : state === 'live' ? 'Ready to Ship' : 'Building', state);
+    }
+  });
+
+  it('is dimmed outside Building and Ready to Ship', () => {
+    const { html } = tileFor('dimmed');
+    assert.equal(button(html), 'dimmed');
+    assert.match(html, /<button type="button" disabled="" data-testid="milestone-local-preview"/);
+    assert.match(html, /Building and Ready to Ship only/);
+  });
+
+  it('shows Starting… without a link', () => {
+    const { html } = tileFor('starting');
+    assert.equal(button(html), 'starting');
+    assert.match(html, /Starting…/);
+    assert.match(html, /studio-mini · port 3101/);
+    assert.equal(/<a data-testid="milestone-local-preview"/.test(html), false);
+  });
+
+  it('opens the runner link at Live and names the hosting Mac', () => {
+    for (const [state, host, port] of [['live', 'studio-mini', 3101], ['live-other-mac', 'build-mini-2', 3102]] as const) {
+      const { html } = tileFor(state);
+      assert.equal(button(html), 'live');
+      assert.match(html, new RegExp(`<a data-testid="milestone-local-preview" data-state="live"[^>]*href="http://localhost:${port}/"`));
+      assert.match(html, new RegExp(`localhost:${port} · ${host}`));
+    }
+  });
+
+  it('shows the reason and Start again at Stopped and Failed', () => {
+    const stopped = tileFor('stopped').html;
+    assert.equal(button(stopped), 'stopped');
+    assert.match(stopped, /Stopped to make room for Deploy fix/);
+    assert.match(stopped, /data-testid="milestone-local-preview-start-again"[^>]*>Start again</);
+    const failed = tileFor('failed').html;
+    assert.equal(button(failed), 'failed');
+    assert.match(failed, /npm install failed in the preview worktree/);
+    assert.match(failed, /data-testid="milestone-local-preview-start-again"/);
+  });
+
+  it('gives an older runner the default link and a hand link stays as typed', () => {
+    const legacy = tileFor('legacy').html;
+    assert.equal(button(legacy), 'legacy');
+    assert.match(legacy, /href="http:\/\/localhost:3100\/"/);
+    assert.match(legacy, /update the runner/);
+    const manual = tileFor('manual').html;
+    assert.equal(button(manual), 'manual');
+    assert.match(manual, /href="http:\/\/localhost:3200"/);
+    assert.match(manual, /localhost:3200 · set by hand/);
+  });
+
+  it('shows clients nothing', () => {
+    for (const state of LOCAL_PREVIEW_FIXTURES) {
+      const { html } = tileFor(state, false);
+      assert.equal(html.includes('milestone-local-preview'), false, state);
+      assert.equal(html.includes('milestone-preview-hint'), false, state);
+    }
   });
 });
