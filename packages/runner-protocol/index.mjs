@@ -20,6 +20,9 @@ export const RUNNER_PATHS = Object.freeze({
   branchCleanup: '/agent/branch-cleanup',
   // A grilling turn's result: the next round of questions, or done with its summary. Saves can ride on either.
   grillRound: '/agent/grill-round',
+  // Milestone form AI assist: claim the oldest queued job, then post its text or why it failed.
+  assistClaim: '/agent/assist-claim',
+  assistResult: '/agent/assist-result',
 });
 
 /** The latest runner app build. The app asks between runs, with its runner secret. */

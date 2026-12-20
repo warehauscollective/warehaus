@@ -7,18 +7,21 @@ import {
   BRIEF_MAX_CHARS,
   DONE_WHEN_TOO_SHORT_MESSAGE,
   EMPTY_BRIEF_MESSAGE,
-  MILESTONE_ASSIST_MODEL,
-  MISSING_KEY_MESSAGE,
+  ASSIST_TIMED_OUT_MESSAGE,
+  ASSIST_TIMEOUT_MS,
   MODEL_FAILED_MESSAGE,
-  anthropicReplyText,
-  anthropicRequestBody,
+  NO_RUNNER_READY,
+  RUNNER_NEEDS_UPDATE,
+  assistPrompt,
+  assistReadiness,
+  assistReadinessMessage,
   authorizeMilestoneAssist,
+  parseAssistResult,
   doneWhenPrompt,
   glossaryFromRows,
   improveBriefPrompt,
   parseDoneWhen,
   parseImprovedBrief,
-  requireAnthropicKey,
   requireBrief,
   stripListMarker,
 } from './milestoneAssist';
@@ -89,13 +92,9 @@ describe('milestone assist prompts', () => {
     assert.match(improveBriefPrompt({ ...input, glossary: [] }).user, /<glossary>\n\(none\)\n<\/glossary>/);
   });
 
-  it('request body uses Sonnet 5.5 and the prompt', () => {
-    const prompt = improveBriefPrompt(input);
-    const body = anthropicRequestBody(prompt, 500);
-    assert.equal(body.model, MILESTONE_ASSIST_MODEL);
-    assert.equal(body.model, 'claude-sonnet-5-5');
-    assert.equal(body.system, prompt.system);
-    assert.deepEqual(body.messages, [{ role: 'user', content: prompt.user }]);
+  it('assistPrompt picks the prompt by kind', () => {
+    assert.deepEqual(assistPrompt('improve_brief', input), improveBriefPrompt(input));
+    assert.deepEqual(assistPrompt('done_when', input), doneWhenPrompt(input));
   });
 });
 
@@ -156,20 +155,6 @@ describe('parseImprovedBrief', () => {
   });
 });
 
-describe('anthropicReplyText', () => {
-  it('joins text blocks', () => {
-    assert.equal(
-      anthropicReplyText({ content: [{ type: 'text', text: 'a' }, { type: 'thinking' }, { type: 'text', text: 'b' }] }),
-      'ab',
-    );
-  });
-
-  it('refuses a reply with no text', () => {
-    assert.equal(convexMessage(() => anthropicReplyText({ content: [] })), MODEL_FAILED_MESSAGE);
-    assert.equal(convexMessage(() => anthropicReplyText(null)), MODEL_FAILED_MESSAGE);
-  });
-});
-
 describe('requireBrief', () => {
   it('rejects an empty or blank brief', () => {
     assert.equal(convexMessage(() => requireBrief('')), EMPTY_BRIEF_MESSAGE);
@@ -185,14 +170,52 @@ describe('requireBrief', () => {
   });
 });
 
-describe('requireAnthropicKey', () => {
-  it('throws a user-facing error when the key is missing', () => {
-    assert.equal(convexMessage(() => requireAnthropicKey(undefined)), MISSING_KEY_MESSAGE);
-    assert.equal(convexMessage(() => requireAnthropicKey(' ')), MISSING_KEY_MESSAGE);
+describe('assistReadiness', () => {
+  const now = 10 * 60_000;
+  const fresh = { lastSeenAt: now - 60_000 };
+
+  it('no runner when none is registered, seen lately, or unpaused', () => {
+    assert.equal(assistReadiness([], now), 'no_runner');
+    assert.equal(assistReadiness([{ lastSeenAt: now - 3 * 60_000, assist: true }], now), 'no_runner');
+    assert.equal(assistReadiness([{ lastSeenAt: null, assist: true }], now), 'no_runner');
+    assert.equal(assistReadiness([{ ...fresh, pausedAt: now - 1, assist: true }], now), 'no_runner');
   });
 
-  it('returns the key', () => {
-    assert.equal(requireAnthropicKey('k'), 'k');
+  it('needs update when a ready runner did not say it takes assist jobs', () => {
+    assert.equal(assistReadiness([fresh, { ...fresh, assist: false }], now), 'needs_update');
+  });
+
+  it('ready when any ready runner takes assist jobs', () => {
+    assert.equal(assistReadiness([fresh, { ...fresh, assist: true }], now), 'ready');
+    // A paused runner that takes assist does not make an unpaused old one ready.
+    assert.equal(assistReadiness([fresh, { ...fresh, assist: true, pausedAt: 1 }], now), 'needs_update');
+  });
+});
+
+describe('assist messages', () => {
+  it('uses the exact wording', () => {
+    assert.equal(NO_RUNNER_READY, 'No runner is ready. Try again when a runner is online.');
+    assert.equal(RUNNER_NEEDS_UPDATE, 'The runner needs updating to use AI assist');
+    assert.equal(assistReadinessMessage('no_runner'), NO_RUNNER_READY);
+    assert.equal(assistReadinessMessage('needs_update'), RUNNER_NEEDS_UPDATE);
+    assert.equal(assistReadinessMessage('ready'), null);
+  });
+
+  it('stops a job after 2 minutes with a try-again error', () => {
+    assert.equal(ASSIST_TIMEOUT_MS, 120_000);
+    assert.match(ASSIST_TIMED_OUT_MESSAGE, /Try again\.$/);
+  });
+});
+
+describe('parseAssistResult', () => {
+  it('parses by kind', () => {
+    assert.deepEqual(parseAssistResult('improve_brief', '"Short brief."'), { ok: true, result: 'Short brief.' });
+    assert.deepEqual(parseAssistResult('done_when', '- a\n- b\n- c'), { ok: true, result: 'a\nb\nc' });
+  });
+
+  it('returns the user-facing error instead of throwing', () => {
+    assert.deepEqual(parseAssistResult('done_when', 'one line'), { ok: false, error: DONE_WHEN_TOO_SHORT_MESSAGE });
+    assert.deepEqual(parseAssistResult('improve_brief', '  '), { ok: false, error: MODEL_FAILED_MESSAGE });
   });
 });
 
@@ -207,8 +230,9 @@ describe('authorizeMilestoneAssist', () => {
   });
 });
 
-describe('milestoneAssist action source', () => {
+describe('milestoneAssist source', () => {
   const source = readFileSync(new URL('../milestoneAssist.ts', import.meta.url), 'utf8');
+  const lib = readFileSync(new URL('./milestoneAssist.ts', import.meta.url), 'utf8');
 
   it('authorizes before reading the glossary and reads terms through the index', () => {
     const auth = source.indexOf('authorizeMilestoneAssist(identity)');
@@ -220,8 +244,17 @@ describe('milestoneAssist action source', () => {
     assert.match(fn.slice(0, fn.indexOf('\n}')), /byKind\(ctx, projectId, 'term'\)\.take\(limit\)/);
   });
 
-  it('writes nothing and keeps the key on the server', () => {
-    assert.doesNotMatch(source, /ctx\.db\.(insert|patch|replace|delete)|runMutation/);
-    assert.match(source, /process\.env\.ANTHROPIC_API_KEY/);
+  it('checks a runner is ready before inserting a job', () => {
+    const check = source.indexOf('if (notReady) throw new ConvexError(notReady)');
+    const insert = source.indexOf("ctx.db.insert('assistJobs'");
+    assert.ok(check > 0 && insert > check);
+    assert.match(source, /runAfter\(ASSIST_TIMEOUT_MS, internal\.milestoneAssist\.expire/);
+  });
+
+  it('uses no API key and never writes the milestone', () => {
+    for (const text of [source, lib]) {
+      assert.doesNotMatch(text, /ANTHROPIC_API_KEY|api\.anthropic\.com|x-api-key|fetch\(/);
+    }
+    assert.doesNotMatch(source, /'milestones'/);
   });
 });

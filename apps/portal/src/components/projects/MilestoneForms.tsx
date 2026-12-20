@@ -2,7 +2,8 @@
 
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
-import { useAction, useMutation } from 'convex/react';
+import { useConvex, useMutation, type ConvexReactClient } from 'convex/react';
+import { ConvexError } from 'convex/values';
 import { userFacingErrorMessage } from '@convex/_lib/userFacingError';
 import { api } from '@convex/_generated/api';
 import type { Id } from '@convex/_generated/dataModel';
@@ -892,6 +893,35 @@ function FieldError({ id, children }: { id: string; children: string }) {
  * runs, replaces the text on success with a one-step Undo, and shows a short
  * error on failure with the text unchanged. Nothing is saved here.
  */
+/**
+ * Waits for a queued assist job to end. A runner claims it and posts the text
+ * back; the server expires it after 2 minutes. Resolves with the result text
+ * or rejects with the job's error.
+ */
+function waitForAssistJob(convex: ConvexReactClient, jobId: Id<'assistJobs'>): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const watch = convex.watchQuery(api.milestoneAssist.job, { jobId });
+    let stop: () => void = () => {};
+    const check = () => {
+      let job;
+      try {
+        job = watch.localQueryResult();
+      } catch (err) {
+        stop();
+        reject(err);
+        return;
+      }
+      if (!job || job.status === 'queued' || job.status === 'running') return;
+      stop();
+      const text = job.result ? ('brief' in job.result ? job.result.brief : job.result.doneWhen) : null;
+      if (job.status === 'done' && text != null) resolve(text);
+      else reject(new ConvexError(job.error ?? 'The AI could not answer. Try again.'));
+    };
+    stop = watch.onUpdate(check);
+    check();
+  });
+}
+
 function useFieldAssist(kind: AssistKind, value: string, onChange: (value: string) => void, run: () => Promise<string>) {
   const [state, setState] = useState<AssistState>(idleAssist);
   const fallback = kind === 'brief' ? IMPROVE_BRIEF_FALLBACK_ERROR : GENERATE_DONE_WHEN_FALLBACK_ERROR;
@@ -975,15 +1005,18 @@ function FormFields({
   hostSlug?: string;
   plan?: ReactNode;
 }) {
-  const improveBrief = useAction(api.milestoneAssist.improveBrief);
-  const generateDoneWhen = useAction(api.milestoneAssist.generateDoneWhen);
-  const assistArgs = () => ({ projectId, name: name.trim(), brief: objective, ...(hostSlug ? { hostSlug } : {}) });
+  const convex = useConvex();
+  const requestAssist = useMutation(api.milestoneAssist.request);
+  const runAssist = async (kind: 'improve_brief' | 'done_when') => {
+    const { jobId } = await requestAssist({ projectId, kind, name: name.trim(), brief: objective, ...(hostSlug ? { hostSlug } : {}) });
+    return waitForAssistJob(convex, jobId);
+  };
   const fixtureMode = () => fixtureAssistMode(typeof window === 'undefined' ? '' : window.location.search);
   const brief = useFieldAssist('brief', objective, onObjective, async () =>
-    fixtures ? fixtureAssist('brief', fixtureMode()) : (await improveBrief(assistArgs())).brief,
+    fixtures ? fixtureAssist('brief', fixtureMode()) : await runAssist('improve_brief'),
   );
   const doneWhen = useFieldAssist('doneWhen', goals, onGoals, async () =>
-    fixtures ? fixtureAssist('doneWhen', fixtureMode()) : (await generateDoneWhen(assistArgs())).doneWhen,
+    fixtures ? fixtureAssist('doneWhen', fixtureMode()) : await runAssist('done_when'),
   );
   const briefError = brief.state.error ?? fieldErrors.objective;
   const goalsError = doneWhen.state.error ?? fieldErrors.goals;

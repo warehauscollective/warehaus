@@ -1,7 +1,8 @@
 /**
  * Milestone form assist: Improve brief and Generate from Brief.
- * Pure helpers. The action in `convex/milestoneAssist.ts` authorizes, reads the
- * glossary and calls Anthropic; everything it sends and parses is built here.
+ * Pure helpers. `convex/milestoneAssist.ts` authorizes, reads the glossary and
+ * queues an assist job; a ready runner runs Claude Code under its own sign-in
+ * and posts the text back. Everything the job sends and parses is built here.
  * Input to the model is the brief, the milestone name and the project glossary.
  * Decisions are never part of it.
  */
@@ -10,9 +11,6 @@ import { ConvexError } from 'convex/values';
 import type { PortalIdentity } from './identity';
 import { requireStaff } from './writeAuthz';
 
-export const MILESTONE_ASSIST_MODEL = 'claude-sonnet-5-5';
-export const ANTHROPIC_MESSAGES_URL = 'https://api.anthropic.com/v1/messages';
-export const ANTHROPIC_VERSION = '2023-06-01';
 /** Glossary rows read per call. The query takes no more than this. */
 export const GLOSSARY_TERM_LIMIT = 100;
 export const DONE_WHEN_MIN_LINES = 3;
@@ -22,9 +20,77 @@ export const BRIEF_MAX_CHARS = 8000;
 
 export const EMPTY_BRIEF_MESSAGE = 'Write a brief first.';
 export const BRIEF_TOO_LONG_MESSAGE = 'The brief is too long to improve. Shorten it and try again.';
-export const MISSING_KEY_MESSAGE = 'AI assist is not set up. Ask Peter to add the Anthropic key.';
 export const MODEL_FAILED_MESSAGE = 'The AI could not answer. Try again.';
 export const DONE_WHEN_TOO_SHORT_MESSAGE = 'The AI did not write enough Done when lines. Try again.';
+export const NO_RUNNER_READY = 'No runner is ready. Try again when a runner is online.';
+export const RUNNER_NEEDS_UPDATE = 'The runner needs updating to use AI assist';
+/** An assist job not answered by then is expired. */
+export const ASSIST_TIMEOUT_MS = 2 * 60_000;
+export const ASSIST_TIMED_OUT_MESSAGE = 'The AI took too long. Try again.';
+/** A runner counts as ready when it was seen this recently and is not paused. */
+export const ASSIST_RUNNER_FRESH_MS = 3 * 60_000;
+/** Longest reply text a runner may post. Longer text is cut before parsing. */
+export const ASSIST_RESULT_MAX_CHARS = 12_000;
+/** Longest error a runner may post. */
+export const ASSIST_ERROR_MAX_CHARS = 200;
+
+export const ASSIST_KINDS = ['improve_brief', 'done_when'] as const;
+export type AssistKind = (typeof ASSIST_KINDS)[number];
+
+export type AssistJobStatus = 'queued' | 'running' | 'done' | 'failed' | 'cancelled' | 'expired';
+/** Statuses a job never leaves. Rows in them are deleted on the owner's next request. */
+export const ASSIST_FINAL_STATUSES: readonly AssistJobStatus[] = ['done', 'failed', 'cancelled', 'expired'];
+
+export type AssistReadiness = 'ready' | 'no_runner' | 'needs_update';
+
+export type AssistRunner = {
+  lastSeenAt?: number | null;
+  pausedAt?: number | null;
+  revokedAt?: number | null;
+  assist?: boolean | null;
+};
+
+/**
+ * Whether an assist job can be queued now. A runner is ready when it was seen
+ * within 3 minutes, is not paused and is not revoked. `needs_update` means a
+ * runner is ready but none said it takes assist jobs.
+ */
+export function assistReadiness(runners: readonly AssistRunner[], now: number): AssistReadiness {
+  const ready = runners.filter(
+    (r) => r.lastSeenAt != null && now - r.lastSeenAt < ASSIST_RUNNER_FRESH_MS && r.pausedAt == null && r.revokedAt == null,
+  );
+  if (ready.length === 0) return 'no_runner';
+  return ready.some((r) => r.assist === true) ? 'ready' : 'needs_update';
+}
+
+/** The user-facing error for a readiness that is not ready, else null. */
+export function assistReadinessMessage(readiness: AssistReadiness): string | null {
+  if (readiness === 'no_runner') return NO_RUNNER_READY;
+  if (readiness === 'needs_update') return RUNNER_NEEDS_UPDATE;
+  return null;
+}
+
+export function isAssistKind(value: unknown): value is AssistKind {
+  return typeof value === 'string' && (ASSIST_KINDS as readonly string[]).includes(value);
+}
+
+/** The prompt an assist job carries, by kind. */
+export function assistPrompt(kind: AssistKind, input: AssistInput): AssistPrompt {
+  return kind === 'improve_brief' ? improveBriefPrompt(input) : doneWhenPrompt(input);
+}
+
+/** The runner's reply parsed for its kind, or the user-facing error. */
+export function parseAssistResult(
+  kind: AssistKind,
+  text: string,
+): { ok: true; result: string } | { ok: false; error: string } {
+  try {
+    const cut = text.slice(0, ASSIST_RESULT_MAX_CHARS);
+    return { ok: true, result: kind === 'improve_brief' ? parseImprovedBrief(cut) : parseDoneWhen(cut) };
+  } catch (err) {
+    return { ok: false, error: err instanceof ConvexError && typeof err.data === 'string' ? err.data : MODEL_FAILED_MESSAGE };
+  }
+}
 
 export type GlossaryTerm = { term: string; definition: string };
 
@@ -47,13 +113,6 @@ export function requireBrief(brief: string): string {
   if (!trimmed) throw new ConvexError(EMPTY_BRIEF_MESSAGE);
   if (trimmed.length > BRIEF_MAX_CHARS) throw new ConvexError(BRIEF_TOO_LONG_MESSAGE);
   return trimmed;
-}
-
-/** The server key, or a user-facing error. The key never leaves the server. */
-export function requireAnthropicKey(raw: string | undefined): string {
-  const key = raw?.trim();
-  if (!key) throw new ConvexError(MISSING_KEY_MESSAGE);
-  return key;
 }
 
 /** Glossary rows (kind 'term') as the prompt uses them. Blank terms are dropped. */
@@ -112,36 +171,6 @@ export function doneWhenPrompt(input: AssistInput): AssistPrompt {
   ].join('\n');
   const user = `${inputBlock(input)}\n\nWrite the Done when lines.`;
   return { system, user };
-}
-
-/** Request body for the Anthropic Messages API. */
-export function anthropicRequestBody(prompt: AssistPrompt, maxTokens: number) {
-  return {
-    model: MILESTONE_ASSIST_MODEL,
-    max_tokens: maxTokens,
-    system: prompt.system,
-    messages: [{ role: 'user' as const, content: prompt.user }],
-  };
-}
-
-/** The text of a Messages API reply, or a user-facing error. */
-export function anthropicReplyText(reply: unknown): string {
-  if (!reply || typeof reply !== 'object') throw new ConvexError(MODEL_FAILED_MESSAGE);
-  const content = (reply as { content?: unknown }).content;
-  if (!Array.isArray(content)) throw new ConvexError(MODEL_FAILED_MESSAGE);
-  const text = content
-    .filter(
-      (block): block is { type: 'text'; text: string } =>
-        !!block &&
-        typeof block === 'object' &&
-        (block as { type?: unknown }).type === 'text' &&
-        typeof (block as { text?: unknown }).text === 'string',
-    )
-    .map((block) => block.text)
-    .join('')
-    .trim();
-  if (!text) throw new ConvexError(MODEL_FAILED_MESSAGE);
-  return text;
 }
 
 /** Drop a wrapping code fence or quotes the model may add. */

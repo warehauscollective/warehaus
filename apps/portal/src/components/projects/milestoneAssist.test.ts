@@ -27,9 +27,9 @@ describe('milestone assist', () => {
     assert.match(fields, /aria-label=\{IMPROVE_BRIEF_LABEL\}/);
     assert.match(fields, /<Icon name="MagicStar"/);
     assert.match(fields, /\{GENERATE_DONE_WHEN_LABEL\}/);
-    assert.match(fields, /api\.milestoneAssist\.improveBrief/);
-    assert.match(fields, /api\.milestoneAssist\.generateDoneWhen/);
-    assert.match(fields, /useAction/);
+    assert.match(fields, /api\.milestoneAssist\.request/);
+    assert.match(fields, /runAssist\('improve_brief'\)/);
+    assert.match(fields, /runAssist\('done_when'\)/);
   });
 
   it('disables both controls while the brief is empty after trim', () => {

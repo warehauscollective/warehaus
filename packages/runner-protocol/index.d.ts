@@ -9,6 +9,8 @@ export declare const RUNNER_PATHS: Readonly<{
   unpair: '/agent/unpair';
   branchCleanup: '/agent/branch-cleanup';
   grillRound: '/agent/grill-round';
+  assistClaim: '/agent/assist-claim';
+  assistResult: '/agent/assist-result';
 }>;
 export declare const RUNNER_APP_RELEASE_PATH: '/agent/app-release';
 export declare const RUNNER_PAIR_QUERY: 'runnerPair';
