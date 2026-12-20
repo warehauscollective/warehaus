@@ -193,7 +193,14 @@ export const summary = adminQuery({
       if (row.archivedAt == null && deployMark(row) === 'not-deployed') waitingIds.add(row._id);
     }
     const run = await latestRun(ctx, project._id);
-    const shown = run && run.status !== 'done' ? run : null;
+    // A failed run for another commit than the one Deploy to main would take now
+    // (main moved on, or the run released the Mac app from an older deployed
+    // commit) is not shown: its Retry would rebuild that old commit and could
+    // never pick up a fix. Deploy to main starts a new run for the new commit;
+    // the failed run stays in the Deploys history.
+    const now = ahead && pending ? pending.sha : deployed;
+    const superseded = run?.status === 'failed' && pending != null && run.sha !== now;
+    const shown = run && run.status !== 'done' && !superseded ? run : null;
     const release = await latestMacRelease(ctx);
     const current = release?.version ?? null;
     const macChanged = macChangedOf(pending, ahead, release?.sha ?? null);
@@ -527,6 +534,21 @@ export const start = adminMutation({
  * Runs a failed deploy again from the same commit. Peter only. Steps that
  * already succeeded stay done, and the workflow is told to skip them.
  */
+/**
+ * True when Deploy to main would now take another commit than this failed run's
+ * (main moved on). Retrying it would rebuild the old commit, so it is refused
+ * and the summary does not show it: Peter deploys the new commit instead.
+ */
+async function supersededByMain(ctx: MutationCtx, run: Doc<'deployRuns'>): Promise<boolean> {
+  const project = await ctx.db.get(run.projectId);
+  const target = project ? deployTargetFor(project.agentRepo) : null;
+  const pending = project?.deployPending ?? null;
+  if (!project || !target || !pending) return false;
+  const deployed = deployedCommitOf(project, target);
+  const now = mainIsAhead(pending, deployed) ? pending.sha : deployed;
+  return run.sha !== now;
+}
+
 export const retry = adminMutation({
   args: { runId: v.id('deployRuns') },
   handler: async (ctx, args): Promise<Outcome> => {
@@ -536,6 +558,7 @@ export const retry = adminMutation({
     if (!run) return { ok: false, error: DEPLOY_NOTHING };
     const last = await latestRun(ctx, run.projectId);
     if (!last || last._id !== run._id || run.status !== 'failed') return { ok: false, error: DEPLOY_RUNNING };
+    if (await supersededByMain(ctx, run)) return { ok: false, error: DEPLOY_STALE };
     const attempt = run.attempt + 1;
     await ctx.db.patch(run._id, {
       status: 'starting',
@@ -568,6 +591,7 @@ export const retryMac = adminMutation({
     if (!run) return { ok: false, error: DEPLOY_NOTHING };
     const last = await latestRun(ctx, run.projectId);
     if (!last || last._id !== run._id || run.status !== 'failed') return { ok: false, error: DEPLOY_RUNNING };
+    if (await supersededByMain(ctx, run)) return { ok: false, error: DEPLOY_STALE };
     if (!runTargets(run.targets).includes('mac') || !isMacStep(run.step)) return { ok: false, error: DEPLOY_NO_MAC_FAILURE };
     const attempt = run.attempt + 1;
     const stepsDone = stepsDoneOf(run).filter((step) => WEB_STEPS.includes(step));

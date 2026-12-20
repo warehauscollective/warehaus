@@ -426,6 +426,42 @@ describe('deploy to main', () => {
     assert.deepEqual(t.scheduled.map((call) => call.name).filter((name) => name === 'deploys:refreshMain').length, 2);
   });
 
+  it('a failed run for an older commit gives way to Deploy to main once main moves on', async () => {
+    const { t, projectId } = world({ parts: MAC_PARTS, macChanged: true });
+    const result = await t.call<Outcome>(start, { projectId, sha: HEAD, targets: ['web', 'mac'] }, { as: 'peter' });
+    const runId = (result as { runId: string }).runId;
+    for (const event of ['started', 'convex_ok', 'vercel_ok'] as const) await t.call(report, { runId, sha: HEAD, event });
+    await t.call(report, { runId, sha: HEAD, event: 'failed', step: 'mac_build', reason: 'The supervisor tests failed.' });
+    // Same commit as production: the failure still shows, with Retry Mac release.
+    const failed = await t.call<DeploySummary | null>(summary, { projectId }, { as: 'peter' });
+    assert.equal(failed?.run?.status, 'failed');
+
+    // A fix merges: main is now NEXT, one commit past production.
+    await t.call(storePending, {
+      projectId,
+      deployed: HEAD,
+      sha: NEXT,
+      total: 1,
+      commits: [{ sha: NEXT, title: 'Fix the Mac build' }],
+      parts: MAC_PARTS,
+      macChanged: true,
+      askedAt: Date.now(),
+    });
+    const view = await t.call<DeploySummary | null>(summary, { projectId }, { as: 'peter' });
+    assert.equal(view?.run, null);
+    assert.equal(view?.ahead, true);
+    assert.equal(view?.sha, NEXT);
+    assert.equal(deployDialogCopy(view!, false).state, 'confirm');
+    // Retrying would rebuild HEAD, which can never pick up the fix.
+    assert.deepEqual(await t.call(retryMac, { runId }, { as: 'peter' }), { ok: false, error: DEPLOY_STALE });
+    assert.deepEqual(await t.call(retry, { runId }, { as: 'peter' }), { ok: false, error: DEPLOY_STALE });
+    const next = await t.call<Outcome>(start, { projectId, sha: NEXT, targets: ['web', 'mac'] }, { as: 'peter' });
+    assert.equal(next.ok, true);
+    assert.equal((t.row((next as { runId: string }).runId) as Row).sha, NEXT);
+    // The failed run stays in the history.
+    assert.equal((t.row(runId) as Row).status, 'failed');
+  });
+
   it('numbers each release after the last one, and measures Mac app changes from its commit', async () => {
     const { t, projectId } = idleWorld({ release: '1.4' });
     const storageId = t.storeFile();
