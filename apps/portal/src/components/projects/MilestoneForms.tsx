@@ -2,7 +2,7 @@
 
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
-import { useMutation } from 'convex/react';
+import { useAction, useMutation } from 'convex/react';
 import { userFacingErrorMessage } from '@convex/_lib/userFacingError';
 import { api } from '@convex/_generated/api';
 import type { Id } from '@convex/_generated/dataModel';
@@ -12,7 +12,7 @@ import { PortalModal } from '@/components/ui/PortalModal';
 import { Icon } from '@/components/ui/Icon';
 import { NewResourceForm } from '@/components/resources/NewResourceForm';
 import { afterResourceCreated, mergeCreatedChoices, pendingCreated, type CreatedResource } from '@/components/resources/newResource';
-import { OutlineButton, PrimaryButton } from '@/components/ui/primitives';
+import { ButtonSpinner, OutlineButton, PrimaryButton } from '@/components/ui/primitives';
 import { useSafeQuery } from '@/hooks/useSafeQuery';
 import { useMaxWidth } from '@/lib/design/useMaxWidth';
 import { DueDateMenu, OwnerMenu, anchoredMenuBox, menuButtons, nextDialogFocus, type OwnerChoice } from './milestoneDetailsEdit';
@@ -24,6 +24,26 @@ import {
 } from './milestoneChrome';
 import { type ResourceChoice, milestoneDetachOptions, createdStamp, fixtureOwnerChoices } from './milestoneTile';
 import { TaskLine, pickerFieldStyle, textButton } from './roadmapParts';
+import {
+  GENERATE_DONE_WHEN_FALLBACK_ERROR,
+  GENERATE_DONE_WHEN_LABEL,
+  GENERATE_DONE_WHEN_WORKING,
+  IMPROVE_BRIEF_FALLBACK_ERROR,
+  IMPROVE_BRIEF_LABEL,
+  IMPROVE_BRIEF_WORKING,
+  UNDO_LABEL,
+  assistDisabled,
+  assistEdited,
+  assistFailed,
+  assistStarted,
+  assistSucceeded,
+  assistUndone,
+  fixtureAssist,
+  fixtureAssistMode,
+  idleAssist,
+  type AssistKind,
+  type AssistState,
+} from './milestoneAssist';
 
 export function MoreMenu({
   milestone,
@@ -414,6 +434,9 @@ export function EditDialog({
           onObjective={setObjective}
           onGoals={setGoals}
           onOpenAttach={() => setAttachOpen(true)}
+          projectId={project.id as Id<'projects'>}
+          fixtures={fixtures}
+          hostSlug={hostSlug}
         />
         {error ? <FormAlert>{error}</FormAlert> : null}
         {saveError ? <FormAlert>{saveError}</FormAlert> : null}
@@ -734,6 +757,9 @@ export function CreateMilestone({
           onObjective={setObjective}
           onGoals={setGoals}
           onOpenAttach={() => setLayer('attach')}
+          projectId={projectId}
+          fixtures={fixtures}
+          hostSlug={hostSlug}
           plan={
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
               <div className="relative flex flex-col gap-2">
@@ -861,6 +887,57 @@ function FieldError({ id, children }: { id: string; children: string }) {
   );
 }
 
+/**
+ * One AI assist control: runs the call, locks only its own field while it
+ * runs, replaces the text on success with a one-step Undo, and shows a short
+ * error on failure with the text unchanged. Nothing is saved here.
+ */
+function useFieldAssist(kind: AssistKind, value: string, onChange: (value: string) => void, run: () => Promise<string>) {
+  const [state, setState] = useState<AssistState>(idleAssist);
+  const fallback = kind === 'brief' ? IMPROVE_BRIEF_FALLBACK_ERROR : GENERATE_DONE_WHEN_FALLBACK_ERROR;
+  return {
+    state,
+    start: async () => {
+      if (state.working) return;
+      const previous = value;
+      setState(assistStarted);
+      try {
+        const next = await run();
+        onChange(next);
+        setState(assistSucceeded(previous));
+      } catch (err) {
+        setState((current) => assistFailed(current, userFacingErrorMessage(err, fallback)));
+      }
+    },
+    edit: (next: string) => {
+      setState(assistEdited);
+      onChange(next);
+    },
+    undo: () => {
+      const { state: next, text } = assistUndone(state);
+      setState(next);
+      if (text !== null) onChange(text);
+    },
+  };
+}
+
+function AssistWorking({ id, children }: { id: string; children: string }) {
+  return (
+    <span id={id} className="inline-flex items-center gap-2" style={{ fontSize: 13, lineHeight: '18px', color: 'var(--muted)' }}>
+      <ButtonSpinner />
+      {children}
+    </span>
+  );
+}
+
+function UndoButton({ testId, onClick }: { testId: string; onClick: () => void }) {
+  return (
+    <button type="button" data-testid={testId} onClick={onClick} className="milestone-text-button" style={{ ...textButton, color: 'var(--fg)' }}>
+      {UNDO_LABEL}
+    </button>
+  );
+}
+
 function FormFields({
   name,
   objective,
@@ -875,6 +952,9 @@ function FormFields({
   onObjective,
   onGoals,
   onOpenAttach,
+  projectId,
+  fixtures,
+  hostSlug,
   plan,
 }: {
   name: string;
@@ -890,8 +970,25 @@ function FormFields({
   onObjective: (value: string) => void;
   onGoals: (value: string) => void;
   onOpenAttach: () => void;
+  projectId: Id<'projects'>;
+  fixtures: boolean;
+  hostSlug?: string;
   plan?: ReactNode;
 }) {
+  const improveBrief = useAction(api.milestoneAssist.improveBrief);
+  const generateDoneWhen = useAction(api.milestoneAssist.generateDoneWhen);
+  const assistArgs = () => ({ projectId, name: name.trim(), brief: objective, ...(hostSlug ? { hostSlug } : {}) });
+  const fixtureMode = () => fixtureAssistMode(typeof window === 'undefined' ? '' : window.location.search);
+  const brief = useFieldAssist('brief', objective, onObjective, async () =>
+    fixtures ? fixtureAssist('brief', fixtureMode()) : (await improveBrief(assistArgs())).brief,
+  );
+  const doneWhen = useFieldAssist('doneWhen', goals, onGoals, async () =>
+    fixtures ? fixtureAssist('doneWhen', fixtureMode()) : (await generateDoneWhen(assistArgs())).doneWhen,
+  );
+  const briefError = brief.state.error ?? fieldErrors.objective;
+  const goalsError = doneWhen.state.error ?? fieldErrors.goals;
+  const briefDescribedBy = brief.state.working ? 'milestone-brief-working' : briefError ? 'milestone-brief-error' : undefined;
+  const goalsDescribedBy = doneWhen.state.working ? 'milestone-goals-working' : goalsError ? 'milestone-goals-error' : undefined;
   return (
     <>
       <label className="flex flex-col gap-2">
@@ -907,36 +1004,88 @@ function FormFields({
         />
         {fieldErrors.name ? <FieldError id="milestone-name-error">{fieldErrors.name}</FieldError> : null}
       </label>
-      <label className="flex flex-col gap-2">
-        <span style={{ fontSize: 14 }}>Brief *</span>
+      <div className="flex flex-col gap-2">
+        <div className="flex min-h-7 items-center justify-between gap-3">
+          <label htmlFor="milestone-brief" style={{ fontSize: 14 }}>Brief *</label>
+          {brief.state.undo !== null && !brief.state.working ? <UndoButton testId="milestone-brief-undo" onClick={brief.undo} /> : null}
+        </div>
+        <div className="relative">
+          <textarea
+            id="milestone-brief"
+            data-testid="milestone-brief"
+            ref={objectiveRef}
+            value={objective}
+            readOnly={brief.state.working}
+            aria-busy={brief.state.working ? true : undefined}
+            aria-invalid={briefError ? true : undefined}
+            aria-describedby={briefDescribedBy}
+            onChange={(event) => brief.edit(event.target.value)}
+            rows={2}
+            className="milestone-field"
+            placeholder="What should be delivered, and what needs to happen?"
+            style={{ ...fieldStyle, resize: 'vertical', paddingRight: 44, opacity: brief.state.working ? 0.6 : 1 }}
+          />
+          <button
+            type="button"
+            data-testid="milestone-brief-ai"
+            aria-label={IMPROVE_BRIEF_LABEL}
+            title={IMPROVE_BRIEF_LABEL}
+            disabled={assistDisabled(objective, brief.state.working)}
+            aria-busy={brief.state.working ? true : undefined}
+            onClick={() => void brief.start()}
+            className="milestone-assist-icon absolute inline-flex items-center justify-center rounded-md disabled:cursor-not-allowed disabled:opacity-40"
+            style={{ top: 8, right: 8, width: 28, height: 28, border: 0, background: 'transparent', color: 'var(--fg)', cursor: 'pointer' }}
+          >
+            {brief.state.working ? <ButtonSpinner /> : <Icon name="MagicStar" size="md" />}
+          </button>
+        </div>
+        {brief.state.working ? (
+          <AssistWorking id="milestone-brief-working">{IMPROVE_BRIEF_WORKING}</AssistWorking>
+        ) : briefError ? (
+          <FieldError id="milestone-brief-error">{briefError}</FieldError>
+        ) : null}
+      </div>
+      <div className="flex flex-col gap-2">
+        <div className="flex min-h-7 flex-wrap items-center justify-between gap-3">
+          <label htmlFor="milestone-goals" style={{ fontSize: 14 }}>Done when *</label>
+          <div className="flex items-center gap-3">
+            {doneWhen.state.undo !== null && !doneWhen.state.working ? <UndoButton testId="milestone-goals-undo" onClick={doneWhen.undo} /> : null}
+            <OutlineButton
+              testId="milestone-generate-done-when"
+              height={28}
+              paddingInline={10}
+              disabled={assistDisabled(objective, false)}
+              loading={doneWhen.state.working}
+              onClick={() => void doneWhen.start()}
+            >
+              <span className="inline-flex items-center gap-1.5" style={{ fontSize: 13 }}>
+                {doneWhen.state.working ? null : <Icon name="MagicStar" size="sm" />}
+                {GENERATE_DONE_WHEN_LABEL}
+              </span>
+            </OutlineButton>
+          </div>
+        </div>
         <textarea
-          ref={objectiveRef}
-          value={objective}
-          aria-invalid={fieldErrors.objective ? true : undefined}
-          aria-describedby={fieldErrors.objective ? 'milestone-brief-error' : undefined}
-          onChange={(event) => onObjective(event.target.value)}
-          rows={2}
-          className="milestone-field"
-          placeholder="What should be delivered, and what needs to happen?"
-          style={{ ...fieldStyle, resize: 'vertical' }}
-        />
-        {fieldErrors.objective ? <FieldError id="milestone-brief-error">{fieldErrors.objective}</FieldError> : null}
-      </label>
-      <label className="flex flex-col gap-2">
-        <span style={{ fontSize: 14 }}>Done when *</span>
-        <textarea
+          id="milestone-goals"
+          data-testid="milestone-goals"
           ref={goalsRef}
           value={goals}
-          aria-invalid={fieldErrors.goals ? true : undefined}
-          aria-describedby={fieldErrors.goals ? 'milestone-goals-error' : undefined}
-          onChange={(event) => onGoals(event.target.value)}
+          readOnly={doneWhen.state.working}
+          aria-busy={doneWhen.state.working ? true : undefined}
+          aria-invalid={goalsError ? true : undefined}
+          aria-describedby={goalsDescribedBy}
+          onChange={(event) => doneWhen.edit(event.target.value)}
           rows={2}
           className="milestone-field"
           placeholder="Describe the acceptance criteria for this milestone."
-          style={{ ...fieldStyle, resize: 'vertical' }}
+          style={{ ...fieldStyle, resize: 'vertical', opacity: doneWhen.state.working ? 0.6 : 1 }}
         />
-        {fieldErrors.goals ? <FieldError id="milestone-goals-error">{fieldErrors.goals}</FieldError> : null}
-      </label>
+        {doneWhen.state.working ? (
+          <AssistWorking id="milestone-goals-working">{GENERATE_DONE_WHEN_WORKING}</AssistWorking>
+        ) : goalsError ? (
+          <FieldError id="milestone-goals-error">{goalsError}</FieldError>
+        ) : null}
+      </div>
       {plan}
       <div className="flex items-center justify-between gap-4">
         <div className="min-w-0">

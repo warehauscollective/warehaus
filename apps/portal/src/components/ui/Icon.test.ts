@@ -12,19 +12,19 @@ const { Icon, ICON_NAMES, ICON_SIZES, ICON_COLORS, BOLD_ICON_NAMES } = await imp
 
 const render = (props: Parameters<typeof Icon>[0]) => renderToStaticMarkup(createElement(Icon, props));
 
-/** The 57 Linear names in Figma `Atom/Icon` (281:7631), from docs/design/iconsax-icon-map.md. */
+/** The 58 Linear names in Figma `Atom/Icon` (281:7631), from docs/design/iconsax-icon-map.md. */
 const FIGMA_SET = [
   'Activity', 'Add', 'ArrowDown2', 'ArrowLeft2', 'ArrowRight2', 'ArrowUp2', 'BookSaved', 'Brush2', 'Building',
   'Buildings2', 'Calendar', 'Category', 'Check', 'Clock', 'CloseCircle', 'Cloud', 'Code', 'Data', 'DocumentText',
   'Edit2', 'Element3', 'ExportSquare', 'Eye', 'EyeSlash', 'Figma', 'Filter', 'Global', 'Gps', 'HamburgerMenu',
-  'InfoCircle', 'Kanban', 'Layer', 'Link', 'Lock', 'Logout', 'Microphone', 'Monitor', 'Moon', 'More', 'Notification',
+  'InfoCircle', 'Kanban', 'Layer', 'Link', 'Lock', 'Logout', 'MagicStar', 'Microphone', 'Monitor', 'Moon', 'More', 'Notification',
   'People', 'Play', 'Profile', 'Profile2User', 'RecordCircle', 'Refresh', 'SearchNormal', 'Setting2', 'Shield',
   'ShieldTick', 'Sms', 'Sun1', 'Task', 'TickCircle', 'UserAdd', 'Warning2', 'X',
 ];
 
 describe('Icon', () => {
   it('holds exactly the Figma Atom/Icon set', () => {
-    assert.equal(FIGMA_SET.length, 57);
+    assert.equal(FIGMA_SET.length, 58);
     assert.deepEqual([...ICON_NAMES], [...FIGMA_SET].sort());
   });
 
