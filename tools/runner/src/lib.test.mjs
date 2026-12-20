@@ -32,6 +32,8 @@ import {
   supervisorCommand,
   supervisorLine,
   mapCursorCommits,
+  withPortalTask,
+  hasPortalTask,
   parseGitLog,
   parsePlan,
   parsePlanOutput,
@@ -295,6 +297,10 @@ describe('prompts', () => {
     assert.equal(prompt.includes('{{'), false);
     // No design approval yet: the prompt says nothing about design.
     assert.equal(prompt.includes('Design: approved'), false);
+    // No task id: no trailer line.
+    assert.equal(prompt.includes('Portal-Task'), false);
+    const withId = taskPrompt(read('../prompts/task.md'), { ...work, task: { ...work.task, id: 'k57abc123' } });
+    assert.match(withId, /End every commit message with the line `Portal-Task: k57abc123`\./);
     // Start where the plan points, and check only what changed.
     assert.match(prompt, /Start from the files the task names/);
     assert.match(prompt, /Run only the typecheck and the tests that cover what you changed/);
@@ -517,7 +523,7 @@ describe('task outcome', () => {
     assert.deepEqual(taskOutcome({ before: 'aaa', after: 'aaa', blockedReason: '' }), {
       status: 'failed',
       cause: 'failed',
-      reason: 'The run ended with no new commit',
+      reason: "The run changed nothing. Check whether the branch already has this task's work, then mark it Done or Rerun.",
     });
     assert.deepEqual(taskOutcome({ before: 'aaa', after: 'bbb', blockedReason: 'Which font?' }), {
       status: 'blocked',
@@ -526,6 +532,57 @@ describe('task outcome', () => {
       commitSha: 'bbb',
     });
     assert.equal('cause' in taskOutcome({ before: 'aaa', after: 'bbb', blockedReason: '' }), false);
+  });
+
+  it("is done with the task's earlier commit when the run made no new one", () => {
+    assert.deepEqual(taskOutcome({ before: 'aaa', after: 'aaa', blockedReason: '', earlierCommit: 'CA0DA58\n' }), { status: 'done', commitSha: 'ca0da58' });
+    assert.equal(taskOutcome({ before: 'aaa', after: 'aaa', blockedReason: '', earlierCommit: '' }).status, 'failed');
+    assert.equal(taskOutcome({ before: 'aaa', after: 'aaa', blockedReason: '', earlierCommit: 'not-a-sha' }).status, 'failed');
+    // A new commit wins, and a blocked note still blocks.
+    assert.deepEqual(taskOutcome({ before: 'aaa', after: 'bbb', blockedReason: '', earlierCommit: 'ca0da58' }), { status: 'done', commitSha: 'bbb' });
+    assert.equal(taskOutcome({ before: 'aaa', after: 'aaa', blockedReason: 'stuck', earlierCommit: 'ca0da58' }).status, 'blocked');
+  });
+
+  describe('stalled then rerun', () => {
+    // Local Preview task 02: the first run committed ca0da58 and stalled before reporting.
+    const stalled = `Add the preview script\n\nCo-Authored-By: Claude <noreply@anthropic.com>\nPortal-Task: tasks:02\n`;
+
+    it('is done with the old sha when the branch has a commit with this task\'s trailer', () => {
+      assert.equal(hasPortalTask(stalled, 'tasks:02'), true);
+      assert.deepEqual(taskOutcome({ before: 'ca0da58', after: 'ca0da58', blockedReason: '', earlierCommit: 'ca0da58' }), {
+        status: 'done',
+        commitSha: 'ca0da58',
+      });
+    });
+
+    it("does not count a trailer for another task", () => {
+      assert.equal(hasPortalTask(stalled, 'tasks:03'), false);
+      assert.equal(hasPortalTask(stalled, 'tasks:0'), false);
+      assert.equal(hasPortalTask(stalled, ''), false);
+      assert.equal(hasPortalTask('Portal-Task: tasks:020', 'tasks:02'), false);
+      assert.equal(hasPortalTask('See Portal-Task: tasks:02 above', 'tasks:02'), false);
+      // The caller finds nothing for this task, so the rerun still fails.
+      assert.equal(taskOutcome({ before: 'ca0da58', after: 'ca0da58', blockedReason: '', earlierCommit: '' }).status, 'failed');
+    });
+
+    it('leaves design tasks unchanged', () => {
+      // The caller never looks for an earlier commit on a design task; its done note decides.
+      assert.deepEqual(taskOutcome({ before: 'aaa', after: 'aaa', blockedReason: '', designDone: 'Task card 1106:8680' }), { status: 'done' });
+      assert.equal(taskOutcome({ before: 'aaa', after: 'aaa', blockedReason: '', designDone: '' }).status, 'failed');
+      // A design done note still wins over an earlier commit, with no commit sha.
+      assert.deepEqual(taskOutcome({ before: 'aaa', after: 'aaa', blockedReason: '', designDone: 'Task card 1106:8680', earlierCommit: 'ca0da58' }), {
+        status: 'done',
+      });
+    });
+
+    it('still releases the task on a usage limit', () => {
+      const limit = usageLimitFrom("You've hit your 5-hour limit · resets 8:30am (America/New_York)", { now: Date.parse('2026-11-26T08:10:00Z'), localZone: 'America/New_York' });
+      assert.deepEqual(taskOutcome({ before: 'aaa', after: 'aaa', blockedReason: '', usageLimit: limit, earlierCommit: 'ca0da58' }), {
+        status: RELEASED,
+        reason: 'Claude usage limit · resets 8:30am (America/New_York)',
+      });
+      assert.equal(taskOutcome({ before: 'aaa', after: 'aaa', blockedReason: 'needs a frame', usageLimit: limit, earlierCommit: 'ca0da58' }).status, 'blocked');
+    });
   });
 
   it('counts a design task done with its done note and no commit', () => {
@@ -730,6 +787,16 @@ describe('drivers', () => {
     assert.equal(parsed.tasks.length, 3);
     const log = parseGitLog(`${'a'.repeat(40)}\x1fDid it\n\nPortal-Task: tasks:1\x1e`);
     assert.deepEqual(mapCursorCommits(log, [{ id: 'tasks:1' }]), [{ taskId: 'tasks:1', commitSha: 'a'.repeat(40) }]);
+  });
+
+  it('adds the Portal-Task trailer mapCursorCommits reads', () => {
+    assert.equal(withPortalTask('Did it', 'tasks:1'), 'Did it\n\nPortal-Task: tasks:1');
+    assert.equal(withPortalTask('Did it\n\nCo-Authored-By: A <a@b.c>\n', 'tasks:1'), 'Did it\n\nCo-Authored-By: A <a@b.c>\nPortal-Task: tasks:1');
+    assert.equal(withPortalTask('Did it\n\nPortal-Task: tasks:1', 'tasks:1'), 'Did it\n\nPortal-Task: tasks:1');
+    assert.equal(withPortalTask('Did it\n\nFor Peter:\n1. Deploy', 'tasks:1'), 'Did it\n\nFor Peter:\n1. Deploy\n\nPortal-Task: tasks:1');
+    assert.equal(withPortalTask('Did it', 'bad id'), 'Did it');
+    const log = parseGitLog(`${'b'.repeat(40)}\x1f${withPortalTask('Did it', 'tasks:2')}\x1e`);
+    assert.deepEqual(mapCursorCommits(log, [{ id: 'tasks:2' }]), [{ taskId: 'tasks:2', commitSha: 'b'.repeat(40) }]);
   });
 
   it('keeps the Cursor key out of the Claude process', () => {
@@ -1004,7 +1071,7 @@ describe('usage limit', () => {
   it('is not fooled by a run that only talks about limits', () => {
     for (const text of [
       '',
-      'The run ended with no new commit',
+      "The run changed nothing. Check whether the branch already has this task's work, then mark it Done or Rerun.",
       'I added a check for the usage limit reached message.',
       'We hit the rate limit in tests, so I added a retry.',
       `${HIT}\nThen I fixed the parser.\nCommitted the board columns.\nAll tests pass.`,

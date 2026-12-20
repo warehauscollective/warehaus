@@ -15,7 +15,7 @@ const { requestTroubleshootFocus, takeTroubleshootFocus } = await import('./trou
 const NOW = Date.UTC(2026, 10, 28, 20, 15, 0);
 const base: TroubleshootView = {
   state: 'failed',
-  reason: 'The run ended with no new commit',
+  reason: "The run changed nothing. Check whether the branch already has this task's work, then mark it Done or Rerun.",
   runnerId: 'peteroqs-laptop-prod',
   aliveAt: NOW - 40_000,
   canStop: false,
@@ -35,7 +35,7 @@ describe('Troubleshoot section', () => {
     assert.match(html, />TROUBLESHOOT</);
     assert.match(html, /Staff only/);
     assert.match(html, /data-tone="danger"[^>]*>.*Failed/);
-    assert.match(html, /The run ended with no new commit/);
+    assert.match(html, /The run changed nothing\. Check whether the branch already has this task(?:'|&#x27;)s work, then mark it Done or Rerun\./);
     assert.match(html, /data-testid="troubleshoot-fix"[^>]*>Rerun</);
     assert.match(html, />LAST RUN</);
     assert.match(html, /Commit a1b2c3d pushed/);
@@ -116,12 +116,12 @@ describe('Blocked card face', () => {
     nextAction: 'Waiting on client copy',
   };
   const face = { run: null, origin: 'Brief', pullRequest: null };
-  const blocked = { label: 'Failed', tone: 'danger' as const, reason: 'The run ended with no new commit', fix: 'Rerun' };
+  const blocked = { label: 'Failed', tone: 'danger' as const, reason: "The run changed nothing. Check whether the branch already has this task's work, then mark it Done or Rerun.", fix: 'Rerun' };
 
   it('shows the cause above a muted reason, and keeps room for the fix', () => {
     const html = renderToStaticMarkup(createElement(TaskCardFace, { task, staff: true, face: { ...face, blocked } }));
     assert.match(html, /data-testid="cause-label" data-tone="danger"/);
-    assert.match(html, /color:var\(--muted\)[^>]*>The run ended with no new commit</);
+    assert.match(html, /color:var\(--muted\)[^>]*>The run changed nothing\. Check whether the branch already has this task(?:'|&#x27;)s work, then mark it Done or Rerun\.</);
     assert.match(html, /data-testid="card-fix-room"/);
     assert.equal(html.includes('Waiting on client copy'), false);
   });
