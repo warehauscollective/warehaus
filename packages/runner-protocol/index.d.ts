@@ -27,6 +27,19 @@ export declare const DESIGN_CHECK_PROTOCOL: number;
 export declare const RUN_USAGE_PROTOCOL: number;
 export declare const GRILLING_PROTOCOL: number;
 export declare const LOCAL_PREVIEW_PROTOCOL: number;
+export declare const USAGE_LIMITS_PROTOCOL: number;
+export declare const USAGE_TOOLS: readonly ['claude', 'cursor'];
+export declare const USAGE_WINDOWS: readonly ['five_hour', 'seven_day'];
+export declare const USAGE_REASON_MAX: number;
+export type UsageTool = (typeof USAGE_TOOLS)[number];
+export type UsageWindow = (typeof USAGE_WINDOWS)[number];
+/** One plan limit: percent used (0-100) and when it resets, epoch ms or null. */
+export type UsageLimit = { window: UsageWindow; usedPercent: number; resetsAt: number | null };
+/** One tool's usage: its limits, or unavailable with why. */
+export type UsageToolReport = { limits: UsageLimit[] } | { unavailable: true; reason?: string };
+/** The usage a runner reports on a ping (protocol 9). */
+export type UsageLimitsReport = { claude: UsageToolReport; cursor: UsageToolReport };
+export declare function usageLimitsReport(value: unknown): UsageLimitsReport | null;
 export declare const RUN_USAGE_COUNTS: readonly [
   'inputTokens',
   'outputTokens',
@@ -153,7 +166,7 @@ export type RunnerClient = {
     /** This runner takes milestone form assist jobs. Absent means "not saying". */
     assist?: boolean;
   }): Promise<Record<string, unknown>>;
-  ping(input?: { paused?: boolean; held?: string[]; appVersion?: string; appUpdate?: AppUpdatePhase | null; assist?: boolean }): Promise<Record<string, unknown>>;
+  ping(input?: { paused?: boolean; held?: string[]; appVersion?: string; appUpdate?: AppUpdatePhase | null; assist?: boolean; usage?: unknown }): Promise<Record<string, unknown>>;
   /** The oldest queued milestone form assist job for a project this runner serves, or `{ job: null }`. */
   assistClaim(input?: { repos?: string[]; paused?: boolean }): Promise<Record<string, unknown>>;
   /** An assist job's answer: `text`, or `error` when Claude could not answer. */

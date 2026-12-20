@@ -12,6 +12,7 @@ import {
   runnerVersionCopy,
   runnerVersionRowLine,
   runnerVersionState,
+  runnerUsageBars,
   type RunnerHealthView,
 } from '@convex/_lib/runnerHealth';
 import { MAC_APP_DOWNLOAD_PATH } from '@/lib/data/appDownloads';
@@ -27,6 +28,11 @@ import {
   RunnerSetupBody,
   RunnerStatusBody,
   RunnerStatusChip,
+  RunnerUsagePopover,
+  HoverChip,
+  RUNNER_USAGE_FIXTURES,
+  runnerUsageFixtureState,
+  runnerUsageViewFixture,
   runnerChipExpanded,
   runnerFixtureState,
   runnerHealthFixture,
@@ -275,7 +281,7 @@ describe('runner set-up states', () => {
 
   it('shows the compact chip by default and the expanded line only on hover at 1440', () => {
     const source = read('./RunnerStatus.tsx');
-    assert.match(source, /<RunnerStatusChip copy=\{copy\} compact onOpen=\{onOpen\} \/>/);
+    assert.match(source, /<RunnerStatusChip\s+copy=\{copy\}\s+compact\s+onOpen=\{!hover && hasUsage \? \(\) => setTapped\(\(open\) => !open\) : onOpen\}/);
     assert.match(source, /<HoverChip copy=\{copy\} hover=\{!phone\}/);
     assert.match(source, /position: 'absolute', top: 0, right: 0/);
     assert.match(chip('ready'), /data-size="default"/);
@@ -595,5 +601,85 @@ describe('runner status modal: stuck update and offline', () => {
   it('shows no controls for a runner never named', () => {
     const html = renderToStaticMarkup(createElement(RunnerControls, { mode: 'offline', runner: null, projectId: 'p1' }));
     assert.equal(html, '');
+  });
+});
+
+describe('runner usage popover', () => {
+  const TZ = 'America/New_York';
+  const popover = (state: (typeof RUNNER_USAGE_FIXTURES)[number], onDetails?: () => void) =>
+    renderToStaticMarkup(
+      createElement(RunnerUsagePopover, { bars: runnerUsageBars(runnerUsageViewFixture(state, NOW), NOW), now: NOW, onDetails, timeZone: TZ }),
+    );
+  const reset = (days: number) => {
+    const at = NOW + days * 24 * 60 * 60_000;
+    const day = new Intl.DateTimeFormat('en-US', { timeZone: TZ, weekday: 'short' }).format(at);
+    const time = new Intl.DateTimeFormat('en-US', { timeZone: TZ, hour: 'numeric', minute: '2-digit' }).format(at).replace(/\u202f/g, ' ');
+    return `Resets ${day} ${time}`;
+  };
+
+  it('has a fixture for every usage ?runner= value', () => {
+    for (const state of RUNNER_USAGE_FIXTURES) assert.equal(runnerUsageFixtureState(state), state);
+    assert.equal(runnerUsageFixtureState('ready'), null);
+  });
+
+  it('shows one runner with no name: the shortest-window limit, percent, reset and as of', () => {
+    const html = popover('usage-one');
+    assert.equal(text(html), `USAGE Claude · weekly 62% ${reset(3)} as of 2m ago`);
+    assert.ok(!html.includes('peter-mbp-prod'));
+    assert.match(html, /data-usage-fill="true" style="height:4px;width:62%;border-radius:2px;background:var\(--fg\)"/);
+    assert.equal((html.match(/data-testid="runner-usage-bar"/g) ?? []).length, 1);
+  });
+
+  it('shows a bar per runner, labelled with its name, with as of on the reset line', () => {
+    const html = popover('usage-several');
+    assert.match(text(html), /^USAGE peter-mbp-prod Claude · weekly 62% Resets .+ · as of 2m ago studio-mini-prod Cursor · weekly 18% Resets [A-Z][a-z]{2} \d+ · as of 6m ago$/);
+    assert.equal((html.match(/data-testid="runner-usage-bar"/g) ?? []).length, 2);
+  });
+
+  it('adds a line for a tool with no figures', () => {
+    assert.equal(text(popover('usage-tool-missing')), `USAGE Claude · weekly 62% ${reset(3)} Cursor: not available as of 2m ago`);
+  });
+
+  it('says Usage not available with no figures at all', () => {
+    const html = popover('usage-none');
+    assert.equal(text(html), 'USAGE Usage not available as of 2m ago');
+    assert.ok(!html.includes('%'));
+  });
+
+  it('asks for a runner update below the usage protocol, with no time', () => {
+    assert.equal(text(popover('usage-update')), 'USAGE Update the runner to see usage');
+  });
+
+  it('mutes everything when the runner is offline, in one colour', () => {
+    const html = popover('usage-muted');
+    assert.equal(text(html), `USAGE Claude · weekly 62% ${reset(3)} Cursor: not available as of 2h ago`);
+    assert.ok(!html.includes('var(--fg)'));
+    assert.match(html, /background:var\(--muted\)"/);
+    // The live bar is always --fg, whatever the percent: no colour thresholds.
+    assert.ok(!popover('usage-one').includes('--warning'));
+  });
+
+  it('ends with Runner details on touch', () => {
+    assert.match(text(popover('usage-one', () => undefined)), /Runner details$/);
+    assert.match(popover('usage-one', () => undefined), /role="dialog"/);
+    assert.match(popover('usage-one'), /role="tooltip"/);
+  });
+
+  it('leaves the chip at rest exactly as it was', () => {
+    for (const hover of [true, false]) {
+      for (const state of RUNNER_USAGE_FIXTURES) {
+        const view = runnerUsageViewFixture(state, NOW);
+        const copy = runnerHealthCopy(view, NOW);
+        const rest = renderToStaticMarkup(createElement(HoverChip, { copy, hover, onOpen: () => undefined }));
+        const withUsage = renderToStaticMarkup(
+          createElement(HoverChip, { copy, hover, onOpen: () => undefined, usage: runnerUsageBars(view, NOW), now: NOW }),
+        );
+        assert.equal(withUsage, rest, `${state} hover=${hover}`);
+        assert.ok(!withUsage.includes('runner-usage'));
+        assert.ok(!withUsage.includes('aria-describedby') && !withUsage.includes('aria-expanded'));
+        // The compact chip inside is the same markup the chip has always rendered.
+        assert.ok(withUsage.includes(renderToStaticMarkup(createElement(RunnerStatusChip, { copy, compact: true, onOpen: () => undefined }))));
+      }
+    }
   });
 });
