@@ -582,6 +582,12 @@ export default defineSchema({
       ),
     ),
     startedBy: v.id('contacts'),
+    /**
+     * Set when the Portal started the run by itself on Peter's behalf (then
+     * `startedBy` is Peter): a Deploy fix merged and `main` held only the fix.
+     * Absent when someone pressed Deploy to main.
+     */
+    startedVia: v.optional(v.literal('deploy_fix')),
     startedAt: v.number(),
     finishedAt: v.optional(v.number()),
     /** Starts at 1. Retry adds one. */
@@ -611,6 +617,11 @@ export default defineSchema({
     failureLogAt: v.optional(v.number()),
     /** The open Ask on Peter after a failure. Cleared when a retry succeeds. */
     askId: v.optional(v.id('milestoneNotes')),
+    /**
+     * A test failure record seeded on shared dev (`deploys.seedTestFailureRun`).
+     * Never dispatched; Retry and the automatic redeploy refuse it.
+     */
+    testFailure: v.optional(v.literal(true)),
   }).index('by_projectId', ['projectId']),
 
   /**

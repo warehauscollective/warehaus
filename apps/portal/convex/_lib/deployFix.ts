@@ -186,3 +186,35 @@ export async function openDeployStepsAsk(
     urgent: deployPartlyDeployed(deploy),
   });
 }
+
+/** Posted on the Deploy fix milestone and the failed deploy's Ask when `main` holds more than the fix. */
+export const DEPLOY_FIX_WAITS = 'Deploy fix merged · press Deploy to main';
+
+/** Posted on the Deploy fix milestone when its merge starts the redeploy by itself. */
+export function deployFixRedeployLine(sha: string): string {
+  return `Deploy fix merged · redeploying ${shortSha(sha) ?? sha} to production`;
+}
+
+/** Who the Deploys tab names for a run the Portal started after a Deploy fix merged. */
+export function deployFixStarter(peterName: string | null): string {
+  return `Portal, for ${peterName ?? 'Peter'}`;
+}
+
+/**
+ * True when `main` holds nothing new except the Deploy fix: the compare from
+ * the deployed commit ends with the failed deploy's commit and then the fix's
+ * merge commit, and nothing after it. With the failed commit being the
+ * deployed one, the fix is the only commit. Pure.
+ */
+export function deployFixAloneOnMain(input: {
+  deployed: string;
+  failedSha: string;
+  mergeSha: string;
+  total: number;
+  commits: readonly { sha: string }[];
+}): boolean {
+  const { commits } = input;
+  if (commits.length === 0 || commits[commits.length - 1]!.sha !== input.mergeSha) return false;
+  if (commits.length === 1) return input.total === 1 && input.failedSha === input.deployed;
+  return commits[commits.length - 2]!.sha === input.failedSha;
+}

@@ -9,7 +9,9 @@
  * - merged: the merge time and commit are stored, the run is cleared and the
  *   milestone moves to Shipped. One feed line and one milestone note say the
  *   code is on `main` and how it reaches production. Deploy to main then
- *   counts it. Nothing here starts a deploy.
+ *   counts it. Nothing here starts a deploy, with one exception: a Deploy
+ *   fix milestone's merge schedules `deploys.redeployAfterFix`, which starts
+ *   the redeploy only when `main` holds nothing new except the fix.
  * - a conflict or a failed check: a task is added and the milestone goes back
  *   to Building (decision 10).
  * - did not start, no report, or the workflow itself failed: the milestone
@@ -268,11 +270,18 @@ async function landMerge(
       });
     }
   }
+  // A Deploy fix merged: the first report with its merge commit asks whether `main`
+  // holds only the fix (Troubleshoot & fix). That compare also lists what waits for
+  // Deploy to main, so it stands in for refreshMain.
+  const fixMerged = deployable && milestone.deployRunId != null && milestone.mergeCommit == null;
+  if (fixMerged) {
+    await ctx.scheduler.runAfter(0, internal.deploys.redeployAfterFix, { milestoneId: milestone._id, sha: input.sha });
+  }
   // First word of the merge (the webhook did not land it): leave the how-to-deploy
   // note, and list what now waits for Deploy to main. Listing is not deploying.
   if (milestone.mergedAt == null) {
     await postMergedNote(ctx, milestone, line, input.at);
-    if (deployable) {
+    if (deployable && !fixMerged) {
       await ctx.scheduler.runAfter(0, internal.deploys.refreshMain, { projectId: milestone.projectId });
     }
   }
