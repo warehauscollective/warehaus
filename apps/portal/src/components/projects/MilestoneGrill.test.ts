@@ -6,9 +6,11 @@ import type { MilestoneRoadmapView } from '@convex/_lib/milestones';
 import { PREVIEW_MILESTONE_BRIEF, withGrillFixture } from '@/lib/data/milestoneRoadmap';
 import { GRILL_NO_REPOSITORY } from '@convex/_lib/grillSession';
 import { briefAnswers, briefMetaLine, grillCard, grillSavedLine, statusGrillAction } from './milestoneGrillView';
+import { canNextRound, fixturePreview, grillViewState, type GrillPreviewState } from './grillSessionView';
 
 Object.assign(globalThis, { React });
 const { MilestoneBriefSection, MilestoneGrillCard } = await import('./MilestoneGrill');
+const { GrillSessionView } = await import('./GrillSessionModal');
 
 const AT = Date.parse('2026-11-30T15:42:00Z');
 const base = {
@@ -142,5 +144,50 @@ describe('grill fixtures', () => {
     assert.equal(withGrillFixture(seed, 'done').grill?.status, 'done');
     assert.equal(withGrillFixture(seed, 'none').grill, undefined);
     assert.equal(withGrillFixture(seed, 'none').status, 'Planning');
+  });
+});
+
+describe('milestone grilling modal after answers are sent', () => {
+  const modal = (state: GrillPreviewState) => {
+    const p = fixturePreview(state, 'milestone', AT);
+    return renderToStaticMarkup(
+      createElement(GrillSessionView, {
+        session: p.session,
+        scope: 'milestone',
+        targetName: base.name,
+        now: AT,
+        readOnly: p.readOnly,
+        sessions: p.sessions,
+        onClose: () => undefined,
+        onSend: () => undefined,
+        onRetry: () => undefined,
+        onFinish: () => undefined,
+        onFinishGrilling: () => undefined,
+        onNextRound: () => undefined,
+      }),
+    );
+  };
+  const buttons = (html: string) => (html.match(/<button[^>]*data-testid="([^"]+)"/g) ?? []).map((tag) => /data-testid="([^"]+)"/.exec(tag)![1]);
+
+  it('answered: Finish grilling and Next round; no new round starts on its own', () => {
+    assert.equal(grillViewState(fixturePreview('answered', 'milestone', AT).session), 'answered');
+    assert.deepEqual(buttons(modal('answered')), ['grill-finish-grilling', 'grill-next-round']);
+  });
+
+  it('round 12: Next round is hidden and only Finish grilling shows', () => {
+    const session = fixturePreview('answered-last', 'milestone', AT).session!;
+    assert.equal(canNextRound(session), false);
+    assert.deepEqual(buttons(modal('answered-last')), ['grill-finish-grilling']);
+  });
+
+  it('finishing, ended by Claude and the read-only transcript offer only Close', () => {
+    assert.equal(grillViewState(fixturePreview('finishing', 'milestone', AT).session), 'finishing');
+    assert.deepEqual(buttons(modal('finishing')), ['grill-close']);
+    assert.deepEqual(buttons(modal('ended')), ['grill-close']);
+    const transcript = modal('transcript');
+    assert.match(transcript, /data-grill-state="transcript"/);
+    // The earlier session has no open action without onOpenSession: Close is the only button.
+    assert.deepEqual(buttons(transcript), ['grill-close']);
+    assert.doesNotMatch(transcript, /textarea|grill-composer/);
   });
 });

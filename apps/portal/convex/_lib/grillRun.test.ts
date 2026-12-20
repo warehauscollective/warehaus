@@ -8,7 +8,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { claimNext, failGrilling, releaseRun, releaseStuckRuns, reportGrillRound } from '../agent';
-import { answer, cancel, finish, nextRound, start } from '../grillSessions';
+import { answer, cancel, finish, forTarget, nextRound, start, transcriptForTarget } from '../grillSessions';
 import { RUN_SILENT_BLOCK_AFTER_MS } from './buildRun';
 import { GRILL_MILESTONE_SAVES, GRILL_NOT_A_GRILL, GRILL_QUESTIONS_INVALID, readGrillReport } from './grillRun';
 import { SESSION_FINISHING, SESSION_NOT_RUNNING } from './grillSession';
@@ -228,6 +228,10 @@ describe('a grilling session through its rounds', () => {
     assert.equal(session.status, 'queued');
     assert.equal(session.finishRequested, true);
     assert.deepEqual(await t.call(finish, { sessionId }, { as: 'staff' }), { ok: true, wrote: false });
+    // The modal reads finishRequested to show the session as finishing.
+    const read = await t.call<{ status: string; finishRequested?: boolean }>(forTarget, { milestoneId }, { as: 'staff' });
+    assert.equal(read.status, 'queued');
+    assert.equal(read.finishRequested, true);
 
     const last = await claim(t);
     assert.equal(last.kind, 'grilling');
@@ -242,6 +246,24 @@ describe('a grilling session through its rounds', () => {
     assert.equal(session.status, 'done');
     assert.equal(session.summary, 'Settled in one round.');
     assert.equal((rowOf(t, milestoneId).grill as { brief: string }).brief, 'Final brief');
+  });
+
+  it('lists every session for the transcript, newest first, in one bounded indexed read', async () => {
+    const { t, milestoneId } = world();
+    const firstId = await startOn(t, { milestoneId });
+    await t.call(cancel, { sessionId: firstId }, { as: 'staff' });
+    const secondId = await startOn(t, { milestoneId });
+    t.reads.reset();
+    const sessions = await t.call<Array<{ _id: string; runnerId: null; wait: null }>>(transcriptForTarget, { milestoneId }, { as: 'staff' });
+    assert.deepEqual(
+      sessions.map((row) => row._id),
+      [secondId, firstId],
+    );
+    assert.equal(sessions[0]!.runnerId, null);
+    assert.equal(sessions[0]!.wait, null);
+    assert.deepEqual(t.reads.unbounded(), []);
+    assert.deepEqual(t.reads.unindexed(), []);
+    await assert.rejects(t.call(transcriptForTarget, { milestoneId }, { as: 'client' }));
   });
 
   it('saves project brief fields, terms and decisions through the project context', async () => {

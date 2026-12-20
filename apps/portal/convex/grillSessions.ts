@@ -15,6 +15,7 @@ import {
   latestSessionForTarget,
   nextRound as nextRoundWrite,
   requestFinish,
+  sessionsForTarget,
   startSession,
   type GrillTarget,
 } from './_lib/grillSessionStore';
@@ -41,7 +42,8 @@ function targetFrom(args: { milestoneId?: Id<'milestones'>; projectId?: Id<'proj
  * runner working it while one is. A queued or running session also carries
  * `wait`: why it is still waiting and how many runners are online. That costs
  * at most 10 indexed runner reads and the session's run; a session waiting on
- * answers or closed skips them. Staff only.
+ * answers or closed skips them. `finishRequested` comes with the session, so
+ * the modal shows Finish grilling as finishing. Staff only.
  */
 export const forTarget = adminQuery({
   args: targetArgs,
@@ -60,6 +62,19 @@ export const forTarget = adminQuery({
       runAliveAt: run?.aliveAt ?? null,
     });
     return { ...session, runnerId, wait };
+  },
+});
+
+/**
+ * Every grilling session on a milestone or a project, newest first, at most
+ * 10, for the read-only transcript. One bounded indexed read; no runner reads,
+ * so `runnerId` and `wait` are null. Staff only.
+ */
+export const transcriptForTarget = adminQuery({
+  args: targetArgs,
+  handler: async (ctx, args) => {
+    const sessions = await sessionsForTarget(ctx, targetFrom(args));
+    return sessions.map((session) => ({ ...session, runnerId: null, wait: null }));
   },
 });
 

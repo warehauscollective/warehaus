@@ -39,6 +39,25 @@ export async function latestSessionForTarget(ctx: QueryCtx | MutationCtx, target
     .first();
 }
 
+/** How many sessions the read-only transcript lists for one target. */
+export const TRANSCRIPT_SESSIONS_MAX = 10;
+
+/** The target's sessions, newest first, at most 10. One bounded indexed read. */
+export async function sessionsForTarget(ctx: QueryCtx | MutationCtx, target: GrillTarget): Promise<Doc<'grillSessions'>[]> {
+  if (target.kind === 'milestone') {
+    return ctx.db
+      .query('grillSessions')
+      .withIndex('by_milestoneId', (q) => q.eq('milestoneId', target.milestoneId))
+      .order('desc')
+      .take(TRANSCRIPT_SESSIONS_MAX);
+  }
+  return ctx.db
+    .query('grillSessions')
+    .withIndex('by_projectId', (q) => q.eq('projectId', target.projectId))
+    .order('desc')
+    .take(TRANSCRIPT_SESSIONS_MAX);
+}
+
 /**
  * Start a session, or return the open one. On a milestone the grilling step is
  * opened too, so planning stays held while the session runs. A project with no

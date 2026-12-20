@@ -6,7 +6,13 @@ import {
   GRILL_PREVIEW_STATES,
   GRILL_SEND_ERROR,
   GRILL_VIEW_STATES,
+  answeredHelper,
   answeredLine,
+  canNextRound,
+  endedByClaude,
+  grillDate,
+  sentLine,
+  transcriptRounds,
   composerHeading,
   composerKeyAction,
   draftBubble,
@@ -70,6 +76,35 @@ describe('grilling state mapping', () => {
     assert.equal(grillViewState({ status: 'done', rounds: [] }), 'done');
     assert.equal(grillViewState({ status: 'failed', rounds: [] }), 'failed');
     assert.equal(grillViewState({ status: 'cancelled', rounds: [] }), 'failed');
+    assert.equal(grillViewState({ status: 'answered', rounds: [] }), 'answered');
+    assert.equal(grillViewState({ status: 'queued', rounds: [], finishRequested: true }), 'finishing');
+    assert.equal(grillViewState({ status: 'running', rounds: [], finishRequested: true }), 'finishing');
+  });
+
+  it('Next round stops at 12 rounds; a done session staff did not finish was ended by Claude', () => {
+    const answered = fixtureGrillSession('answered', 'milestone');
+    assert.equal(canNextRound(answered), true);
+    const last = fixturePreview('answered-last', 'milestone', NOW).session!;
+    assert.equal(last.rounds.length, 12);
+    assert.equal(canNextRound(last), false);
+    assert.equal(canNextRound({ status: 'awaiting_answers', rounds: [] }), false);
+    assert.equal(sentLine(answered), 'SENT · ROUND 2 OF 12');
+    assert.equal(answeredHelper(answered), 'Round 2 sent. Start another round or finish.');
+    assert.equal(answeredHelper(last), '12 of 12 rounds. Finish grilling to write the brief.');
+    assert.equal(endedByClaude(fixtureGrillSession('done', 'milestone')), false);
+    assert.equal(endedByClaude(fixturePreview('ended', 'milestone', NOW).session!), true);
+  });
+
+  it('the transcript holds every round with its questions, recommended answers and answers', () => {
+    const rounds = transcriptRounds({ rounds: [...fixtureGrillSession('done', 'milestone').rounds, { questions: fixtureGrillSession('questions', 'milestone').rounds[0]!.questions }] });
+    assert.equal(rounds.length, 3);
+    assert.equal(rounds[0]!.number, 1);
+    assert.equal(rounds[0]!.answered, 3);
+    assert.equal(rounds[0]!.questions[0]!.question.recommended, 'Staff on the milestone page. Peter sees the same numbers, clients do not.');
+    assert.equal(rounds[0]!.questions[1]!.answer?.acceptedRecommended, false);
+    assert.equal(rounds[2]!.answered, 0);
+    assert.equal(rounds[2]!.questions[0]!.answer, null);
+    assert.equal(grillDate(Date.parse('2026-12-20T15:00:00Z')), '20 Dec 2026');
   });
 
   it('every fixture shows the state it is named for', () => {
@@ -80,7 +115,7 @@ describe('grilling state mapping', () => {
 
   it('reads the preview state from the search string', () => {
     assert.equal(grillSessionPreviewState('?grillSession=history&details=grill'), 'history');
-    for (const state of ['loading', 'no-runner', 'runners-busy', 'runner-outdated', 'no-repo', 'cancel-confirm', 'stalled', 'sending', 'send-error'] as const) {
+    for (const state of ['loading', 'no-runner', 'runners-busy', 'runner-outdated', 'no-repo', 'cancel-confirm', 'stalled', 'sending', 'send-error', 'answered', 'answered-last', 'finishing', 'ended', 'transcript'] as const) {
       assert.equal(grillSessionPreviewState(`?grillSession=${state}`), state);
     }
     assert.equal(grillSessionPreviewState('?grillSession=nope'), null);
@@ -252,6 +287,8 @@ describe('grilling modal body', () => {
       sendError: p.sendError,
       noRepo: p.noRepo,
       initialConfirmCancel: p.confirmCancel,
+      readOnly: p.readOnly,
+      sessions: p.sessions,
       onCancel: () => undefined,
       ...extra,
     });
@@ -449,5 +486,78 @@ describe('grilling modal body', () => {
     assert.match(html, /Your answers through round 1 are saved to the Brief\./);
     assert.match(html, /data-testid="grill-close"/);
     assert.match(html, /data-testid="grill-retry"[^>]*>Try again</);
+  });
+
+  it('answered: the sent round, SENT · ROUND 2 OF 12, Finish grilling and Next round, no composer', () => {
+    for (const phone of [false, true]) {
+      const html = preview('answered', 'milestone', { phone });
+      assert.match(html, /data-grill-state="answered"/);
+      assert.match(html, /data-testid="grill-sent"[^>]*>SENT · ROUND 2 OF 12</);
+      assert.match(html, /data-testid="grill-finish-grilling"[^>]*>Finish grilling</);
+      assert.match(html, /data-testid="grill-next-round"[^>]*>Next round</);
+      assert.doesNotMatch(html, /grill-composer|grill-send"|grill-cancel/);
+      assert.equal(html.match(/data-testid="grill-message-staff"/g)?.length, 5);
+    }
+    assert.match(preview('answered', 'project'), /Round 2 sent\. Start another round or finish\./);
+    assert.doesNotMatch(preview('answered', 'milestone', { phone: true }), /grill-answered-helper/);
+  });
+
+  it('answered at round 12: only Finish grilling, as the primary button', () => {
+    const html = preview('answered-last', 'milestone');
+    assert.match(html, /SENT · ROUND 12 OF 12/);
+    assert.match(html, /12 of 12 rounds\. Finish grilling to write the brief\./);
+    assert.match(html, /data-testid="grill-finish-grilling"/);
+    assert.doesNotMatch(html, /grill-next-round|Next round/);
+  });
+
+  it('finishing: the closing summary is being written, no questions, only Close', () => {
+    const html = preview('finishing', 'milestone');
+    assert.match(html, /data-grill-state="finishing"/);
+    assert.match(html, />FINISHING</);
+    assert.match(html, /Writing the closing summary/);
+    assert.match(html, /saving it to the milestone Brief\. It asks no more questions\./);
+    assert.match(html, /Studio Mac/);
+    assert.match(html, /data-testid="grill-close"/);
+    assert.doesNotMatch(html, /grill-next-round|grill-finish|grill-composer|grill-cancel/);
+    assert.match(preview('finishing', 'project'), /saving it to this project\./);
+  });
+
+  it('ended by Claude: the summary and only Close, no Next round', () => {
+    const html = preview('ended', 'milestone');
+    assert.match(html, /data-grill-state="done"/);
+    assert.match(html, /Claude ended grilling/);
+    assert.match(html, /Claude had no more questions after 2 rounds\. The summary is saved to the milestone Brief, and planning starts now\./);
+    assert.match(html, /WHO IT IS FOR/);
+    assert.match(html, /data-testid="grill-close"/);
+    assert.doesNotMatch(html, /grill-next-round|grill-finish|grill-retry|grill-composer/);
+  });
+
+  it('transcript: read only, sessions newest first, every round with its recommendation, the summary and only Close', () => {
+    for (const phone of [false, true]) {
+      const html = preview('transcript', 'milestone', { phone, onOpenSession: () => undefined });
+      assert.match(html, /data-grill-state="transcript"/);
+      assert.match(html, /data-grill-read-only="true"/);
+      assert.match(html, /TRANSCRIPT · READ ONLY/);
+      assert.match(html, /2 sessions · newest first/);
+      assert.match(html, /SESSION 2 · VIEWING/);
+      assert.match(html, />SESSION 1</);
+      assert.match(html, /data-testid="grill-open-session"[^>]*>Open read only</);
+      assert.equal(html.match(/data-testid="grill-transcript-question"/g)?.length, 5);
+      assert.equal(html.match(/>Recommended</g)?.length, 5);
+      assert.match(html, />ROUND 2 · 2 ANSWERS</);
+      assert.match(html, />SUMMARY</);
+      assert.match(html, /Saved to the milestone Brief on /);
+      assert.match(html, /WHO IT IS FOR/);
+      // Close is the only button besides opening another session.
+      const buttons = html.match(/<button[^>]*data-testid="([^"]+)"/g)?.map((tag) => /data-testid="([^"]+)"/.exec(tag)![1]);
+      assert.deepEqual(buttons, ['grill-open-session', 'grill-close']);
+      assert.doesNotMatch(html, /grill-composer|grill-answer|grill-cancel|grill-next-round|grill-finish|textarea/);
+    }
+    const one = view(fixtureGrillSession('done', 'project', NOW), 'project', { readOnly: true });
+    const buttons = one.match(/<button[^>]*>/g) ?? [];
+    assert.equal(buttons.length, 1);
+    assert.match(buttons[0]!, /data-testid="grill-close"/);
+    assert.match(one, /Saved to this project on /);
+    assert.doesNotMatch(one, /grill-transcript-sessions/);
   });
 });
