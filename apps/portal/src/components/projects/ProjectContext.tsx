@@ -18,6 +18,7 @@ import {
   type ContextSubTab,
 } from '@/lib/data/projectContextView';
 import { FieldLabel, Panel, fieldStyle } from './milestoneChrome';
+import { ReadingWidth } from '@/components/layout/PageWidth';
 
 export type ProjectContextState = {
   view: ContextView | null;
@@ -359,7 +360,13 @@ export function ProjectContextTab({
       );
     }
     if (!view) return <p style={muted}>{context.loading ? 'Loading context' : 'Context is not available yet.'}</p>;
-    if (tab === 'brief') return <BriefSection view={view} project={project} fixtures={fixtures} hostSlug={hostSlug} />;
+    if (tab === 'brief') {
+      return (
+        <ReadingWidth>
+          <BriefSection view={view} project={project} fixtures={fixtures} hostSlug={hostSlug} />
+        </ReadingWidth>
+      );
+    }
     if (tab === 'glossary') return <GlossarySection view={view} />;
     return <DecisionsSection view={view} />;
   };

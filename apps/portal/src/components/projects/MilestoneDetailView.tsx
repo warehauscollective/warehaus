@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useMutation } from 'convex/react';
 import { formatReviewStamp, iterationOutcome } from '@convex/_lib/milestoneReview';
 import { userFacingErrorMessage } from '@convex/_lib/userFacingError';
@@ -10,7 +10,11 @@ import { type MilestoneStatus } from '@convex/_lib/milestoneStatus';
 import { DEPLOY_FIX_LINK, deployFixLinkLine, type MilestoneRoadmapView } from '@convex/_lib/milestones';
 import { setSearchParams } from '@/lib/nav/clearSearchParam';
 import { DeployFixBackLink } from './DeployFixBackLink';
-import { ProjectBreadcrumb } from '@/components/nav/ProjectBreadcrumb';
+import { CompactPageLead, ProjectBreadcrumb } from '@/components/nav/ProjectBreadcrumb';
+import { PageHeader, type PageHeaderAction } from '@/components/layout/PageHeader';
+import { usePublishPhoneTopBarBack } from '@/components/layout/phoneTopBar';
+import { planningActive, statusPlayLabel, usesTriangle, type MilestonePlanning } from './MilestoneStatusControl';
+import { milestoneHeaderTrail, milestonePlayStatus, overflowButton, playButton } from './milestoneHeader';
 import { OutlineButton } from '@/components/ui/primitives';
 import { useSafeQuery } from '@/hooks/useSafeQuery';
 import { TabPanelFade, useTabDirection } from '@/components/ui/tabMotion';
@@ -25,6 +29,7 @@ import {
   PageHeading,
   Panel,
   StateCard,
+  StatusChip,
   TabRow,
 } from './milestoneChrome';
 import {
@@ -51,6 +56,7 @@ import { MilestoneBriefSection, MilestoneGrillCard } from './MilestoneGrill';
 import { GrillSessionModal } from './GrillSessionModal';
 import { grillSessionPreviewState, type GrillPreviewState, type GrillSessionData } from './grillSessionView';
 import { briefGrillSessions, grillCard, type BriefGrillSession } from './milestoneGrillView';
+import { ReadingWidth } from '@/components/layout/PageWidth';
 
 type MilestoneTab = 'overview' | 'tasks' | 'activity' | 'reviews';
 /** Tab row order, for the panel's direction of travel. */
@@ -384,6 +390,8 @@ export function MilestoneDetailView({
 }) {
   const { save, setPublish, attachTask, detachTask } = mutations;
   const [tab, setTab] = useState<MilestoneTab>('overview');
+  const rootRef = useRef<HTMLDivElement>(null);
+  const [headerCompact, setHeaderCompact] = useState(false);
   const tabDirection = useTabDirection(MILESTONE_TAB_ORDER.indexOf(tab));
   const [editing, setEditing] = useState(false);
   const [more, setMore] = useState(false);
@@ -501,60 +509,131 @@ export function MilestoneDetailView({
     }
   };
 
-  return (
-    <div className="flex flex-col gap-6">
-      {onBackToProjects ? (
-        tasksPage ? (
-          // Figma P04: Tasks is a page under the milestone. Back and the last crumb lead to its overview.
-          <ProjectBreadcrumb
-            back={{ label: milestone.name, onClick: () => setTab('overview') }}
-            trail={[
-              { label: 'Projects', onClick: onBackToProjects, testId: 'nav-breadcrumb-parent' },
-              { label: project.name, onClick: onBack, testId: 'nav-breadcrumb-middle' },
-              { label: milestone.name, onClick: () => setTab('overview'), testId: 'nav-breadcrumb-current' },
-            ]}
-          />
-        ) : (
-          <ProjectBreadcrumb
-            back={{ label: project.name, onClick: onBack }}
-            trail={[
-              { label: 'Projects', onClick: onBackToProjects, testId: 'nav-breadcrumb-parent' },
-              { label: project.name, onClick: onBack, testId: 'nav-breadcrumb-middle' },
-              { label: 'Milestones', testId: 'nav-breadcrumb-current' },
-            ]}
-          />
+  const headerSubtitle = (() => {
+    const frame = loopPreview ? fixtureLoopModel(loopPreview) : null;
+    if (frame?.subtitle && loopUpdatedAt != null) return loopSubtitleLine(frame.subtitle, undefined, loopUpdatedAt);
+    if (frame?.subtitle) return loopSubtitleLine(frame.subtitle, frame.desktopStamp);
+    const live = staff ? milestoneLoopSubtitle(milestone) : null;
+    if (live) return loopSubtitleLine(live.text, undefined, live.updatedAt);
+    return `Milestone · ${inclusiveProgressCopy(milestone.doneCount, total, board.nested)}`;
+  })();
+  const statusPill = <MilestoneHeaderStatus status={milestone.status} planning={milestone.planning ?? null} />;
+  const toOverview = () => setTab('overview');
+  // Back goes to the parent: the overview from Tasks, the project (and the tab you came from) otherwise.
+  const trail = milestoneHeaderTrail({
+    tasksPage,
+    projectName: project.name,
+    milestoneName: milestone.name,
+    page: Boolean(onBackToProjects),
+    onProjects: onBackToProjects,
+    onProject: onBack,
+    onOverview: toOverview,
+  });
+  usePublishPhoneTopBarBack(
+    'projects',
+    onBackToProjects
+      ? {
+          parent: trail.back.label,
+          title: milestone.name,
+          compact: headerCompact,
+          onBack: trail.back.onClick,
+        }
+      : null,
+  );
+  const fullHeading = tasksPage ? (
+    <PageHeading
+      alignAction
+      testId="milestone-tasks-title"
+      title={TASKS_TITLE}
+      subtitle={tasksSubtitle({ count: board.lanes, phone })}
+      action={
+        phone ? undefined : (
+          <OutlineButton testId="milestone-tasks-overview" nowrap onClick={toOverview}>
+            Milestone overview
+          </OutlineButton>
         )
-      ) : null}
-      {tasksPage ? (
-        <PageHeading
-          alignAction
-          testId="milestone-tasks-title"
-          title={TASKS_TITLE}
-          subtitle={tasksSubtitle({ count: board.lanes, phone })}
-          action={
-            phone ? undefined : (
-              <OutlineButton testId="milestone-tasks-overview" nowrap onClick={() => setTab('overview')}>
-                Milestone overview
-              </OutlineButton>
-            )
-          }
-        />
-      ) : (
-      <PageHeading
-        alignAction
-        testId="milestone-name"
-        title={milestone.name}
-        subtitle={(() => {
-          const frame = loopPreview ? fixtureLoopModel(loopPreview) : null;
-          if (frame?.subtitle && loopUpdatedAt != null) return loopSubtitleLine(frame.subtitle, undefined, loopUpdatedAt);
-          if (frame?.subtitle) return loopSubtitleLine(frame.subtitle, frame.desktopStamp);
-          const live = staff ? milestoneLoopSubtitle(milestone) : null;
-          if (live) return loopSubtitleLine(live.text, undefined, live.updatedAt);
-          return `Milestone · ${inclusiveProgressCopy(milestone.doneCount, total, board.nested)}`;
-        })()}
-        action={staff && closeout ? <span data-testid="milestone-header-overflow" className="inline-flex">{closeout}</span> : undefined}
+      }
+    />
+  ) : (
+    <PageHeading
+      alignAction
+      testId="milestone-name"
+      title={milestone.name}
+      status={statusPill}
+      subtitle={headerSubtitle}
+      action={staff && closeout ? <span data-testid="milestone-header-overflow" className="inline-flex">{closeout}</span> : undefined}
+    />
+  );
+  // Desktop compact row actions: the status move, then the milestone actions menu.
+  // Inline when both fit (1280 and up), otherwise the More menu (docs/design/page-width-and-header.md).
+  const playStatus = milestonePlayStatus(milestone.status);
+  const compactActions: PageHeaderAction[] = staff
+    ? [
+        ...(playStatus
+          ? [
+              {
+                id: 'status-play',
+                label: statusPlayLabel(playStatus),
+                available: () => playButton(rootRef.current, playStatus) != null,
+                onSelect: () => {
+                  const button = playButton(rootRef.current, playStatus);
+                  button?.scrollIntoView({ block: 'center' });
+                  button?.focus({ preventScroll: true });
+                  button?.click();
+                },
+              },
+            ]
+          : []),
+        ...(closeout && !tasksPage
+          ? [
+              {
+                id: 'milestone-actions',
+                label: 'Milestone actions',
+                available: () => overflowButton(rootRef.current) != null,
+                onSelect: () => {
+                  rootRef.current?.closest<HTMLElement>('[data-page-scroll]')?.scrollTo({ top: 0 });
+                  window.requestAnimationFrame(() => {
+                    const button = overflowButton(rootRef.current);
+                    button?.focus({ preventScroll: true });
+                    button?.click();
+                  });
+                },
+              },
+            ]
+          : []),
+      ]
+    : [];
+
+  return (
+    <div ref={rootRef} className="flex flex-col gap-6">
+      <PageHeader
+        testId="milestone-page-header"
+        breadcrumb={
+          onBackToProjects ? (
+            <ProjectBreadcrumb phoneBack={false} back={trail.back} trail={trail.full} />
+          ) : undefined
+        }
+        full={fullHeading}
+        compact={
+          <CompactPageLead back={trail.back} trail={trail.compact} title={milestone.name} status={statusPill} />
+        }
+        tabs={
+          <TabRow
+            label="Milestone"
+            idPrefix="milestone"
+            active={tab}
+            onChange={(id) => setTab(id as MilestoneTab)}
+            tabs={[
+              { id: 'overview', label: 'Overview' },
+              { id: 'tasks', label: tasksTabLabel(milestone) },
+              ...(staff ? [{ id: 'reviews' as const, label: `Reviews · ${milestone.review?.history.length ?? 0}` }] : []),
+              { id: 'activity', label: 'Activity' },
+            ]}
+          />
+        }
+        compactActions={compactActions}
+        onCompactChange={setHeaderCompact}
       />
-      )}
       {staff && !tasksPage && milestone.deployFix ? (
         <DeployFixBackLink
           line={deployFixLinkLine(milestone.deployFix)}
@@ -567,18 +646,6 @@ export function MilestoneDetailView({
           }}
         />
       ) : null}
-      <TabRow
-        label="Milestone"
-        idPrefix="milestone"
-        active={tab}
-        onChange={(id) => setTab(id as MilestoneTab)}
-        tabs={[
-          { id: 'overview', label: 'Overview' },
-          { id: 'tasks', label: tasksTabLabel(milestone) },
-          ...(staff ? [{ id: 'reviews' as const, label: `Reviews · ${milestone.review?.history.length ?? 0}` }] : []),
-          { id: 'activity', label: 'Activity' },
-        ]}
-      />
       <TabPanelFade
         panelKey={tab}
         direction={tabDirection}
@@ -624,6 +691,7 @@ export function MilestoneDetailView({
             {staff && milestone.review && !loop ? (
               <MilestoneReviewLive milestone={milestone} hostSlug={hostSlug} isPeter={isPeter} phone={phone} />
             ) : null}
+            <ReadingWidth>
             <Panel>
               <h2 style={{ fontSize: 20, lineHeight: '30px', fontWeight: 500 }}>What we’re delivering</h2>
               <p data-testid="milestone-objective" style={{ marginTop: 16, fontSize: 15, lineHeight: '23px' }}>{milestone.objective}</p>
@@ -644,13 +712,16 @@ export function MilestoneDetailView({
                 </p>
               )}
             </Panel>
+            </ReadingWidth>
             {staff ? (
-              <MilestoneBriefSection
-                milestone={milestone}
-                grillSession={latestBriefSession}
-                onResume={() => openGrillModal(false)}
-                onViewTranscript={() => openGrillModal(true)}
-              />
+              <ReadingWidth>
+                <MilestoneBriefSection
+                  milestone={milestone}
+                  grillSession={latestBriefSession}
+                  onResume={() => openGrillModal(false)}
+                  onViewTranscript={() => openGrillModal(true)}
+                />
+              </ReadingWidth>
             ) : null}
             {showsOverviewTasksPanel(milestone.status) ? (
             <Panel>
@@ -971,5 +1042,17 @@ export function MilestoneDetailView({
         </button>
       </span>
     </div>
+  );
+}
+
+/** Plain status pill in the milestone Page header, full and compact. The Details panel keeps the status control. */
+function MilestoneHeaderStatus({ status, planning }: { status: MilestoneStatus; planning: MilestonePlanning | null }) {
+  return (
+    <StatusChip
+      testId="milestone-header-status"
+      label={status}
+      triangle={usesTriangle(status)}
+      active={planningActive(status, planning)}
+    />
   );
 }

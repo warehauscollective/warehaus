@@ -451,9 +451,12 @@ export function ProjectsContent() {
       openProject.id,
     ).map((resource) => ({ id: resource.id, title: resource.name }));
     return (
+      // The project page draws the shared Page header itself (ProjectRoadmap), inside the
+      // data-page-scroll scroller: the full header scrolls away, the pinned row sticks, and
+      // that scroller drives the full-to-compact change.
       <PortalWorkspace hideHeader eyebrow={tenantEyebrow(data.tenant, 'Project')} title={openProject.name}>
         <PortalTilePane className="project-open-pane">
-          <div className="box-border flex h-full min-h-0 w-full min-w-0 max-w-[1108px] flex-col overflow-y-auto" data-testid="project-detail" data-page-scroll="" data-task-view={taskView}>
+          <div className="box-border flex h-full min-h-0 w-full min-w-0 flex-col overflow-y-auto" data-testid="project-detail" data-page-scroll="" data-task-view={taskView}>
             <PhoneScrollInset>
             <ProjectRoadmap
               project={openProject}
