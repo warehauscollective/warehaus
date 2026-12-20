@@ -51,6 +51,7 @@ The 24 new variants are drawn from the Linear paths in `iconsax-reactjs` 0.0.8, 
 | Play | `1297:9308` | `milestone-play.svg` |
 | ArrowUp2 | `1297:9311` | Move task up (`↑`) |
 | Figma | `1297:9314` | The Figma link mark on the milestone tile |
+| MagicStar | n/a | The ai icon in the milestone form Brief field and on Generate from Brief (milestone Create Milestone Auto generate Text) |
 
 Already in the set before this task (Linear): Profile, ArrowRight2, Add, SearchNormal, ExportSquare, Lock, DocumentText, Notification, Check, Warning2, Refresh, Filter, HamburgerMenu, Kanban, Task, Element3, Layer, Gps, Data, Eye, People, Building, Clock, Link, Microphone, EyeSlash, Calendar, More, X, ArrowDown2, ArrowLeft2, BookSaved, Activity.
 
