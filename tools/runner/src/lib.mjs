@@ -719,7 +719,8 @@ function bytes(text) {
 /**
  * The prompt for one grilling round. `work` is the claim: `{ session }` with
  * its target, project, milestone (on a milestone session), context, history,
- * round and limits, and the grilling instructions.
+ * round and limits, and the grilling instructions. When `session.finish` is
+ * true staff pressed Finish grilling: the prompt asks for the summary only.
  */
 export function grillPrompt(template, work) {
   const session = work?.session ?? {};
@@ -749,8 +750,20 @@ export function grillPrompt(template, work) {
     maxRounds: String(session.maxRounds ?? 12),
     maxQuestions: String(Math.min(session.maxQuestions ?? GRILL_LIMITS.questions, GRILL_LIMITS.questions)),
     saveRules: isMilestone ? MILESTONE_SAVE_RULES : PROJECT_SAVE_RULES,
+    finish: session.finish === true ? GRILL_FINISH_BLOCK : '',
   });
 }
+
+/** Staff pressed Finish grilling: no more questions, only the closing summary. */
+const GRILL_FINISH_BLOCK = [
+  '',
+  '## Finish now',
+  '',
+  'Staff pressed Finish grilling. Write no questions: a reply with questions is refused. Ignore the round count above.',
+  '',
+  'Reply only with `{ "done": true, "summary": "...", "saves": {} }`. The `summary` covers every round in "Earlier rounds", in plain sentences: what was settled and anything left open. Put in `saves` everything the rounds settled, so nothing settled is lost.',
+  '',
+].join('\n');
 
 function isObject(value) {
   return value != null && typeof value === 'object' && !Array.isArray(value);
