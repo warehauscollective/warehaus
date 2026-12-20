@@ -210,6 +210,10 @@ _Avoid_: driver, agent choice, tool
 The Warehaus app on a staff Mac, named **Warehaus Portal** (Warehaus Runner before 2026-11-26). It shows the Portal in its own window and runs the runner from the menu bar, showing Ready, Working, Paused or Needs attention. Staff download it from the Portal.
 _Avoid_: runner app, desktop app
 
+**Get the apps**:
+The staff-only section on the Account page that is the home of the Mac app download. Its Download button and Runner setup use the same Portal link, which always serves the newest release. Clients never see it.
+_Avoid_: Download apps, downloads page
+
 **Native bridge**:
 The typed set of messages between the web Portal and a native shell such as the Mac app. The page uses it to report the attention feed, and the shell uses it to open a page. It is the only way the two talk.
 _Avoid_: JS bridge, postMessage API

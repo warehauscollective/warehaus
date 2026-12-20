@@ -37,6 +37,7 @@ const TEAM_SECTIONS: Record<PortalTab, PortalSidebarSection[]> = {
     { key: 'notifications', label: 'Notifications' },
     { key: 'team', label: 'Team & invites' },
     { key: 'tokens', label: 'API tokens' },
+    { key: 'apps', label: 'Get the apps' },
   ],
 };
 
