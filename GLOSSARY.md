@@ -263,3 +263,9 @@ _Avoid_: page component, one-off component
 **Exploration**:
 The section on a tab page for side-by-side options and proposals waiting on Peter. It is empty when nothing is open; the chosen option is applied to the canonical screen and the rest go to Archive.
 _Avoid_: proposal section, iteration copy, sandbox
+
+## Layout
+
+**Page width**:
+How wide page content runs and where it sits in the window. Every Portal tab fills the window up to a 1920px cap, then stays centred with equal space on both sides. Side margins are 40px from 1024 up, 24px from 640 to 1023 and 16px under 640. Tables, lists and the task board use the full Page width. Long text and forms (briefs, descriptions, notes, Account forms) keep a **Reading width** of about 720px, aligned left inside the Page width. Pages do not set their own max width. Auth screens and modals keep their own widths. Code: `PageWidth` and `ReadingWidth` in `apps/portal/src/components/layout/PageWidth.tsx`. Design: `docs/design/page-width-and-header.md`.
+_Avoid_: wrapper, container, max-width container

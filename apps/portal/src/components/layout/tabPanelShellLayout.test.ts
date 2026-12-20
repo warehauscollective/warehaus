@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
 import React, { createElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { PageWidth, ReadingWidth } from './PageWidth';
 import { PhoneScrollInset, PortalTilePane, PortalWorkspaceFrame } from './PortalWorkspace';
 import { tabPanelShellLayout } from './tabPanelShellLayout';
 
@@ -27,16 +28,44 @@ describe('phone shell margin', () => {
     assert.equal(layout.includes('DESKTOP_SHELL_INSET_PX'), false);
 
     const css = readFileSync(new URL('../../styles/global.css', import.meta.url), 'utf8');
-    assert.match(css, /\.portal-tab-shell\s*\{[^}]*padding-left:\s*16px;/);
-    assert.match(css, /\.portal-tab-shell\s*\{[^}]*padding-right:\s*16px;/);
-    assert.match(css, /min-width:\s*768px\)\s*\{[^}]*\.portal-tab-shell\s*\{[^}]*padding-left:\s*24px;/);
-    assert.match(css, /\[data-testid="workspace-title"\]\s*\{[^}]*padding-right:\s*50px;/);
+    assert.match(css, /\.page-width\s*\{[^}]*padding-left:\s*16px;/);
+    assert.match(css, /\.page-width\s*\{[^}]*padding-right:\s*16px;/);
+    assert.match(css, /min-width:\s*640px\)\s*\{[^}]*\.page-width\s*\{[^}]*padding-left:\s*24px;/);
+    assert.match(css, /min-width:\s*1024px\)\s*\{[^}]*\.page-width\s*\{[^}]*padding-right:\s*40px;/);
+    assert.match(css, /\.portal-tab-shell\.page-width\s*\{[^}]*padding-left:\s*24px;/);
+    assert.equal(/(?:^|\n)\s*\.portal-tab-shell\s*\{[^}]*padding-(?:left|right)/.test(css), false);
+    assert.equal(css.includes('padding-right: 96px'), false);
+    assert.equal(css.includes('padding-right: 50px'), false);
     assert.match(css, /--portal-tile-pad:\s*calc\(82px \+ env\(safe-area-inset-bottom, 0px\)\)/);
     const swipe = readFileSync(new URL('./PortalSwipeWorkspace.tsx', import.meta.url), 'utf8');
     assert.equal(swipe.includes('tabPanelPadding'), false);
     assert.equal(swipe.includes('paddingLeft'), false);
     assert.equal(swipe.includes('phone ? 16'), false);
     assert.equal(swipe.includes("'1.25rem'"), false);
+    assert.match(swipe, /<PageWidth className=\{layout\.shellClassName\}/);
+  });
+});
+
+describe('page width', () => {
+  it('caps the page at 1920px and centres it', () => {
+    const html = markup(createElement(PageWidth, { className: 'portal-tab-shell' }, 'tab'));
+    const el = html.match(/<div[^>]*>/)?.[0] ?? '';
+    assert.match(el, /(?:"|\s)page-width(?:\s|")/);
+    assert.match(el, /(?:"|\s)max-w-\[1920px\](?:\s|")/);
+    assert.match(el, /(?:"|\s)mx-auto(?:\s|")/);
+    assert.match(el, /(?:"|\s)w-full(?:\s|")/);
+    assert.match(el, /(?:"|\s)portal-tab-shell(?:\s|")/);
+  });
+
+  it('keeps reading width at 720px, aligned left', () => {
+    const el = markup(createElement(ReadingWidth, null, 'brief')).match(/<div[^>]*>/)?.[0] ?? '';
+    assert.match(el, /max-w-\[720px\]/);
+    assert.equal(el.includes('mx-auto'), false);
+  });
+
+  it('lets the project page fill the Page width', () => {
+    const projects = readFileSync(new URL('../pages/ProjectsContent.tsx', import.meta.url), 'utf8');
+    assert.equal(projects.includes('max-w-[1108px]'), false);
   });
 });
 

@@ -51,6 +51,7 @@ import { MilestoneBriefSection, MilestoneGrillCard } from './MilestoneGrill';
 import { GrillSessionModal } from './GrillSessionModal';
 import { grillSessionPreviewState, type GrillPreviewState, type GrillSessionData } from './grillSessionView';
 import { briefGrillSessions, grillCard, type BriefGrillSession } from './milestoneGrillView';
+import { ReadingWidth } from '@/components/layout/PageWidth';
 
 type MilestoneTab = 'overview' | 'tasks' | 'activity' | 'reviews';
 /** Tab row order, for the panel's direction of travel. */
@@ -624,6 +625,7 @@ export function MilestoneDetailView({
             {staff && milestone.review && !loop ? (
               <MilestoneReviewLive milestone={milestone} hostSlug={hostSlug} isPeter={isPeter} phone={phone} />
             ) : null}
+            <ReadingWidth>
             <Panel>
               <h2 style={{ fontSize: 20, lineHeight: '30px', fontWeight: 500 }}>What we’re delivering</h2>
               <p data-testid="milestone-objective" style={{ marginTop: 16, fontSize: 15, lineHeight: '23px' }}>{milestone.objective}</p>
@@ -644,13 +646,16 @@ export function MilestoneDetailView({
                 </p>
               )}
             </Panel>
+            </ReadingWidth>
             {staff ? (
-              <MilestoneBriefSection
-                milestone={milestone}
-                grillSession={latestBriefSession}
-                onResume={() => openGrillModal(false)}
-                onViewTranscript={() => openGrillModal(true)}
-              />
+              <ReadingWidth>
+                <MilestoneBriefSection
+                  milestone={milestone}
+                  grillSession={latestBriefSession}
+                  onResume={() => openGrillModal(false)}
+                  onViewTranscript={() => openGrillModal(true)}
+                />
+              </ReadingWidth>
             ) : null}
             {showsOverviewTasksPanel(milestone.status) ? (
             <Panel>

@@ -342,8 +342,7 @@ html.light .ds-scope {
   }
   html[data-sidebar='collapsed'] .portal-tab-shell {
     padding-top: 96px;
-    padding-left: 96px;
-    padding-right: 96px;
+    padding-left: 40px;
   }
   html[data-sidebar='collapsed'] [data-testid='workspace-title'] {
     padding-top: 0;
@@ -464,24 +463,35 @@ html[data-density='compact'] .ds-data th {
   display: none;
 }
 
-/* Phone panels share a 16px side margin. The wordmark sits at y≈31
-   (16px shell pad + the 56px header). From 768px every tab uses 24px,
-   matching Projects at 1440. The notice bell is fixed 20px from the right
-   and 42px wide, so from 1024px the header keeps 50px of extra room:
-   42 + 20 - 24 shell inset + a 12px gap. */
-.portal-tab-shell {
+/* Page width: content fills the window up to 1920px, then stays centred
+   (max-width and margin-inline auto come from PAGE_WIDTH_CLASS). Side margins:
+   16px under 640, 24px from 640 to 1023, 40px from 1024. On the tab shell the
+   in-flow Floating Sidebar takes the left gutter from 1024 (24 inset + 244 +
+   24 gap), so content starts 292px from the page edge.
+   The notice bell is fixed 20px from the window's right edge and 42px wide.
+   From 1024px the header keeps room for it plus a 12px gap: 74px from the
+   window edge, less the 40px margin and any centring space past 1920. */
+.page-width {
+  box-sizing: border-box;
   padding-left: 16px;
   padding-right: 16px;
 }
-@media (min-width: 768px) {
-  .portal-tab-shell {
+@media (min-width: 640px) {
+  .page-width {
     padding-left: 24px;
     padding-right: 24px;
   }
 }
 @media (min-width: 1024px) {
+  .page-width {
+    padding-left: 40px;
+    padding-right: 40px;
+  }
+  .portal-tab-shell.page-width {
+    padding-left: 24px;
+  }
   [data-testid="workspace-title"] {
-    padding-right: 50px;
+    padding-right: max(0px, calc(34px - (100vw - 1920px) / 2));
   }
 }
 

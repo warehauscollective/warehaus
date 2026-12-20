@@ -159,7 +159,7 @@ describe('sidebar collapse reflow', () => {
     assert.match(css, /z-index:\s*30;/);
     assert.match(
       css,
-      /html\[data-sidebar='collapsed'\] \.portal-tab-shell \{\s*padding-top: 96px;\s*padding-left: 96px;\s*padding-right: 96px;/,
+      /html\[data-sidebar='collapsed'\] \.portal-tab-shell \{\s*padding-top: 96px;\s*padding-left: 40px;\s*\}/,
     );
   });
 
@@ -168,8 +168,8 @@ describe('sidebar collapse reflow', () => {
     assert.equal(dockSource.includes('data-sidebar'), false);
     assert.equal(dockSource.includes('sidebarCollapse'), false);
     assert.match(dockSource, /left-1\/2/);
-    assert.match(css, /\.portal-tab-shell\s*\{[^}]*padding-left:\s*16px;/);
-    assert.match(css, /min-width:\s*768px\)\s*\{[^}]*\.portal-tab-shell\s*\{[^}]*padding-left:\s*24px;/);
+    assert.match(css, /\.page-width\s*\{[^}]*padding-left:\s*16px;/);
+    assert.match(css, /min-width:\s*640px\)\s*\{[^}]*\.page-width\s*\{[^}]*padding-left:\s*24px;/);
     const collapsedRule = css.indexOf("html[data-sidebar='collapsed'] [data-testid='portal-sidebar']");
     const media = css.lastIndexOf('@media (min-width: 1024px)', collapsedRule);
     assert.ok(media !== -1 && media < collapsedRule);
