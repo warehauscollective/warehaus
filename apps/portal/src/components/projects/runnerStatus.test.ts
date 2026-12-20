@@ -542,3 +542,58 @@ describe('runner status modal controls', () => {
     assert.match(text(html), /1\.5 is downloaded\. It installs as soon as the runner is between runs\. To update or restart studio-mini-prod, open this page in the Warehaus Portal app on the Mac that runs studio-mini-prod\. Open in the Mac app$/);
   });
 });
+
+describe('runner status modal: stuck update and offline', () => {
+  const here = { kind: 'here' } as const;
+
+  it('greys out both buttons while an action waits, and the progress line says so', () => {
+    const html = renderToStaticMarkup(
+      createElement(RunnerControlsView, {
+        reach: here,
+        buttons: [
+          { action: 'updateNow', label: 'Update now', primary: true, disabled: true },
+          { action: 'restartRunner', label: 'Restart runner', primary: false, disabled: true },
+        ],
+        progress: { text: 'Checking for an update…', tone: 'muted', busy: true },
+        onRun: () => undefined,
+      }),
+    );
+    assert.equal((html.match(/disabled=""/g) ?? []).length, 2);
+    assert.match(html, /aria-busy="true"/);
+  });
+
+  it('a failed update reads Try again with the reason in the danger tone', () => {
+    const html = renderToStaticMarkup(
+      createElement(RunnerControlsView, {
+        reach: here,
+        buttons: [
+          { action: 'restartRunner', label: 'Restart runner', primary: true, disabled: false },
+          { action: 'updateNow', label: 'Try again', primary: false, disabled: false },
+        ],
+        progress: { text: "The update didn't finish: the download didn't match", tone: 'danger', busy: false },
+        onRun: () => undefined,
+      }),
+    );
+    assert.match(text(html), /^Restart runner Try again The update didn't finish: the download didn't match$/);
+    assert.match(html, /data-tone="danger"/);
+    assert.doesNotMatch(html, /aria-busy/);
+  });
+
+  it('on the web the Offline body names the Mac to open after the helper', () => {
+    const view = runnerHealthFixture('offline', NOW);
+    const copy = runnerHealthCopy(view, NOW);
+    const runner = { ...view.runners[0], appUpdate: { phase: 'failed', reason: 'the new version didn\'t start' } as const };
+    const controls = createElement(RunnerControls, { mode: 'offline', runner, projectId: 'p 1' });
+    const html = renderToStaticMarkup(createElement(RunnerStatusBody, { copy, controls }));
+    assert.match(
+      text(html),
+      /won't start an agent until one is running\. The update didn't finish: the new version didn't start To update or restart peter-mbp-prod, open this page in the Warehaus Portal app on the Mac that runs peter-mbp-prod\. Open in the Mac app$/,
+    );
+    assert.ok(html.includes('href="warehaus://project/p%201"'));
+  });
+
+  it('shows no controls for a runner never named', () => {
+    const html = renderToStaticMarkup(createElement(RunnerControls, { mode: 'offline', runner: null, projectId: 'p1' }));
+    assert.equal(html, '');
+  });
+});

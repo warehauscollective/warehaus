@@ -261,9 +261,7 @@ public final class PortalWindowController: NSObject {
         }
         switch PageAction.from(message.body) {
         case let .openExternal(url): openInBrowser(url)
-        case let .attention(count, alerts):
-            runnerGate.attentionReceived()
-            handleAttention(count: count, alerts: alerts)
+        case let .attention(count, alerts): handleAttention(count: count, alerts: alerts)
         case let .webUpdateReady(commit, activity): handleWebUpdate(commit: commit, activity: activity)
         case let .runnerAction(action): handleRunnerAction(action)
         case let .refuse(reason): log.notice("Refused a page message: \(reason, privacy: .public)")
@@ -278,6 +276,8 @@ extension PortalWindowController {
     /// first attention after launch only seeds the seen list. Permission is
     /// asked the first time an alert would notify, never at launch.
     func handleAttention(count: Int, alerts: [AttentionAlert]) {
+        // Only a staff page sends attention: it may now ask for runner actions.
+        runnerGate.attentionReceived()
         notifier.setBadge(DockBadge.label(count: count))
         let fresh = tracker.receive(alerts)
         guard !fresh.isEmpty else { return }
