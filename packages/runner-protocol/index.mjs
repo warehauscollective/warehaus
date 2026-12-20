@@ -475,7 +475,8 @@ export function runnerClient({ url, token, runnerId, fetch: fetchImpl = globalTh
     post,
     // `grilling: true` says this runner can work a grilling turn. Without it the Portal never hands one out.
     // `deployResolve: true` says the same for the diagnosis of a failed deploy.
-    claim: ({ mode, repos, paused, slots, held, grilling, deployResolve }) =>
+    // `assist: true` says this runner takes milestone form assist jobs, on its own loop (assistClaim).
+    claim: ({ mode, repos, paused, slots, held, grilling, deployResolve, assist }) =>
       post(RUNNER_PATHS.claim, {
         mode,
         repos,
@@ -484,17 +485,26 @@ export function runnerClient({ url, token, runnerId, fetch: fetchImpl = globalTh
         ...(held != null ? { held } : {}),
         ...(grilling === true ? { grilling: true } : {}),
         ...(deployResolve === true ? { deployResolve: true } : {}),
+        ...(typeof assist === 'boolean' ? { assist } : {}),
       }),
     // The runner app sends `paused` on every call so the Portal can show Paused.
     // `held` is every run in progress: each one gets a sign of life (protocol 4).
     // The answer may name runs to stop (protocol 5): read it with stopRequests().
     // `appVersion` is the Mac app version on this Mac (WAREHAUS_APP_VERSION), for the chip.
-    ping: ({ paused, held, appVersion } = {}) =>
+    ping: ({ paused, held, appVersion, assist } = {}) =>
       post(RUNNER_PATHS.ping, {
         ...(paused != null ? { paused } : {}),
+        ...(typeof assist === 'boolean' ? { assist } : {}),
         ...(held?.length ? { held } : {}),
         ...(appVersion ? { appVersion } : {}),
       }),
+    // Milestone form assist: the oldest queued job for a project this runner serves (`{ job }`, or `{ job: null }`).
+    // Polled apart from claim, so assist never waits behind a build. A Portal that predates it answers 404.
+    assistClaim: ({ repos, paused } = {}) =>
+      post(RUNNER_PATHS.assistClaim, { ...(repos?.length ? { repos } : {}), ...(paused != null ? { paused } : {}) }),
+    // The job's answer: `text` from Claude Code, or `error` when it could not answer.
+    assistResult: ({ jobId, text, error }) =>
+      post(RUNNER_PATHS.assistResult, { jobId, ...(typeof text === 'string' ? { text } : { error: String(error ?? 'No answer') }) }),
     appRelease: () => post(RUNNER_APP_RELEASE_PATH, {}),
     // The runner revoking its own registration, for Remove this runner in the app.
     unpair: () => post(RUNNER_PATHS.unpair, {}),

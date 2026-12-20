@@ -142,8 +142,14 @@ export type RunnerClient = {
     grilling?: boolean;
     /** This runner can diagnose a failed deploy. Without it none is handed out. */
     deployResolve?: boolean;
+    /** This runner takes milestone form assist jobs. Absent means "not saying". */
+    assist?: boolean;
   }): Promise<Record<string, unknown>>;
-  ping(input?: { paused?: boolean; held?: string[]; appVersion?: string }): Promise<Record<string, unknown>>;
+  ping(input?: { paused?: boolean; held?: string[]; appVersion?: string; assist?: boolean }): Promise<Record<string, unknown>>;
+  /** The oldest queued milestone form assist job for a project this runner serves, or `{ job: null }`. */
+  assistClaim(input?: { repos?: string[]; paused?: boolean }): Promise<Record<string, unknown>>;
+  /** An assist job's answer: `text`, or `error` when Claude could not answer. */
+  assistResult(input: { jobId: string; text?: string; error?: string }): Promise<Record<string, unknown>>;
   appRelease(): Promise<Record<string, unknown>>;
   unpair(): Promise<Record<string, unknown>>;
   event(input: { runId: string; type: string; summary: string }): Promise<Record<string, unknown>>;
