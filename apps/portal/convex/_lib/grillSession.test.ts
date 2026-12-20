@@ -17,6 +17,8 @@ import {
   ROUND_EMPTY,
   ROUND_TOO_MANY,
   ROUNDS_FULL,
+  SESSION_FINISHING,
+  SESSION_NOT_ANSWERED,
   SESSION_NOT_AWAITING,
   SESSION_NOT_OPEN,
   SESSION_NOT_RUNNING,
@@ -30,7 +32,9 @@ import {
   failSessionDecision,
   finishSessionDecision,
   isOpenSession,
+  nextRoundDecision,
   renderSessionHistory,
+  requestFinishDecision,
   startSessionDecision,
   type GrillQuestion,
   type GrillRound,
@@ -145,6 +149,11 @@ describe('carriedRounds', () => {
     assert.deepEqual(carriedRounds({ status: 'cancelled', rounds: [answered('a'), { questions: [q('b')] }] }), [answered('a')]);
   });
 
+  it('carries every round of a session cancelled after its answers were sent', () => {
+    const rounds = [answered('a'), answered('b')];
+    assert.deepEqual(carriedRounds({ status: 'cancelled', rounds }), rounds);
+  });
+
   it('starts empty with no earlier session, or after a done one', () => {
     assert.deepEqual(carriedRounds(null), []);
     assert.deepEqual(carriedRounds({ status: 'done', rounds: [answered('a')] }), []);
@@ -209,10 +218,11 @@ describe('grillWaitReason', () => {
 });
 
 describe('isOpenSession', () => {
-  it('is open while queued, running or awaiting answers', () => {
+  it('is open while queued, running, awaiting answers or answered', () => {
     assert.equal(isOpenSession('queued'), true);
     assert.equal(isOpenSession('running'), true);
     assert.equal(isOpenSession('awaiting_answers'), true);
+    assert.equal(isOpenSession('answered'), true);
     assert.equal(isOpenSession('done'), false);
     assert.equal(isOpenSession('failed'), false);
     assert.equal(isOpenSession('cancelled'), false);
@@ -230,9 +240,16 @@ describe('addRoundDecision', () => {
   });
 
   it('only takes a round while running', () => {
-    for (const status of ['queued', 'awaiting_answers', 'done', 'failed', 'cancelled'] as const) {
+    for (const status of ['queued', 'awaiting_answers', 'answered', 'done', 'failed', 'cancelled'] as const) {
       assert.deepEqual(addRoundDecision({ status, rounds: [] }, [q('a')]), { ok: false, reason: SESSION_NOT_RUNNING });
     }
+  });
+
+  it('refuses a round while the session is finishing', () => {
+    assert.deepEqual(addRoundDecision({ status: 'running', rounds: [], finishRequested: true }, [q('a')]), {
+      ok: false,
+      reason: SESSION_FINISHING,
+    });
   });
 
   it('caps rounds at 12', () => {
@@ -258,13 +275,13 @@ describe('addRoundDecision', () => {
 });
 
 describe('answerRoundDecision', () => {
-  it('stores answers in question order and queues the session', () => {
+  it('stores answers in question order and waits as answered for staff', () => {
     const result = answerRoundDecision(awaiting(), [
       { id: 'b', answer: ' Second ', acceptedRecommended: false },
       { id: 'a', answer: 'First', acceptedRecommended: false },
     ]);
     assert.ok(result.ok);
-    assert.equal(result.status, 'queued');
+    assert.equal(result.status, 'answered');
     assert.deepEqual(result.rounds[0].answers, [
       { id: 'a', answer: 'First', acceptedRecommended: false },
       { id: 'b', answer: 'Second', acceptedRecommended: false },
@@ -286,7 +303,7 @@ describe('answerRoundDecision', () => {
   });
 
   it('works only while awaiting answers', () => {
-    for (const status of ['queued', 'running', 'done', 'failed', 'cancelled'] as const) {
+    for (const status of ['queued', 'running', 'answered', 'done', 'failed', 'cancelled'] as const) {
       assert.deepEqual(answerRoundDecision({ ...awaiting(), status }, []), { ok: false, reason: SESSION_NOT_AWAITING });
     }
     assert.deepEqual(answerRoundDecision({ status: 'awaiting_answers', rounds: [] }, []), { ok: false, reason: SESSION_NOT_AWAITING });
@@ -428,5 +445,43 @@ describe('renderSessionHistory', () => {
     assert.match(text, /### Title a \(a\)\nQuestion a\?\nChoices: One \| Two\nRecommended: Recommended a\nAnswer: One/);
     assert.match(text, /Answer \(accepted recommended\): Recommended b/);
     assert.match(text, /## Round 2[\s\S]*### Title c \(c\)[\s\S]*Answer: \(not answered yet\)/);
+  });
+});
+
+describe('nextRoundDecision', () => {
+  const answeredRound = (id: string): GrillRound => ({ questions: [q(id)], answers: [{ id, answer: `A ${id}`, acceptedRecommended: false }] });
+
+  it('queues an answered session for the next round', () => {
+    assert.deepEqual(nextRoundDecision({ status: 'answered', rounds: [answeredRound('a')] }), { ok: true, status: 'queued' });
+  });
+
+  it('works only from answered', () => {
+    for (const status of ['queued', 'running', 'awaiting_answers', 'done', 'failed', 'cancelled'] as const) {
+      assert.deepEqual(nextRoundDecision({ status, rounds: [answeredRound('a')] }), { ok: false, reason: SESSION_NOT_ANSWERED });
+    }
+  });
+
+  it('is refused once the session holds 12 rounds', () => {
+    const almost = Array.from({ length: GRILL_MAX_ROUNDS - 1 }, (_, i) => answeredRound(`r${i}`));
+    assert.ok(nextRoundDecision({ status: 'answered', rounds: almost }).ok);
+    const full = Array.from({ length: GRILL_MAX_ROUNDS }, (_, i) => answeredRound(`r${i}`));
+    assert.deepEqual(nextRoundDecision({ status: 'answered', rounds: full }), { ok: false, reason: ROUNDS_FULL });
+  });
+});
+
+describe('requestFinishDecision', () => {
+  it('queues an answered session marked to finish', () => {
+    assert.deepEqual(requestFinishDecision({ status: 'answered', rounds: [] }), { ok: true, status: 'queued', finishRequested: true });
+  });
+
+  it('still finishes a session at 12 rounds', () => {
+    const full = Array.from({ length: GRILL_MAX_ROUNDS }, () => ({ questions: [q('a')], answers: [] }));
+    assert.ok(requestFinishDecision({ status: 'answered', rounds: full }).ok);
+  });
+
+  it('works only from answered', () => {
+    for (const status of ['queued', 'running', 'awaiting_answers', 'done', 'failed', 'cancelled'] as const) {
+      assert.deepEqual(requestFinishDecision({ status, rounds: [] }), { ok: false, reason: SESSION_NOT_ANSWERED });
+    }
   });
 });

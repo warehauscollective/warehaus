@@ -1,6 +1,7 @@
 /**
  * Grilling sessions in the Portal: staff start one on a milestone or a
- * project, answer each round the runner writes, and can cancel it. Staff
+ * project, answer each round the runner writes, then press Next round or
+ * Finish grilling, and can cancel it. Staff
  * only. The Portal never calls a model. Rules: `_lib/grillSession.ts`.
  */
 
@@ -8,7 +9,15 @@ import { v } from 'convex/values';
 import type { Id } from './_generated/dataModel';
 import { grillWaitReason } from './_lib/grillSession';
 import { PortalAuthError } from './_lib/identity';
-import { answerSession, cancelSession, latestSessionForTarget, startSession, type GrillTarget } from './_lib/grillSessionStore';
+import {
+  answerSession,
+  cancelSession,
+  latestSessionForTarget,
+  nextRound as nextRoundWrite,
+  requestFinish,
+  startSession,
+  type GrillTarget,
+} from './_lib/grillSessionStore';
 import { registeredRunners } from './_lib/runnerRegistryStore';
 import { adminMutation, adminQuery } from './_lib/wrappers';
 
@@ -67,7 +76,7 @@ export const start = adminMutation({
   },
 });
 
-/** Answer every question in the latest round. The session goes back to the runner. */
+/** Answer every question in the latest round. The session waits for Next round or Finish grilling. */
 export const answer = adminMutation({
   args: {
     sessionId: v.id('grillSessions'),
@@ -79,6 +88,30 @@ export const answer = adminMutation({
     const result = await answerSession(ctx, session, args.answers, Date.now());
     if (!result.ok) fail(result.reason);
     return { ok: true as const };
+  },
+});
+
+/** Next round: an answered session goes back to the runner for its next round. At most 12 rounds. */
+export const nextRound = adminMutation({
+  args: { sessionId: v.id('grillSessions') },
+  handler: async (ctx, args) => {
+    const session = await ctx.db.get(args.sessionId);
+    if (!session) fail(SESSION_NOT_FOUND);
+    const result = await nextRoundWrite(ctx, session, Date.now());
+    if (!result.ok) fail(result.reason);
+    return { ok: true as const, wrote: result.wrote };
+  },
+});
+
+/** Finish grilling: the runner writes the closing summary from every round and saves the brief. */
+export const finish = adminMutation({
+  args: { sessionId: v.id('grillSessions') },
+  handler: async (ctx, args) => {
+    const session = await ctx.db.get(args.sessionId);
+    if (!session) fail(SESSION_NOT_FOUND);
+    const result = await requestFinish(ctx, session, Date.now());
+    if (!result.ok) fail(result.reason);
+    return { ok: true as const, wrote: result.wrote };
   },
 });
 

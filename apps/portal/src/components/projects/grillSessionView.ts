@@ -206,6 +206,9 @@ export function grillViewState(session: Pick<GrillSessionData, 'status' | 'round
       return 'thinking';
     case 'awaiting_answers':
       return session.rounds.length > 1 ? 'history' : 'questions';
+    case 'answered':
+      // Answers sent, waiting on Next round or Finish grilling. The after-send state is the modal's task; until then it reads as history.
+      return 'history';
     case 'done':
       return 'done';
     case 'failed':

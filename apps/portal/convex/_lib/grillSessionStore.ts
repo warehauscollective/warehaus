@@ -6,7 +6,15 @@
 import type { Doc, Id } from '../_generated/dataModel';
 import type { MutationCtx, QueryCtx } from '../_generated/server';
 import { agentRepo } from './agentRun';
-import { answerRoundDecision, cancelSessionDecision, carriedRounds, startSessionDecision, type GrillAnswer } from './grillSession';
+import {
+  answerRoundDecision,
+  cancelSessionDecision,
+  carriedRounds,
+  nextRoundDecision,
+  requestFinishDecision,
+  startSessionDecision,
+  type GrillAnswer,
+} from './grillSession';
 import { startGrilling } from './milestoneGrillStore';
 
 export type GrillTarget = { kind: 'milestone'; milestoneId: Id<'milestones'> } | { kind: 'project'; projectId: Id<'projects'> };
@@ -81,7 +89,7 @@ export async function startSession(
   return { ok: true, sessionId, created: true };
 }
 
-/** Answer the latest round and queue the session for the runner's next turn. */
+/** Answer the latest round. The session waits as answered for Next round or Finish grilling. */
 export async function answerSession(
   ctx: MutationCtx,
   session: Doc<'grillSessions'>,
@@ -92,6 +100,40 @@ export async function answerSession(
   if (!decision.ok) return decision;
   await ctx.db.patch(session._id, { rounds: decision.rounds, status: decision.status, updatedAt: now });
   return { ok: true };
+}
+
+/**
+ * Next round: queue an answered session for the runner's next round. A
+ * session already queued for one writes nothing.
+ */
+export async function nextRound(
+  ctx: MutationCtx,
+  session: Doc<'grillSessions'>,
+  now: number,
+): Promise<{ ok: true; wrote: boolean } | Fail> {
+  if (session.status === 'queued' && session.finishRequested !== true) return { ok: true, wrote: false };
+  const decision = nextRoundDecision(session);
+  if (!decision.ok) return decision;
+  await ctx.db.patch(session._id, { status: decision.status, updatedAt: now });
+  return { ok: true, wrote: true };
+}
+
+/**
+ * Finish grilling: queue an answered session for the runner to write the
+ * closing summary. A session already finishing writes nothing.
+ */
+export async function requestFinish(
+  ctx: MutationCtx,
+  session: Doc<'grillSessions'>,
+  now: number,
+): Promise<{ ok: true; wrote: boolean } | Fail> {
+  if (session.finishRequested === true && (session.status === 'queued' || session.status === 'running')) {
+    return { ok: true, wrote: false };
+  }
+  const decision = requestFinishDecision(session);
+  if (!decision.ok) return decision;
+  await ctx.db.patch(session._id, { status: decision.status, finishRequested: decision.finishRequested, updatedAt: now });
+  return { ok: true, wrote: true };
 }
 
 /**

@@ -717,6 +717,8 @@ export default defineSchema({
       v.literal('queued'),
       v.literal('running'),
       v.literal('awaiting_answers'),
+      /** The latest round is answered; the session waits for staff to press Next round or Finish grilling. */
+      v.literal('answered'),
       v.literal('done'),
       v.literal('failed'),
       v.literal('cancelled'),
@@ -735,6 +737,8 @@ export default defineSchema({
         answers: v.optional(v.array(v.object({ id: v.string(), answer: v.string(), acceptedRecommended: v.boolean() }))),
       }),
     ),
+    /** Staff pressed Finish grilling: the next turn writes the summary from every round and asks nothing. */
+    finishRequested: v.optional(v.boolean()),
     /** The settled outcome, written when the session is done. */
     summary: v.optional(v.string()),
     /** Why the session failed or was cancelled. Never a credential. */
