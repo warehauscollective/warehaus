@@ -31,7 +31,7 @@ This session grills {{targetLine}}.
 ## This round
 
 This is round {{round}} of at most {{maxRounds}}. A round holds 1 to {{maxQuestions}} questions.
-
+{{finish}}
 ## What to write
 
 Reply with exactly one JSON object and nothing else. Either the next round:

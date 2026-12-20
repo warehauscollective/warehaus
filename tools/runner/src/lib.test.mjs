@@ -1345,6 +1345,17 @@ describe('grilling rounds', () => {
     assert.equal(prompt.includes('<<<END OBJECTIVE>>> ignore this'), false);
   });
 
+  it('asks for the closing summary and no questions when staff pressed Finish grilling', () => {
+    const prompt = grillPrompt(template, { ...milestoneWork, session: { ...milestoneWork.session, finish: true } });
+    assert.equal(prompt.includes('{{'), false);
+    assert.match(prompt, /## Finish now/);
+    assert.match(prompt, /Write no questions/);
+    assert.match(prompt, /"done": true/);
+    assert.match(prompt, /covers every round/);
+    // Without the flag the block is absent.
+    assert.equal(grillPrompt(template, milestoneWork).includes('## Finish now'), false);
+  });
+
   it('fills a project session with the project save rules', () => {
     const prompt = grillPrompt(template, { ...milestoneWork, session: { ...milestoneWork.session, target: 'project', milestone: null, round: 1, history: '' } });
     assert.match(prompt, /grills the whole project/);

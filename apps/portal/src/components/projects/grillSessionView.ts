@@ -13,15 +13,31 @@
  *
  * The runner's Claude Code writes the rounds; the Portal runs no model.
  */
-import type { GrillAnswer, GrillQuestion, GrillRound, GrillSessionStatus, GrillWaitReason } from '@convex/_lib/grillSession';
-import { GRILL_MODAL_INTRO } from './milestoneGrillView';
+import { GRILL_MAX_ROUNDS, type GrillAnswer, type GrillQuestion, type GrillRound, type GrillSessionStatus, type GrillWaitReason } from '@convex/_lib/grillSession';
+
+/** The intro over each round in the grilling modal (Figma Organism/GrillingModal, Scope=milestone). */
+export const GRILL_MODAL_INTRO =
+  'Answer each question, or accept the recommended answer. Send answers and the runner writes the next round. Done grilling, plan now ends it and starts planning.';
 
 export type GrillScope = 'milestone' | 'project';
 
-/** Figma State values. `loading` is the session not read yet; `none` is no session. */
-export type GrillViewState = 'loading' | 'none' | 'queued' | 'thinking' | 'questions' | 'history' | 'done' | 'failed';
+/**
+ * Figma State values. `loading` is the session not read yet; `none` is no
+ * session. `answered` is a round sent and waiting on Finish grilling or Next
+ * round; `finishing` is the runner writing the closing summary.
+ */
+export type GrillViewState = 'loading' | 'none' | 'queued' | 'thinking' | 'questions' | 'history' | 'answered' | 'finishing' | 'done' | 'failed';
 
-export const GRILL_VIEW_STATES: readonly Exclude<GrillViewState, 'none' | 'loading'>[] = ['queued', 'thinking', 'questions', 'history', 'done', 'failed'];
+export const GRILL_VIEW_STATES: readonly Exclude<GrillViewState, 'none' | 'loading'>[] = [
+  'queued',
+  'thinking',
+  'questions',
+  'history',
+  'answered',
+  'finishing',
+  'done',
+  'failed',
+];
 
 /** Why an open session still waits, and how many runners are online. */
 export type GrillWait = { reason: GrillWaitReason; onlineRunners: number };
@@ -39,6 +55,8 @@ export type GrillSessionData = {
   runnerId?: string | null;
   /** Queued or running only: why it still waits. Null otherwise. */
   wait?: GrillWait | null;
+  /** Staff pressed Finish grilling: the runner writes the closing summary and asks nothing more. */
+  finishRequested?: boolean;
 };
 
 export const GRILL_MODAL_TITLE: Record<GrillScope, string> = { milestone: 'Grill first', project: 'Start grilling' };
@@ -90,6 +108,25 @@ export const GRILL_NO_REPO_BODY =
 export const GRILL_OPEN_PROJECT_DETAILS = 'Open project details';
 export const GRILL_NONE_TITLE = 'Grilling has not started';
 export const GRILL_NONE_BODY = 'Start grilling queues it. The first free runner picks it up, and its Claude Code writes the questions here.';
+
+/** After Send answers: the round shows as sent, and staff pick what comes next. */
+export const GRILL_FINISH = 'Finish grilling';
+export const GRILL_NEXT_ROUND = 'Next round';
+export const GRILL_FINISHING_DIVIDER = 'FINISHING';
+export const GRILL_FINISHING_TITLE = 'Writing the closing summary';
+export const GRILL_FINISHING_HELPER: Record<GrillScope, string> = {
+  milestone:
+    "The runner's Claude Code is writing the closing summary from every round and saving it to the milestone Brief. It asks no more questions.",
+  project:
+    "The runner's Claude Code is writing the closing summary from every round and saving it to this project. It asks no more questions.",
+};
+export const GRILL_ENDED_TITLE = 'Claude ended grilling';
+
+/** The read-only transcript. */
+export const GRILL_TRANSCRIPT_HEAD = 'TRANSCRIPT · READ ONLY';
+export const GRILL_OPEN_READ_ONLY = 'Open read only';
+export const GRILL_SUMMARY_DIVIDER = 'SUMMARY';
+export const GRILL_SUMMARY_TITLE = 'Summary';
 
 /** The runner name in the Runner field, or the fallback when none has claimed it. */
 export const GRILL_RUNNER_NONE = 'None yet';
@@ -196,22 +233,95 @@ export function isStalled(session: Pick<GrillSessionData, 'status' | 'wait'>): b
 }
 
 /** Which Figma state a session shows. `undefined` is not read yet; `null` is no session. */
-export function grillViewState(session: Pick<GrillSessionData, 'status' | 'rounds'> | null | undefined): GrillViewState {
+export function grillViewState(
+  session: Pick<GrillSessionData, 'status' | 'rounds' | 'finishRequested'> | null | undefined,
+): GrillViewState {
   if (session === undefined) return 'loading';
   if (!session) return 'none';
   switch (session.status) {
     case 'queued':
-      return 'queued';
+      return session.finishRequested ? 'finishing' : 'queued';
     case 'running':
-      return 'thinking';
+      return session.finishRequested ? 'finishing' : 'thinking';
     case 'awaiting_answers':
       return session.rounds.length > 1 ? 'history' : 'questions';
+    case 'answered':
+      return 'answered';
     case 'done':
       return 'done';
     case 'failed':
     case 'cancelled':
       return 'failed';
   }
+}
+
+/** Next round shows on an answered session until it holds 12 rounds; then only Finish grilling. */
+export function canNextRound(session: Pick<GrillSessionData, 'status' | 'rounds'>): boolean {
+  return session.status === 'answered' && session.rounds.length < GRILL_MAX_ROUNDS;
+}
+
+/** "SENT · ROUND 2 OF 12" under the last answer of a sent round. */
+export function sentLine(session: Pick<GrillSessionData, 'rounds'>): string {
+  return `SENT · ROUND ${session.rounds.length} OF ${GRILL_MAX_ROUNDS}`;
+}
+
+/** The footer line beside Finish grilling and Next round. */
+export function answeredHelper(session: Pick<GrillSessionData, 'status' | 'rounds'>): string {
+  if (canNextRound(session)) return `Round ${session.rounds.length} sent. Start another round or finish.`;
+  return `${GRILL_MAX_ROUNDS} of ${GRILL_MAX_ROUNDS} rounds. Finish grilling to write the brief.`;
+}
+
+/** A done session staff did not finish: Claude ended it on its own. */
+export function endedByClaude(session: Pick<GrillSessionData, 'status' | 'finishRequested'>): boolean {
+  return session.status === 'done' && session.finishRequested !== true;
+}
+
+/** The body of the ended bubble. */
+export function endedHelper(scope: GrillScope, session: Pick<GrillSessionData, 'rounds'>): string {
+  const rounds = plural(answeredRounds(session).length, 'round', 'rounds');
+  return scope === 'milestone'
+    ? `Claude had no more questions after ${rounds}. The summary is saved to the milestone Brief, and planning starts now.`
+    : `Claude had no more questions after ${rounds}. The summary is saved to this project.`;
+}
+
+/** One question in the transcript, with its recommended answer and the answer staff gave. */
+export type TranscriptQuestion = { question: GrillQuestion; answer: GrillAnswer | null };
+export type TranscriptRound = { number: number; questions: TranscriptQuestion[]; answered: number };
+
+/** Every round, oldest first, with its questions, recommended answers and answers. */
+export function transcriptRounds(session: Pick<GrillSessionData, 'rounds'>): TranscriptRound[] {
+  return session.rounds.map((round, index) => ({
+    number: index + 1,
+    questions: round.questions.map((question) => ({ question, answer: round.answers?.find((a) => a.id === question.id) ?? null })),
+    answered: round.answers?.length ?? 0,
+  }));
+}
+
+/** "20 Dec 2026", in Eastern time like the rest of the Portal. */
+export function grillDate(at: number): string {
+  const parts = new Intl.DateTimeFormat('en-GB', { timeZone: 'America/New_York', day: 'numeric', month: 'short', year: 'numeric' }).formatToParts(at);
+  const get = (type: Intl.DateTimeFormatPartTypes) => parts.find((part) => part.type === type)?.value ?? '';
+  return `${get('day')} ${get('month')} ${get('year')}`;
+}
+
+/** "Saved to the milestone Brief on 20 Dec 2026." over the transcript summary. */
+export function transcriptSavedLine(scope: GrillScope, session: Pick<GrillSessionData, 'updatedAt'>): string {
+  return `${scope === 'milestone' ? 'Saved to the milestone Brief' : 'Saved to this project'} on ${grillDate(session.updatedAt)}.`;
+}
+
+/** "2 sessions · newest first". */
+export function transcriptSessionsLine(count: number): string {
+  return `${plural(count, 'session', 'sessions')} · newest first`;
+}
+
+/** "SESSION 2 · VIEWING" or "SESSION 1". Sessions are numbered oldest first. */
+export function transcriptSessionLabel(number: number, viewing: boolean): string {
+  return viewing ? `SESSION ${number} · VIEWING` : `SESSION ${number}`;
+}
+
+/** "20 Dec 2026 · 2 rounds · 5 answers". */
+export function transcriptSessionLine(session: Pick<GrillSessionData, 'createdAt' | 'rounds'>): string {
+  return `${grillDate(session.createdAt)} · ${doneCountLine(session)}`;
 }
 
 /** The round staff answer now: the last one, while it has no answers. */
@@ -435,7 +545,12 @@ export const GRILL_PREVIEW_STATES = [
   'history',
   'sending',
   'send-error',
+  'answered',
+  'answered-last',
+  'finishing',
   'done',
+  'ended',
+  'transcript',
   'failed',
 ] as const;
 
@@ -514,6 +629,15 @@ function fixtureRoundOne(): GrillRound {
   return { questions: ROUND_ONE, answers: ROUND_ONE_ANSWERS };
 }
 
+const ROUND_TWO_ANSWERS: GrillAnswer[] = [
+  { id: 'slow', answer: 'Flag only for now.', acceptedRecommended: true },
+  { id: 'tokens', answer: 'Both, with the cost in USD.', acceptedRecommended: true },
+];
+
+function fixtureRoundTwo(): GrillRound {
+  return { questions: ROUND_TWO, answers: ROUND_TWO_ANSWERS };
+}
+
 /** One fixture session per Figma state, for `?grillSession=` previews. */
 export function fixtureGrillSession(state: Exclude<GrillViewState, 'none' | 'loading'>, scope: GrillScope, now = FIXTURE_AT): GrillSessionData {
   const base = { _id: `fixture-grill-${scope}`, createdAt: now - 5 * 60_000, updatedAt: now, runnerId: null, wait: null };
@@ -533,19 +657,20 @@ export function fixtureGrillSession(state: Exclude<GrillViewState, 'none' | 'loa
       return { ...base, status: 'awaiting_answers', rounds: [{ questions: ROUND_ONE }] };
     case 'history':
       return { ...base, status: 'awaiting_answers', rounds: [fixtureRoundOne(), { questions: ROUND_TWO }] };
-    case 'done':
+    case 'answered':
+      return { ...base, status: 'answered', rounds: [fixtureRoundOne(), fixtureRoundTwo()] };
+    case 'finishing':
       return {
         ...base,
-        status: 'done',
-        rounds: [
-          fixtureRoundOne(),
-          { questions: ROUND_TWO, answers: [
-            { id: 'slow', answer: 'Flag only for now.', acceptedRecommended: true },
-            { id: 'tokens', answer: 'Both, with the cost in USD.', acceptedRecommended: true },
-          ] },
-        ],
-        summary: FIXTURE_SUMMARY[scope],
+        status: 'running',
+        finishRequested: true,
+        rounds: [fixtureRoundOne()],
+        updatedAt: now - 40_000,
+        runnerId: 'Studio Mac',
+        wait: { reason: 'working', onlineRunners: 1 },
       };
+    case 'done':
+      return { ...base, status: 'done', finishRequested: true, rounds: [fixtureRoundOne(), fixtureRoundTwo()], summary: FIXTURE_SUMMARY[scope] };
     case 'failed':
       return {
         ...base,
@@ -578,11 +703,15 @@ export type GrillPreview = {
   sendError: boolean;
   confirmCancel: boolean;
   noRepo: boolean;
+  /** The read-only transcript. */
+  readOnly: boolean;
+  /** Transcript only: every session on the target, newest first. */
+  sessions?: GrillSessionData[];
 };
 
 /** The fixture for a preview state. */
 export function fixturePreview(state: GrillPreviewState, scope: GrillScope, now = FIXTURE_AT): GrillPreview {
-  const flags = { drafts: fixtureDrafts(state), sending: false, sendError: false, confirmCancel: false, noRepo: false };
+  const flags = { drafts: fixtureDrafts(state), sending: false, sendError: false, confirmCancel: false, noRepo: false, readOnly: false };
   const queued = (reason: GrillWaitReason, ago: number, onlineRunners: number): GrillSessionData => ({
     ...fixtureGrillSession('queued', scope, now),
     updatedAt: now - ago,
@@ -612,6 +741,25 @@ export function fixturePreview(state: GrillPreviewState, scope: GrillScope, now 
       return { ...flags, session: fixtureGrillSession('history', scope, now), sending: true };
     case 'send-error':
       return { ...flags, session: fixtureGrillSession('history', scope, now), sendError: true };
+    case 'answered-last': {
+      // Round 12 sent: rounds 1 to 10 as round one, then the two Figma rounds.
+      const rounds = [...Array.from({ length: GRILL_MAX_ROUNDS - 1 }, fixtureRoundOne), fixtureRoundTwo()];
+      return { ...flags, session: { ...fixtureGrillSession('answered', scope, now), rounds } };
+    }
+    case 'ended':
+      return { ...flags, session: { ...fixtureGrillSession('done', scope, now), finishRequested: undefined } };
+    case 'transcript': {
+      const latest = fixtureGrillSession('done', scope, now);
+      const earlier: GrillSessionData = {
+        ...latest,
+        _id: `fixture-grill-${scope}-earlier`,
+        createdAt: now - 8 * 24 * 60 * 60_000,
+        updatedAt: now - 8 * 24 * 60 * 60_000 + 10 * 60_000,
+        finishRequested: undefined,
+        rounds: [fixtureRoundOne()],
+      };
+      return { ...flags, session: latest, readOnly: true, sessions: [latest, earlier] };
+    }
     default:
       return { ...flags, session: fixtureGrillSession(state, scope, now) };
   }
