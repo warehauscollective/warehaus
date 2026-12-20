@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
 import { isClientVisibleActivityType } from '@warehaus/portal-sync';
 import { advance, create, decideAsClient, listForClientProject, listForProject, moveProject, ownerChoices, setDueDate, setOwner, setStatus } from '../milestones';
+import { mine, setMogbot } from '../integrationPrefs';
 import { upsertTask } from '../sync/upsert';
 import { PortalAuthError } from './identity';
 import { MemoryCtxError, memoryCtx } from './memoryCtx.testkit';
@@ -244,9 +245,10 @@ describe('task move and client rows', () => {
       status: 'Ready to Ship',
       localPreviewUrl: 'http://localhost:3200',
       figmaUrl: 'https://www.figma.com/design/abc',
-      mogbotUrl: 'mogbot://open?repo=a%2Fb&branch=milestone%2Fx&milestone=m1',
+      mogbotUrl: 'mogbot://open?repo=a%2Fb&branch=milestone%2Fx',
+      runActive: true,
     }, 'client');
-    for (const key of ['approval', 'note', 'approverName', 'decidedAt', 'creator', 'localPreviewUrl', 'figmaUrl', 'mogbotUrl']) {
+    for (const key of ['approval', 'note', 'approverName', 'decidedAt', 'creator', 'localPreviewUrl', 'figmaUrl', 'mogbotUrl', 'runActive']) {
       assert.equal(key in clientView, false, key);
     }
     assert.equal(clientView.creatorName, 'Peter');
@@ -261,63 +263,135 @@ describe('task move and client rows', () => {
     ], ['a', 'b', 'c']), 2);
   });
 
-  it('gives staff the Mogbot link through the real query and never gives it to a client', async () => {
+  it('gives a connected staff member the Mogbot link through the real query and never gives it to a client', async () => {
     const t = memoryCtx();
     t.actor('client');
     const orgId = t.rows('clients').find((row) => row.slug === 'northwind')!._id as string;
     const projectId = seedProject(t, orgId, { agentRepo: 'warehauscollective/warehaus' });
-    const vercel = 'https://warehaus-portal-git-milestone-launch-warehaus-collective.vercel.app';
     const building = seedMilestone(t, orgId, projectId, {
       status: 'Building',
       branch: 'milestone/launch',
       publishToWarehaus: true,
-      previewUrl: vercel,
+      previewUrl: 'https://warehaus-portal-git-milestone-launch-warehaus-collective.vercel.app',
       localPreviewUrl: 'http://localhost:3100',
     });
-    const ready = seedMilestone(t, orgId, projectId, { status: 'Ready to Ship', branch: 'milestone/ready', publishToWarehaus: true });
-    const planning = seedMilestone(t, orgId, projectId, { status: 'Planning', branch: 'milestone/plan', publishToWarehaus: true });
+    const idea = seedMilestone(t, orgId, projectId, { status: 'Idea', branch: 'milestone/idea', publishToWarehaus: true });
+    const parked = seedMilestone(t, orgId, projectId, { status: 'Parked', branch: 'milestone/parked', publishToWarehaus: true });
+    const shipped = seedMilestone(t, orgId, projectId, { status: 'Shipped', branch: 'milestone/shipped', publishToWarehaus: true });
     const noBranch = seedMilestone(t, orgId, projectId, { status: 'Building', publishToWarehaus: true });
+    const link = (branch: string) => `mogbot://open?repo=warehauscollective%2Fwarehaus&branch=${encodeURIComponent(branch)}`;
+    const list = async () => {
+      const views = await t.call<Array<Record<string, unknown>>>(listForProject, { projectId }, { as: 'staff' });
+      return new Map(views.map((view) => [view.id as string, view]));
+    };
 
-    const staff = await t.call<Array<Record<string, unknown>>>(listForProject, { projectId }, { as: 'staff' });
-    const byId = new Map(staff.map((view) => [view.id as string, view]));
-    assert.equal(
-      byId.get(building)?.mogbotUrl,
-      `mogbot://open?repo=warehauscollective%2Fwarehaus&branch=milestone%2Flaunch&milestone=${encodeURIComponent(building)}&preview=${encodeURIComponent(vercel)}&local=${encodeURIComponent('http://localhost:3100')}`,
-    );
-    assert.equal(byId.get(ready)?.mogbotUrl, `mogbot://open?repo=warehauscollective%2Fwarehaus&branch=milestone%2Fready&milestone=${encodeURIComponent(ready)}`);
-    assert.equal(byId.get(planning)?.mogbotUrl, null);
+    // Not connected: no link on any milestone.
+    for (const view of (await list()).values()) assert.equal(view.mogbotUrl, null);
+
+    await t.call(setMogbot, { connected: true }, { as: 'staff' });
+    t.reads.reset();
+    const byId = await list();
+    assert.equal(byId.get(building)?.mogbotUrl, link('milestone/launch'));
+    assert.equal(byId.get(idea)?.mogbotUrl, link('milestone/idea'));
+    assert.equal(byId.get(parked)?.mogbotUrl, link('milestone/parked'));
+    assert.equal(byId.get(shipped)?.mogbotUrl, null);
     assert.equal(byId.get(noBranch)?.mogbotUrl, null);
+    // The viewer's switch is one indexed read per query, not one per milestone.
+    const prefReads = t.reads.all.filter((read) => read.table === 'integrationPrefs');
+    assert.equal(prefReads.length, 1);
+    assert.equal(prefReads[0]?.index, 'by_contactId');
+    assert.notEqual(prefReads[0]?.terminal, 'collect');
+    assert.equal(t.reads.unindexed().length, 0);
+    // A run is going while Building (queued for the runner), none on Idea.
+    assert.equal(byId.get(building)?.runActive, true);
+    assert.equal(byId.get(idea)?.runActive, false);
+    assert.equal(byId.get(shipped)?.runActive, false);
+
+    // The switch is per person: another staff member who never connected sees no link.
+    const other = await t.call<Array<Record<string, unknown>>>(listForProject, { projectId }, { as: 'peter' });
+    for (const view of other) assert.equal(view.mogbotUrl, null);
+
+    // Remove hides it again.
+    await t.call(setMogbot, { connected: false }, { as: 'staff' });
+    for (const view of (await list()).values()) assert.equal(view.mogbotUrl, null);
 
     const client = await t.call<Array<Record<string, unknown>>>(listForClientProject, { projectId }, { as: 'client' });
-    assert.equal(client.length, 4);
-    for (const view of client) assert.equal('mogbotUrl' in view, false);
+    assert.equal(client.length, 5);
+    for (const view of client) {
+      assert.equal('mogbotUrl' in view, false);
+      assert.equal('runActive' in view, false);
+    }
     assert.doesNotMatch(JSON.stringify(client), /mogbot:/);
   });
 
-  it('builds the Mogbot link only for staff, in Building or Ready to Ship, with a repo, a branch and a safe preview', () => {
+  it('hides the Mogbot link without the project repo', async () => {
+    const t = memoryCtx();
+    t.actor('client');
+    const orgId = t.rows('clients').find((row) => row.slug === 'northwind')!._id as string;
+    const projectId = seedProject(t, orgId, {});
+    seedMilestone(t, orgId, projectId, { status: 'Building', branch: 'milestone/launch', publishToWarehaus: true });
+    await t.call(setMogbot, { connected: true }, { as: 'staff' });
+    const views = await t.call<Array<Record<string, unknown>>>(listForProject, { projectId }, { as: 'staff' });
+    assert.equal(views.length, 1);
+    assert.equal(views[0]?.mogbotUrl, null);
+  });
+
+  it('builds the Mogbot link only for a connected staff member, off Shipped, with a repo and a branch', () => {
     const base = {
       audience: 'staff' as const,
       status: 'Ready to Ship',
-      milestoneId: 'm1',
       agentRepo: 'owner/repo',
       branch: 'milestone/x',
+      connected: true,
     };
-    assert.equal(milestoneMogbotUrl(base), 'mogbot://open?repo=owner%2Frepo&branch=milestone%2Fx&milestone=m1');
+    assert.equal(milestoneMogbotUrl(base), 'mogbot://open?repo=owner%2Frepo&branch=milestone%2Fx');
     assert.equal(milestoneMogbotUrl({ ...base, audience: 'client' }), null);
-    for (const status of ['Idea', 'Planning', 'Awaiting Go', 'Shipped', 'Parked']) {
-      assert.equal(milestoneMogbotUrl({ ...base, status }), null, status);
+    assert.equal(milestoneMogbotUrl({ ...base, connected: false }), null);
+    for (const status of ['Idea', 'Planning', 'Awaiting Go', 'Building', 'Ready to Ship', 'Parked']) {
+      assert.equal(milestoneMogbotUrl({ ...base, status }), 'mogbot://open?repo=owner%2Frepo&branch=milestone%2Fx', status);
     }
+    assert.equal(milestoneMogbotUrl({ ...base, status: 'Shipped' }), null);
     assert.equal(milestoneMogbotUrl({ ...base, agentRepo: null }), null);
     assert.equal(milestoneMogbotUrl({ ...base, branch: undefined }), null);
-    // An older row with localhost in previewUrl reads as the local preview.
-    assert.equal(
-      milestoneMogbotUrl({ ...base, previewUrl: 'http://localhost:3200' }),
-      `mogbot://open?repo=owner%2Frepo&branch=milestone%2Fx&milestone=m1&local=${encodeURIComponent('http://localhost:3200')}`,
-    );
-    // A Vercel link that fails the staff attach check gives no link at all.
-    for (const previewUrl of ['https://warehaus-portal.vercel.app', 'https://unique-turtle-383.convex.cloud', 'https://example.com']) {
-      assert.equal(milestoneMogbotUrl({ ...base, previewUrl }), null, previewUrl);
-    }
+  });
+});
+
+describe('Mogbot connection', () => {
+  it('round-trips setMogbot and mine with bounded indexed reads and skips no-op writes', async () => {
+    const t = memoryCtx();
+    assert.deepEqual(await t.call(mine, {}, { as: 'staff' }), { mogbot: false });
+    assert.deepEqual(t.reads.unbounded(), []);
+    assert.deepEqual(t.reads.unindexed(), []);
+
+    // Remove with no row writes nothing.
+    await t.call(setMogbot, { connected: false }, { as: 'staff' });
+    assert.equal(t.rows('integrationPrefs').length, 0);
+
+    assert.deepEqual(await t.call(setMogbot, { connected: true }, { as: 'staff' }), { mogbot: true });
+    assert.deepEqual(await t.call(mine, {}, { as: 'staff' }), { mogbot: true });
+    const [row] = t.rows('integrationPrefs');
+    assert.equal(t.rows('integrationPrefs').length, 1);
+
+    // Same value again: no write.
+    await t.call(setMogbot, { connected: true }, { as: 'staff' });
+    assert.deepEqual(t.rows('integrationPrefs'), [row]);
+
+    await t.call(setMogbot, { connected: false }, { as: 'staff' });
+    assert.deepEqual(await t.call(mine, {}, { as: 'staff' }), { mogbot: false });
+    assert.equal(t.rows('integrationPrefs').length, 1);
+    assert.equal(t.rows('integrationPrefs')[0]?.mogbot, false);
+
+    // Per person: Peter's switch is his own.
+    assert.deepEqual(await t.call(mine, {}, { as: 'peter' }), { mogbot: false });
+    assert.deepEqual(t.reads.unbounded(), []);
+    assert.deepEqual(t.reads.unindexed(), []);
+  });
+
+  it('refuses clients', async () => {
+    const t = memoryCtx();
+    await assert.rejects(t.call(mine, {}, { as: 'client' }), PortalAuthError);
+    await assert.rejects(t.call(setMogbot, { connected: true }, { as: 'client' }), PortalAuthError);
+    assert.equal(t.rows('integrationPrefs').length, 0);
   });
 });
 

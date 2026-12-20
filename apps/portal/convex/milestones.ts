@@ -173,7 +173,8 @@ import {
   saveMilestoneBrief as saveMilestoneBriefWork,
   startGrilling as startGrillingWork,
 } from './_lib/milestoneGrillStore';
-import { milestoneBuildRun } from './_lib/buildRunRead';
+import { milestoneBuildRun, milestoneRunActive } from './_lib/buildRunRead';
+import { mogbotConnected } from './integrationPrefs';
 
 const statusArg = v.union(
   v.literal('Idea'),
@@ -427,6 +428,8 @@ function roadmapDesignGate(inputs: readonly RoadmapTaskInput[], milestone: Doc<'
 type RoadmapShared = {
   inputsById: ReadonlyMap<string, RoadmapTaskInput>;
   resourceChoices: { id: string; title: string }[] | null;
+  /** Staff only: the viewer has connected Mogbot on the Account page. Read once per query. */
+  mogbotConnected: boolean;
 };
 
 async function roadmapShared(
@@ -435,10 +438,14 @@ async function roadmapShared(
   tasks: readonly Doc<'tasks'>[],
   audience: 'staff' | 'client',
   orgVisible: boolean,
+  /** The signed-in contact, for the staff Mogbot switch. */
+  viewerContactId: Id<'contacts'> | null = null,
 ): Promise<RoadmapShared> {
   const inputs = await roadmapTasks(ctx, project.orgId, tasks, audience, orgVisible);
   const inputsById = new Map(inputs.map((input) => [input.id as string, input]));
-  if (audience !== 'staff') return { inputsById, resourceChoices: null };
+  if (audience !== 'staff') return { inputsById, resourceChoices: null, mogbotConnected: false };
+  // One indexed read per query, never per milestone.
+  const connected = viewerContactId ? await mogbotConnected(ctx, viewerContactId) : false;
   const choices = await ctx.db
     .query('sharedResources')
     .withIndex('by_orgId', (q) => q.eq('orgId', project.orgId))
@@ -448,7 +455,7 @@ async function roadmapShared(
     .filter((resource) => !resource.projectId || resource.projectId === project._id)
     .map((resource) => ({ id: resource._id, title: resource.title }))
     .sort((a, b) => a.title.localeCompare(b.title));
-  return { inputsById, resourceChoices };
+  return { inputsById, resourceChoices, mogbotConnected: connected };
 }
 
 async function toRoadmap(
@@ -529,12 +536,11 @@ async function toRoadmap(
           mogbotUrl: milestoneMogbotUrl({
             audience,
             status: milestone.status,
-            milestoneId: milestone._id,
             agentRepo,
             branch: milestone.branch,
-            previewUrl: milestone.previewUrl,
-            localPreviewUrl: milestone.localPreviewUrl,
+            connected: shared.mogbotConnected,
           }),
+          runActive: await milestoneRunActive(ctx, milestone, buildRun),
         }
       : {}),
     ...(updatedAt != null ? { updatedAt } : {}),
@@ -563,6 +569,7 @@ async function listOnProject(
   project: Doc<'projects'>,
   audience: 'staff' | 'client',
   orgVisible: boolean,
+  viewerContactId: Id<'contacts'> | null = null,
 ): Promise<MilestoneRoadmapView[]> {
   if (audience === 'client' && !clientSeesProject(project, orgVisible)) return [];
   const milestones = await ctx.db
@@ -588,7 +595,7 @@ async function listOnProject(
       .collect()
   ).filter((task) => task.archivedAt == null);
   const deployable = deployTargetFor(project.agentRepo) != null;
-  const shared = await roadmapShared(ctx, project, tasks, audience, orgVisible);
+  const shared = await roadmapShared(ctx, project, tasks, audience, orgVisible, viewerContactId);
   const views: MilestoneRoadmapView[] = [];
   for (const milestone of visible) {
     views.push(await toRoadmap(ctx, milestone, tasks, audience, orgVisible, shared, deployable, project.agentRepo ?? null));
@@ -619,7 +626,7 @@ export const listArchivedForProject = adminQuery({
       .withIndex('by_orgId_projectId', (q) => q.eq('orgId', project.orgId).eq('projectId', project._id))
       .collect();
     const byId = new Map(tasks.map((task) => [task._id as string, task]));
-    const shared = await roadmapShared(ctx, project, tasks, 'staff', true);
+    const shared = await roadmapShared(ctx, project, tasks, 'staff', true, ctx.identity.contactId as Id<'contacts'>);
     const deployable = deployTargetFor(project.agentRepo) != null;
     const views: MilestoneRoadmapView[] = [];
     for (const milestone of milestones) {
@@ -654,7 +661,7 @@ export const listForProject = adminQuery({
   handler: async (ctx, { projectId }) => {
     const project = await ctx.db.get(projectId);
     if (!project) return [];
-    return listOnProject(ctx, project, 'staff', true);
+    return listOnProject(ctx, project, 'staff', true, ctx.identity.contactId as Id<'contacts'>);
   },
 });
 

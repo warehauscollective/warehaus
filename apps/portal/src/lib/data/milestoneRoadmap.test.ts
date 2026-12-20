@@ -5,7 +5,7 @@ import React, { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { MilestoneRoadmapView } from '@convex/_lib/milestones';
 import { FIXTURE_TASKS } from '@/lib/data/fixtures';
-import { applyFixtureMilestonePreview, FIXTURE_MOGBOT_URL, fixtureMilestones, LOCAL_PREVIEW_FIXTURES } from '@/lib/data/milestoneRoadmap';
+import { applyFixtureMilestonePreview, FIXTURE_MOGBOT_RUN_URL, FIXTURE_MOGBOT_URL, fixtureMilestones, LOCAL_PREVIEW_FIXTURES } from '@/lib/data/milestoneRoadmap';
 import {
   inclusiveProgressCopy,
   lastReviewLabel,
@@ -171,6 +171,12 @@ describe('fixture roadmap', () => {
     assert.equal(ready[0]?.review?.previewUrl, 'https://warehaus-portal-git-order-ahead-warehaus-collective.vercel.app');
     assert.equal(ready[0]?.figmaUrl, 'https://www.figma.com/design/TS3DcaCgrIdYf0jhvnMy3k/Portal');
     assert.equal(ready[0]?.mogbotUrl, FIXTURE_MOGBOT_URL);
+    const mogbot = applyFixtureMilestonePreview(staff, '?tiles=mogbot');
+    assert.equal(mogbot[0]?.mogbotUrl, FIXTURE_MOGBOT_URL);
+    assert.equal(mogbot[0]?.runActive, false);
+    assert.equal(mogbot[1]?.mogbotUrl, FIXTURE_MOGBOT_RUN_URL);
+    assert.equal(mogbot[1]?.runActive, true);
+    assert.equal(mogbot.slice(2).every((milestone) => milestone.mogbotUrl === null), true);
     const plain = applyFixtureMilestonePreview(staff, '?tiles=nofigma');
     assert.equal(plain[0]?.localPreviewUrl, 'http://localhost:3201');
     assert.equal(plain[0]?.figmaUrl ?? null, null);
@@ -477,7 +483,7 @@ describe('roadmap markup', () => {
       staff: true,
       milestone: tileMilestone({ localPreviewUrl: 'http://localhost:3200', mogbotUrl: FIXTURE_MOGBOT_URL }),
     });
-    const mogbotLink = /<a data-testid="milestone-open-in-mogbot"[^>]*href="([^"]+)"[^>]*>[\s\S]*?Open in Mogbot<\/a>/.exec(mogbot);
+    const mogbotLink = /<a data-testid="milestone-open-in-mogbot"[^>]*href="([^"]+)"[^>]*>[\s\S]*?Open in Mogbot<\/span>[\s\S]*?<\/a>/.exec(mogbot);
     assert.ok(mogbotLink, 'Open in Mogbot on the tile');
     assert.equal(mogbotLink[1]?.replaceAll('&amp;', '&'), FIXTURE_MOGBOT_URL);
     assert.equal(/target=/.test(mogbotLink[0]), false);

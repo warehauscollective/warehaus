@@ -1593,6 +1593,17 @@ export default defineSchema({
   }).index('by_contactId', ['contactId']),
 
   /**
+   * Per-user integrations. One row per staff contact. Mogbot stores no secret:
+   * the switch only says whether this person sees Open in Mogbot, on every
+   * device. Portal only: kept off `contacts`, which syncs to Notion.
+   */
+  integrationPrefs: defineTable({
+    contactId: v.id('contacts'),
+    mogbot: v.boolean(),
+    updatedAt: v.number(),
+  }).index('by_contactId', ['contactId']),
+
+  /**
    * The saved project list view: quick filter chip, menu filters and sort.
    * One row per contact. No row means the default view. Portal only: nothing
    * here goes to Notion.
