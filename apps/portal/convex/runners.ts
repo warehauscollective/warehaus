@@ -12,6 +12,8 @@ import type { MutationCtx, QueryCtx } from './_generated/server';
 import { internalMutation, internalQuery } from './_generated/server';
 import { writeEvent } from './agent';
 import { PRODUCTION_DEPLOYMENT } from './_lib/reviewPreview';
+import { LOCAL_PREVIEW_REMOVED_REASON } from './_lib/localPreview';
+import { stopRunnerPreviews } from './_lib/localPreviewStore';
 import {
   PAIRING_BAD_REQUEST,
   PAIRING_MAX_OPEN,
@@ -159,6 +161,8 @@ async function revokeRegistration(ctx: MutationCtx, runnerId: string | null, sum
   const row = runnerId ? await runnerRow(ctx, runnerId) : null;
   if (!row || row.registeredAt == null || !runnerId) return { ok: false as const, error: RUNNER_NOT_REGISTERED };
   await ctx.db.patch(row._id, { tokenHash: undefined, registeredAt: undefined, revokedAt: now });
+  // Its local previews stop with it; it can no longer report them.
+  await stopRunnerPreviews(ctx, runnerId, LOCAL_PREVIEW_REMOVED_REASON);
   const running = await ctx.db
     .query('agentRuns')
     .withIndex('by_runner_status', (q) => q.eq('runnerId', runnerId).eq('status', 'running'))

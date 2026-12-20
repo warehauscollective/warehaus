@@ -23,6 +23,8 @@ export const RUNNER_PATHS = Object.freeze({
   // Milestone form AI assist: claim the oldest queued job, then post its text or why it failed.
   assistClaim: '/agent/assist-claim',
   assistResult: '/agent/assist-result',
+  // Protocol 8: the state of a milestone's automatic local preview, sent only when it changes.
+  localPreview: '/agent/local-preview',
 });
 
 /** The latest runner app build. The app asks between runs, with its runner secret. */
@@ -61,15 +63,20 @@ export const RUNNER_PAIR_PATHS = Object.freeze({
  * design check: a claim can answer with a `design_check` job. Version 7 adds
  * run usage: a task result, a plan, a failed plan, a released run and a design
  * check carry `agent`, the model and effort the run used and, when Claude
- * reported it, its tokens, cost and time. Version 2 still works, one run at a time.
+ * reported it, its tokens, cost and time. Version 8 adds automatic local
+ * previews: claim and ping answers list the `previews` the runner hosts, and
+ * it reports each one's state on `/agent/local-preview` when it changes.
+ * Version 2 still works, one run at a time.
  */
-export const RUNNER_PROTOCOL_VERSION = 7;
+export const RUNNER_PROTOCOL_VERSION = 8;
 /** The first version that honours `stop`. The Portal offers Stop run only on a run from such a runner. */
 export const STOP_RUN_PROTOCOL = 5;
 /** The first version that takes a design check. An older runner is never handed one. */
 export const DESIGN_CHECK_PROTOCOL = 6;
 /** The first version that sends `agent` with a run's result. */
 export const RUN_USAGE_PROTOCOL = 7;
+/** The first version that hosts automatic local previews. An older runner gets the default link and the command. */
+export const LOCAL_PREVIEW_PROTOCOL = 8;
 /**
  * The first version that can work a grilling turn. Grilling shipped on
  * version 7 and is switched on by `grilling: true` on a claim, not a new

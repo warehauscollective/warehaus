@@ -151,7 +151,8 @@ describe('a runner holding a deploy diagnosis', () => {
       assert.deepEqual(t.row(deployId), deploy);
       assert.deepEqual(t.row(milestoneId), milestone);
       assert.deepEqual(t.scheduled, []);
-      assert.deepEqual(landed, ['agent.claimNext', 'agent.reportDeployResolve']);
+      // A protocol 8 claim also reads the local previews the runner hosts.
+      assert.deepEqual(landed, ['agent.claimNext', 'agent.hostedLocalPreviews', 'agent.reportDeployResolve']);
     }
   });
 });

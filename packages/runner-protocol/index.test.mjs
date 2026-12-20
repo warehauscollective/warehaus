@@ -26,6 +26,7 @@ import {
   RUN_CAUSES,
   RUN_USAGE_COUNTS,
   RUN_USAGE_PROTOCOL,
+  LOCAL_PREVIEW_PROTOCOL,
   STOP_RUN_PROTOCOL,
   cleanupRequests,
   isMilestoneBranch,
@@ -118,9 +119,15 @@ describe('run usage contract', () => {
   const agent = { model: 'claude-opus-5-5', effort: 'medium', usage };
 
   it('bumps the protocol for usage', () => {
-    assert.equal(RUNNER_PROTOCOL_VERSION, RUN_USAGE_PROTOCOL);
+    assert.ok(RUNNER_PROTOCOL_VERSION >= RUN_USAGE_PROTOCOL);
     assert.ok(RUN_USAGE_PROTOCOL > DESIGN_CHECK_PROTOCOL);
     assert.deepEqual(Object.keys(usage).filter((key) => key !== 'model'), [...RUN_USAGE_COUNTS]);
+  });
+
+  it('bumps the protocol for local previews', () => {
+    assert.equal(RUNNER_PROTOCOL_VERSION, LOCAL_PREVIEW_PROTOCOL);
+    assert.ok(LOCAL_PREVIEW_PROTOCOL > RUN_USAGE_PROTOCOL);
+    assert.equal(RUNNER_PATHS.localPreview, '/agent/local-preview');
   });
 
   it('tidies the agent shape', () => {
