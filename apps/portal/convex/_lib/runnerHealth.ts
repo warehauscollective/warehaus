@@ -7,6 +7,7 @@
  * runner is online, points to the runner app on the Mac. Staff never see a
  * terminal command: set-up, updates and removal all happen in the app.
  */
+import { USAGE_LIMITS_PROTOCOL } from '@warehaus/runner-protocol';
 
 /** A runner seen inside this window reads as Ready. After it, Offline. */
 export const RUNNER_READY_WITHIN_MS = 10 * 60_000;
@@ -26,7 +27,176 @@ export type RunnerHealthRunner = {
    * (`appUpdatePhase` in packages/runner-protocol). Absent until the Portal stores it.
    */
   appUpdate?: RunnerAppUpdate | null;
+  /**
+   * The plan limits used by the Claude and Cursor accounts signed in on the
+   * runner's Mac (protocol 9, ADR-0012). Null until a protocol 9 runner reports.
+   */
+  usageLimits?: RunnerUsageLimits | null;
+  /** When the Portal stored `usageLimits`. Null until then. */
+  usageReportedAt?: number | null;
 };
+
+/** One plan limit: percent used (0-100) and when it resets, epoch ms or null. */
+export type RunnerUsageLimit = { window: 'five_hour' | 'seven_day'; usedPercent: number; resetsAt: number | null };
+/** One tool's usage: its limits, or unavailable with why. Never an estimate. */
+export type RunnerUsageTool = { limits: RunnerUsageLimit[] } | { unavailable: true; reason?: string };
+/** The usage a runner reported, per tool. */
+export type RunnerUsageLimits = { claude: RunnerUsageTool; cursor: RunnerUsageTool };
+
+/** The Portal stores a runner's usage at most once in this window. */
+export const RUNNER_USAGE_WRITE_MS = 5 * 60_000;
+
+function sameUsageTool(a: RunnerUsageTool, b: RunnerUsageTool): boolean {
+  if ('limits' in a && 'limits' in b) {
+    return (
+      a.limits.length === b.limits.length &&
+      a.limits.every((limit, index) => {
+        const other = b.limits[index];
+        return limit.window === other.window && limit.usedPercent === other.usedPercent && limit.resetsAt === other.resetsAt;
+      })
+    );
+  }
+  if ('unavailable' in a && 'unavailable' in b) return (a.reason ?? null) === (b.reason ?? null);
+  return false;
+}
+
+/** Whether two usage reports say the same thing. */
+export function sameRunnerUsage(a: RunnerUsageLimits, b: RunnerUsageLimits): boolean {
+  return sameUsageTool(a.claude, b.claude) && sameUsageTool(a.cursor, b.cursor);
+}
+
+/**
+ * The `agentRunners` patch for a usage report from a ping, or null. Written
+ * only when the stored report is missing or RUNNER_USAGE_WRITE_MS old or more,
+ * and only when the report differs from the stored one. A ping with no report
+ * (a runner below protocol 9) never touches the stored fields.
+ */
+export function runnerUsagePatch(
+  stored: { usageLimits?: RunnerUsageLimits | null; usageReportedAt?: number | null } | null | undefined,
+  usage: RunnerUsageLimits | null | undefined,
+  now: number,
+): { usageLimits: RunnerUsageLimits; usageReportedAt: number } | null {
+  if (!usage) return null;
+  const reportedAt = stored?.usageReportedAt;
+  if (reportedAt != null && now - reportedAt < RUNNER_USAGE_WRITE_MS) return null;
+  if (stored?.usageLimits && sameRunnerUsage(stored.usageLimits, usage)) return null;
+  return { usageLimits: usage, usageReportedAt: now };
+}
+
+/** A usage report older than this, or a runner offline, mutes the bar. */
+export const RUNNER_USAGE_STALE_MS = 15 * 60_000;
+
+export const RUNNER_USAGE_HEADING = 'USAGE';
+export const RUNNER_USAGE_NONE = 'Usage not available';
+export const RUNNER_USAGE_UPDATE = 'Update the runner to see usage';
+export const RUNNER_USAGE_DETAILS = 'Runner details';
+
+const USAGE_TOOLS = [
+  { key: 'claude', name: 'Claude' },
+  { key: 'cursor', name: 'Cursor' },
+] as const;
+
+/** Reset windows the bar may show, shortest first. Claude's 5-hour session is left out (ADR-0012). */
+const USAGE_BAR_WINDOWS: readonly { window: RunnerUsageLimit['window']; label: string }[] = [{ window: 'seven_day', label: 'weekly' }];
+
+/** One runner's usage bar in the Runner chip's hover (ADR-0012). Never an estimate. */
+export type RunnerUsageBar = {
+  /** The runner id. Shown only when the project has more than one runner. */
+  name: string;
+  /** `Claude · weekly`. Null unless state is ok. */
+  label: string | null;
+  /** 0 to 100, as the tool printed it. Null unless state is ok. */
+  usedPercent: number | null;
+  /** Epoch ms, or null when the tool printed no reset time. */
+  resetsAt: number | null;
+  /** Tools with no figure for the bar: `Cursor`. */
+  notAvailable: string[];
+  /** Runner offline, or the report older than RUNNER_USAGE_STALE_MS. */
+  muted: boolean;
+  /** ok: a bar. none: no figures at all. update: the runner is below USAGE_LIMITS_PROTOCOL. */
+  state: 'ok' | 'none' | 'update';
+  /** When the figures were last confirmed, for `as of`. Null with no report. */
+  asOf: number | null;
+};
+
+/**
+ * One bar per runner, for the staff-only usage popover on the Runner chip.
+ * The bar shows the limit with the shortest reset window across Claude and
+ * Cursor, Claude's 5-hour session left out; on the same window the higher
+ * percent shows (Peter's design approval, 2026-12-20, ADR-0012). A tool with
+ * no figure is listed in `notAvailable`; nothing is ever estimated.
+ *
+ * `usageReportedAt` is when the figures last changed: an identical report is
+ * never rewritten. A runner on protocol 9 or later sends its report on every
+ * ping, so its last ping confirms the stored figures too, and `asOf` is the
+ * later of the two.
+ */
+export function runnerUsageBars(view: RunnerHealthView, now: number): RunnerUsageBar[] {
+  return view.runners.map((runner) => {
+    const offline = runner.lastSeenAt == null || now - runner.lastSeenAt >= RUNNER_READY_WITHIN_MS;
+    const base = { name: runner.id, label: null, usedPercent: null, resetsAt: null };
+    if ((runner.protocolVersion ?? 0) < USAGE_LIMITS_PROTOCOL) {
+      return { ...base, notAvailable: [], muted: offline, state: 'update' as const, asOf: null };
+    }
+    const usage = runner.usageLimits;
+    const reportedAt = usage ? (runner.usageReportedAt ?? null) : null;
+    const asOf = reportedAt == null ? null : Math.max(reportedAt, runner.lastSeenAt ?? reportedAt);
+    const muted = offline || asOf == null || now - asOf > RUNNER_USAGE_STALE_MS;
+    let best: { tool: string; window: string; limit: RunnerUsageLimit; rank: number } | null = null;
+    const notAvailable: string[] = [];
+    for (const tool of USAGE_TOOLS) {
+      const report = usage?.[tool.key];
+      const limits = report && 'limits' in report ? report.limits : [];
+      let found = false;
+      for (const [rank, { window, label }] of USAGE_BAR_WINDOWS.entries()) {
+        for (const limit of limits) {
+          if (limit.window !== window) continue;
+          found = true;
+          if (!best || rank < best.rank || (rank === best.rank && limit.usedPercent > best.limit.usedPercent)) {
+            best = { tool: tool.name, window: label, limit, rank };
+          }
+        }
+      }
+      if (!found) notAvailable.push(tool.name);
+    }
+    if (!best) return { ...base, notAvailable, muted, state: 'none' as const, asOf };
+    return {
+      name: runner.id,
+      label: `${best.tool} · ${best.window}`,
+      usedPercent: Math.min(100, Math.max(0, best.limit.usedPercent)),
+      resetsAt: best.limit.resetsAt,
+      notAvailable,
+      muted,
+      state: 'ok' as const,
+      asOf,
+    };
+  });
+}
+
+/** `Cursor: not available`. */
+export function usageNotAvailableLine(tool: string): string {
+  return `${tool}: not available`;
+}
+
+/** `62%`. */
+export function usagePercentLabel(usedPercent: number): string {
+  return `${Math.round(usedPercent)}%`;
+}
+
+/**
+ * `Resets Thu 9:00 AM` inside the next week, `Resets Jan 1` after it. Null
+ * with no reset time. `timeZone` is the viewer's unless given (tests).
+ */
+export function usageResetLabel(resetsAt: number | null, now: number, timeZone?: string): string | null {
+  if (resetsAt == null) return null;
+  const date = new Date(resetsAt);
+  if (resetsAt - now < 7 * 24 * 60 * 60_000) {
+    const day = new Intl.DateTimeFormat('en-US', { timeZone, weekday: 'short' }).format(date);
+    const time = new Intl.DateTimeFormat('en-US', { timeZone, hour: 'numeric', minute: '2-digit' }).format(date).replace(/\u202f/g, ' ');
+    return `Resets ${day} ${time}`;
+  }
+  return `Resets ${new Intl.DateTimeFormat('en-US', { timeZone, month: 'short', day: 'numeric' }).format(date)}`;
+}
 
 /** The Mac app's self-update phase. `version` on downloading, ready and installing; `reason` on failed. */
 export type RunnerAppUpdate = {

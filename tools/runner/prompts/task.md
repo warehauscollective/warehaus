@@ -28,6 +28,12 @@ Task {{taskOrder}}: **{{taskTitle}}**
 
 {{taskDetail}}
 
+## Staff answer
+
+The last run of this task stopped on the question below, and staff answered it with Answer and rerun. The answer is settled: act on it, and where it and the task detail disagree, follow the answer. Do not stop on the same question again.
+
+{{rerunAnswer}}
+
 {{kindRules}}
 
 ## Rules

@@ -108,7 +108,7 @@ import { syncDesignAsk } from './_lib/designGateStore';
 import { loadClaimableTasks, loadLinkedTasks, loadMilestoneTaskSet, loadedTask, type LoadedTask } from './_lib/milestoneTaskSet';
 import { PortalAuthError } from './_lib/identity';
 import { adminMutation, adminQuery } from './_lib/wrappers';
-import { RUNNER_READY_WITHIN_MS, type RunnerHealthView } from './_lib/runnerHealth';
+import { RUNNER_READY_WITHIN_MS, runnerUsagePatch, type RunnerHealthView } from './_lib/runnerHealth';
 import { latestMacRelease } from './runnerApp';
 import {
   NO_RUNNER_NOTE_SCAN,
@@ -121,6 +121,7 @@ import {
 } from './_lib/runnerRegistry';
 import { recordRunnerGrilling, registeredRunners, runnerAssistPatch, sweepExpiredPairings } from './_lib/runnerRegistryStore';
 import { runnerAppUpdatePatch, runnerAppUpdateValidator } from './_lib/runnerAppUpdate';
+import { runnerUsageLimitsValidator } from './_lib/runnerUsageLimits';
 import { RUNNER_PROTOCOL_MIN, STOP_RUN_PROTOCOL, deployDiagnosis, designCheckReport, isCursorKeyBlock } from '@warehaus/runner-protocol';
 import { aliveWriteDue } from './_lib/buildRun';
 import { PRODUCTION_DEPLOYMENT } from './_lib/reviewPreview';
@@ -291,8 +292,10 @@ export const touchRunner = internalMutation({
     appUpdate: v.optional(runnerAppUpdateValidator),
     /** Protocol 8, on a claim or a ping: answer with the local previews this runner hosts. */
     previews: v.optional(v.boolean()),
+    /** Protocol 9: the plan limits used on the runner's Mac, from the ping body. At most one write every 5 minutes, only when it changed. */
+    usage: v.optional(runnerUsageLimitsValidator),
   },
-  handler: async (ctx, { runnerId, tokenHash, protocolVersion, paused, alive, appVersion, assist, appUpdate, previews }) => {
+  handler: async (ctx, { runnerId, tokenHash, protocolVersion, paused, alive, appVersion, assist, appUpdate, previews, usage }) => {
     const now = Date.now();
     const row = await ctx.db
       .query('agentRunners')
@@ -319,18 +322,20 @@ export const touchRunner = internalMutation({
     const app = appChanged ? { appVersion } : {};
     const assistPatch = runnerAssistPatch(row?.assist, assist);
     const updatePatch = runnerAppUpdatePatch(row?.appUpdate, appUpdate);
+    const usagePatch = runnerUsagePatch(row, usage, now);
     // Pausing stops the previews this runner hosts, once, as the pause is stored.
     if (pause?.pausedAt != null) await stopRunnerPreviews(ctx, runnerId, LOCAL_PREVIEW_PAUSED_REASON);
     const hosted = previews && paused !== true ? await hostedPreviews(ctx, runnerId) : null;
     const previewList = hosted ? { previews: hosted } : {};
     if (!decision.write) {
-      if (row && (versionChanged || pause || appChanged || assistPatch || updatePatch)) {
+      if (row && (versionChanged || pause || appChanged || assistPatch || updatePatch || usagePatch)) {
         await ctx.db.patch(row._id, {
           ...(versionChanged ? { protocolVersion } : {}),
           ...(pause ?? {}),
           ...app,
           ...(assistPatch ?? {}),
           ...(updatePatch ?? {}),
+          ...(usagePatch ?? {}),
         });
       }
       return { ok: true as const, registered, ...stops, ...cleanup, ...previewList };
@@ -345,7 +350,8 @@ export const touchRunner = internalMutation({
         !pause &&
         !appChanged &&
         !assistPatch &&
-        !updatePatch;
+        !updatePatch &&
+        !usagePatch;
       if (!same) {
         await ctx.db.patch(row._id, {
           windowStart: decision.windowStart,
@@ -356,6 +362,7 @@ export const touchRunner = internalMutation({
           ...app,
           ...(assistPatch ?? {}),
           ...(updatePatch ?? {}),
+          ...(usagePatch ?? {}),
         });
       }
     } else {
@@ -367,6 +374,7 @@ export const touchRunner = internalMutation({
         ...version,
         ...app,
         ...(appUpdate ? { appUpdate } : {}),
+        ...(usagePatch ?? {}),
       });
     }
     return { ok: true as const, registered, ...stops, ...cleanup, ...previewList };
@@ -2486,6 +2494,9 @@ export const runnerHealth = adminQuery({
       paused: row.pausedAt != null,
       appVersion: row.appVersion ?? null,
       appUpdate: row.appUpdate ?? null,
+      // Protocol 9 usage, staff only: this is an admin query.
+      usageLimits: row.usageLimits ?? null,
+      usageReportedAt: row.usageReportedAt ?? null,
     }));
     if (runners.length === 0) return { ...base, repoSet: true, repo, runnerAllowed: false, runners: [], working: null, building: null };
     let working: RunnerHealthView['working'] = null;

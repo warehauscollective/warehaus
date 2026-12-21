@@ -66,9 +66,13 @@ export const RUNNER_PAIR_PATHS = Object.freeze({
  * reported it, its tokens, cost and time. Version 8 adds automatic local
  * previews: claim and ping answers list the `previews` the runner hosts, and
  * it reports each one's state on `/agent/local-preview` when it changes.
+ * Version 9 adds usage limits (ADR-0012): a ping carries `usage`, the plan
+ * limits used by the Claude and Cursor accounts signed in on the runner's Mac,
+ * cleaned by `usageLimitsReport`. The Portal stores it on the runner record
+ * for the Runner chip's staff-only usage hover.
  * Version 2 still works, one run at a time.
  */
-export const RUNNER_PROTOCOL_VERSION = 8;
+export const RUNNER_PROTOCOL_VERSION = 9;
 /** The first version that honours `stop`. The Portal offers Stop run only on a run from such a runner. */
 export const STOP_RUN_PROTOCOL = 5;
 /** The first version that takes a design check. An older runner is never handed one. */
@@ -77,6 +81,8 @@ export const DESIGN_CHECK_PROTOCOL = 6;
 export const RUN_USAGE_PROTOCOL = 7;
 /** The first version that hosts automatic local previews. An older runner gets the default link and the command. */
 export const LOCAL_PREVIEW_PROTOCOL = 8;
+/** The first version whose pings carry `usage`. An older runner shows "Update the runner to see usage". */
+export const USAGE_LIMITS_PROTOCOL = 9;
 /**
  * The first version that can work a grilling turn. Grilling shipped on
  * version 7 and is switched on by `grilling: true` on a claim, not a new
@@ -458,6 +464,56 @@ export function appUpdatePhase(value) {
   return out;
 }
 
+/** The AI tools whose plan limits a runner reports (ADR-0012). */
+export const USAGE_TOOLS = Object.freeze(['claude', 'cursor']);
+/** The limit windows a runner reports: Claude's 5-hour session and its weekly all-models limit. */
+export const USAGE_WINDOWS = Object.freeze(['five_hour', 'seven_day']);
+export const USAGE_REASON_MAX = 200;
+
+/** Epoch ms from a finite number or an ISO time, or null. */
+function usageResetsAt(value) {
+  if (typeof value === 'number') return Number.isFinite(value) && value > 0 ? value : null;
+  if (typeof value === 'string' && value.trim()) {
+    const at = Date.parse(value);
+    return Number.isFinite(at) && at > 0 ? at : null;
+  }
+  return null;
+}
+
+/** One tool's report: `{ limits }` with at least one known window, else `{ unavailable: true, reason? }`. */
+function usageTool(value) {
+  const unavailable = (reason) => {
+    const text = typeof reason === 'string' ? reason.replace(/\s+/g, ' ').trim().slice(0, USAGE_REASON_MAX) : '';
+    return text ? { unavailable: true, reason: text } : { unavailable: true };
+  };
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return unavailable();
+  if (value.unavailable === true || !Array.isArray(value.limits)) return unavailable(value.reason);
+  const limits = [];
+  for (const limit of value.limits) {
+    if (!limit || typeof limit !== 'object') continue;
+    if (!USAGE_WINDOWS.includes(limit.window)) continue;
+    if (limits.some((kept) => kept.window === limit.window)) continue;
+    const used = limit.usedPercent;
+    if (typeof used !== 'number' || !Number.isFinite(used)) continue;
+    limits.push({ window: limit.window, usedPercent: Math.min(100, Math.max(0, used)), resetsAt: usageResetsAt(limit.resetsAt) });
+  }
+  return limits.length ? { limits } : unavailable();
+}
+
+/**
+ * A clean usage report from a ping (protocol 9), or null. Keeps only the
+ * known tools and windows: `{ claude, cursor }`, each `{ limits: [{ window,
+ * usedPercent, resetsAt }] }` or `{ unavailable: true, reason? }`.
+ * `usedPercent` is clamped to 0-100. `resetsAt` is epoch ms (an ISO time from
+ * the collector is converted) or null. A tool that is missing or malformed is
+ * unavailable, never guessed. Null when the value names neither tool.
+ */
+export function usageLimitsReport(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  if (!USAGE_TOOLS.some((tool) => tool in value)) return null;
+  return { claude: usageTool(value.claude), cursor: usageTool(value.cursor) };
+}
+
 /** Only `milestone/<slug>` branches are ever created or pushed. */
 export const MILESTONE_BRANCH = /^milestone\/[a-z0-9][a-z0-9-]{0,47}$/;
 
@@ -534,14 +590,17 @@ export function runnerClient({ url, token, runnerId, fetch: fetchImpl = globalTh
     // The answer may name runs to stop (protocol 5): read it with stopRequests().
     // `appVersion` is the Mac app version on this Mac (WAREHAUS_APP_VERSION), for the chip.
     // `appUpdate` is where the Mac app's self-update stands (appUpdatePhase), when the app said.
-    ping: ({ paused, held, appVersion, appUpdate, assist } = {}) => {
+    // `usage` is the plan limits used on this Mac (protocol 9), sent cleaned by usageLimitsReport.
+    ping: ({ paused, held, appVersion, appUpdate, assist, usage } = {}) => {
       const update = appUpdatePhase(appUpdate);
+      const limits = usageLimitsReport(usage);
       return post(RUNNER_PATHS.ping, {
         ...(paused != null ? { paused } : {}),
         ...(typeof assist === 'boolean' ? { assist } : {}),
         ...(held?.length ? { held } : {}),
         ...(appVersion ? { appVersion } : {}),
         ...(update ? { appUpdate: update } : {}),
+        ...(limits ? { usage: limits } : {}),
       });
     },
     // Milestone form assist: the oldest queued job for a project this runner serves (`{ job }`, or `{ job: null }`).

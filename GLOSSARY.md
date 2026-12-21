@@ -164,6 +164,10 @@ _Avoid_: published, client-safe, public
 The program on a staff Mac that takes milestone work from the Portal and hands it to an agent. A registered runner serves every project that names a repository it can reach, and works only in its own copy of that repository. A project gets no runner work until it names its repository.
 _Avoid_: bot, worker, agent
 
+**Runner chip**:
+The Runner health chip on the project page (RunnerStatus: Runner ready, Working, offline), which opens the runner modal and shows runner usage on hover. Staff only. At rest it shows no usage; hover or keyboard focus on desktop, or a tap on touch, opens the usage popover: one bar per runner (ADR-0012).
+_Avoid_: runner indicator, runner badge
+
 **Runner registration**:
 A runner that staff set up for one deployment from the Portal by confirming its pairing code. It has an id and a secret that only its own machine holds, never shown to anyone. A runner is allowed only while it is registered; revoking it stops it at once.
 _Avoid_: runner token, runner allowlist

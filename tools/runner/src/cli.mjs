@@ -34,6 +34,7 @@ import { cursorBuild } from './drivers/cursorBuild.mjs';
 import { runInstall, runUninstall } from './install.mjs';
 import { repoTools } from './repo.mjs';
 import { hostedPreviews, previewManager, removePreviewWorktrees } from './preview.mjs';
+import { collectUsageLimits } from './usageLimits.mjs';
 import { parseEnv } from '../../../scripts/preflight-portal-dev.mjs';
 import {
   deleteCursorKey,
@@ -151,9 +152,14 @@ function honourStops(reply) {
  */
 const APP_VERSION = (process.env.WAREHAUS_APP_VERSION ?? '').trim() || undefined;
 
-/** A ping, with any stop in its answer honoured, any merged branch it names cleaned up, and its local previews followed. */
+/**
+ * A ping, with any stop in its answer honoured, any merged branch it names cleaned up, and its local previews followed.
+ * Protocol 9: it carries the plan limits used on this Mac (ADR-0012). The collector runs at most once every
+ * 5 minutes and never rejects; pings in between reuse its result.
+ */
 async function ping(config, body) {
-  return tidy(config, followPreviews(honourStops(await client(config).ping({ ...body, appVersion: APP_VERSION, appUpdate: control.appUpdate, assist: true }))));
+  const usage = await collectUsageLimits();
+  return tidy(config, followPreviews(honourStops(await client(config).ping({ ...body, appVersion: APP_VERSION, appUpdate: control.appUpdate, assist: true, usage }))));
 }
 
 /**

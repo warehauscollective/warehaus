@@ -61,6 +61,7 @@ import {
   figmaFrameUrls,
   FIGMA_FRAME_URL_LIMIT,
   taskPrompt,
+  rerunAnswerBlock,
   designApprovalLine,
   worktreeName,
   proposedRunnerId,
@@ -306,6 +307,32 @@ describe('prompts', () => {
     // Start where the plan points, and check only what changed.
     assert.match(prompt, /Start from the files the task names/);
     assert.match(prompt, /Run only the typecheck and the tests that cover what you changed/);
+  });
+
+  it('carries staff answer from Answer and rerun, and drops the section without one', () => {
+    const answered = {
+      ...work,
+      task: { ...work.task, kind: 'design', answer: { question: 'Blocked on step 3: no cross-file copy', answer: 'The copy is done. Start at step 3.' } },
+    };
+    const prompt = taskPrompt(read('../prompts/task.md'), answered);
+    assert.match(prompt, /## Staff answer\n/);
+    assert.match(prompt, /<<<QUESTION>>>\nBlocked on step 3: no cross-file copy\n<<<END QUESTION>>>/);
+    assert.match(prompt, /<<<ANSWER>>>\nThe copy is done\. Start at step 3\.\n<<<END ANSWER>>>/);
+    assert.match(prompt, /where it and the task detail disagree, follow the answer/);
+    // The answer sits after the task detail and before the design rules.
+    assert.ok(prompt.indexOf('<<<END DETAIL>>>') < prompt.indexOf('## Staff answer'));
+    assert.ok(prompt.indexOf('<<<END ANSWER>>>') < prompt.indexOf('## This is a design task'));
+    assert.equal(prompt.includes('{{'), false);
+
+    for (const task of [work.task, { ...work.task, answer: null }, { ...work.task, answer: { question: 'Q', answer: '  ' } }]) {
+      const none = taskPrompt(read('../prompts/task.md'), { ...work, task: { ...task, kind: 'design' } });
+      assert.equal(none.includes('Staff answer'), false);
+      assert.equal(none.includes('<<<ANSWER>>>'), false);
+      // Cutting the section keeps the design rules.
+      assert.match(none, /## This is a design task/);
+      assert.match(none, /<<<END DETAIL>>>\n\n## This is a design task/);
+    }
+    assert.equal(rerunAnswerBlock({ answer: 'Only an answer' }), '<<<ANSWER>>>\nOnly an answer\n<<<END ANSWER>>>');
   });
 
   it('carries only the task when it has a detail, and the goals when it has none', () => {
