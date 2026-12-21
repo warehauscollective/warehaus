@@ -270,9 +270,13 @@ apps/mac/scripts/build-release.sh
 ```
 
 It runs `bundle-runtime.sh` first, which downloads the Node and `gh` pinned in
-`runtime.lock`, checks their SHA-256, and copies them with `tools/runner` and
-`packages/runner-protocol` into `Contents/Resources/runner` (Node is signed
-with `App/Node.entitlements`). `BUILD_NUMBER` sets the build number.
+`runtime.lock`, checks their SHA-256, and copies them with `tools/runner`,
+`packages/runner-protocol`, `scripts/preview-pr.mjs` and
+`scripts/preflight-portal-dev.mjs` into `Contents/Resources/runner` (Node is
+signed with `App/Node.entitlements`). It then runs
+`scripts/check-runner-imports.mjs`, which stops the build if any bundled file
+imports one the bundle does not have: such a runner exits on launch and the
+app restarts it over and over. `BUILD_NUMBER` sets the build number.
 
 It signs with "Developer ID Application: Warehaus LLC (7XQWUC33C7)" using
 `--options runtime --timestamp`, notarizes with `xcrun notarytool submit
