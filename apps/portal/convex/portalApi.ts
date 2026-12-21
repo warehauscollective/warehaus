@@ -30,6 +30,7 @@ import {
   visibilityWriteError,
 } from '@warehaus/portal-sync';
 import { internal } from './_generated/api';
+import { DESIGN_SYSTEM_PROTOCOL, DESIGN_SYSTEM_PROTOCOL_VERSION } from './_lib/designSystemProtocol';
 import { GRILLING_INSTRUCTIONS, GRILLING_INSTRUCTIONS_VERSION } from './_lib/grillingInstructions';
 import type { Doc, Id } from './_generated/dataModel';
 import {
@@ -1455,6 +1456,9 @@ export const portalApiHttp = httpAction(async (ctx, request) => {
       }
       if (url.pathname === '/api/v1/context/grilling') {
         return json({ version: GRILLING_INSTRUCTIONS_VERSION, instructions: GRILLING_INSTRUCTIONS }, 200);
+      }
+      if (url.pathname === '/api/v1/context/design-system') {
+        return json({ version: DESIGN_SYSTEM_PROTOCOL_VERSION, protocol: DESIGN_SYSTEM_PROTOCOL }, 200);
       }
       if (url.pathname === '/api/v1/context') {
         const projectId = url.searchParams.get('projectId');

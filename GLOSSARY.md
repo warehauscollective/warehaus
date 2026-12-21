@@ -268,6 +268,30 @@ _Avoid_: page component, one-off component
 The section on a tab page for side-by-side options and proposals waiting on Peter. It is empty when nothing is open; the chosen option is applied to the canonical screen and the rest go to Archive.
 _Avoid_: proposal section, iteration copy, sandbox
 
+**Design-system file**:
+A project's one Figma file, which holds everything the project designs: its Primitives, Components, Patterns, Templates and Screens. It starts as a copy of the Warehaus starter template, owns its own primitives and is never published. The project's Context links to it. Rules: the design-system protocol (`get_design_system_protocol`), ADR-0012.
+_Avoid_: Figma library, shared library, design file, Warehaus Studio
+
+**Primitives**:
+The design tokens of a design-system file, as Figma variables for color, type, spacing, radius, elevation and motion. Two tiers: raw values, and semantic aliases that change between the Dark and Light modes. Their names mirror the CSS token names. Not layout components.
+_Avoid_: tokens page, foundations, styles
+
+**Components**:
+The atoms and molecules of a design-system file, each a component set with every variant and state. An atom is one element that cannot be split; a molecule is a few atoms that work as one.
+_Avoid_: library, UI kit, elements
+
+**Patterns**:
+The organisms, overlays (modals, sheets, toasts, menus) and repeated compositions of a design-system file, built from Components.
+_Avoid_: organisms page, blocks, sections
+
+**Templates**:
+The page layouts of a design-system file, with slots that a screen fills. Each has a 1440 and a 390 version.
+_Avoid_: layouts, page shells, wireframes
+
+**Screens**:
+The truly unique screens of a design-system file, each a Template with its slots filled. States are variants on Components and Patterns, never copied screens.
+_Avoid_: pages, mockups, state screens
+
 ## Layout
 
 **Page width**:

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { portalApiPrefixRoutes, portalApiRoutes } from '../http';
 import { portalApiHttp } from '../portalApi';
+import { DESIGN_SYSTEM_PROTOCOL, DESIGN_SYSTEM_PROTOCOL_VERSION } from './designSystemProtocol';
 import { read as readContext } from '../projectContextApi';
 import { memoryCtx } from './memoryCtx.testkit';
 import { seedOrg, seedProject } from './seedRows.testkit';
@@ -32,6 +33,7 @@ describe('portalApiHttp', () => {
       'POST /api/v1/milestones/detach',
       'GET /api/v1/context',
       'GET /api/v1/context/grilling',
+      'GET /api/v1/context/design-system',
       'POST /api/v1/context/brief',
       'POST /api/v1/context/terms',
       'POST /api/v1/context/decisions',
@@ -39,6 +41,33 @@ describe('portalApiHttp', () => {
       assert.equal(paths.has(route), true, route);
     }
     assert.deepEqual(portalApiPrefixRoutes, [{ pathPrefix: '/api/v1/milestones/', method: 'POST' }]);
+  });
+
+  it('serves the design-system protocol to a read token', async () => {
+    const t = memoryCtx();
+    const response = await t.callHttp(
+      portalApiHttp,
+      new Request('https://portal.test/api/v1/context/design-system', {
+        headers: { authorization: 'Bearer whp_testtokenvalue0001' },
+      }),
+      {
+        respond: (call) => {
+          if (call.name.endsWith('consumeToken')) {
+            return { ok: true, tokenId: 'apiTokens:token', name: 'grok-bot', scope: 'read' };
+          }
+          throw new Error(`unexpected call ${call.name}`);
+        },
+      },
+    );
+    assert.equal(response.status, 200);
+    const body = (await response.json()) as { version: number; protocol: string };
+    assert.deepEqual(body, { version: DESIGN_SYSTEM_PROTOCOL_VERSION, protocol: DESIGN_SYSTEM_PROTOCOL });
+    assert.equal(body.version, 1);
+    for (const section of ['Read me', 'Primitives', 'Components', 'Patterns', 'Templates', 'Screens', 'Exploration', 'Archive']) {
+      assert.match(body.protocol, new RegExp(`\\*\\*${section}\\*\\*`), section);
+    }
+    assert.match(body.protocol, /Set up design system/);
+    assert.match(body.protocol, /Nothing is published/);
   });
 
   it('routes the Asks list with an optional person, and the old needs-peter path to Peter', async () => {
