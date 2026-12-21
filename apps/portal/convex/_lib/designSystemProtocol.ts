@@ -17,7 +17,7 @@ How every Warehaus project is designed in Figma. Read it before any design task,
 - Each project has exactly one Figma file: its **design-system file**. Everything the project designs lives there: primitives, components, patterns, templates and screens.
 - A new design-system file starts as a copy of the **Warehaus starter template**. The template has the pages, page names and documentation blocks, and no brand values.
 - Each file is standalone and owns its own primitives. No library is shared across clients or projects.
-- The project's Context in the Portal stores one link to its design-system file. Read it with \`get_project_context\` (the source link for the design-system file).
+- The project's Context in the Portal stores one link to its design-system file. Staff set it on the Context tab (Design system (Figma)). Read it with \`get_project_context\` (\`designSystemUrl\`); the runner puts it in every design task and in the planner's prompt.
 - If a milestone has design tasks and the project has no design-system link, the first design task is **Set up design system**: copy the starter template, fill in the primitives from the project's code or brand, and put the link in the project's Context. No screen task runs until that task is Done and Peter has approved it.
 - Do not create any other Figma file for the project. No new file outside the project's own design-system file, no parallel copy of a page or screen.
 - Nothing is published. Components are local to the file. Do not publish the file as a library.

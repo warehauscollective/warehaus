@@ -13,6 +13,7 @@ import {
   findDecisionByTitle,
   isSameContent,
   lengthError,
+  parseDesignSystemUrl,
   nextDecisionNumber,
   termError,
   termKey,
@@ -62,7 +63,28 @@ export async function readProjectContext(ctx: QueryCtx | MutationCtx, projectId:
   const sourceLinks = (project.sourceLinks ?? []).map(({ url, kind, name, note }) =>
     note ? { url, kind, name, note } : { url, kind, name },
   );
-  return { projectId, projectName: project.name, sourceLinks, ...buildContextView(rows) };
+  return {
+    projectId,
+    projectName: project.name,
+    sourceLinks,
+    /** The project's Figma design-system file, or null when it has none yet. */
+    designSystemUrl: project.designSystemUrl ?? null,
+    ...buildContextView(rows),
+  };
+}
+
+/**
+ * Set or clear the project's design-system link. Only an https figma.com
+ * design link is accepted; empty clears it. An unchanged value writes nothing.
+ */
+export async function writeDesignSystemUrl(ctx: MutationCtx, projectId: Id<'projects'>, raw: string) {
+  const project = await requireProject(ctx, projectId);
+  const parsed = parseDesignSystemUrl(raw);
+  if (!parsed.ok) throw new ConvexError(parsed.error);
+  const current = project.designSystemUrl ?? null;
+  if (current === parsed.url) return { designSystemUrl: current, changed: false };
+  await ctx.db.patch(projectId, { designSystemUrl: parsed.url ?? undefined });
+  return { designSystemUrl: parsed.url, changed: true };
 }
 
 /** Glossary term rows only, through the index, capped. Decisions are never read. */

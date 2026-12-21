@@ -526,20 +526,61 @@ export function designApprovalLine(designApprovedAt) {
   return `Design: approved by Peter in the Portal on ${day}. Build tasks can go ahead.`;
 }
 
+/** The planner's exact title for the first design task of a project with no design-system file. */
+export const SET_UP_DESIGN_SYSTEM_TITLE = 'Set up design system';
+
 /**
  * What a design task is told instead of the commit rules. Empty for a build
- * task, so its prompt reads as before. Mirrors docs/design/figma-protocol.md.
+ * task, so its prompt reads as before. Project-neutral: the project's
+ * design-system file and the Portal's design-system protocol (ADR-0012) are
+ * appended by `taskKindRules`.
  */
 export const DESIGN_TASK_RULES = [
   '## This is a design task',
   '',
-  'Work in Figma, in the Warehaus Studio file, under `docs/design/figma-protocol.md`: change existing components and frames only, hand-build 1440 Dark and 390 Dark, make Light frames instances, and add a Changelog line for each edit. Never publish the library.',
+  'Work in Figma, in this project\'s design-system file (below), under the design-system protocol (below). Build bottom up through its layers: change what is already there before adding, add anything missing to the right layer first, give states as variants instead of copied screens, use the Dark and Light variable modes, and never publish. Do not create any other Figma file.',
   '',
   'Do all design work inside the screen\'s section. Do not change code and do not commit. When the Figma work is done, write the Figma URL of each section you changed to `.runner/design-done.txt`, one https://www.figma.com/design/... link per line with the section\'s `node-id` (not a frame\'s) and nothing else on the line, and exit. The Portal shows those links on the milestone. Peter approves the designs before any build task starts.',
+  '',
+  `For a task titled "${SET_UP_DESIGN_SYSTEM_TITLE}": copy the Warehaus starter template to make the project's design-system file, fill in the primitives from the project's code or brand, and write the new file's Read me page link to \`.runner/design-done.txt\` in the same form.`,
 ].join('\n');
 
-export function taskKindRules(kind) {
-  return kind === 'design' ? DESIGN_TASK_RULES : '';
+export const NO_DESIGN_SYSTEM_LINE = 'This project has no design-system file yet.';
+
+/**
+ * The project's design-system link, fenced as untrusted, or the fixed line
+ * saying there is none. Only an https figma.com link counts.
+ */
+export function designSystemLinkBlock(url) {
+  const value = typeof url === 'string' ? url.trim() : '';
+  if (!/^https:\/\/(www\.)?figma\.com\/design\/\S+$/.test(value)) return NO_DESIGN_SYSTEM_LINE;
+  return fenceUntrusted('DESIGN SYSTEM', value);
+}
+
+/**
+ * The Portal's design-system protocol in a plain fence. It is Portal text,
+ * not milestone data, so it is not marked untrusted. An older Portal sends
+ * none: the task is pointed at the MCP tool instead.
+ */
+export function designSystemProtocolBlock(protocol) {
+  const text = typeof protocol === 'string' ? protocol.trim() : '';
+  if (!text) return 'Read it with the Portal MCP tool `get_design_system_protocol` before you start.';
+  return ['~~~~markdown', text.replaceAll('~~~~', '~~~'), '~~~~'].join('\n');
+}
+
+export function taskKindRules(kind, milestone = {}) {
+  if (kind !== 'design') return '';
+  return [
+    DESIGN_TASK_RULES,
+    '',
+    '### Design-system file',
+    '',
+    designSystemLinkBlock(milestone?.designSystemUrl),
+    '',
+    '### Design-system protocol',
+    '',
+    designSystemProtocolBlock(milestone?.designSystemProtocol),
+  ].join('\n');
 }
 
 /**
@@ -592,7 +633,7 @@ function fillWithBrief(template, values, brief, sources) {
 export function taskPrompt(template, work) {
   return fillWithBrief(template, {
     designApproval: designApprovalLine(work.milestone.designApprovedAt),
-    kindRules: taskKindRules(work.task.kind),
+    kindRules: taskKindRules(work.task.kind, work.milestone),
     milestoneName: fenceUntrusted('NAME', work.milestone.name),
     objective: fenceUntrusted('OBJECTIVE', work.milestone.objective),
     // A task with its own detail carries only that. The goals list is for a task with none.
@@ -610,6 +651,7 @@ export function planPrompt(template, work) {
     milestoneName: fenceUntrusted('NAME', work.milestone.name),
     objective: fenceUntrusted('OBJECTIVE', work.milestone.objective),
     goals: fenceUntrusted('GOALS', goalLines(work.milestone.goals)),
+    designSystem: designSystemLinkBlock(work.milestone.designSystemUrl),
   }, work.milestone.brief, work.milestone.sources);
 }
 

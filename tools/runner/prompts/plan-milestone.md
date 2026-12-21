@@ -28,6 +28,12 @@ Read these before working:
 
 {{sources}}
 
+## Design system
+
+The project's Figma design-system file:
+
+{{designSystem}}
+
 ## What to write
 
 Reply with one JSON object and nothing else. 3 to 8 tasks, in the order they should be done. Each task starts its own run, so fewer tasks finish sooner:
@@ -52,7 +58,7 @@ Every task is done by an agent that cannot open, merge or close a pull request, 
 
 Merge small related changes into one task: edits to the same files, or a change with its tests and docs, are one task, not several.
 
-Design tasks: when the milestone changes what people see, the first task is a design task (`"kind": "design"`), as `AGENTS.md` says. Add more only for separate screens. A milestone that changes nothing people see has none.
+Design tasks: when the milestone changes what people see, the first task is a design task (`"kind": "design"`), as `AGENTS.md` says. Add more only for separate screens. A milestone that changes nothing people see has none. Every design task works in the project's design-system file under the design-system protocol (MCP `get_design_system_protocol`). If the milestone needs design tasks and the project has no design-system file (the Design system section above says so), the first task is a design task titled exactly `Set up design system` that copies the Warehaus starter template and fills in the primitives; every other design task comes after it.
 
 Together the tasks must cover every "done when" line, and nothing outside the milestone.
 

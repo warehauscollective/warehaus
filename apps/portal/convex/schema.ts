@@ -136,6 +136,12 @@ export default defineSchema({
         }),
       ),
     ),
+    /**
+     * The project's Figma design-system file (https figma.com/design link).
+     * Portal-owned: staff set it on the Context tab, nothing writes it to
+     * Notion. Design tasks and the planner read it (ADR-0012).
+     */
+    designSystemUrl: v.optional(v.string()),
     /** Set once the Notion Figma Link and Docs URL were copied into sourceLinks. A pull never seeds again. */
     sourceLinksSeededAt: v.optional(v.number()),
     stack: v.optional(v.array(v.string())),
