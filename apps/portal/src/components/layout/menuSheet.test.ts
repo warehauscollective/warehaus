@@ -3,11 +3,41 @@ import React, { createElement, useState } from 'react';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { describe, it } from 'node:test';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { readFileSync } from 'node:fs';
 import { MenuSheetDialog } from './MobileMenu';
+import { MODAL_RISE_PX, SCRIM_BLUR_FROM, SCRIM_BLUR_VAR } from '../../lib/design/motion';
 
 Object.assign(globalThis, { React });
 
 describe('menu sheet', () => {
+  it('opens and closes on the shared PortalModal scrim and panel variants', () => {
+    const html = renderToStaticMarkup(
+      createElement(MenuSheetDialog, {
+        staff: false,
+        chips: [],
+        tab: 'projects',
+        activeSection: 'all',
+        unread: 0,
+        onDismiss: () => undefined,
+        onSelect: () => undefined,
+        onSearch: () => undefined,
+      }),
+    );
+    const sheet = html.match(/<div[^>]*data-testid="menu-sheet"[^>]*>/)?.[0] ?? '';
+    assert.match(sheet, /portal-modal-scrim/);
+    assert.match(sheet, /opacity:0/);
+    assert.match(sheet, new RegExp(`${SCRIM_BLUR_VAR}:${SCRIM_BLUR_FROM}`));
+    const panel = html.match(/<div[^>]*data-modal-panel[^>]*>/)?.[0] ?? '';
+    assert.match(panel, new RegExp(`translateY\\(${MODAL_RISE_PX}px\\)`));
+    const source = readFileSync(new URL('./MobileMenu.tsx', import.meta.url), 'utf8');
+    assert.match(source, /variants=\{scrimMotion\(panelMotion\)\}/);
+    assert.match(source, /variants=\{PANEL_VARIANTS\[panelMotion\]\}/);
+    assert.match(source, /useUnmountExit\(sheetRef, panelMotion\)/);
+    const css = readFileSync(new URL('../../styles/global.css', import.meta.url), 'utf8');
+    assert.equal(css.includes('menu-sheet-in'), false, 'no second CSS entrance on top of motion');
+  });
+
   it('traps Tab, closes on Escape, and locks page scroll while it is open', async () => {
     const document = installDom();
     let fromPop: boolean | null = null;
@@ -138,7 +168,7 @@ type TestNode = {
   id?: string;
   childNodes: TestNode[];
   children: TestNode[];
-  style: { overflow?: string; pointerEvents?: string };
+  style: { overflow?: string; pointerEvents?: string; setProperty?: (name: string, value: string) => void; getPropertyValue?: (name: string) => string } & Record<string, unknown>;
   attributes: Record<string, string>;
   parentNode: TestNode | null;
   parentElement: TestNode | null;
@@ -191,7 +221,11 @@ function createNode(tag: string): TestNode {
     tagName: tag === '#text' ? undefined : tag.toUpperCase(),
     childNodes: [],
     children: [],
-    style: {},
+    style: {
+      // Motion writes the scrim blur as a CSS variable.
+      setProperty(name: string, value: string) { (this as Record<string, unknown>)[name] = value; },
+      getPropertyValue(name: string) { return String((this as Record<string, unknown>)[name] ?? ''); },
+    },
     attributes: {},
     parentNode: null,
     parentElement: null,
@@ -309,6 +343,7 @@ function installDom(): TestDoc {
     HTMLElement: function HTMLElement() {},
     HTMLIFrameElement: function HTMLIFrameElement() {},
     Element: function Element() {},
+    SVGElement: function SVGElement() {},
     Node: function Node() {},
     scrollY: 0,
     scrollTo() {},
@@ -333,6 +368,7 @@ function installDom(): TestDoc {
   target.HTMLElement = view.HTMLElement;
   target.HTMLIFrameElement = view.HTMLIFrameElement;
   target.Element = view.Element;
+  target.SVGElement = view.SVGElement;
   target.Node = view.Node;
   target.IS_REACT_ACT_ENVIRONMENT = true;
   return document;

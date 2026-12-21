@@ -114,7 +114,7 @@ const GHOST_STRIP = ['id', 'name', 'form', 'data-testid', 'role', 'aria-modal', 
  * The copy is inert and ignores the pointer. If the shell is still in the
  * page a tick later (Strict Mode replaying effects), nothing plays.
  */
-function playExitGhost(scrim: HTMLElement, panelMotion: PanelMotion) {
+export function playExitGhost(scrim: HTMLElement, panelMotion: PanelMotion) {
   const parent = scrim.parentNode;
   if (!parent || typeof scrim.cloneNode !== 'function') return;
   const next = scrim.nextSibling;
@@ -133,10 +133,37 @@ function playExitGhost(scrim: HTMLElement, panelMotion: PanelMotion) {
     const done = (run: { then: (onResolve: () => void, onReject?: () => void) => unknown }) =>
       new Promise<void>((resolve) => { run.then(resolve, resolve); });
     const runs = [done(animate(ghost, exit.scrim.target, exit.scrim.transition))];
-    const panel = ghost.querySelector<HTMLElement>('.portal-modal-panel');
+    const panel = ghost.querySelector<HTMLElement>(GHOST_PANEL);
     if (panel) runs.push(done(animate(panel, exit.panel.target, exit.panel.transition)));
     void Promise.all(runs).then(() => ghost.remove());
   });
+}
+
+/** The panel inside a scrim that plays the panel exit. */
+export const GHOST_PANEL = '.portal-modal-panel, [data-modal-panel]';
+
+/**
+ * Exit for a dialog that draws its own scrim and unmounts on close: when the
+ * scrim unmounts, a copy of it plays the shared scrim and panel exit. The
+ * panel inside is `.portal-modal-panel` or carries `data-modal-panel`.
+ * `skip` is read at unmount; return true to leave without an exit.
+ */
+export function useUnmountExit(
+  scrimRef: { readonly current: HTMLElement | null },
+  panelMotion: PanelMotion,
+  skip?: () => boolean,
+) {
+  const motionRef = useRef(panelMotion);
+  motionRef.current = panelMotion;
+  const skipRef = useRef(skip);
+  skipRef.current = skip;
+  useLayoutEffect(() => {
+    const scrimNode = scrimRef.current;
+    return () => {
+      if (!scrimNode || scrimNode.hidden || skipRef.current?.()) return;
+      playExitGhost(scrimNode, motionRef.current);
+    };
+  }, [scrimRef]);
 }
 
 type Sheet = 'center' | 'top' | 'bottom';
@@ -331,18 +358,10 @@ export function PortalModal({
 
   const isSheet = !topAligned && placement !== 'center';
   const panelMotion: PanelMotion = reduced ? 'reduced' : isSheet ? (placement as 'top' | 'bottom') : 'center';
-  const panelMotionRef = useRef(panelMotion);
-  panelMotionRef.current = panelMotion;
 
   // Exit path for callers that unmount on close. A stack frame plays its own
   // exit through AnimatePresence, so it skips this.
-  useLayoutEffect(() => {
-    const scrimNode = scrimRef.current;
-    return () => {
-      if (!presentRef.current || !scrimNode || scrimNode.hidden) return;
-      playExitGhost(scrimNode, panelMotionRef.current);
-    };
-  }, []);
+  useUnmountExit(scrimRef, panelMotion, () => !presentRef.current);
 
   const pinned = Boolean(footer) || showFooter;
   /** Dock track plus its bottom offset. Centered dialogs stop above it. */

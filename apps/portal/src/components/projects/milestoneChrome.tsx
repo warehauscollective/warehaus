@@ -14,6 +14,9 @@ import {
   tabIds,
 } from './milestoneGuards';
 import { TAB_PILL_HOST, TabPill, useTabPillId } from '@/components/ui/tabMotion';
+import { PANEL_VARIANTS, scrimMotion, useUnmountExit, type PanelMotion } from '@/components/ui/PortalModal';
+import { useReducedMotionSafe } from '@/lib/design/motion';
+import { motion } from 'motion/react';
 
 export function Panel({
   children,
@@ -404,9 +407,16 @@ export function StageConfirmSheet({
   /** The shared sheet already draws the grabber. */
   hideGrabber?: boolean;
 }) {
+  const reduced = useReducedMotionSafe();
+  // Inside a PortalModal the shared sheet already slides in, so the body stays put.
+  const sheetMotion: PanelMotion | null = hideGrabber ? null : reduced ? 'reduced' : 'bottom';
   return (
-    <div
+    <motion.div
       data-testid="stage-confirm-sheet"
+      data-modal-panel={sheetMotion ? '' : undefined}
+      variants={sheetMotion ? PANEL_VARIANTS[sheetMotion] : undefined}
+      initial={sheetMotion ? 'initial' : false}
+      animate={sheetMotion ? 'animate' : undefined}
       style={
         hideGrabber
           ? undefined
@@ -457,7 +467,7 @@ export function StageConfirmSheet({
           </PrimaryButton>
         </span>
       </div>
-    </div>
+    </motion.div>
   );
 }
 
@@ -587,19 +597,32 @@ export function MilestoneDialog({
     sheet ? 'rounded-t-[28px]' : responsive ? 'rounded-t-[28px] md:max-w-[640px] md:rounded-[28px] md:shadow-[0_16px_48px_rgba(0,0,0,0.24)]' : 'max-w-[640px] rounded-[28px]',
   ].join(' ');
   const showGrabber = sheet || responsive;
+  const reduced = useReducedMotionSafe();
+  // The phone sheet slides up from the edge. The desktop and responsive
+  // dialogs rise 24px as they fade in, the same as PortalModal.
+  const panelMotion: PanelMotion = reduced ? 'reduced' : sheet ? 'bottom' : 'center';
+  // A contained dialog sits in the page flow, so a leaving copy would shift it.
+  useUnmountExit(overlayRef, panelMotion, () => contained);
 
   return (
-    <div
+    <motion.div
       ref={overlayRef}
       className={`${overlayClass} portal-modal-scrim`}
       data-portal-scrim=""
+      variants={scrimMotion(panelMotion)}
+      initial="initial"
+      animate="animate"
       style={{
         zIndex: cover ? 2 : contained ? 1 : 80,
         pointerEvents: 'auto',
       }}
     >
-      <div
+      <motion.div
         ref={dialogRef}
+        variants={PANEL_VARIANTS[panelMotion]}
+        initial="initial"
+        animate="animate"
+        data-modal-panel=""
         role="dialog"
         aria-modal="true"
         aria-label={title}
@@ -675,8 +698,8 @@ export function MilestoneDialog({
             <div className={sheet && !actionsRow ? 'flex w-full flex-col gap-2' : 'flex flex-wrap justify-end gap-2'}>{footer}</div>
           </div>
         ) : null}
-      </div>
-    </div>
+      </motion.div>
+    </motion.div>
   );
 }
 

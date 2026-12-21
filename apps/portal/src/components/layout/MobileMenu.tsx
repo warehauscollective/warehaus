@@ -16,6 +16,9 @@ import { dialogTabBoundary, isolateOutsideDialog } from '@/components/projects/m
 import { findPageScroller, headerBorderFromScroll } from './headerScroll';
 import { phoneTopBarBackName, phoneTopBarLabel, usePhoneTopBarBack } from './phoneTopBar';
 import type { PortalSidebarSection } from '@/lib/data/sidebarSections';
+import { PANEL_VARIANTS, scrimMotion, useUnmountExit, type PanelMotion } from '@/components/ui/PortalModal';
+import { useReducedMotionSafe } from '@/lib/design/motion';
+import { motion } from 'motion/react';
 
 /** Shown only while the menu search field is focused. */
 export const SEARCH_RESULTS_HINT = 'Enter opens the existing search results.';
@@ -303,6 +306,11 @@ export function MenuSheetDialog({
   const searchRef = useRef<HTMLInputElement>(null);
   const dismissRef = useRef(onDismiss);
   dismissRef.current = onDismiss;
+  const reduced = useReducedMotionSafe();
+  // The sheet fades in with the shared scrim blur while its content rises
+  // 24px, like PortalModal, and plays that back as it unmounts.
+  const panelMotion: PanelMotion = reduced ? 'reduced' : 'center';
+  useUnmountExit(sheetRef, panelMotion);
 
   useEffect(() => {
     const sheet = sheetRef.current;
@@ -356,8 +364,11 @@ export function MenuSheetDialog({
   };
 
   return (
-        <div
+        <motion.div
           ref={sheetRef}
+          variants={scrimMotion(panelMotion)}
+          initial="initial"
+          animate="animate"
           id="menu-sheet"
           role="dialog"
           aria-modal="true"
@@ -373,6 +384,13 @@ export function MenuSheetDialog({
           }}
           onKeyDown={onSheetKey}
         >
+          <motion.div
+            variants={PANEL_VARIANTS[panelMotion]}
+            initial="initial"
+            animate="animate"
+            data-modal-panel=""
+            className="flex min-h-0 flex-1 flex-col"
+          >
           <div
             className="flex shrink-0 items-center justify-between"
             style={{ padding: '6px 16px', borderBottom: '1px solid var(--border)', minHeight: 56 }}
@@ -554,6 +572,7 @@ export function MenuSheetDialog({
               </div>
             ) : null}
           </div>
-        </div>
+          </motion.div>
+        </motion.div>
   );
 }
