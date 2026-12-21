@@ -63,4 +63,18 @@ check "a lock file without every pin is refused" 1 "missing NODE_FILE" -- \
 check "the real lock pins sha-256 values" 0 "" -- \
   bash -c "source '$HERE/runtime.lock' && [[ \$NODE_SHA256 =~ ^[0-9a-f]{64}\$ && \$GH_SHA256 =~ ^[0-9a-f]{64}\$ ]]"
 
+# The import check: a bundle missing a file the runner imports stops the build.
+CHECK="$HERE/scripts/check-runner-imports.mjs"
+mkdir -p "$TMP/bundle/tools/runner/src" "$TMP/bundle/scripts"
+printf "import { a } from '../../../scripts/preview-pr.mjs';\n" > "$TMP/bundle/tools/runner/src/preview.mjs"
+check "a bundle missing an imported file is refused" 1 "preview.mjs imports ../../../scripts/preview-pr.mjs" -- \
+  node "$CHECK" "$TMP/bundle"
+printf "export const a = 1;\n" > "$TMP/bundle/scripts/preview-pr.mjs"
+check "a bundle with every imported file passes" 0 "Every runner import resolves" -- \
+  node "$CHECK" "$TMP/bundle"
+printf "const m = await import('../../../../outside.mjs');\n" > "$TMP/bundle/tools/runner/src/far.mjs"
+: > "$TMP/outside.mjs"
+check "an import from outside the bundle is refused" 1 "far.mjs imports ../../../../outside.mjs" -- \
+  node "$CHECK" "$TMP/bundle"
+
 [[ $fails -eq 0 ]] && echo "All bundle-runtime checks passed" || { echo "$fails failed"; exit 1; }
