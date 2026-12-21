@@ -25,6 +25,9 @@ import {
   deployStepPlan,
   deployStepStates,
   deployTargetsAllowed,
+  DEPLOY_MAC_ALREADY_RELEASED,
+  macAlreadyReleased,
+  sameCommit,
   isDeployReportEvent,
   isDeployStep,
   macDisabledReason,
@@ -203,6 +206,37 @@ describe('deploy parts and targets', () => {
     assert.deepEqual(deployTargetsAllowed(['web', 'mac'], idle), { ok: false, error: DEPLOY_NOTHING });
     assert.deepEqual(deployTargetsAllowed([], ahead), { ok: false, error: DEPLOY_NO_TARGETS });
     assert.equal(deployTargetsAllowed(['ios'], ahead).ok, false);
+  });
+
+  it('refuses the Mac app from the commit the newest Mac app release was built from', () => {
+    const released = '429d44ce34f91c0356b55793caaeca4d7ab989cd';
+    const fixed = 'e0327d4bb859311ee9e5d0070956234fd1834cd6';
+    assert.deepEqual(deployTargetsAllowed(['mac'], { ahead: false, sha: released, macReleaseSha: released }), {
+      ok: false,
+      error: DEPLOY_MAC_ALREADY_RELEASED,
+    });
+    assert.deepEqual(deployTargetsAllowed(['web', 'mac'], { ahead: true, sha: released, macReleaseSha: '429d44c' }), {
+      ok: false,
+      error: DEPLOY_MAC_ALREADY_RELEASED,
+    });
+    assert.deepEqual(deployTargetsAllowed(['web', 'mac'], { ahead: true, sha: fixed, macReleaseSha: released }), {
+      ok: true,
+      targets: ['web', 'mac'],
+    });
+    assert.deepEqual(deployTargetsAllowed(['web'], { ahead: true, sha: released, macReleaseSha: released }), { ok: true, targets: ['web'] });
+    assert.deepEqual(deployTargetsAllowed(['mac'], { ahead: false, sha: released, macReleaseSha: null }), { ok: true, targets: ['mac'] });
+    assert.equal(macAlreadyReleased(fixed, released), false);
+  });
+
+  it('matches commit ids full or short, any case, from 7 characters', () => {
+    const full = '429d44ce34f91c0356b55793caaeca4d7ab989cd';
+    assert.equal(sameCommit(full, full), true);
+    assert.equal(sameCommit('429D44C', full), true);
+    assert.equal(sameCommit(full, '429d44c'), true);
+    assert.equal(sameCommit('429d44', full), false);
+    assert.equal(sameCommit(full, 'e0327d4'), false);
+    assert.equal(sameCommit(null, full), false);
+    assert.equal(sameCommit(full, undefined), false);
   });
 
   it('numbers the next Mac app release by bumping the minor version, from 1.0 at the lowest', () => {

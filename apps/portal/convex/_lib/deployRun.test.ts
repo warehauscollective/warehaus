@@ -11,6 +11,7 @@ import { recordRelease } from '../runnerApp';
 import {
   DEPLOY_GITHUB_TOKEN_ENV,
   DEPLOY_NO_TARGETS,
+  DEPLOY_MAC_ALREADY_RELEASED,
   DEPLOY_NOTHING,
   DEPLOY_NOT_SET_UP,
   DEPLOY_ONLY_PETER,
@@ -33,6 +34,8 @@ const REPO = 'warehauscollective/warehaus';
 const BASE = DEPLOY_TARGETS[0]!.baselineCommit;
 const HEAD = 'b'.repeat(40);
 const NEXT = 'c'.repeat(40);
+/** The commit an earlier Mac app release was built from. */
+const RELEASED = 'd'.repeat(40);
 
 type Row = Record<string, unknown>;
 
@@ -238,6 +241,18 @@ describe('deploy to main', () => {
     assert.deepEqual(done.stepsDone, ['mac_build', 'mac_sign', 'mac_notarize', 'mac_publish']);
   });
 
+  it('refuses Retry Mac release once a Mac app release was built from the run\'s commit', async () => {
+    const { t, projectId } = idleWorld({ release: '1.4', releaseSha: RELEASED });
+    const { runId } = await t.call<{ ok: true; runId: string }>(start, { projectId, sha: HEAD, targets: ['mac'] }, { as: 'peter' });
+    await t.call(report, { runId, sha: HEAD, event: 'started' });
+    await t.call(report, { runId, sha: HEAD, event: 'failed', step: 'mac_publish' });
+    await t.call(recordRelease, { storageId: t.storeFile(), version: '1.5', build: 409, sha256: 'y'.repeat(64), size: 1, minMacOS: '14.0', sha: HEAD });
+    const before = t.scheduled.length;
+    assert.deepEqual(await t.call(retryMac, { runId }, { as: 'peter' }), { ok: false, error: DEPLOY_MAC_ALREADY_RELEASED });
+    assert.equal((t.row(runId) as Row).status, 'failed');
+    assert.deepEqual(t.scheduled.slice(before).map((call) => call.name), ['deploys:refreshMain']);
+  });
+
   it('a failed Mac app step names the step, and a retry skips what already succeeded', async () => {
     const { t, projectId } = world({ parts: MAC_PARTS });
     const result = await t.call<{ ok: true; runId: string }>(start, { projectId, sha: HEAD, targets: ['web', 'mac'] }, { as: 'peter' });
@@ -293,7 +308,7 @@ describe('deploy to main', () => {
   });
 
   it('releases only the Mac app at 0 waiting, from the deployed main commit, with the next version', async () => {
-    const { t, projectId } = idleWorld({ macChanged: false, release: '1.4', releaseSha: HEAD });
+    const { t, projectId } = idleWorld({ macChanged: false, release: '1.4', releaseSha: RELEASED });
     const view = await t.call<DeploySummary | null>(summary, { projectId }, { as: 'peter' });
     assert.equal(view?.waiting, 0);
     assert.equal(view?.ahead, false);
@@ -501,8 +516,21 @@ describe('deploy to main', () => {
     const view = await t.call<DeploySummary | null>(summary, { projectId }, { as: 'peter' });
     assert.deepEqual(view?.macVersion, { current: '1.5', next: '1.6' });
     assert.equal(view?.parts?.macApp, false);
+    // 1.5 was built from HEAD: a release from it again could never publish (same build number).
     const result = await t.call<Outcome>(start, { projectId, sha: HEAD, targets: ['mac'] }, { as: 'peter' });
-    assert.equal((t.row((result as { runId: string }).runId) as Row).macVersion, '1.6');
+    assert.deepEqual(result, { ok: false, error: DEPLOY_MAC_ALREADY_RELEASED });
+    assert.equal((t.rows('deployRuns') as Row[]).length, 0);
+  });
+
+  it('refuses a Mac app release from the commit the last release was built from, and reads main again', async () => {
+    const { t, projectId } = idleWorld({ macChanged: true, release: '1.4', releaseSha: HEAD });
+    t.reads.reset();
+    const result = await t.call<Outcome>(start, { projectId, sha: HEAD, targets: ['mac'] }, { as: 'peter' });
+    assert.deepEqual(result, { ok: false, error: DEPLOY_MAC_ALREADY_RELEASED });
+    assert.deepEqual(t.reads.unbounded(), []);
+    assert.deepEqual(t.reads.unindexed(), []);
+    assert.equal((t.rows('deployRuns') as Row[]).length, 0);
+    assert.deepEqual(t.scheduled.map((call) => call.name), ['deploys:refreshMain']);
   });
 
   it('compares main again at once when the list was made before Mac changes were measured from the release', async () => {

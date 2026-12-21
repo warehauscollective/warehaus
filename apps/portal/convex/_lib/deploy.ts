@@ -74,6 +74,7 @@ export const DEPLOY_NO_REPORT = 'The workflow did not report back';
 export const DEPLOY_DID_NOT_START = 'The deploy workflow did not start';
 export const DEPLOY_NO_TARGETS = 'Pick at least one target';
 export const DEPLOY_NO_MAC_CHANGES = 'No Mac app changes';
+export const DEPLOY_MAC_ALREADY_RELEASED = 'The Mac app was already released from this commit. Check main again.';
 export const DEPLOY_UNKNOWN_TARGET = 'Unknown deploy target';
 
 export function deployTargetFor(agentRepo: string | null | undefined): DeployTarget | null {
@@ -93,6 +94,17 @@ export function cleanCommitSha(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const sha = value.trim().toLowerCase();
   return SHA.test(sha) ? sha : null;
+}
+
+/**
+ * Whether two commit ids name the same commit: full or short, any case. A
+ * short id of at least 7 characters matches the full id it starts.
+ */
+export function sameCommit(a: string | null | undefined, b: string | null | undefined): boolean {
+  const left = a?.trim().toLowerCase() ?? '';
+  const right = b?.trim().toLowerCase() ?? '';
+  if (Math.min(left.length, right.length) < 7) return false;
+  return left.length <= right.length ? right.startsWith(left) : left.startsWith(right);
 }
 
 export function shortSha(sha: string): string {
@@ -266,19 +278,34 @@ export const DEPLOY_WEB_FIRST ='main has new commits. The web deploys first, the
  * production. The Mac app is allowed whether or not it changed, because a tick
  * forces a release. While `main` is ahead the web always goes: a Mac app
  * release alone is only for a `main` production already runs, so the app never
- * runs code the site does not. Returns the targets in a fixed order, without
- * repeats.
+ * runs code the site does not. The Mac app is refused from the commit the
+ * newest Mac app release was built from (`macAlreadyReleased`). Returns the
+ * targets in a fixed order, without repeats.
  */
 export function deployTargetsAllowed(
   targets: readonly unknown[],
-  state: { ahead: boolean },
+  state: { ahead: boolean; sha?: string | null; macReleaseSha?: string | null },
 ): { ok: true; targets: DeployTargetKey[] } | { ok: false; error: string } {
   if (!targets.every(isDeployTargetKey)) return { ok: false, error: DEPLOY_UNKNOWN_TARGET };
   const picked = DEPLOY_TARGET_KEYS.filter((key) => targets.includes(key));
   if (picked.length === 0) return { ok: false, error: DEPLOY_NO_TARGETS };
   if (picked.includes('web') && !state.ahead) return { ok: false, error: DEPLOY_NOTHING };
   if (!picked.includes('web') && state.ahead) return { ok: false, error: DEPLOY_WEB_FIRST };
+  if (picked.includes('mac') && macAlreadyReleased(state.sha, state.macReleaseSha)) {
+    return { ok: false, error: DEPLOY_MAC_ALREADY_RELEASED };
+  }
   return { ok: true, targets: picked };
+}
+
+/**
+ * True when the newest Mac app release was built from this commit. A release
+ * from it again can never publish: its build number is the commit's count on
+ * `main`, so the Portal refuses it as not newer, after a full build, sign and
+ * notarize. It happens when the deploy list is older than a merge (2026-12-21:
+ * Deploy to main rebuilt 1.3's commit as 1.4 and the publish was refused).
+ */
+export function macAlreadyReleased(sha: string | null | undefined, macReleaseSha: string | null | undefined): boolean {
+  return sameCommit(sha, macReleaseSha);
 }
 
 const MAC_VERSION = /^(\d{1,3})\.(\d{1,3})(?:\.(\d{1,4}))?$/;
