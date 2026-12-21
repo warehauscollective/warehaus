@@ -46,6 +46,8 @@ import {
   deployTargetFor,
   deployedCommitOf,
   deployTargetsAllowed,
+  DEPLOY_MAC_ALREADY_RELEASED,
+  macAlreadyReleased,
   isDeployReportEvent,
   isDeployStep,
   isMacStep,
@@ -630,9 +632,14 @@ export const start = adminMutation({
     if (!pending) return { ok: false, error: DEPLOY_NOTHING };
     const deployed = deployedCommitOf(project, target);
     const ahead = mainIsAhead(pending, deployed);
-    const allowed = deployTargetsAllowed(args.targets ?? ['web'], { ahead });
-    if (!allowed.ok) return { ok: false, error: allowed.error };
     const sha = ahead ? pending.sha : deployed;
+    const release = await latestMacRelease(ctx);
+    const allowed = deployTargetsAllowed(args.targets ?? ['web'], { ahead, sha, macReleaseSha: release?.sha ?? null });
+    if (!allowed.ok) {
+      // The list is older than what `main` holds: read it again so the page catches up.
+      if (allowed.error === DEPLOY_MAC_ALREADY_RELEASED) await ctx.scheduler.runAfter(0, internal.deploys.refreshMain, { projectId: project._id });
+      return { ok: false, error: allowed.error };
+    }
     if (sha !== cleanCommitSha(args.sha)) return { ok: false, error: DEPLOY_STALE };
     const split = ahead ? await splitPending(ctx, project._id, pending.commits) : { milestones: [], loose: [] };
     const mac = allowed.targets.includes('mac');
@@ -741,6 +748,10 @@ export const retryMac = adminMutation({
     if (!last || last._id !== run._id || run.status !== 'failed') return { ok: false, error: DEPLOY_RUNNING };
     if (await supersededByMain(ctx, run)) return { ok: false, error: DEPLOY_STALE };
     if (!runTargets(run.targets).includes('mac') || !isMacStep(run.step)) return { ok: false, error: DEPLOY_NO_MAC_FAILURE };
+    if (macAlreadyReleased(run.sha, (await latestMacRelease(ctx))?.sha)) {
+      await ctx.scheduler.runAfter(0, internal.deploys.refreshMain, { projectId: run.projectId });
+      return { ok: false, error: DEPLOY_MAC_ALREADY_RELEASED };
+    }
     const attempt = run.attempt + 1;
     const stepsDone = stepsDoneOf(run).filter((step) => WEB_STEPS.includes(step));
     await ctx.db.patch(run._id, {
