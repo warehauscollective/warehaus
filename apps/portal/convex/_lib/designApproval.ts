@@ -5,6 +5,7 @@
  * a milestone with no design task, or with none done yet, has no Approve
  * designs button and the mutation refuses it.
  */
+import { SETUP_TASK_PREFIX } from './designGate';
 import type { MilestoneStatus } from './milestoneStatus';
 
 /** Statuses where the design can still be approved. Review and ship come after build. */
@@ -16,7 +17,9 @@ export const DESIGN_APPROVAL_NEEDS_DESIGN = 'This milestone has no design tasks.
 export const DESIGN_APPROVAL_NEEDS_DONE_DESIGN = 'No design task is done yet.';
 
 /** The part of the design gate an approval reads (`designGate()`). */
-export type DesignApprovalGate = { visual: boolean; doneDesign: number };
+export type DesignApprovalGate = { visual: boolean; doneDesign: number; setupLocked?: boolean; doneSetup?: number; openSetup?: number };
+
+export const DESIGN_APPROVAL_NEEDS_SETUP = "The 'Set up design system' task is not done yet.";
 
 /** There are designs to approve: a visual milestone with a design task done. */
 function hasDesignsToApprove(gate: DesignApprovalGate | null | undefined): boolean {
@@ -54,6 +57,10 @@ export function approveDesignDecision(input: {
     return { ok: false, reason: DESIGN_APPROVAL_TOO_LATE };
   }
   if (input.gate?.visual !== true) return { ok: false, reason: DESIGN_APPROVAL_NEEDS_DESIGN };
+  // While the setup gate holds, the press approves the design system, so that task must be done.
+  if (input.gate.setupLocked && ((input.gate.openSetup ?? 0) > 0 || (input.gate.doneSetup ?? 0) < 1)) {
+    return { ok: false, reason: DESIGN_APPROVAL_NEEDS_SETUP };
+  }
   if (input.gate.doneDesign < 1) return { ok: false, reason: DESIGN_APPROVAL_NEEDS_DONE_DESIGN };
   return { ok: true, already: false };
 }
@@ -88,6 +95,8 @@ export function requestDesignChangesDecision(input: {
   status: string;
   designApprovedAt?: number | null;
   visual: boolean;
+  /** The setup gate holds: the changes are to the design system, so they become setup tasks. */
+  setup?: boolean;
   notes: string;
   revises: readonly string[];
   newTasks?: readonly string[];
@@ -102,9 +111,11 @@ export function requestDesignChangesDecision(input: {
   const revises = input.revises.length > 0 ? `\n\nRevises: ${input.revises.join(', ')}.` : '';
   const lines = (input.newTasks ?? []).map((line) => line.trim()).filter(Boolean).slice(0, DESIGN_CHANGE_TASK_LIMIT);
   const description = `Design changes Peter asked for:\n${notes}${revises}`;
+  // Under the setup gate only setup tasks run, so each title carries the setup prefix.
+  const title = (text: string) => clip(input.setup ? `${SETUP_TASK_PREFIX}: ${text}` : text, TITLE_MAX);
   const drafts =
     lines.length > 0
-      ? lines.map((line) => ({ name: clip(line, TITLE_MAX), description }))
-      : [{ name: clip(`Design changes: ${notes}`, TITLE_MAX), description }];
+      ? lines.map((line) => ({ name: title(line), description }))
+      : [{ name: title(`Design changes: ${notes}`), description }];
   return { ok: true, drafts };
 }

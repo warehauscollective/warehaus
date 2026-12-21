@@ -10,6 +10,7 @@ import { internalMutation, type MutationCtx } from '../_generated/server';
 import { approveDesign, requestDesignChanges, setTaskKind } from '../milestones';
 import {
   DESIGN_APPROVAL_NEEDS_DESIGN,
+  DESIGN_APPROVAL_NEEDS_SETUP,
   DESIGN_APPROVAL_NEEDS_DONE_DESIGN,
   DESIGN_CHANGES_AFTER_APPROVAL,
   DESIGN_CHANGES_NEED_DESIGN,
@@ -19,6 +20,7 @@ import {
   DESIGN_ASK_PREFIX,
   designAskDue,
   designGate,
+  isDesignSystemAsk,
   parseTaskKind,
   taskKind,
   type GateRow,
@@ -111,6 +113,39 @@ describe('runner claim under the design gate', () => {
   });
 });
 
+describe('setup gate', () => {
+  const setup = (fields: Partial<ClaimRow> = {}) => row('s1', 0, { kind: 'design', name: 'Set up design system', ...fields });
+  const screen = row('d1', 1, { kind: 'design', name: 'Design the card' });
+  const buildRow = row('b1', 2);
+
+  it('holds screen design tasks while the setup task is open', () => {
+    const rows = [setup(), screen, buildRow];
+    assert.deepEqual(classifyClaimable(rows).openBuild.map((task) => task.id), ['s1']);
+    const gate = designGate(rows, null);
+    assert.deepEqual([gate.setupLocked, designAskDue(gate)], [true, false]);
+  });
+
+  it('opens the Ask once the setup task is done and other tasks wait', () => {
+    const rows = [setup({ status: 'Done', isDone: true }), screen, buildRow];
+    assert.equal(classifyClaimable(rows).nextClaimable, null);
+    assert.equal(designAskDue(designGate(rows, null)), true);
+  });
+
+  it('runs screen design tasks once the design system is approved, and keeps build locked', () => {
+    const rows = [setup({ status: 'Done', isDone: true }), screen, buildRow];
+    const options = { designSystemApprovedAt: 1 };
+    assert.deepEqual(classifyClaimable(rows, options).openBuild.map((task) => task.id), ['d1']);
+    const gate = designGate(rows, null, 1);
+    assert.deepEqual([gate.setupLocked, gate.buildLocked, designAskDue(gate)], [false, true, false]);
+  });
+
+  it('changes nothing without a setup task', () => {
+    const rows = [screen, buildRow];
+    assert.equal(designGate(rows, null).setupLocked, false);
+    assert.equal(classifyClaimable(rows).nextClaimable?.id, 'd1');
+  });
+});
+
 function visualWorld(t: MemoryCtx, status = 'Building') {
   const world = seedMilestoneWorld(t, { status });
   const task = (fields: Record<string, unknown>) =>
@@ -191,6 +226,34 @@ describe('approveDesign under the design gate', () => {
     assert.ok(milestone.designApprovedAt);
     const rows = t.rows('tasks').filter((row) => row.milestoneId === milestoneId) as Doc<'tasks'>[];
     assert.equal(designGate(rows.map((row) => ({ ...row, archived: row.archivedAt != null })), milestone.designApprovedAt).buildLocked, false);
+  });
+});
+
+describe('approveDesign under the setup gate', () => {
+  it('approves the design system, runs the screens and keeps build locked', async () => {
+    const t = memoryCtx();
+    const { milestoneId, designId, task } = visualWorld(t);
+    const setupId = task({ name: 'Set up design system', kind: 'design', milestoneOrder: -1 });
+    await assert.rejects(t.call(approveDesign, { milestoneId }, { as: 'peter' }), rejectsWith(DESIGN_APPROVAL_NEEDS_SETUP));
+    await mutate(t, async (ctx) => {
+      await ctx.db.patch(setupId as never, { status: 'Done', isDone: true } as never);
+      const milestone = (await ctx.db.get(milestoneId as never)) as Doc<'milestones'>;
+      assert.equal(await syncDesignAsk(ctx, milestone, { addedBy: 'test', at: 1 }), 'opened');
+    });
+    const ask = designAsks(t, milestoneId)[0];
+    assert.equal(isDesignSystemAsk(String(ask.body)), true);
+
+    await t.call(approveDesign, { milestoneId }, { as: 'peter' });
+    const milestone = t.row(milestoneId) as Doc<'milestones'>;
+    assert.ok(milestone.designSystemApprovedAt);
+    assert.equal(milestone.designApprovedAt, undefined);
+    assert.equal(designAsks(t, milestoneId)[0].open, undefined);
+    const rows = (t.rows('tasks') as Doc<'tasks'>[])
+      .filter((row) => row.milestoneId === milestoneId)
+      .map((row) => ({ ...row, id: row._id as string, archived: row.archivedAt != null }));
+    const claim = classifyClaimable(rows, { designSystemApprovedAt: milestone.designSystemApprovedAt });
+    assert.equal(claim.nextClaimable?.id, designId);
+    assert.equal(designGate(rows, null, milestone.designSystemApprovedAt).buildLocked, true);
   });
 });
 

@@ -164,6 +164,7 @@ export type ClaimRow = TaskSetRow & {
   claimedBy?: string | null;
   milestoneOrder?: number | null;
   kind?: string | null;
+  name?: string | null;
 };
 
 export type ClaimableTasks<T extends ClaimRow> = {
@@ -186,9 +187,9 @@ function byOrder(a: ClaimRow, b: ClaimRow): number {
  */
 export function classifyClaimable<T extends ClaimRow>(
   rows: readonly T[],
-  options: { designApprovedAt?: number | null } = {},
+  options: { designApprovedAt?: number | null; designSystemApprovedAt?: number | null } = {},
 ): ClaimableTasks<T> {
-  const gate = designGate(rows, options.designApprovedAt);
+  const gate = designGate(rows, options.designApprovedAt, options.designSystemApprovedAt);
   const buildable = rows.filter(
     (task) =>
       task.archived !== true &&
@@ -219,6 +220,7 @@ export function loadedTask(doc: Doc<'tasks'>): LoadedTask {
     claimedBy: doc.claimedBy ?? null,
     milestoneOrder: doc.milestoneOrder ?? null,
     kind: doc.kind ?? null,
+    name: doc.name,
     doc,
   };
 }
@@ -286,9 +288,13 @@ export async function loadMilestoneTaskSet(
  */
 export async function loadClaimableTasks(
   ctx: QueryCtx | MutationCtx,
-  milestone: MilestoneRef & { designApprovedAt?: number | null },
+  milestone: MilestoneRef & { designApprovedAt?: number | null; designSystemApprovedAt?: number | null },
 ): Promise<({ ok: true } & ClaimableTasks<LoadedTask>) | TooMany> {
   const linked = await linkedDocs(ctx, milestone);
   if (linked.length > MILESTONE_TASK_SET_CAP) return { ok: false, reason: TOO_MANY_TASKS };
-  return { ok: true, ...classifyClaimable(linked.map(loadedTask), { designApprovedAt: milestone.designApprovedAt }) };
+  const claim = classifyClaimable(linked.map(loadedTask), {
+    designApprovedAt: milestone.designApprovedAt,
+    designSystemApprovedAt: milestone.designSystemApprovedAt,
+  });
+  return { ok: true, ...claim };
 }

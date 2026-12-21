@@ -240,6 +240,8 @@ async function milestoneContext(ctx: QueryCtx, milestone: Doc<'milestones'>, bra
     prUrl: milestone.prUrl ?? null,
     /** Set once Peter presses Approve designs. The task prompt says so. */
     designApprovedAt: milestone.designApprovedAt ?? null,
+    /** Set once Peter approves the 'Set up design system' task. Screen design tasks wait for it. */
+    designSystemApprovedAt: milestone.designSystemApprovedAt ?? null,
     /** The settled answers from milestone grilling, or null. The planner and task prompts carry it. */
     brief: milestoneBrief(milestone),
     /**

@@ -1659,12 +1659,18 @@ export const approveDesign = adminMutation({
     }
     const loaded = await loadMilestoneTaskSet(ctx, milestone);
     if (!loaded.ok) fail(loaded.reason);
-    const decision = approveDesignDecision({
-      status: milestone.status,
-      gate: designGate(loaded.set.tasks, null),
-    });
+    const gate = designGate(loaded.set.tasks, null, milestone.designSystemApprovedAt);
+    const decision = approveDesignDecision({ status: milestone.status, gate });
     if (!decision.ok) fail(decision.reason);
     const at = Date.now();
+    if (gate.setupLocked) {
+      // The setup gate: this approves the design system. Screen design tasks
+      // run next, and build stays locked until the designs are approved.
+      await ctx.db.patch(milestone._id, { designSystemApprovedAt: at });
+      await logMilestone(ctx, milestone, 'milestone.design_approved', at, 'Design system approved by Peter');
+      await syncDesignAsk(ctx, { ...milestone, designSystemApprovedAt: at }, { addedBy: ctx.identity.email, at });
+      return { ok: true as const, designApprovedAt: null, designSystemApprovedAt: at, already: false };
+    }
     await ctx.db.patch(milestone._id, { designApprovedAt: at, designApproverContactId: contactId });
     await logMilestone(ctx, milestone, 'milestone.design_approved', at, 'Designs approved by Peter');
     // Build tasks unlock; the Approve designs Ask is answered.
@@ -1699,6 +1705,7 @@ export async function applyDesignChanges(
     status: milestone.status,
     designApprovedAt: milestone.designApprovedAt,
     visual: designGate(loaded.set.tasks, null).visual,
+    setup: designGate(loaded.set.tasks, null, milestone.designSystemApprovedAt).setupLocked,
     notes: input.notes,
     revises,
     newTasks: input.newTasks,

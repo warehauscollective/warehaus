@@ -366,6 +366,12 @@ export default defineSchema({
      */
     designApprovedAt: v.optional(v.number()),
     designApproverContactId: v.optional(v.id('contacts')),
+    /**
+     * When Peter approved the design system (Approve designs while the
+     * 'Set up design system' task gate holds). Screen design tasks wait for
+     * it; build still waits for designApprovedAt. Staff only.
+     */
+    designSystemApprovedAt: v.optional(v.number()),
     /** Clients do not see a milestone until this is true. Inserts stay false. */
     publishToWarehaus: v.boolean(),
     /**

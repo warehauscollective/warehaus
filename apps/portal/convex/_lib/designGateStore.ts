@@ -8,7 +8,7 @@
 import type { Doc } from '../_generated/dataModel';
 import type { MutationCtx } from '../_generated/server';
 import { closeAsk, openAsk, openAsksOnMilestone } from './askStore';
-import { designAskBody, designAskDue, designGate, taskKind, type GateRow, type TaskKind } from './designGate';
+import { designAskBody, designAskDue, designGate, isDesignSystemAsk, taskKind, type GateRow, type TaskKind } from './designGate';
 import { loadMilestoneTaskSet } from './milestoneTaskSet';
 
 export async function syncDesignAsk(
@@ -22,14 +22,21 @@ export async function syncDesignAsk(
     if (!loaded.ok) return 'unchanged';
     rows = loaded.set.tasks;
   }
-  const gate = designGate(rows, milestone.designApprovedAt);
+  const gate = designGate(rows, milestone.designApprovedAt, milestone.designSystemApprovedAt);
   const due = milestone.status === 'Building' && milestone.archivedAt == null && designAskDue(gate);
   const open = (await openAsksOnMilestone(ctx, milestone._id)).filter((ask) => ask.reason === 'design');
   if (due) {
-    if (open.length > 0) return 'unchanged';
+    const body = designAskBody({
+      milestoneName: milestone.name,
+      designDone: gate.doneDesign,
+      designSystem: gate.setupLocked,
+    });
+    // The design system's Ask gives way to the designs' Ask when it is still open.
+    if (open.some((ask) => isDesignSystemAsk(ask.body) === gate.setupLocked)) return 'unchanged';
+    for (const ask of open) await closeAsk(ctx, ask);
     await openAsk(ctx, milestone, {
       reason: 'design',
-      body: designAskBody({ milestoneName: milestone.name, designDone: gate.doneDesign }),
+      body,
       addedBy: input.addedBy,
       at: input.at,
     });
