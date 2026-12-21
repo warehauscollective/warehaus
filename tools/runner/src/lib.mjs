@@ -589,8 +589,25 @@ function fillWithBrief(template, values, brief, sources) {
   return fill(source, { ...values, brief: block, sources: sourceList });
 }
 
+// Stops before {{kindRules}}: the template is cut before it is filled, so the design rules' own heading is not there yet.
+const ANSWER_SECTION = /\n## Staff answer\n[\s\S]*?(?=\n\{\{kindRules\}\}|\n## |$)/;
+
+/**
+ * Staff's Answer and rerun (`task.answer` in the claim): the question the
+ * last run stopped on and the answer, fenced, or '' when there is none. With
+ * none, the prompt's "## Staff answer" section is dropped.
+ */
+export function rerunAnswerBlock(answer) {
+  const text = typeof answer?.answer === 'string' ? answer.answer.trim() : '';
+  if (!text) return '';
+  const question = typeof answer.question === 'string' ? answer.question.trim() : '';
+  return [question ? fenceUntrusted('QUESTION', question) : '', fenceUntrusted('ANSWER', text)].filter(Boolean).join('\n\n');
+}
+
 export function taskPrompt(template, work) {
-  return fillWithBrief(template, {
+  const answer = rerunAnswerBlock(work.task.answer);
+  return fillWithBrief(answer ? template : template.replace(ANSWER_SECTION, ''), {
+    rerunAnswer: answer,
     designApproval: designApprovalLine(work.milestone.designApprovedAt),
     kindRules: taskKindRules(work.task.kind),
     milestoneName: fenceUntrusted('NAME', work.milestone.name),
