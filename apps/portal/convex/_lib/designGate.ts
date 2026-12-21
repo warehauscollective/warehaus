@@ -38,7 +38,20 @@ export type BuildingPhase = 'designs' | 'design-approval' | 'build';
 
 export type GateRow = Pick<TaskSetRow, 'stage' | 'status' | 'isDone' | 'archived' | 'parentTaskId'> & {
   kind?: string | null;
+  name?: string | null;
 };
+
+/** The title the planner gives the task that sets up a project's Figma design system. */
+export const SETUP_TASK_PREFIX = 'Set up design system';
+
+/** A design task whose title starts 'Set up design system' (any case). */
+export function isSetupTask(task: { kind?: string | null; name?: string | null }): boolean {
+  return (
+    taskKind(task) === 'design' &&
+    typeof task.name === 'string' &&
+    task.name.trim().toLowerCase().startsWith(SETUP_TASK_PREFIX.toLowerCase())
+  );
+}
 
 /** Top level, not archived, not Parked. Subtasks follow their parent's kind. */
 function counted(rows: readonly GateRow[]): GateRow[] {
@@ -73,9 +86,22 @@ export type DesignGate = {
   openDesign: number;
   openBuild: number;
   doneDesign: number;
+  /**
+   * Screen design tasks wait too: the milestone has a 'Set up design system'
+   * task and Peter has not approved the design system (nor the designs).
+   */
+  setupLocked: boolean;
+  openSetup: number;
+  doneSetup: number;
+  /** Open tasks that are not setup tasks: what waits on the design system. */
+  openOther: number;
 };
 
-export function designGate(rows: readonly GateRow[], designApprovedAt: number | null | undefined): DesignGate {
+export function designGate(
+  rows: readonly GateRow[],
+  designApprovedAt: number | null | undefined,
+  designSystemApprovedAt?: number | null,
+): DesignGate {
   const tasks = counted(rows);
   const visual = tasks.some((task) => taskKind(task) === 'design');
   const approved = designApprovedAt != null;
@@ -84,29 +110,72 @@ export function designGate(rows: readonly GateRow[], designApprovedAt: number | 
   const openBuild = open.length - openDesign;
   const doneDesign = tasks.filter((task) => taskKind(task) === 'design' && taskState(task) === 'done').length;
   const buildLocked = visual && !approved;
+  const setup = tasks.filter(isSetupTask);
+  const openSetup = setup.filter((task) => taskState(task) === 'open').length;
+  const doneSetup = setup.filter((task) => taskState(task) === 'done').length;
+  const setupLocked = setup.length > 0 && designSystemApprovedAt == null && !approved;
+  const openOther = open.length - openSetup;
   // An open design task means designs are still being made, even after an
   // approval (a late design change). Otherwise a locked milestone waits on Peter.
   const phase: BuildingPhase = !visual ? 'build' : openDesign > 0 ? 'designs' : approved ? 'build' : 'design-approval';
-  return { visual, approved, buildLocked, phase, openDesign, openBuild, doneDesign };
+  return {
+    visual,
+    approved,
+    buildLocked,
+    phase,
+    openDesign,
+    openBuild,
+    doneDesign,
+    setupLocked,
+    openSetup,
+    doneSetup,
+    openOther,
+  };
+}
+
+/** The setup Ask: the design system is done, unapproved, and other tasks wait on it. */
+export function designSystemAskDue(gate: DesignGate): boolean {
+  return gate.setupLocked && gate.openSetup === 0 && gate.doneSetup > 0 && gate.openOther > 0;
 }
 
 /**
  * Whether the Approve designs Ask should be open: every design task is done,
  * the designs are not approved, and build work still waits on them. A
- * milestone with no build task left goes to Ready to Ship instead.
+ * milestone with no build task left goes to Ready to Ship instead. Before
+ * that, while the setup gate holds, it opens once the 'Set up design system'
+ * task is done and other tasks still wait.
  */
 export function designAskDue(gate: DesignGate): boolean {
+  if (gate.setupLocked) return designSystemAskDue(gate);
   return gate.buildLocked && gate.openDesign === 0 && gate.openBuild > 0;
 }
 
-/** Whether a runner may take this task now. */
-export function claimableUnderGate(task: { kind?: string | null }, gate: Pick<DesignGate, 'buildLocked'>): boolean {
+/**
+ * Whether a runner may take this task now. While the setup gate holds, only
+ * the 'Set up design system' task; then design tasks until the designs are
+ * approved; then anything.
+ */
+export function claimableUnderGate(
+  task: { kind?: string | null; name?: string | null },
+  gate: Pick<DesignGate, 'buildLocked'> & Partial<Pick<DesignGate, 'setupLocked'>>,
+): boolean {
+  if (gate.setupLocked) return isSetupTask(task);
   return !gate.buildLocked || taskKind(task) === 'design';
 }
 
 export const DESIGN_ASK_PREFIX = 'Approve designs:';
 
-export function designAskBody(input: { milestoneName: string; designDone: number }): string {
+const DESIGN_SYSTEM_ASK_MARK = 'the design system is set up';
+
+/** The Approve designs Ask that asks for the design system, not the screens. */
+export function isDesignSystemAsk(body: string | null | undefined): boolean {
+  return typeof body === 'string' && body.includes(DESIGN_SYSTEM_ASK_MARK);
+}
+
+export function designAskBody(input: { milestoneName: string; designDone: number; designSystem?: boolean }): string {
+  if (input.designSystem) {
+    return `${DESIGN_ASK_PREFIX} ${DESIGN_SYSTEM_ASK_MARK} on "${input.milestoneName}". Approve it in the Portal to start the screen designs, or request design changes.`;
+  }
   const tasks = input.designDone === 1 ? '1 design task is' : `${input.designDone} design tasks are`;
   return `${DESIGN_ASK_PREFIX} ${tasks} done on "${input.milestoneName}". Approve the designs in the Portal to unlock build, or request design changes.`;
 }

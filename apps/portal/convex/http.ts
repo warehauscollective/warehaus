@@ -110,6 +110,7 @@ export const portalApiRoutes: Array<{ path: string; method: 'GET' | 'POST' }> = 
   { path: '/api/v1/projects/item', method: 'GET' },
   { path: '/api/v1/context', method: 'GET' },
   { path: '/api/v1/context/grilling', method: 'GET' },
+  { path: '/api/v1/context/design-system', method: 'GET' },
   { path: '/api/v1/context/brief', method: 'POST' },
   { path: '/api/v1/context/terms', method: 'POST' },
   { path: '/api/v1/context/decisions', method: 'POST' },

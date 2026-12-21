@@ -42,3 +42,4 @@ The in-file rules (frame `713:2396`) already said "each screen exists once" and 
 ## Amendments
 
 - 2026-11-26, Peter, in a Claude Code session: drop saving a named Figma version (`<Milestone> - iter <N>`) when a design is approved. The Changelog, the Archive section and Figma's automatic version history are enough.
+- 2026-12-21, Peter, milestone "Figma Design Skills Update": amended by ADR-0012. Every project has one design-system file copied from the Warehaus starter template; the Portal moves out of Warehaus Studio into its own file and its Warehaus Studio pages become a read-only archive. A Templates tier is added and library Organisms become Patterns. The rules are now the design-system protocol the Portal serves (`get_design_system_protocol`).

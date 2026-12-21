@@ -15,6 +15,8 @@ import {
   claudeArgs,
   childEnv,
   taskKindRules,
+  designSystemLinkBlock,
+  NO_DESIGN_SYSTEM_LINE,
   defaultBranchName,
   hookEvent,
   HEARTBEAT_MS,
@@ -362,7 +364,8 @@ describe('prompts', () => {
   it('tells a design task to work in Figma and commit nothing, and leaves a build task as before', () => {
     const designPrompt = taskPrompt(read('../prompts/task.md'), { ...work, task: { ...work.task, kind: 'design' } });
     assert.match(designPrompt, /## This is a design task/);
-    assert.match(designPrompt, /docs\/design\/figma-protocol\.md/);
+    assert.match(designPrompt, /in this project's design-system file/);
+    assert.equal(designPrompt.includes('Warehaus Studio'), false);
     assert.match(designPrompt, /\.runner\/design-done\.txt/);
     assert.match(designPrompt, /Do all design work inside the screen's section/);
     assert.match(designPrompt, /write the Figma URL of each section you changed/);
@@ -370,6 +373,59 @@ describe('prompts', () => {
     const buildPrompt = taskPrompt(read('../prompts/task.md'), { ...work, task: { ...work.task, kind: 'build' } });
     assert.equal(buildPrompt.includes('design task'), false);
     assert.equal(taskKindRules(undefined), '');
+  });
+
+  const PROTOCOL = '# Warehaus design-system protocol\n\n## One file per project\n\n- Each project has exactly one Figma file.';
+  const FILE_URL = 'https://www.figma.com/design/AbC123/Portal-Design-System?node-id=1-2';
+
+  it('gives a design task the protocol and the project\'s design-system link', () => {
+    const linked = {
+      milestone: { ...work.milestone, designSystemUrl: FILE_URL, designSystemProtocol: PROTOCOL },
+      task: { ...work.task, kind: 'design' },
+    };
+    const prompt = taskPrompt(read('../prompts/task.md'), linked);
+    assert.match(prompt, /### Design-system file\n\n<<<DESIGN SYSTEM>>>\nhttps:\/\/www\.figma\.com\/design\/AbC123\/Portal-Design-System\?node-id=1-2\n<<<END DESIGN SYSTEM>>>/);
+    assert.ok(prompt.includes(`### Design-system protocol\n\n~~~~markdown\n${PROTOCOL}\n~~~~`));
+    assert.equal(prompt.includes(NO_DESIGN_SYSTEM_LINE), false);
+    assert.equal(prompt.includes('{{'), false);
+  });
+
+  it('tells a design task when the project has no design-system file', () => {
+    const unlinked = {
+      milestone: { ...work.milestone, designSystemUrl: null, designSystemProtocol: PROTOCOL },
+      task: { ...work.task, kind: 'design' },
+    };
+    const prompt = taskPrompt(read('../prompts/task.md'), unlinked);
+    assert.match(prompt, /### Design-system file\n\nThis project has no design-system file yet\./);
+    assert.ok(prompt.includes(PROTOCOL));
+    assert.match(prompt, /For a task titled "Set up design system": copy the Warehaus starter template/);
+    // A link that is not a Figma design link counts as none.
+    assert.equal(designSystemLinkBlock('http://www.figma.com/design/AbC'), NO_DESIGN_SYSTEM_LINE);
+    assert.equal(designSystemLinkBlock('https://evil.test/design/AbC'), NO_DESIGN_SYSTEM_LINE);
+    // An older Portal sends no protocol: the task is pointed at the MCP tool.
+    const older = taskPrompt(read('../prompts/task.md'), { ...unlinked, milestone: { ...work.milestone } });
+    assert.match(older, /`get_design_system_protocol`/);
+  });
+
+  it('leaves a build task prompt unchanged by the design-system fields', () => {
+    const plain = taskPrompt(read('../prompts/task.md'), { ...work, task: { ...work.task, kind: 'build' } });
+    const withDesign = taskPrompt(read('../prompts/task.md'), {
+      milestone: { ...work.milestone, designSystemUrl: FILE_URL, designSystemProtocol: PROTOCOL },
+      task: { ...work.task, kind: 'build' },
+    });
+    assert.equal(withDesign, plain);
+    assert.equal(withDesign.includes('design-system'), false);
+  });
+
+  it('tells the planner the design-system link, or to set one up first', () => {
+    const linked = planPrompt(read('../prompts/plan-milestone.md'), { milestone: { ...work.milestone, designSystemUrl: FILE_URL } });
+    assert.match(linked, /## Design system\n\nThe project's Figma design-system file:\n\n<<<DESIGN SYSTEM>>>\nhttps:\/\/www\.figma\.com\/design\/AbC123/);
+    const unlinked = planPrompt(read('../prompts/plan-milestone.md'), work);
+    assert.match(unlinked, /## Design system\n\nThe project's Figma design-system file:\n\nThis project has no design-system file yet\./);
+    for (const plan of [linked, unlinked]) {
+      assert.match(plan, /the first task is a design task titled exactly `Set up design system` that copies the Warehaus starter template and fills in the primitives/);
+      assert.equal(plan.includes('{{'), false);
+    }
   });
 
   it('asks the planner for a kind on every task', () => {
@@ -452,7 +508,7 @@ describe('prompts', () => {
         assert.equal(prompt.includes('Milestone brief'), false);
         assert.equal(prompt.includes('BRIEF'), false);
       }
-      assert.match(plan, /- Hero matches\n<<<END GOALS>>>\n\n## What to write/);
+      assert.match(plan, /- Hero matches\n<<<END GOALS>>>\n\n## Design system\n/);
       assert.match(task, /## Your task/);
     }
   });

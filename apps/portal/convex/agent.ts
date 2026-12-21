@@ -135,6 +135,7 @@ import { openDeployStepsAsk } from './_lib/deployFix';
 import { deployResolvePayload, failResolution, nextDeployResolution, requeueDeployResolution, runResolution } from './_lib/deployResolutionStore';
 import { failLostTarget, grillSessionPayload, grillTargetRows, requeueGrillSession, writeGrillSaves } from './_lib/grillRunStore';
 import { SESSION_NOT_RUNNING, addRoundDecision, failSessionDecision, finishSessionDecision } from './_lib/grillSession';
+import { DESIGN_SYSTEM_PROTOCOL } from './_lib/designSystemProtocol';
 
 /** Building milestones looked at for one claim. Oldest first. */
 const CLAIM_MILESTONE_SCAN = 25;
@@ -240,6 +241,8 @@ async function milestoneContext(ctx: QueryCtx, milestone: Doc<'milestones'>, bra
     prUrl: milestone.prUrl ?? null,
     /** Set once Peter presses Approve designs. The task prompt says so. */
     designApprovedAt: milestone.designApprovedAt ?? null,
+    /** Set once Peter approves the 'Set up design system' task. Screen design tasks wait for it. */
+    designSystemApprovedAt: milestone.designSystemApprovedAt ?? null,
     /** The settled answers from milestone grilling, or null. The planner and task prompts carry it. */
     brief: milestoneBrief(milestone),
     /**
@@ -247,6 +250,10 @@ async function milestoneContext(ctx: QueryCtx, milestone: Doc<'milestones'>, bra
      * first has main: true), then the milestone's Figma link when it has one.
      */
     sources: runnerSources(project?.sourceLinks, milestone.figmaUrl),
+    /** The project's Figma design-system file, or null. Design tasks and the planner are told it. */
+    designSystemUrl: project?.designSystemUrl ?? null,
+    /** The design-system protocol (ADR-0012). The runner puts it in every design task. */
+    designSystemProtocol: DESIGN_SYSTEM_PROTOCOL,
   };
 }
 

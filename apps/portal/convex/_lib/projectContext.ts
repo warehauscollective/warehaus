@@ -113,6 +113,8 @@ export function isSameContent(
 }
 
 export type ContextView = {
+  /** The project's Figma design-system file. Set by the store read; absent in a bare view. */
+  designSystemUrl?: string | null;
   brief: Array<{ key: BriefFieldKey; label: string; body: string; updatedAt: number | null }>;
   terms: Array<{ term: string; definition: string; updatedAt: number }>;
   decisions: Array<{ number: number; id: string; title: string; body: string; recordedAt: number }>;
@@ -173,4 +175,30 @@ export function contextSourceForToken(tokenName: string): ContextSource {
   if (name.startsWith('grok')) return 'grok';
   if (name.startsWith('claude')) return 'claude';
   return 'other';
+}
+
+export const DESIGN_SYSTEM_URL_ERROR = 'Use a Figma design file link: https://www.figma.com/design/…';
+const DESIGN_SYSTEM_URL_MAX = 500;
+
+/**
+ * The project's Figma design-system link, checked. Only an https figma.com
+ * `/design/<fileKey>` link is accepted; an empty value clears the link.
+ */
+export function parseDesignSystemUrl(raw: string): { ok: true; url: string | null } | { ok: false; error: string } {
+  const value = raw.trim();
+  if (value === '') return { ok: true, url: null };
+  if (value.length > DESIGN_SYSTEM_URL_MAX) return { ok: false, error: DESIGN_SYSTEM_URL_ERROR };
+  let parsed: URL;
+  try {
+    parsed = new URL(value);
+  } catch {
+    return { ok: false, error: DESIGN_SYSTEM_URL_ERROR };
+  }
+  const host = parsed.hostname.toLowerCase();
+  const figmaHost = host === 'figma.com' || host === 'www.figma.com';
+  if (parsed.protocol !== 'https:' || !figmaHost || parsed.username || parsed.password || parsed.port) {
+    return { ok: false, error: DESIGN_SYSTEM_URL_ERROR };
+  }
+  if (!/^\/design\/[A-Za-z0-9]+(\/|$)/.test(parsed.pathname)) return { ok: false, error: DESIGN_SYSTEM_URL_ERROR };
+  return { ok: true, url: parsed.toString() };
 }

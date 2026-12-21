@@ -137,6 +137,12 @@ export default defineSchema({
         }),
       ),
     ),
+    /**
+     * The project's Figma design-system file (https figma.com/design link).
+     * Portal-owned: staff set it on the Context tab, nothing writes it to
+     * Notion. Design tasks and the planner read it (ADR-0012).
+     */
+    designSystemUrl: v.optional(v.string()),
     /** Set once the Notion Figma Link and Docs URL were copied into sourceLinks. A pull never seeds again. */
     sourceLinksSeededAt: v.optional(v.number()),
     stack: v.optional(v.array(v.string())),
@@ -361,6 +367,12 @@ export default defineSchema({
      */
     designApprovedAt: v.optional(v.number()),
     designApproverContactId: v.optional(v.id('contacts')),
+    /**
+     * When Peter approved the design system (Approve designs while the
+     * 'Set up design system' task gate holds). Screen design tasks wait for
+     * it; build still waits for designApprovedAt. Staff only.
+     */
+    designSystemApprovedAt: v.optional(v.number()),
     /** Clients do not see a milestone until this is true. Inserts stay false. */
     publishToWarehaus: v.boolean(),
     /**

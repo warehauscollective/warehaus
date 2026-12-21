@@ -214,12 +214,15 @@ Each project has a context: a brief, a glossary, and recorded decisions. It is s
 |---|---|---|
 | `get_project_context` | read | `GET /api/v1/context?projectId=` |
 | `get_grilling_instructions` | read | `GET /api/v1/context/grilling` |
+| `get_design_system_protocol` | read | `GET /api/v1/context/design-system` |
 | `save_project_brief` | read-write | `POST /api/v1/context/brief` |
 | `save_milestone_brief` | read-write | `POST /api/v1/milestones/brief` |
 | `upsert_glossary_term` | read-write | `POST /api/v1/context/terms` |
 | `record_decision` | read-write | `POST /api/v1/context/decisions` |
 
 `get_grilling_instructions` returns the rules for a grilling session, from `apps/portal/convex/_lib/grillingInstructions.ts`. Every bot reads the same text. The portal serves it and never calls a model. The rules are adapted from the `grilling` and `domain-modeling` skills in `mattpocock/skills` (MIT).
+
+`get_design_system_protocol` returns `{ version, protocol }`: the Figma design-system protocol every Warehaus project follows, from `apps/portal/convex/_lib/designSystemProtocol.ts` (ADR-0012). It covers one design-system file per project copied from the starter template, the eight pages, the five layers (Primitives, Components, Patterns, Templates, Screens), the two variable tiers with Dark and Light modes, naming that mirrors the CSS tokens, states as variants, the Read me page and documentation blocks, iterating in place, and the Set up design system first task. Call it before any design task or Figma edit. The portal serves the text and never calls a model; a change to it bumps `version`.
 
 The brief has four fields: `goal`, `audience`, `outOfScope`, `doneWhen`. A field left out of `save_project_brief` is not changed. An empty string clears it. `summary.incomplete` is true while no field is set.
 

@@ -29,12 +29,10 @@ Open item: shared dev still uses the production Notion token, so a local preview
 
 ## Design source
 
-Figma file for every Portal design: [Warehaus Studio](https://www.figma.com/design/TS3DcaCgrIdYf0jhvnMy3k/Warehaus-Studio?node-id=689-31057) (file key `TS3DcaCgrIdYf0jhvnMy3k`). Full table and rules: `AGENTS.md`, "Design source".
+Every project is designed in its own Figma design-system file, following the design-system protocol the Portal serves: MCP `get_design_system_protocol` (`GET /api/v1/context/design-system`, source `apps/portal/convex/_lib/designSystemProtocol.ts`, ADR-0012). Read it before any design task. Full section: `AGENTS.md`, "Design source".
 
-- One page per Portal tab: Portal - Dashboard (`689:31056`), Portal - Projects (`689:31057`), Portal - Resources (`689:31058`), Portal - Activity (`689:31059`), Portal - Account (`689:31060`).
-- Core / Components, the component library: Portal - Component Library (`151:5387`).
-- Iterate on existing frames only. No new page, no new file, no parallel copy of a screen, and do not publish the library.
-- Figma protocol: `docs/design/figma-protocol.md` (ADR-0006). Atoms, Molecules, Organisms in the library. Components carry the states as variants; one canonical screen per view, built from instances. Hand-build 1440 Dark and 390 Dark only; Light frames are instances on the Light mode. Options go in the page's Exploration section; old frames go to Archive.
+- The Portal's file is Warehaus Portal Design System, set up in the milestone "Figma Design Skills Update"; its link goes in `AGENTS.md` when it exists. From then on, Warehaus Studio's Portal pages ([Warehaus Studio](https://www.figma.com/design/TS3DcaCgrIdYf0jhvnMy3k/Warehaus-Studio?node-id=689-31057), file key `TS3DcaCgrIdYf0jhvnMy3k`) are a read-only archive. Until then, read current Portal designs there.
+- No new file outside the project's own design-system file, and do not publish.
 
 ## Code graph (graphify)
 

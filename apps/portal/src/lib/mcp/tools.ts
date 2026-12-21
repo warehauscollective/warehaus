@@ -622,6 +622,14 @@ export const portalTools: PortalTool[] = [
     call: () => ({ method: 'GET', path: '/api/v1/context/grilling' }),
   },
   {
+    name: 'get_design_system_protocol',
+    description:
+      'Return the Warehaus design-system protocol: how every project\'s Figma file is laid out and changed (one design-system file per project copied from the starter template, the eight pages, the five layers Primitives, Components, Patterns, Templates and Screens, two variable tiers with Dark and Light modes, naming that mirrors the CSS tokens, states as variants, Read me and documentation blocks, iterating in place, nothing published). Call this before any design task or Figma edit, in any project.',
+    write: false,
+    schema: {},
+    call: () => ({ method: 'GET', path: '/api/v1/context/design-system' }),
+  },
+  {
     name: 'save_project_brief',
     description:
       'Set brief fields on a project: goal, audience (who it is for), outOfScope, doneWhen. Send only the fields that are settled; a field left out is not changed, and an empty string clears it. Plain sentences, no implementation detail, at most 1200 characters each. Returns the updated context. Send an idempotency key.',

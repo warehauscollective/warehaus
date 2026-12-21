@@ -12,7 +12,7 @@ Every plan or feature follows this. Cursor agents, Claude agents, and Grok bots 
 
 - Every change belongs to a Portal milestone, or a task inside one. Nothing is coded without that link.
 - One pull request per milestone. It names the milestone and its `Milestone-Id`, and carries every task's commits. The runner opens it this way, and an agent working outside the runner does the same.
-- Design tasks come first, in Dark and Light at 1440 and 390. The Figma screens and the spec are tasks before any build task. Peter approves the plan and the design in Grok Bot or the Portal before build starts. Every task has a kind, Design or Build (ADR-0008). A milestone with a design task is a visual milestone: the runner works only its design tasks until Peter approves the designs, and Building shows its phase (Designs, Waiting on design approval, Build). When the last design task is done, an Approve designs Ask opens on Peter. In the Portal he presses Approve designs or Request design changes in the milestone tile's Status box (Idea to Building only). Both buttons show only on a visual milestone with at least one design task done; a milestone with no design task, or with none done yet, has no Approve designs button and the Portal refuses the approval. Approve designs saves who and when, unlocks build and closes the Ask. Request design changes adds design tasks that name what they revise and keeps build locked. Neither changes Status, merges or deploys.
+- Design tasks come first, in Dark and Light at 1440 and 390. The Figma screens and the spec are tasks before any build task. Peter approves the plan and the design in Grok Bot or the Portal before build starts. Every task has a kind, Design or Build (ADR-0008). A milestone with a design task is a visual milestone: the runner works only its design tasks until Peter approves the designs, and Building shows its phase (Designs, Waiting on design approval, Build). When the last design task is done, an Approve designs Ask opens on Peter. In the Portal he presses Approve designs or Request design changes in the milestone tile's Status box (Idea to Building only). Both buttons show only on a visual milestone with at least one design task done; a milestone with no design task, or with none done yet, has no Approve designs button and the Portal refuses the approval. Approve designs saves who and when, unlocks build and closes the Ask. Request design changes adds design tasks that name what they revise and keeps build locked. Neither changes Status, merges or deploys. Setup gate: when a milestone has a design task whose title starts 'Set up design system', the runner works only that task until Peter approves it; his Approve designs press then approves the design system (`designSystemApprovedAt`), the screen design tasks run, and build stays locked until he approves the designs as usual.
 - Dev updates: when the runner builds, its feed events (run, commit, blocked, Ready to Ship) are the dev updates, and the pull request link is stored on the milestone. Do not post them by hand. An agent working outside the runner posts a milestone note with the next action and the pull request link.
 - The Product Design Lead check is a runner job, not a step anyone does by hand (decision 0021). When a visual milestone enters Ready to Ship, the Portal sets its design check to pending and holds Peter's approval Ask. The runner starts the branch's build against shared dev, screenshots the screens the milestone changed in Dark and Light at 1440 and 390, compares them with the Figma screens and reports pass or fail with its findings and the screenshots. No agent posts a pass or a list of fixes on the milestone by hand.
   - Pass: Peter's approval Ask opens. Then Peter opens the build.
@@ -107,9 +107,11 @@ Decided by Peter, 2026-11-25. Full record: `docs/adr/0006-multi-platform-portal.
 
 ## Design source
 
-One Figma file holds every Portal design: [Warehaus Studio](https://www.figma.com/design/TS3DcaCgrIdYf0jhvnMy3k/Warehaus-Studio?node-id=689-31057) (file key `TS3DcaCgrIdYf0jhvnMy3k`). Read it through the Figma connector before building or changing a screen.
+Every Warehaus project is designed in its own Figma **design-system file**, laid out and changed by the **design-system protocol** the Portal serves. Read it before any design task or Figma edit: MCP `get_design_system_protocol`, or `GET /api/v1/context/design-system`. Source: `apps/portal/convex/_lib/designSystemProtocol.ts`. Decision: ADR-0012 (amends ADR-0006). Do not restate the protocol here.
 
-| Portal tab | Figma page | Link |
+The Portal's design-system file is **Warehaus Portal Design System**. It is being set up from the Warehaus starter template in the milestone "Figma Design Skills Update" (task 2), and its link and page IDs go here when that task is done. From then on Warehaus Studio's Portal pages below are a read-only archive: nobody edits or builds from them. Until the link is here, read the current Portal designs from Warehaus Studio:
+
+| Portal tab | Warehaus Studio page | Link |
 |---|---|---|
 | Dashboard | Portal - Dashboard | [689:31056](https://www.figma.com/design/TS3DcaCgrIdYf0jhvnMy3k/Warehaus-Studio?node-id=689-31056) |
 | Projects (project, milestone and task pages) | Portal - Projects | [689:31057](https://www.figma.com/design/TS3DcaCgrIdYf0jhvnMy3k/Warehaus-Studio?node-id=689-31057) |
@@ -118,16 +120,12 @@ One Figma file holds every Portal design: [Warehaus Studio](https://www.figma.co
 | Account | Portal - Account | [689:31060](https://www.figma.com/design/TS3DcaCgrIdYf0jhvnMy3k/Warehaus-Studio?node-id=689-31060) |
 | Core / Components (the component library) | Portal - Component Library | [151:5387](https://www.figma.com/design/TS3DcaCgrIdYf0jhvnMy3k/Warehaus-Studio?node-id=151-5387) |
 
-- Sign-up and invite screens are on Portal - Onboarding (`689:31055`). The two Archive pages are history: do not build from them.
-- The file follows the Figma protocol in `docs/design/figma-protocol.md` (ADR-0006). Read it before editing the file. In short:
-  - The library is Atoms, Molecules and Organisms. An organism only one tab uses lives in that page's Local components until a second tab needs it.
-  - Components carry the states. A state is a variant in the component set, never its own screen. One canonical screen per view, built from instances only.
-  - Each screen is 1440 Dark and 390 Dark, hand built and made components, plus 1440 Light and 390 Light as instances on the Light variable mode.
-  - Each tab page has one section per screen (SCREEN and OVERLAYS rows), then Local components, then Exploration for options and proposals.
-- Iterate in place: change the screen or the component and add a line to the section's Changelog. Do not start a new page, a new file, or a parallel copy of a screen, and do not publish the library. Old frames move to Archive, never deleted, and every move goes in `docs/design/figma-id-map.md`.
-- A component comes from Portal - Component Library or the page's Local components. If a screen needs one that is not there, Product Design Lead adds it to the right tier first.
-- Design comes first (see Work above): Dark and Light at 1440 and 390, approved by Peter before build. The approval request links the changed component sets and the one canonical screen. If a build shows the design is wrong, the component or frame is updated first, then the code.
+Warehaus Studio file key: `TS3DcaCgrIdYf0jhvnMy3k`. Sign-up and invite screens are on Portal - Onboarding (`689:31055`). The two Archive pages are history.
+
+- No new Figma file outside the project's own design-system file, and nothing is published.
+- Design comes first (see Work above): Dark and Light at 1440 and 390, approved by Peter before build. If a build shows the design is wrong, the component or frame is updated first, then the code.
 - Copy in the build matches the frame, character for character. When the two differ, say so on the milestone. Do not pick one quietly.
+- Moves out of Warehaus Studio go in `docs/design/figma-id-map.md`.
 
 
 ## Testing Convex handlers

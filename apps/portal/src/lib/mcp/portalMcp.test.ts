@@ -67,6 +67,7 @@ const samples: Record<string, Record<string, unknown>> = {
     idempotencyKey: 'review-1',
   },  get_project_context: { projectId: 'project-1' },
   get_grilling_instructions: {},
+  get_design_system_protocol: {},
   save_project_brief: { projectId: 'project-1', goal: 'One portal for staff and clients.', idempotencyKey: 'brief-1' },
   save_milestone_brief: { milestoneId: 'milestone-1', brief: 'Audience: staff only.', idempotencyKey: 'mbrief-1' },
   upsert_glossary_term: {
@@ -117,6 +118,7 @@ const paths: Record<string, { method: 'GET' | 'POST'; path: string }> = {
   add_task_link: { method: 'POST', path: '/api/v1/links' },
   record_milestone_review: { method: 'POST', path: '/api/v1/milestones/milestone-1/review' },  get_project_context: { method: 'GET', path: '/api/v1/context' },
   get_grilling_instructions: { method: 'GET', path: '/api/v1/context/grilling' },
+  get_design_system_protocol: { method: 'GET', path: '/api/v1/context/design-system' },
   save_project_brief: { method: 'POST', path: '/api/v1/context/brief' },
   save_milestone_brief: { method: 'POST', path: '/api/v1/milestones/brief' },
   upsert_glossary_term: { method: 'POST', path: '/api/v1/context/terms' },
@@ -609,11 +611,11 @@ describe('project context tools', () => {
       assert.equal(denied.status, 403, name);
     }
     assert.equal(called, 0);
-    for (const name of ['get_project_context', 'get_grilling_instructions']) {
+    for (const name of ['get_project_context', 'get_grilling_instructions', 'get_design_system_protocol']) {
       const ok = await runPortalTool({ name, args: samples[name] ?? {}, scope: 'read', token: 't', call });
       assert.equal(ok.status, 200, name);
     }
-    assert.equal(called, 2);
+    assert.equal(called, 3);
   });
 
   it('saves a milestone brief next to the project brief, capped at 8 KB, and blocks a read token', async () => {

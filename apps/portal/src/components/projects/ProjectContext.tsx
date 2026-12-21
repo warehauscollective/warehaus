@@ -265,6 +265,118 @@ function BriefSection({
   );
 }
 
+/**
+ * The project's one Figma design-system file (ADR-0012). Design tasks and the
+ * planner are given this link. Staff only, like the brief.
+ */
+function DesignSystemSection({
+  view,
+  project,
+  fixtures,
+  hostSlug,
+}: {
+  view: ContextView;
+  project: { id: string };
+  fixtures: boolean;
+  hostSlug?: string;
+}) {
+  const setUrl = useMutation(api.projectContext.setProjectDesignSystemUrl);
+  const current = view.designSystemUrl ?? null;
+  const [draft, setDraft] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const save = async () => {
+    if (draft === null) return;
+    if (fixtures || draft.trim() === (current ?? '')) {
+      setDraft(null);
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      await setUrl({ projectId: project.id as Id<'projects'>, hostSlug, url: draft });
+      setDraft(null);
+    } catch (err) {
+      setError(userFacingErrorMessage(err, 'The link was not saved. Try again.'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Panel testId="context-design-system">
+      <form
+        className="flex flex-col gap-4"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void save();
+        }}
+      >
+        <SectionHeader label="DESIGN SYSTEM (FIGMA)" note={draft !== null ? 'Editing' : current ? 'Linked' : 'Not set'} />
+        {draft !== null ? (
+          <label className="flex flex-col gap-1">
+            <span style={meta}>Figma design-system file link. Leave empty to clear.</span>
+            <input
+              type="url"
+              inputMode="url"
+              placeholder="https://www.figma.com/design/…"
+              value={draft}
+              onChange={(event) => setDraft(event.target.value)}
+              style={fieldStyle}
+              data-testid="context-design-system-input"
+            />
+          </label>
+        ) : current ? (
+          <a
+            href={current}
+            target="_blank"
+            rel="noreferrer"
+            style={{ ...muted, color: 'var(--fg)', overflowWrap: 'anywhere', textDecoration: 'underline' }}
+          >
+            {current}
+          </a>
+        ) : (
+          <p style={muted}>
+            This project has no design-system file yet. The planner adds a Set up design system task before any screen
+            design.
+          </p>
+        )}
+        {error ? (
+          <p role="alert" style={{ fontSize: 14, color: 'var(--danger-text)' }}>
+            {error}
+          </p>
+        ) : null}
+        <div className="flex flex-wrap items-center gap-3">
+          {draft !== null ? (
+            <>
+              <PrimaryButton type="submit" loading={busy}>
+                {busy ? 'Saving' : 'Save link'}
+              </PrimaryButton>
+              <OutlineButton onClick={() => setDraft(null)} disabled={busy}>
+                Cancel
+              </OutlineButton>
+            </>
+          ) : (
+            <>
+              <OutlineButton
+                onClick={() => {
+                  setError(null);
+                  setDraft(current ?? '');
+                }}
+                testId="context-edit-design-system"
+              >
+                {current ? 'Edit link' : 'Add link'}
+              </OutlineButton>
+              <ContextChip>Staff only</ContextChip>
+            </>
+          )}
+        </div>
+      </form>
+    </Panel>
+  );
+}
+
 function GlossarySection({ view }: { view: ContextView }) {
   return (
     <Panel testId="context-glossary">
@@ -363,7 +475,10 @@ export function ProjectContextTab({
     if (tab === 'brief') {
       return (
         <ReadingWidth>
-          <BriefSection view={view} project={project} fixtures={fixtures} hostSlug={hostSlug} />
+          <div className="flex flex-col gap-6">
+            <BriefSection view={view} project={project} fixtures={fixtures} hostSlug={hostSlug} />
+            <DesignSystemSection view={view} project={project} fixtures={fixtures} hostSlug={hostSlug} />
+          </div>
         </ReadingWidth>
       );
     }
