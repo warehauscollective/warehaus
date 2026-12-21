@@ -688,8 +688,8 @@ html.light .accept-inset {
 .ds-scope.portal-modal-scrim,
 .ds-scope .portal-modal-scrim {
   background: var(--scrim);
-  -webkit-backdrop-filter: blur(var(--scrim-blur));
-  backdrop-filter: blur(var(--scrim-blur));
+  -webkit-backdrop-filter: blur(var(--scrim-blur-live, var(--scrim-blur)));
+  backdrop-filter: blur(var(--scrim-blur-live, var(--scrim-blur)));
 }
 @media (prefers-reduced-transparency: reduce), (prefers-reduced-motion: reduce) {
   .ds-scope.portal-modal-scrim,

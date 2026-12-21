@@ -2,10 +2,12 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import React, { createElement, type ComponentProps, type ReactElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { readFileSync } from 'node:fs';
 import { readRoadmapSource } from '../projects/roadmapSource';
 
 Object.assign(globalThis, { React });
-const { PortalModal, openingFocus } = await import('./PortalModal');
+const { PortalModal, openingFocus, PANEL_VARIANTS, scrimMotion, ghostExit } = await import('./PortalModal');
+const { MODAL_RISE_PX, SCRIM_BLUR_FROM, SCRIM_BLUR_TO, SCRIM_BLUR_VAR } = await import('../../lib/design/motion');
 const PinnedModal = PortalModal as (
   props: Omit<ComponentProps<typeof PortalModal>, 'children'>,
 ) => ReactElement;
@@ -79,10 +81,57 @@ describe('modal motion', () => {
   const scrimTag = (markup: string) => markup.match(/<div[^>]*data-portal-scrim[^>]*>/)?.[0] ?? '';
   const dialogTag = (markup: string) => markup.match(/<div[^>]*role="dialog"[^>]*>/)?.[0] ?? '';
 
-  it('fades the scrim in and scales a center dialog from 0.96', () => {
+  it('fades the scrim in at a low blur and rises a center dialog from below', () => {
     const html = render({});
     assert.match(scrimTag(html), /opacity:0/);
-    assert.match(dialogTag(html), /scale\(0\.96\)/);
+    assert.match(scrimTag(html), new RegExp(`${SCRIM_BLUR_VAR}:${SCRIM_BLUR_FROM}`));
+    assert.match(dialogTag(html), /opacity:0/);
+    assert.match(dialogTag(html), new RegExp(`translateY\\(${MODAL_RISE_PX}px\\)`));
+    assert.equal(dialogTag(html).includes('scale('), false);
+    // Search (top-aligned) rises the same way.
+    assert.match(dialogTag(render({ align: 'start' })), new RegExp(`translateY\\(${MODAL_RISE_PX}px\\)`));
+  });
+
+  it('rises the panel from 24px with opacity, and drops it back on exit', () => {
+    const { initial, animate, exit } = PANEL_VARIANTS.center as Record<string, Record<string, unknown>>;
+    assert.equal(MODAL_RISE_PX, 24);
+    assert.deepEqual({ y: initial.y, opacity: initial.opacity }, { y: 24, opacity: 0 });
+    assert.deepEqual({ y: animate.y, opacity: animate.opacity }, { y: 0, opacity: 1 });
+    assert.equal((animate.transition as { type?: string }).type, 'spring');
+    assert.deepEqual({ y: exit.y, opacity: exit.opacity }, { y: 24, opacity: 0 });
+    assert.equal((PANEL_VARIANTS.bottom.initial as { y: string }).y, '100%');
+    assert.deepEqual(PANEL_VARIANTS.reduced.initial, { opacity: 0 });
+  });
+
+  it('runs the scrim blur from low to the token on open and back down on exit', () => {
+    const { initial, animate, exit } = scrimMotion('center') as Record<string, Record<string, unknown>>;
+    assert.equal(SCRIM_BLUR_TO, 'var(--scrim-blur)');
+    assert.deepEqual([initial.opacity, initial[SCRIM_BLUR_VAR]], [0, SCRIM_BLUR_FROM]);
+    assert.deepEqual([animate.opacity, animate[SCRIM_BLUR_VAR]], [1, SCRIM_BLUR_TO]);
+    assert.deepEqual([exit.opacity, exit[SCRIM_BLUR_VAR]], [0, SCRIM_BLUR_FROM]);
+    assert.ok(Number.parseFloat(SCRIM_BLUR_FROM) < 40, 'starts well under the 40px token');
+    // Reduced motion: opacity only.
+    for (const step of Object.values(scrimMotion('reduced') as Record<string, Record<string, unknown>>)) {
+      assert.equal(SCRIM_BLUR_VAR in step, false);
+    }
+  });
+
+  it('plays the reversed blur and the panel exit on the ghost of an unmounted dialog', () => {
+    const exit = ghostExit('center');
+    assert.deepEqual(exit.scrim.target, { opacity: 0, [SCRIM_BLUR_VAR]: SCRIM_BLUR_FROM });
+    assert.deepEqual(exit.panel.target, { opacity: 0, y: 24 });
+    assert.deepEqual(ghostExit('bottom').panel.target, { y: '100%' });
+    assert.deepEqual(ghostExit('reduced').scrim.target, { opacity: 0 });
+  });
+
+  it('drives the CSS blur from the live variable, and a stack swap keeps the scrim still', () => {
+    const css = readFileSync(new URL('../../styles/global.css', import.meta.url), 'utf8');
+    const rule = css.slice(css.indexOf('.ds-scope.portal-modal-scrim'), css.indexOf('.ds-scope .portal-modal-panel'));
+    assert.match(rule, /backdrop-filter:\s*blur\(var\(--scrim-blur-live, var\(--scrim-blur\)\)\)/);
+    assert.match(rule, /prefers-reduced-motion: reduce[\s\S]*backdrop-filter:\s*none/);
+    const source = readFileSync(new URL('./PortalModal.tsx', import.meta.url), 'utf8');
+    assert.match(source, /initial=\{swap \? scrimShown : scrimGone\}/);
+    assert.match(source, /exit=\{\{ \.\.\.scrimExit\.target, transition: swap \? INSTANT/);
   });
 
   it('slides a phone bottom sheet up from below and a top sheet down from above', () => {

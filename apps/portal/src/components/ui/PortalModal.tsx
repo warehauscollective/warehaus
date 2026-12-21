@@ -5,9 +5,10 @@ import {
   MOTION_DURATION,
   MOTION_EASE,
   MOTION_SPRING,
-  MOTION_TRANSITION,
+  modalRiseVariants,
+  reducedScrimVariants,
   reducedVariants,
-  scaleVariants,
+  scrimVariants,
   useReducedMotionSafe,
 } from '@/lib/design/motion';
 import { AnimatePresence, animate, motion, useIsPresent, type Transition, type Variants } from 'motion/react';
@@ -59,12 +60,15 @@ export function PortalModalStack({ frames }: { frames: readonly ModalFrame[] }) 
   );
 }
 
-type PanelMotion = 'center' | 'top' | 'bottom' | 'reduced';
+export type PanelMotion = 'center' | 'top' | 'bottom' | 'reduced';
 
-/** Panel entry and exit: a center dialog scales from 0.96, a sheet slides from its edge. */
+/**
+ * Panel entry and exit: a center or top-aligned dialog rises 24px from below
+ * as it fades in, a sheet slides from its edge.
+ */
 const SHEET_EXIT: Transition = { duration: MOTION_DURATION.base, ease: MOTION_EASE.exit };
-const PANEL_VARIANTS: Record<PanelMotion, Variants> = {
-  center: scaleVariants,
+export const PANEL_VARIANTS: Record<PanelMotion, Variants> = {
+  center: modalRiseVariants,
   bottom: {
     initial: { y: '100%' },
     animate: { y: 0, transition: MOTION_SPRING.modal },
@@ -78,6 +82,28 @@ const PANEL_VARIANTS: Record<PanelMotion, Variants> = {
   reduced: reducedVariants,
 };
 const INSTANT: Transition = { duration: 0 };
+
+type Target = Record<string, string | number>;
+const split = (variant: unknown) => {
+  const { transition, ...target } = variant as Target & { transition?: Transition };
+  return { target: target as Target, transition: transition ?? {} };
+};
+
+/** Scrim variants: the blur runs with the fade, except under reduced motion. */
+export function scrimMotion(panelMotion: PanelMotion): Variants {
+  return panelMotion === 'reduced' ? reducedScrimVariants : scrimVariants;
+}
+
+/**
+ * What the leaving copy plays: the scrim's exit (fade and blur back down)
+ * and the panel's exit, the same as a dialog that stays mounted.
+ */
+export function ghostExit(panelMotion: PanelMotion) {
+  return {
+    scrim: split(scrimMotion(panelMotion).exit),
+    panel: split(PANEL_VARIANTS[panelMotion].exit),
+  };
+}
 
 /** Attributes a leaving copy must not carry: ids, test ids, dialog roles, form links. */
 const GHOST_STRIP = ['id', 'name', 'form', 'data-testid', 'role', 'aria-modal', 'aria-label', 'data-portal-scrim', 'data-dock-layer', 'tabindex'];
@@ -103,12 +129,12 @@ function playExitGhost(scrim: HTMLElement, panelMotion: PanelMotion) {
     ghost.style.pointerEvents = 'none';
     if (next && next.parentNode === parent) parent.insertBefore(ghost, next);
     else parent.appendChild(ghost);
-    const { transition, ...target } = PANEL_VARIANTS[panelMotion].exit as { transition?: Transition; opacity?: number; scale?: number; y?: string };
+    const exit = ghostExit(panelMotion);
     const done = (run: { then: (onResolve: () => void, onReject?: () => void) => unknown }) =>
       new Promise<void>((resolve) => { run.then(resolve, resolve); });
-    const runs = [done(animate(ghost, { opacity: 0 }, MOTION_TRANSITION.exit))];
+    const runs = [done(animate(ghost, exit.scrim.target, exit.scrim.transition))];
     const panel = ghost.querySelector<HTMLElement>('.portal-modal-panel');
-    if (panel) runs.push(done(animate(panel, target, transition)));
+    if (panel) runs.push(done(animate(panel, exit.panel.target, exit.panel.transition)));
     void Promise.all(runs).then(() => ghost.remove());
   });
 }
@@ -331,17 +357,20 @@ export function PortalModal({
     justifyContent: 'center',
     padding: isSheet ? (sheetClearance ? `0 0 ${sheetClearance} 0` : 0) : topAligned ? (narrow ? '56px 20px 24px' : '72px 20px 24px') : pinned ? `24px 24px ${dockClearance}` : 24,
   };
-  // A swap keeps the scrim where it is. A fresh open fades it in.
-  const scrimShown = { opacity: 1 };
-  const scrimGone = { opacity: 0 };
+  // A swap keeps the scrim where it is, blur and all. A fresh open fades it
+  // in while the blur runs up, and a close plays that back down.
+  const scrimSteps = scrimMotion(panelMotion);
+  const scrimShown = split(scrimSteps.animate).target;
+  const scrimGone = split(scrimSteps.initial).target;
+  const scrimExit = split(scrimSteps.exit);
   const node = (
     <motion.div
       key="portal-modal"
       ref={scrimRef}
       initial={swap ? scrimShown : scrimGone}
       animate={hidden ? (swap ? scrimShown : scrimGone) : scrimShown}
-      exit={{ opacity: 0, transition: swap ? INSTANT : MOTION_TRANSITION.exit }}
-      transition={hidden ? INSTANT : MOTION_TRANSITION.base}
+      exit={{ ...scrimExit.target, transition: swap ? INSTANT : scrimExit.transition }}
+      transition={hidden ? INSTANT : split(scrimSteps.animate).transition}
       hidden={hidden || undefined}
       className={hidden ? undefined : 'ds-scope portal-modal-scrim'}
       data-portal-scrim={hidden ? undefined : ''}
