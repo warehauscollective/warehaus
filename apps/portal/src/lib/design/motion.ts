@@ -62,6 +62,43 @@ export const scaleVariants: Variants = {
   exit: { opacity: 0, scale: 0.98, transition: MOTION_TRANSITION.exit },
 };
 
+/** How far a dialog panel rises as it opens, in px. */
+export const MODAL_RISE_PX = 24;
+
+/**
+ * Dialog panel: rises from 24px below its place while it fades in, and
+ * drops back down as it fades out.
+ */
+export const modalRiseVariants: Variants = {
+  initial: { opacity: 0, y: MODAL_RISE_PX },
+  animate: { opacity: 1, y: 0, transition: MOTION_SPRING.modal },
+  exit: { opacity: 0, y: MODAL_RISE_PX, transition: MOTION_TRANSITION.exit },
+};
+
+/**
+ * The scrim's live blur. global.css reads it in `backdrop-filter`, falling
+ * back to the `--scrim-blur` token, so motion can run the blur up and down.
+ */
+export const SCRIM_BLUR_VAR = '--scrim-blur-live';
+/** Blur at the start of an open and the end of a close. */
+export const SCRIM_BLUR_FROM = '2px';
+/** Blur once open: the theme token. Motion resolves it on the element. */
+export const SCRIM_BLUR_TO = 'var(--scrim-blur)';
+
+/** Scrim: fades in while its blur runs from 2px up to the token, then back. */
+export const scrimVariants: Variants = {
+  initial: { opacity: 0, [SCRIM_BLUR_VAR]: SCRIM_BLUR_FROM },
+  animate: { opacity: 1, [SCRIM_BLUR_VAR]: SCRIM_BLUR_TO, transition: MOTION_TRANSITION.slow },
+  exit: { opacity: 0, [SCRIM_BLUR_VAR]: SCRIM_BLUR_FROM, transition: MOTION_TRANSITION.exit },
+};
+
+/** Reduced-motion scrim: opacity only. The CSS drops the blur there. */
+export const reducedScrimVariants: Variants = {
+  initial: { opacity: 0 },
+  animate: { opacity: 1, transition: { duration: MOTION_DURATION.fast } },
+  exit: { opacity: 0, transition: { duration: MOTION_DURATION.fast } },
+};
+
 export const pageVariants: Variants = {
   initial: { opacity: 0, y: PAGE_RISE_PX },
   animate: { opacity: 1, y: 0, transition: MOTION_TRANSITION.slow },

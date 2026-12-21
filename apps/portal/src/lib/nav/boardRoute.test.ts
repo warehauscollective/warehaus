@@ -137,3 +137,35 @@ describe('a task opened from a milestone card', () => {
     assert.deepEqual(refreshedOpened(null, moved), moved);
   });
 });
+
+describe('task opens and closes on the board', () => {
+  const source = readFileSync(new URL('../../components/pages/ProjectsContent.tsx', import.meta.url), 'utf8');
+  const closeTask = source.slice(source.indexOf('const closeTask = () => {'), source.indexOf('closeTaskRef.current = closeTask;'));
+
+  it('closes a task without leaving the page it sits on', () => {
+    assert.ok(closeTask.length > 0);
+    assert.equal(/leaveProjectDetail\(|leaveTaskForSearch\(/.test(closeTask), false);
+    assert.equal(closeTask.includes('router.push('), false);
+    assert.match(closeTask, /window\.history\.back\(\)/);
+    assert.match(closeTask, /router\.replace\(action\.href, \{ scroll: false \}\)/);
+  });
+
+  it('remembers the board as the origin, and a task opened inside the dialog keeps it', () => {
+    assert.equal(source.includes('clearPortalReturn('), false);
+    assert.match(source, /rememberPortalReturn\(task\.id, fixtures \? 'inline' : 'push'\)/);
+    assert.equal(source.match(/notePortalTaskHop\(id\)/g)?.length, 2);
+    assert.equal(source.includes('router.push(`/tasks/${id}`)'), false);
+  });
+
+  it('search replacing the dialog closes it like Close, not to the project', () => {
+    assert.match(source, /const onSwap = \(\) => closeTaskRef\.current\(\);/);
+  });
+
+  it('a deep-linked task still resolves to its board behind the dialog', () => {
+    assert.deepEqual(resolveBoardRoute({ pathname: '/tasks/task-public', tasks, visibleProjectIds: ['proj-public'] }), {
+      view: 'board',
+      projectId: 'proj-public',
+      taskId: 'task-public',
+    });
+  });
+});

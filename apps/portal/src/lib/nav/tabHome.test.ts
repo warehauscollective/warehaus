@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
 import { getPortalTabForPath, getPortalTabsForMode } from '@warehaus/logic';
 import { getPortalSidebarSections } from '../data/sidebarSections';
 import type { PortalNavDetail } from './openPortalHref';
+import { fixtureReturnDetail } from './portalReturn';
 import {
   allProjectsLeavesDetail,
   isProjectDetailPath,
@@ -278,3 +280,31 @@ for (const viewer of viewers) {
     });
   });
 }
+
+describe('task opens remember their origin tab', () => {
+  const read = (file: string) => readFileSync(new URL(file, import.meta.url), 'utf8');
+
+  it('row links on the dashboard and Activity remember the page before they push', () => {
+    const row = read('../../components/layout/PortalRowLink.tsx');
+    assert.match(row, /if \(taskId\) rememberPortalReturn\(taskId, 'push'\);[\s\S]*router\.push/);
+  });
+
+  it('search remembers the page before it replaces the URL', () => {
+    const search = read('../../components/search/PortalSearch.tsx');
+    assert.match(search, /if \(taskId\) rememberPortalReturn\(taskId, 'replace'\);\s*openPortalHref/);
+  });
+
+  it('leaving a project is only the project close, never the task close', () => {
+    const projects = read('../../components/pages/ProjectsContent.tsx');
+    assert.equal(projects.match(/leaveProjectDetail\(/g)?.length, 1);
+    assert.match(projects, /const closeProject = \(\) => \{[^}]*leaveProjectDetail\(/);
+  });
+
+  it('a fixture close brings back the tab the task was opened from', () => {
+    for (const tab of ['dashboard', 'activity', 'projects', 'resources', 'account'] as const) {
+      assert.equal(fixtureReturnDetail(`/preview?tab=${tab}`).tab, tab);
+      assert.equal(fixtureReturnDetail(`/preview?tab=${tab}`).task, null);
+    }
+  });
+});
+

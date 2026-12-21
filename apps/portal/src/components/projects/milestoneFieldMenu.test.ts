@@ -221,7 +221,11 @@ function createNode(tag: string): TestNode {
     tagName: tag === '#text' ? undefined : tag.toUpperCase(),
     childNodes: [] as TestNode[],
     children: [] as TestNode[],
-    style: {},
+    style: {
+      // Motion writes the scrim blur as a CSS variable.
+      setProperty(name: string, value: string) { (this as Record<string, unknown>)[name] = value; },
+      getPropertyValue(name: string) { return String((this as Record<string, unknown>)[name] ?? ''); },
+    } as unknown as Record<string, string>,
     attributes: {},
     parentNode: null,
     parentElement: null,

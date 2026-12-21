@@ -25,6 +25,14 @@ export function runnerPairCode(value: string | null | undefined): string | null 
   return code ? formatPairingCode(code) : null;
 }
 
+/** The same path and query with `?runnerPair=` removed. Closing the pairing dialog goes here. */
+export function runnerPairCloseHref(pathname: string, search: string): string {
+  const next = new URLSearchParams(search);
+  next.delete(RUNNER_PAIR_QUERY);
+  const query = next.toString();
+  return query ? `${pathname}?${query}` : pathname;
+}
+
 /**
  * The runner app opens the Portal at `/?runnerPair=<code>` (see
  * `runnerPairUrl`). For signed-in staff this opens Confirm pairing with the
@@ -54,12 +62,8 @@ export function RunnerPairLink() {
   }, [found, runnerId]);
 
   if (!enabled || !code || found === undefined) return null;
-  const close = () => {
-    const next = new URLSearchParams(params.toString());
-    next.delete(RUNNER_PAIR_QUERY);
-    const query = next.toString();
-    router.replace(query ? `${pathname}?${query}` : pathname);
-  };
+  // Closing drops only `?runnerPair=` on the same page and keeps the scroll.
+  const close = () => router.replace(runnerPairCloseHref(pathname, params.toString()), { scroll: false });
   const submit = async () => {
     if (busy) return;
     setBusy(true);

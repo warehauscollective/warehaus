@@ -1,5 +1,7 @@
+import type { PortalTab } from '@warehaus/logic';
+
 export type PortalNavDetail = {
-  tab: 'projects' | 'resources' | null;
+  tab: PortalTab | null;
   project: string | null;
   task: string | null;
   doc: string | null;

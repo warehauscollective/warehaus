@@ -413,30 +413,7 @@ html[data-density='compact'] .ds-data th {
   --drop-slot-border: 1px dashed var(--accent);
 }
 
-@media (prefers-reduced-motion: no-preference) {
-  .menu-sheet {
-    animation: menu-sheet-in 200ms ease;
-  }
-}
-@keyframes menu-sheet-in {
-  from {
-    opacity: 0;
-    transform: translateY(-8px);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .menu-sheet {
-    animation: menu-sheet-fade 200ms ease;
-  }
-}
-@keyframes menu-sheet-fade {
-  from { opacity: 0; }
-  to { opacity: 1; }
-}
+/* The menu sheet's open and close run in motion/react (MobileMenu.tsx). */
 
 #menu-search::placeholder {
   color: var(--muted);
@@ -688,8 +665,8 @@ html.light .accept-inset {
 .ds-scope.portal-modal-scrim,
 .ds-scope .portal-modal-scrim {
   background: var(--scrim);
-  -webkit-backdrop-filter: blur(var(--scrim-blur));
-  backdrop-filter: blur(var(--scrim-blur));
+  -webkit-backdrop-filter: blur(var(--scrim-blur-live, var(--scrim-blur)));
+  backdrop-filter: blur(var(--scrim-blur-live, var(--scrim-blur)));
 }
 @media (prefers-reduced-transparency: reduce), (prefers-reduced-motion: reduce) {
   .ds-scope.portal-modal-scrim,

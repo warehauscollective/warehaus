@@ -14,6 +14,7 @@ import { useSearchResults } from '@/lib/data/searchResults';
 import { clearSearchParam } from '@/lib/nav/clearSearchParam';
 import { CLOSE_TASK_FOR_SEARCH, openSearchFromDock, taskDialogIsOpen } from '@/lib/nav/dockLayer';
 import { openPortalHref } from '@/lib/nav/openPortalHref';
+import { rememberPortalReturn, taskIdFromHref } from '@/lib/nav/portalReturn';
 import { SEARCH_NO_RESULTS_COPY } from '@/lib/search/noResultsCopy';
 import {
   readSearchRecents,
@@ -279,6 +280,9 @@ export function PortalSearch() {
     }
     setOpen(false);
     clearSearchParam('q');
+    // Search replaces the URL, so close replaces the origin back.
+    const taskId = taskIdFromHref(hit.href);
+    if (taskId) rememberPortalReturn(taskId, 'replace');
     openPortalHref(hit.href, (next) => router.replace(next, { scroll: false }));
   }, [router]);
 
