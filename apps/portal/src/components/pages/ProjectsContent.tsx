@@ -1,7 +1,7 @@
 'use client';
 
 import { Icon } from '@/components/ui/Icon';
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import { ProjectRoadmap } from '@/components/projects/ProjectRoadmap';
 import { resourcesForProject } from '@/components/projects/milestoneGuards';
@@ -60,11 +60,20 @@ import {
 import { ClientLink } from '@/components/nav/ClientLink';
 import { NavBreadcrumb } from '@/components/nav/NavBreadcrumb';
 import { clearSearchParam, setSearchParams } from '@/lib/nav/clearSearchParam';
-import { CLOSE_TASK_FOR_SEARCH, leaveTaskForSearch } from '@/lib/nav/dockLayer';
+import { CLOSE_TASK_FOR_SEARCH } from '@/lib/nav/dockLayer';
 import { isProjectDetailPath, leaveProjectDetail, projectStateAfterNav } from '@/lib/nav/tabHome';
 import { keepProjectWhileLoading, readTaskListView } from '@/lib/nav/taskListLocation';
 import { portalNavDetail } from '@/lib/nav/openPortalHref';
-import { clearPortalReturn, peekPortalReturn, takePortalReturn, taskCloseLabel } from '@/lib/nav/portalReturn';
+import {
+  fixtureReturnDetail,
+  notePortalTaskHop,
+  peekPortalReturn,
+  portalCloseAction,
+  rememberPortalReturn,
+  restorePortalScroll,
+  takePortalReturn,
+  taskCloseLabel,
+} from '@/lib/nav/portalReturn';
 import { PROJECT_UNAVAILABLE_HEADING, projectUnavailableCopy, refreshedOpened, resolveBoardRoute, tasksWithOpened } from '@/lib/nav/boardRoute';
 import { DocsBlock } from '@/components/docs/DocsBlock';
 import { NewProjectControl } from '@/components/projects/NewProjectControl';
@@ -271,19 +280,13 @@ export function ProjectsContent() {
   const openProject = selectedId ? projects.find((project) => project.id === selectedId) ?? null : null;
   const routeTaskId = route.view === 'board' ? route.taskId : null;
   const routeProjectId = route.view === 'board' ? route.projectId : null;
+  // Search replacing the dialog closes it like Close does: back to where it was opened.
+  const closeTaskRef = useRef<() => void>(() => undefined);
   useEffect(() => {
-    const onSwap = () => {
-      setFixtureTaskId(null);
-      const next = leaveTaskForSearch({
-        pathname: window.location.pathname,
-        search: window.location.search,
-        projectId: routeProjectId,
-      });
-      if (next) router.replace(next);
-    };
+    const onSwap = () => closeTaskRef.current();
     window.addEventListener(CLOSE_TASK_FOR_SEARCH, onSwap);
     return () => window.removeEventListener(CLOSE_TASK_FOR_SEARCH, onSwap);
-  }, [routeProjectId, router]);
+  }, []);
   const leadName = useProjectLead(page, openProject?.orgId, data, hostSlug);
 
   const closeProject = () => {
@@ -299,38 +302,56 @@ export function ProjectsContent() {
     setFixtureTaskId(null);
   }, [pathname]);
 
+  /**
+   * Close the task dialog back to the exact page it was opened from. An in-app
+   * open is one history entry, so close is history.back(). Search replaced the
+   * origin, so close replaces it back. Only a deep link with no origin goes to
+   * the task's project. It never leaves the page the dialog sits on.
+   */
   const closeTask = () => {
     setOpenedTask(null);
-    const back = takePortalReturn();
+    const action = portalCloseAction({
+      stored: takePortalReturn(routeTaskId),
+      fixtures,
+      projectId: routeProjectId,
+    });
     if (fixtures) {
       setFixtureTaskId(null);
-      if (back) {
-        window.history.pushState(window.history.state, '', back);
-        const params = new URLSearchParams(back.split('?')[1] ?? '');
-        const tab = params.get('tab');
-        window.dispatchEvent(
-          new CustomEvent('wh-portal-nav', {
-            detail: {
-              tab: tab === 'projects' || tab === 'resources' || tab === 'activity' || tab === 'account' || tab === 'dashboard' ? tab : 'dashboard',
-              project: params.get('project'),
-              task: null,
-              doc: params.get('doc'),
-              resource: params.get('resource'),
-            },
-          }),
+      if (action.kind === 'back') {
+        const detail = fixtureReturnDetail(action.to.path);
+        window.addEventListener(
+          'popstate',
+          () => {
+            window.dispatchEvent(new CustomEvent('wh-portal-nav', { detail }));
+            restorePortalScroll(action.to);
+          },
+          { once: true },
         );
+        window.history.back();
+        return;
+      }
+      if (action.kind === 'replace' && action.to) {
+        window.history.replaceState(window.history.state, '', action.to.path);
+        window.dispatchEvent(new CustomEvent('wh-portal-nav', { detail: fixtureReturnDetail(action.to.path) }));
+        restorePortalScroll(action.to);
         return;
       }
       clearSearchParam('task');
       return;
     }
-    if (back) {
-      router.push(back);
+    if (action.kind === 'back') {
+      window.history.back();
+      restorePortalScroll(action.to);
       return;
     }
-    if (openProject) router.push(`/projects/${openProject.id}`);
-    else router.push('/projects');
+    if (action.kind === 'replace') {
+      router.replace(action.href, { scroll: false });
+      restorePortalScroll(action.to);
+      return;
+    }
+    restorePortalScroll(action.to);
   };
+  closeTaskRef.current = closeTask;
 
   // The task route keeps its project behind the task modal; the modal animates.
   useRouteSurfaceKey(selectedId ? `project:${selectedId}` : 'list', { suppress: routeTaskId != null });
@@ -440,7 +461,7 @@ export function ProjectsContent() {
     });
     const summary = projectSummaryVisibility(isStaff, openProject);
     const openTask = (task: PortalTask, nested: PortalTask[] = []) => {
-      clearPortalReturn();
+      rememberPortalReturn(task.id, fixtures ? 'inline' : 'push');
       setOpenedTask([task, ...nested]);
       setOpenId(openProject.id);
       if (fixtures) setFixtureTaskId(task.id);
@@ -537,9 +558,10 @@ export function ProjectsContent() {
             onClose={closeTask}
             onArchived={setArchivedFixtureIds}
             onOpenTask={(id) => {
-              clearPortalReturn();
+              // A task opened inside the dialog keeps the dialog's origin.
+              notePortalTaskHop(id);
               if (fixtures) setFixtureTaskId(id);
-              else router.push(`/tasks/${id}`);
+              else router.replace(`/tasks/${id}`, { scroll: false });
             }}
           />
         ) : null}
@@ -747,9 +769,10 @@ export function ProjectsContent() {
           onClose={closeTask}
           onArchived={setArchivedFixtureIds}
           onOpenTask={(id) => {
-            clearPortalReturn();
+            // A task opened inside the dialog keeps the dialog's origin.
+            notePortalTaskHop(id);
             if (fixtures) setFixtureTaskId(id);
-            else router.push(`/tasks/${id}`);
+            else router.replace(`/tasks/${id}`, { scroll: false });
           }}
         />
       ) : null}
@@ -822,7 +845,7 @@ function ProjectTaskOverlay({
   const data = useProjectTask({ page: { preview: fixtures }, taskId, tasks, staff, hostSlug, resources });
   const { task, subtasks, review } = data;
   const [phone, setPhone] = useState(false);
-  const closeLabel = taskCloseLabel(peekPortalReturn());
+  const closeLabel = taskCloseLabel(peekPortalReturn(taskId)?.path ?? null);
   useEffect(() => {
     const media = window.matchMedia('(max-width: 767px)');
     const apply = () => setPhone(media.matches);

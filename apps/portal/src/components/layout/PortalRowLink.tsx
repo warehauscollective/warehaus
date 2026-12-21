@@ -4,7 +4,7 @@ import type { ReactNode } from 'react';
 import { useRouter } from 'next/navigation';
 import { useFixturePreview } from '@/components/providers/FixturePreviewProvider';
 import { openPortalHref } from '@/lib/nav/openPortalHref';
-import { rememberPortalReturn } from '@/lib/nav/portalReturn';
+import { rememberPortalReturn, taskIdFromHref } from '@/lib/nav/portalReturn';
 import { rememberTileElement } from './PortalRouteSurface';
 
 /**
@@ -34,7 +34,8 @@ export function PortalRowLink({
         if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
         event.preventDefault();
         rememberTileElement(event.currentTarget);
-        if (href.startsWith('/tasks/')) rememberPortalReturn();
+        const taskId = taskIdFromHref(href);
+        if (taskId) rememberPortalReturn(taskId, 'push');
         const preview = fixtures || window.location.pathname.startsWith('/preview');
         if (preview) {
           openPortalHref(href, (next) => router.push(next));

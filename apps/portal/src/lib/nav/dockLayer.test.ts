@@ -7,7 +7,6 @@ import {
   TASK_DIALOG_MAX_HEIGHT,
   centeredTaskPanelHeight,
   dockZForOpenScrims,
-  leaveTaskForSearch,
   openSearchFromDock,
 } from './dockLayer';
 
@@ -74,14 +73,12 @@ describe('dock under modal scrims', () => {
       openSearch: () => order.push('search'),
     });
     assert.deepEqual(order, ['close', 'search', 'search']);
-    assert.equal(leaveTaskForSearch({ pathname: '/tasks/t-doing', search: '', projectId: 'p-site' }), '/projects/p-site');
-    assert.equal(leaveTaskForSearch({ pathname: '/tasks/t-doing', search: '', projectId: null }), '/projects');
-    assert.equal(leaveTaskForSearch({ pathname: '/projects/p-site', search: '', projectId: 'p-site' }), null);
-    assert.equal(leaveTaskForSearch({ pathname: '/projects', search: '?task=t-doing', projectId: null }), '/projects');
     const search = readFileSync(new URL('../../components/search/PortalSearch.tsx', import.meta.url), 'utf8');
     const projects = readFileSync(new URL('../../components/pages/ProjectsContent.tsx', import.meta.url), 'utf8');
     assert.match(search, /openSearchFromDock\(/);
-    assert.match(projects, /leaveTaskForSearch\(/);
+    // Search swaps the dialog out the same way Close does: back to where it was opened.
+    assert.match(projects, /CLOSE_TASK_FOR_SEARCH, onSwap/);
+    assert.match(projects, /const onSwap = \(\) => closeTaskRef\.current\(\);/);
     assert.match(taskDialog, /CLOSE_TASK_FOR_SEARCH/);
   });
 });

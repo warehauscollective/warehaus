@@ -35,20 +35,6 @@ export function openSearchFromDock(input: {
 }
 
 /**
- * Where a task URL should go when search replaces the dialog.
- * A task opened on the project page (no /tasks path) stays put and only clears its id.
- */
-export function leaveTaskForSearch(input: {
-  pathname: string;
-  search: string;
-  projectId: string | null;
-}): string | null {
-  const params = new URLSearchParams(input.search.replace(/^\?/, ''));
-  if (!input.pathname.startsWith('/tasks/') && !params.has('task')) return null;
-  return input.projectId ? `/projects/${input.projectId}` : '/projects';
-}
-
-/**
  * The dock rises only while the task dialog is the only open scrim.
  * A confirm, search, or approval scrim keeps it underneath.
  */
