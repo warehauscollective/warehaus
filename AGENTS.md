@@ -109,7 +109,20 @@ Decided by Peter, 2026-11-25. Full record: `docs/adr/0006-multi-platform-portal.
 
 Every Warehaus project is designed in its own Figma **design-system file**, laid out and changed by the **design-system protocol** the Portal serves. Read it before any design task or Figma edit: MCP `get_design_system_protocol`, or `GET /api/v1/context/design-system`. Source: `apps/portal/convex/_lib/designSystemProtocol.ts`. Decision: ADR-0012 (amends ADR-0006). Do not restate the protocol here.
 
-The Portal's design-system file is **Warehaus Portal Design System**. It is being set up from the Warehaus starter template in the milestone "Figma Design Skills Update" (task 2), and its link and page IDs go here when that task is done. From then on Warehaus Studio's Portal pages below are a read-only archive: nobody edits or builds from them. Until the link is here, read the current Portal designs from Warehaus Studio:
+The Portal's design-system file is **[Warehaus Portal Design System](https://www.figma.com/design/E9GFLqViSvJOhiykGlZP62/Warehaus-Portal-Design-System?node-id=1-14)** (file key `E9GFLqViSvJOhiykGlZP62`), set up from the Warehaus starter template. Design all Portal work there.
+
+| Page | Page ID | What is there |
+|---|---|---|
+| Read me | `0:1` | Cover, file map, rules and token map (section `1:14`), Documentation kit (`1:15`) |
+| Primitives | `1:2` | Variable collections `Primitives` (mode Value) and `Theme` (modes Dark, Light) as swatches and scales: Color `1:72`, Type `1:73`, Spacing `1:74`, Radius `1:75`, Elevation `1:76`, Motion `1:77` (durations 120/180/280ms, `--ease`, `--ease-exit`, the modal spring, `--scrim`, `--scrim-blur`) |
+| Components | `1:3` | Atoms, then molecules |
+| Patterns | `1:4` | Organisms, overlays and repeated compositions |
+| Templates | `1:5` | Page layouts with slots, 1440 and 390 |
+| Screens | `1:6` | Unique screens, one section per screen |
+| Exploration | `1:7` | Options waiting on Peter |
+| Archive | `1:8` | Retired frames, including the copied Portal - Component Library |
+
+Warehaus Studio's Portal pages below are a read-only archive: nobody edits or builds from them. They stay for history:
 
 | Portal tab | Warehaus Studio page | Link |
 |---|---|---|
