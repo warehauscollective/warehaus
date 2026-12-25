@@ -4,6 +4,48 @@ Milestone: Figma Design file clean up. File: **Warehaus Portal Design System** (
 
 This list is for Peter's review. No token was created and no code was changed. Later tasks in the milestone add their own rows.
 
+## Task 07: Clean up the Components page (molecules)
+
+Page Components (`1:3`), section Molecules (`1:79`) in Warehaus Portal Design System. Warehaus Studio was not edited. Atoms (`1:78`) were done in Task 06 and left as they are.
+
+What changed:
+
+- Molecules is split into 10 sections sorted A to Z: Editor (`52:80304`), Feedback (`52:80305`), Field (`52:80306`), Filter (`52:80307`), Link (`52:80308`), Navigation (`52:80309`), Row (`52:80310`), Slot (`52:80311`), Stat (`52:80312`), Status (`52:80313`). Entries inside each are sorted A to Z. Each entry is one main component or component set with its Doc/Block on its left. The section Changelog stays at the top left with a new line at the end.
+- Duplicate: Molecule/Stat/Compact and Molecule/App/Stat Card were the same card at two paddings. They are now one set, **Molecule/Stat** (`50:5572`), with `Size=Default|Compact` and the Label, Value and Note text properties on both. The nodes were combined rather than copied, so every instance still points at its variant and keeps its text. The Compact Doc/Block and the three loose set labels (Local preview link, Open in Mogbot, Integration row) moved to Archive, section Components clean up · Molecules (`52:99752`).
+- Built from atoms: raw layers that drew an atom were replaced with instances. Stage control's 60 lock vectors are Atom/Icon Lock, Notice's three "i" circles are Atom/Icon InfoCircle or Warning2 (tone colour kept), ValueButton's old local pencil is Atom/Icon Edit2, and MemberRow's three drawn avatars are Atom/Avatar Kind=Person (initials kept).
+- Content as properties: 60 text properties and 38 icon instance-swap properties were added where a layer holds the same content in every variant, so binding does not change any variant. Copy that differs by variant (for example ItemState's per-Kind messages, Row/Deploy's per-State lines) stays in the variant, because a Figma text property gives every variant the same default.
+- Renamed after the apps/portal code: ClientLink, NavBreadcrumb, Rule, NeedMilestoneBanner, RunnerStatusChip, MemberRow, TeamPersonRow, ActivityFeedRow, UsageStrip, SummaryStrip, ResultRow, OptionRow, FilterSection, Field (was Molecule/Portal/Field). Row/Run, Row/Attachment, OpenInMogbot, IntegrationRow, FigmaLinksRow, DropZone, Editor toolbar and Filter/Trigger keep their names because code comments cite them by that name.
+- Every molecule has a one or two sentence description naming its code component and when to use it. Each Doc/Block's Name, Code, Purpose and Changelog fields were updated.
+- Bound to existing `Primitives` variables: 910 paddings and gaps (`s-1` to `s-6`), 76 radii (`radius-sm`, `radius`, `radius-pill`), 331 font sizes (`t-xs`, `t-sm`, `t-base`, `t-md`). Fills and strokes were already all bound to `Theme`.
+
+### Missing tokens
+
+| Value | Where it is used |
+|---|---|
+| Gap or padding 1, 2, 3, 6, 7, 10, 14 | Across rows, chips, filters and status parts (6, 10 and 14 are the most common: 211, 207 and 131 uses) |
+| Gap or padding 20 | 96 uses. `panel-padding` is 20 but names a panel, so it was not used (same call as Task 06) |
+| Gap 6.5, 7.5, 8.5, 9.5 | Stage control segments (14 each) |
+| Radius 12 | 46 uses (inputs, form fields). `panel-radius` is 12 but names a panel, so it was not used |
+| Radius 2, 6, 8, 9, 14, 20 | Rows, icon buttons, chips and cards |
+| Font size 10, 11, 13, 15, 18, 34 | Geist Mono 10 and 11 labels, Geist Medium 13 and 15, Geist Medium 18, Geist SemiBold 34. No size variable exists |
+| Text styles | 183 text layers use a text style. The others match no style in family, weight, size, line height and letter spacing together |
+
+### Mismatches with code
+
+| Figma | Code | Note |
+|---|---|---|
+| Molecule/Stage control | No code component | Used twice, in the task detail Stage field on P04. Pattern/MilestoneStatusControl and StatusMenu cover status in code. Kept; Peter to decide whether to retire it |
+| Molecule/SourceLinkForm and Molecule/Row/Attachment inputs (40 to 43 px, radius 12 or 16) | No shared Input; styled at the call site | Atom/Input is the 52 px auth field. Not swapped, so the forms keep their code look. No Figma-only Input size was added |
+| Molecule/Row/Attachment icon buttons (32 px) | No IconButton component | Drawn frames holding an Atom/Icon. No atom added |
+| Molecule/LocalPreviewLink button (icon and label, no fill) | Inline button in LocalPreview.tsx | Atom/Button has no leading icon slot, so it stays drawn |
+| Molecule/Filter/Trigger count badge, RunnerStatusChip and Row/Deploy dots | FilterCount, RunnerDotGlyph, Dot in DeployLog.tsx | No atom for them; drawn shapes kept |
+| Molecule/Notice | StateNotice, ErrorNotice | Two code components; the Figma name stays generic |
+| Molecule/Row/Item, Row/Project, Row/Client, Row/Resource | All built on PortalRowLink with different content | Kept as separate entries because their structure differs, not only their copy |
+| Molecule/Links/Visibility (a switch) | VisibilitySegment (closest) | Names differ |
+| Molecule/Portal/Header, Molecule/Filter/Date range, Molecule/Row/Sub-task, Molecule/Add task field | No single code component with that name | Kept |
+| Variant property names (Size Desktop/Mobile vs 1440/390, Audience, Kind) | Code props differ by component | Not renamed in this task; mixed Size values remain |
+| Optional parts | | No new Show booleans were added; optional parts are still variant-driven |
+
 ## Task 06: Work on the correct design file (primitives)
 
 Peter asked for the work to happen in Warehaus Portal Design System, not Warehaus Studio. Task 01's primitives clean-up was redone here. The file already existed from the Warehaus starter template, with its eight pages, the `Primitives` (84 variables, mode Value) and `Theme` (23 variables, Dark and Light) collections and the Primitives page swatches, so no file was copied. Under the design-system protocol the primitive-level components (atoms) sit on the Components page in the Atoms section (`1:78`); the Primitives page holds only variables.
