@@ -4,6 +4,63 @@ Milestone: Figma Design file clean up. File: **Warehaus Portal Design System** (
 
 This list is for Peter's review. No token was created and no code was changed. Later tasks in the milestone add their own rows.
 
+## Task 10: Lay out the Resources, Activity, Account and Onboarding screens
+
+Page Screens (`1:6`) in Warehaus Portal Design System, built from the file's own Templates, Patterns and Components. Warehaus Studio was read only; it was used only to recover the AuthCard copy. Every screen frame stays. The Light instances follow the Dark components and were not edited.
+
+What changed:
+
+- Each Dark default variant on these screens now holds one Template/Page (`13:931`, Layout=list) instance. Rail tab, Dock tab, breadcrumb, title, description and header actions are set on its nested Floating Sidebar, Dock/Portal and Page header. The header Tabs and the empty Toolbar slot are hidden. The old hand-built layers moved to Archive, section "Screens before Template/Page · Resources, Activity and Account" (`69:18887`), one frame per variant named `<set> · <variant>`. Nothing was deleted.
+  - R01 Resources list (`4:149800`): Content Pattern/Resource list.
+  - R02 Resource detail (`4:149749`): Content Pattern/Resource detail State=portal-draft.
+  - R03 Docs (`4:149509`): Toolbar Pattern/TaskBoard, Content Pattern/Docs.
+  - V01 Activity (`4:156849`): Content Pattern/Activity feed. The hand-built rail, header and dock are gone.
+  - V02 Staff notices (`4:156807`), V03 Client invites review (`4:156773`): Content Pattern/Staff notices and Pattern/Client invites review.
+  - A01 Profile, A03 Your team, A04 Clients, A05 Client detail, A07 Notifications, A08 API tokens, A09 Get the apps, A10 Integrations: Content is Pattern/Account profile, Client team, Client list, ClientDetail, NotificationSettings, API tokens, MacAppCard and Integrations.
+  - A02 Team & invites (`4:161634`): Content is the new Pattern/TeamInvites.
+  - The overlay variants (Add resource, Edit resource, Publish to client, Invite staff, Invite teammate, the confirms and toasts) already held only the overlay pattern and were not changed.
+- Onboarding O01 to O08: every AuthPageShell showed the Sign in card, including Sign up, Forgot password, Check your email and the invite screens. Each shell's nested Pattern/AuthCard now uses its own Flow (login, forgot, reset, signup, check-email, link-expired, accept-invite, decline), State=default.
+- O09 Not found and O10 to O12 (emails) were already single pattern instances (Pattern/AuthCard Flow=not-found, Pattern/InviteEmail) and were not changed.
+- Added to or fixed in the library first, then used on the screens:
+  - Pattern/TeamInvites (`70:106953`, Patterns / Compositions / Account), Size 1440 and 390, with a Note text property, a description naming `TeamInvites` in `apps/portal/src/components/pages/TeamInvites.tsx`, and a Doc/Block (`70:106954`). It was built by moving the A02 tabs, staff list and note, not by copying them.
+  - Atom/Bevel (`8:118533`): its Content frame is now a native slot (`72:5640`), as in Warehaus Studio. When the file was localized the slot became a plain frame, so every AuthCard variant built on Bevel lost its body and showed only "Bevel / Layered auth surface".
+  - Pattern/AuthCard (`4:9401`): the default signup, check-email, link-expired, accept-invite and decline variants (`4:9446`, `4:9484`, `4:9598`, `4:9613`, `4:9654`, `4:9663`, `4:9696`, `4:9715`, `4:9882`) were refilled through the Bevel slot from Molecule/Field, Molecule/Rule, Atom/Text Link and Atom/Button, with the copy from Warehaus Studio. All 66 variants are now vertical auto layout, and Pattern/AuthPageShell's card hugs its height, so taller cards no longer spill out of the screen.
+  - New gaps and paddings are bound to `space/s-1` to `space/s-5`.
+- Sets were laid out on one row, Light rows placed under them, and sections resized; no sections overlap. Every changed section, and the AuthCard and Bevel Doc/Blocks, has a Changelog line dated 2026-12-24.
+
+Not rebuilt, left as they were:
+
+- A06 Client task source (`4:161438`): no page shell in the old screen, and the code has no client default task source panel (only `TaskSources` and `TaskSourcesPanel` on the project). Its Linear panel is hand-built, although Pattern/Linear connection exists.
+- Pattern/AuthCard: 15 non-default variants still show the empty Bevel, because no screen uses them: signup ready (1440, 390), check-email resend (1440, 390), link-expired enter-email (1440, 390), accept-invite create-password (1440, 390), sign-in (1440), different-account (1440, 390), accepted (1440), cant-use (1440, 390), and decline done (1440). They need the same refill.
+
+### Missing tokens
+
+| Value | Where |
+|---|---|
+| Width 72 | Key column of the accept-invite details rows in Pattern/AuthCard |
+
+### Mismatches with code
+
+| Figma | Code | Note |
+|---|---|---|
+| ADMIN VIEW and SAMPLE DATA show as outline buttons in the R01 to R03 page headers | They were Atom/Tag/Audience and Atom/Tag/Sample data tags | Page header actions are buttons. Same as P01 in Task 09 |
+| Floating Sidebar Tab=Account highlights Clients on every Account screen | Code highlights the current page (Profile, Team & invites and so on) | The sidebar has no selected item property. Peter to decide whether to add one |
+| R03 Docs uses Pattern/TaskBoard (To Do, In Progress, Blocked, Done) | The old screen drew a five column board with Inbox, and the 390 frame had a project header and a Tasks by Status block | The library board wins. Peter to check against the code |
+| Eyebrow lines such as "● PORTAL · ACCOUNT · ADMIN" are gone | | Page header has no eyebrow; the breadcrumb carries the place |
+| A03 390 invite "+" button in the top bar was dropped | | The phone Page header shows no action here |
+| A02 390 note now reads "Only Warehaus Staff can invite staff. Client Members and Client Admins are invited from the Clients tab." | The old 390 frame had only the second sentence | One Note property for both sizes |
+| Raw frames inside Pattern/TeamInvites: the panel header and column labels | Plain markup in `TeamInvites.tsx` | No atom or molecule exists for them |
+| Sign up password strength bars dropped; "Strength: Fair" stays as text | The code draws four bars | No component for the bars |
+| AuthCard copy comes from Warehaus Studio's Organism/AuthCard | Not checked against `apps/portal` auth pages | Peter to compare in review |
+
+## Milestone status against its goals
+
+- One entry per component or pattern: done on Components (Tasks 06 and 07) and Patterns (Task 08); duplicates are on Archive.
+- Every element inside a pattern is its own component: mostly done. The raw frames left inside patterns are listed in the Task 08, 09 and 10 mismatch tables.
+- Variants defined at primitive and component level: done, with the empty AuthCard states above still to refill.
+- Screens laid out outside the design system: every tab and Onboarding screen on Screens is now a Template/Page or a single pattern instance, except the screens listed under "Not rebuilt" in Tasks 09 and 10 (P02 New milestone, P03 Deploy fix header, P04 Task visibility, Create task and Attach picker, P06, P07, P08, P10 390 detail headers, A06).
+- Missing tokens and mismatches: listed per task above, for Peter's review. No token was created and no code was changed.
+
 ## Task 09: Lay out the Dashboard and Projects screens
 
 Page Screens (`1:6`) in Warehaus Portal Design System, built from the file's own Templates, Patterns and Components. Warehaus Studio was read only. Every screen frame stays. The Light instances follow the Dark components, so they were not edited.
