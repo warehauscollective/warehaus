@@ -4,6 +4,62 @@ Milestone: Figma Design file clean up. File: **Warehaus Portal Design System** (
 
 This list is for Peter's review. No token was created and no code was changed. Later tasks in the milestone add their own rows.
 
+## Task 08: Clean up the Patterns page
+
+Page Patterns (`1:4`) in Warehaus Portal Design System. Warehaus Studio was not edited. The page keeps its three kind sections, in protocol order left to right: Organisms (`1:80`), Overlays (`1:81`), Compositions (`1:82`).
+
+What changed:
+
+- Each kind section is split into named sections sorted A to Z, with its Changelog at the top left:
+  - Organisms: Auth (`52:111143`), Card (`52:111144`), Form (`52:111145`), Milestone (`52:111146`), Navigation (`52:111147`), Page (`52:111148`), Review (`52:111149`), Settings (`52:111150`).
+  - Overlays: Confirm (`52:111298`), Menu (`52:111299`), Modal (`52:111300`), Modal body (`52:111301`), Runner (`52:111302`), Toast (`52:111303`). Overlays had no Changelog; one was added (`53:116083`).
+  - Compositions: Account (`52:111562`), Activity (`52:111563`), Client (`52:111564`), Dashboard (`52:111565`), Deploy (`52:111566`), Milestone (`52:111567`), Project (`52:111568`), Resource (`52:111569`). Its "Changelog · Account compositions" frame is now the section's Changelog.
+- Entries inside each section are sorted A to Z. Each entry is one component set with its Doc/Block on its left. The grid labels of GrillingModal and Page header stay beside their sets.
+- Duplicates moved to Archive, section Patterns clean up (`52:110957`), with their Doc/Blocks. Neither had an instance, so there was nothing to re-point:
+  - Pattern/Overlay/Modal (`4:1336`): a PortalModal drawn on a 1440 page with a scrim behind it.
+  - Pattern/Overlay/Toast/Kanban (`4:20580`): an older Save failed and Moved toast. TaskBoard uses PortalToast, which has `error` and `moved`.
+- Also moved to Archive: the GrillingModal Light mode frame (`4:19770`) and its label, because Light comes from the Theme mode, and the PortalModal / Motion spec frame (`31:32570`), because documentation lives in Doc/Blocks.
+- Content copies merged: Body/Stage (tile menu) and Body/Stage (tile menu) - ready were the same stage list, with and without Shipped locked. They are now one set, **Pattern/Overlay/PortalModal/Body/Stage** (`52:110678`), with `State=ship-locked|ready-to-ship` (MilestoneStatusControl's values). The nodes were combined, not copied. The copy's Doc/Block moved to Archive.
+- Checked and kept, because these are not duplicates:
+  - Pattern/Portal/Auth Card is the card that every Pattern/AuthCard variant is built from.
+  - Pattern/Portal/Background is the glow inside AuthPageShell.
+  - ConfirmFrame and RunnerStatus wrap their Body sets.
+  - OwnerMenu and DueDateMenu use the Body/Owner and Body/Due date sets for their 390 sheets.
+  - FilterMenu (project list) and MilestoneFilterMenu (milestones) filter different fields.
+- Renamed after the apps/portal code: Pattern/ClientDetail (was Client detail) and Pattern/NotificationSettings (was Notification settings). Other names stay as they are, because code comments cite them by name (for example Dock/Portal, Floating Sidebar, Page header) or there is no single code component with that name.
+- Descriptions: the five modal bodies that had none (Stage, Owner, Due date, Visibility, What we're delivering) now name their code component and say when to use them. The Doc/Blocks that changed have updated Name, Purpose and Changelog fields.
+- Bound to existing `Primitives` variables, in main components only, never inside instances:
+  - 6,344 paddings and 4,373 gaps (`s-1` to `s-11`)
+  - 879 radii (`radius-sm`, `radius`, `radius-lg`, `radius-pill`)
+  - 6,274 font sizes (`t-xs` to `t-3xl`)
+- 19 fills and 17 strokes are not bound to `Theme` yet. They are in Build agent (12 and 12), Milestone loop (7 fills) and TaskDetailModal (5 strokes).
+
+### Missing tokens
+
+| Value | Uses on Patterns |
+|---|---|
+| Padding 2, 3, 5, 6, 7, 10, 14 | 614, 166, 192, 1047, 64, 1932, 1531 |
+| Padding 18, 20, 22, 28, 40 | 50, 285, 12, 96, 10. `panel-padding` is 20 but names a panel, so it was not used (as in Tasks 06 and 07) |
+| Gap 2, 6, 10, 14, 20 | 690, 603, 954, 120, 74 |
+| Gap 11.4 and off-grid values (7.99, 15.99, 23.99) | Fewer than 10 each. They look like rounding errors |
+| Radius 2, 3, 4, 5, 6, 8, 9 | 62, 8, 207, 25, 97, 290, 57 |
+| Radius 12 | 650. `panel-radius` is 12 but names a panel, so it was not used |
+| Radius 14, 16, 20, 22 | 77, 12, 19, 12. `cut` is 22 but names the cut corner, so it was not used |
+| Font size 10, 11, 13, 15 | 1034, 1252, 959, 235 |
+| Font size 18, 21, 22, 26, 28, 30, 36, 10.56 | 53, 48, 59, 10, 17, 3, 4, 21 |
+
+### Mismatches with code
+
+| Figma | Code | Note |
+|---|---|---|
+| Corner bracket vectors (10 px), drawn on 10 patterns: Project list, ClientDetail, Client list, Resource detail, Account profile, NotificationSettings, API tokens, MacAppCard, Integrations, Resource list | No corner bracket element in apps/portal | Kept as drawn decoration. No atom was added, because the code does not have one. Peter to decide whether the code should get one or the Figma brackets should go |
+| Status dots: 514 drawn ellipses (ReviewCard, Milestones, ConfirmFrame/Body, RunnerStatus/Body and others) | Dot, RunnerDotGlyph, FilterCount, drawn inline at each call site | No dot atom, so they stay drawn (as in Task 07) |
+| Hidden `_old` icon drawings in MilestoneListCard, Milestones, MilestoneStatusControl and TaskDetailModal (about 275 vectors) | Atom/Icon replaced them | They are hidden, so they do not show. They were kept, not deleted. Peter to decide whether to remove them |
+| Pattern/Project list row "warehaus.studio (Internal)" is a drawn frame | PortalRowLink with the Internal tag | Molecule/Row/Project has no internal variant, so the row stays drawn. No Figma-only variant was added |
+| Pattern/Overlay/RunnerStatus, Pattern/Portal/Loading, Pattern/Next 404, Pattern/AuthPageShell, Pattern/Portal/Background | Full-page frames at 1440 × 900 or 1440 × 1024 | These are page-level patterns that the screens use (RunnerStatus 30 instances, AuthPageShell 30). They stay on Patterns. Moving them to Templates is outside this task |
+| Pattern/AuthCard (66 variants), GrillingModal (70), ConfirmFrame and its Body (76 each) | One component each in code | These are state and kind variants, not content copies, so they stay as variants. Some text inside the variants is still raw, not exposed as text properties |
+| Variant values Desktop/Mobile (Dock/Portal, Portal/Auth Card, Portal/Background, Portal/Loading, Next 404, RunnerStatus) and 1440/390 elsewhere | | The Size values are still mixed across sets. They were not renamed in this task (same as Task 07) |
+
 ## Task 07: Clean up the Components page (molecules)
 
 Page Components (`1:3`), section Molecules (`1:79`) in Warehaus Portal Design System. Warehaus Studio was not edited. Atoms (`1:78`) were done in Task 06 and left as they are.
