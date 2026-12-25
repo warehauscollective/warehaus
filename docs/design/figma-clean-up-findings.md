@@ -4,6 +4,66 @@ Milestone: Figma Design file clean up. File: **Warehaus Portal Design System** (
 
 This list is for Peter's review. No token was created and no code was changed. Later tasks in the milestone add their own rows.
 
+## Task 09: Lay out the Dashboard and Projects screens
+
+Page Screens (`1:6`) in Warehaus Portal Design System, built from the file's own Templates, Patterns and Components. Warehaus Studio was read only. Every screen frame stays. The Light instances follow the Dark components, so they were not edited.
+
+What changed:
+
+- Each Dark variant on these screens now holds one Template/Page (`13:931`) instance with its slots filled from the library. The old hand-built layers moved to Archive, section "Screens before Template/Page · Dashboard and Projects" (`56:74399`), one frame per variant named `<set> · <variant>`. Nothing was deleted.
+  - D01 Dashboard (`4:44519`): Content is Pattern/Dashboard.
+  - D02 Joined as staff (`4:44454`): Content is Pattern/Dashboard State=joined.
+  - P01 Projects list (`4:79817`): all 20 variants use Layout=list with Pattern/Project list. FilterMenu, SortMenu and the scrim stay as overlays on top. The New project and New client variants now hold only Pattern/NewProjectForm and Pattern/NewClientForm, with no page behind them.
+  - P02 Project page (`4:79220`): the shell variants (`4:79221`, `4:79243`, `53:113533`, `53:114141`) use Toolbar Molecule/ProjectSummary and Content Pattern/Milestones. The Clear runner repository variants hold only ConfirmFrame.
+  - P03 Milestone overview (`4:78917`): 1440 uses Layout=detail with Content Pattern/MilestoneDetailView and Aside Pattern/Milestone properties. 390 stacks Milestone properties, then MilestoneDetailView.
+  - P04 Milestone tasks board (`4:77481`): Content is Pattern/TaskBoard. The task modal, confirm and portal modal variants hold only the overlay pattern.
+  - P05 Project details (`4:76886`): staff view uses Toolbar ProjectSummary and Content Pattern/Project details. Client view uses Pattern/SourceLinks.
+  - P09 Milestone activity (`4:80491`): Content is Pattern/MilestoneRunFeed.
+  - P10 Project deploys (`4:80530`): Toolbar ProjectSummary, Content Pattern/DeployLog.
+  - P11 Project context (`4:80617`): Toolbar Molecule/SubTabRow Selected=resources, Content Pattern/ProjectResources.
+- Page header text (crumb, title, description, actions, tabs) is set through Pattern/Page header properties and its nested Button labels, copied from the old screens.
+- Added to the library first, then used on the screens. Each one has a description and a Doc/Block:
+  - Molecule/ProjectSummary (`55:96887`, Components / Molecules / Stat), Size 1440 and 390, with text properties Client, Project status, Milestones and Next due.
+  - Molecule/SubTabRow (`55:96968`, Components / Molecules / Navigation), Size × Selected (brief, glossary, decisions, resources).
+  - Pattern/Dashboard gained State=joined (`55:96969` 1440, `55:96997` 390).
+  - Pattern/MilestoneDetailView (`55:100195`, Patterns / Compositions / Milestone), Size 1440 and 390.
+  - Pattern/Project details (`55:101571`, Patterns / Compositions / Project), Size 1440 and 390, staff only.
+- Template/Page (`13:931`): Main padding is bound to `s-6` (1440) and `s-4` (390), so the content width is 1108 and 358. The 1440 variants also bind top `s-9`, bottom `s-11` and gap `s-7`; the 390 variants bind gap `s-6`. This changes every screen that uses the template.
+- Sections were resized to fit, and the P03 Light rows were moved so they no longer overlap. Every changed section has a Changelog line dated 2026-12-24.
+
+Not rebuilt, left as they were (hand-built or no library part):
+
+- P02 New milestone and the milestone form AI states: hand-built modal, no pattern.
+- P03 Deploy fix header.
+- P04 Task visibility, Create task and Attach picker: hand-built, no pattern.
+- P06 Task source: no shell in the old screen and no code component found.
+- P07 Runner app and P08 Mac app: macOS window chrome, no library component.
+- P10 390 deploy detail headers: hand-built Header frame.
+- The Scrolled variants: they are instances of the other screens and follow them.
+
+### Missing tokens
+
+Values left unbound in the new components because no `Primitives` variable has them. `panel-padding` (20) and `panel-radius` (12) were not used because they name a panel.
+
+| Value | Where |
+|---|---|
+| Padding 10 | SubTabRow tabs (32), Dashboard State=joined (2) |
+| Padding 20, 28 | MilestoneDetailView (12 and 6), Dashboard State=joined 390 (8 of 20) |
+| Gap 2, 6, 20, 28 | Dashboard State=joined (2, 2), MilestoneDetailView (3 of 20), SubTabRow (8 of 28) |
+| Radius 12 | MilestoneDetailView cards (8) |
+| Font size 10, 13, 15, 18, 28, 30 | ProjectSummary labels (6 of 10), MilestoneDetailView, Dashboard State=joined |
+
+### Mismatches with code
+
+| Figma | Code | Note |
+|---|---|---|
+| Molecule/ProjectSummary is a flat strip of four stats | ProjectSummary in `ProjectsContent.tsx` is a Surface with an icon block | Built from the old screens. Peter to decide whether Figma should follow the code |
+| Pattern/Project details | No single code component. The staff Project details tab composes SourceLinks and the runner repository and build agent panels | Named after the tab |
+| P01 Admin and Client tags sit in the page header actions | They sat in the old top bar | Template/Page has no top bar slot |
+| P02 "Create milestones here…" hint | Shown in code above the milestone list | Dropped, because Pattern/Milestones has no hint slot |
+| Raw frames inside the new patterns: D02 notice and cards, MilestoneDetailView section headings | Plain markup in code | No atom or molecule exists for them, so they stay drawn |
+| P01 client 1440 variants (`4:80265`, `4:80281`, `4:80298`, `4:80314`) | | Breadcrumb hidden, as in the old screen. A third header action was not carried over |
+
 ## Task 08: Clean up the Patterns page
 
 Page Patterns (`1:4`) in Warehaus Portal Design System. Warehaus Studio was not edited. The page keeps its three kind sections, in protocol order left to right: Organisms (`1:80`), Overlays (`1:81`), Compositions (`1:82`).
