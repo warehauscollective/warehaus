@@ -466,9 +466,17 @@ export default defineSchema({
     /**
      * Why the run failed. `conflict` and `checks` are the branch's fault and send
      * the milestone back to Building; the others stay at Ready to Ship with Retry.
+     * `capacity` means GitHub never gave the Mac tests a machine.
      */
     mergeRunFailureKind: v.optional(
-      v.union(v.literal('conflict'), v.literal('checks'), v.literal('dispatch'), v.literal('no_report'), v.literal('workflow')),
+      v.union(
+        v.literal('conflict'),
+        v.literal('checks'),
+        v.literal('capacity'),
+        v.literal('dispatch'),
+        v.literal('no_report'),
+        v.literal('workflow'),
+      ),
     ),
     /** The line staff read on a failed merge. */
     mergeRunFailureReason: v.optional(v.string()),

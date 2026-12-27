@@ -81,6 +81,12 @@ export const MERGE_CHECKS_FAILED = 'A check failed on the branch merged with mai
 export const MERGE_DID_NOT_START = 'The merge workflow did not start. Nothing merged.';
 export const MERGE_NO_REPORT = 'The workflow did not report back.';
 export const MERGE_WORKFLOW_FAILED = 'The merge workflow failed. Nothing merged.';
+/**
+ * GitHub never gave the Mac supervisor tests a macOS machine: the job ended
+ * without running a step (run 52044347785). Nothing about the branch is wrong,
+ * so it waits at Ready to Ship for Retry.
+ */
+export const MERGE_NO_MAC_MACHINE = 'GitHub did not give the Mac tests a machine. Nothing merged. Press Retry later.';
 /** The task a branch fault adds before the milestone goes back to Building (decision 10). */
 export const MERGE_FIX_TASK = 'Bring the branch up to date with main';
 
@@ -93,8 +99,13 @@ export const SHIP_NO_RETRY = 'There is no failed merge to retry';
 /** The Ask Peter reads when a merge failed for a reason that is not the branch's (A5). */
 export function mergeAskBody(kind: MergeFailureKind, detail?: string | null, workflowUrl?: string | null): string {
   const extra = detail?.trim();
+  // The capacity line already says what to do and the workflow has nothing to add.
+  const line =
+    kind === 'capacity'
+      ? `${MERGE_FAILED} · ${MERGE_NO_MAC_MACHINE}`
+      : `${MERGE_FAILED} · ${mergeFailureLine(kind)}${extra ? ` ${extra}` : ''} Press ${SHIP_RETRY} on the milestone.`;
   return [
-    `${MERGE_FAILED} · ${mergeFailureLine(kind)}${extra ? ` ${extra}` : ''} Press ${SHIP_RETRY} on the milestone.`,
+    line,
     ...(workflowUrl ? [`Workflow log: ${workflowUrl}`] : []),
   ].join('\n');
 }
@@ -120,7 +131,7 @@ export function mergedOnGithubLine(pullNumber: number): string {
 }
 
 export type MergeRunStatus = 'dispatching' | 'running' | 'failed';
-export type MergeFailureKind = 'conflict' | 'checks' | 'dispatch' | 'no_report' | 'workflow';
+export type MergeFailureKind = 'conflict' | 'checks' | 'capacity' | 'dispatch' | 'no_report' | 'workflow';
 export type MergeReportEvent = 'started' | 'merged' | 'failed';
 
 export function isMergeReportEvent(value: unknown): value is MergeReportEvent {
@@ -128,7 +139,14 @@ export function isMergeReportEvent(value: unknown): value is MergeReportEvent {
 }
 
 export function isMergeFailureKind(value: unknown): value is MergeFailureKind {
-  return value === 'conflict' || value === 'checks' || value === 'dispatch' || value === 'no_report' || value === 'workflow';
+  return (
+    value === 'conflict' ||
+    value === 'checks' ||
+    value === 'capacity' ||
+    value === 'dispatch' ||
+    value === 'no_report' ||
+    value === 'workflow'
+  );
 }
 
 /**
@@ -197,6 +215,7 @@ export function mergeFault(kind: MergeFailureKind | null | undefined): MergeFaul
 export function mergeFailureLine(kind: MergeFailureKind | null | undefined): string {
   if (kind === 'conflict') return MERGE_CONFLICT;
   if (kind === 'checks') return MERGE_CHECKS_FAILED;
+  if (kind === 'capacity') return MERGE_NO_MAC_MACHINE;
   if (kind === 'dispatch') return MERGE_DID_NOT_START;
   if (kind === 'no_report') return MERGE_NO_REPORT;
   return MERGE_WORKFLOW_FAILED;

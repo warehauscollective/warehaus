@@ -68,6 +68,7 @@ test('failed carries the kind, the reason and the log link', () => {
     },
   );
   assert.equal(reportBody('failed', { ...env, MERGE_FAILURE_KIND: 'checks' }).kind, 'checks');
+  assert.equal(reportBody('failed', { ...env, MERGE_FAILURE_KIND: 'capacity' }).kind, 'capacity');
 });
 
 test('a failure with no kind, or one the workflow cannot name, is not blamed on the branch', () => {
@@ -149,6 +150,23 @@ test('the Mac supervisor tests run on the merged code when the Mac app or the ru
   assert.match(merge, /MAC_NEEDED: \$\{\{ needs\.check\.outputs\.mac_needed \}\}/);
   assert.match(merge, /false\)\n[\s\S]*?\[ "\$MAC_RESULT" = "skipped" \] \|\| fail workflow/);
   assert.match(merge, /\*\) fail workflow "The check job did not say whether the Mac supervisor tests were needed/);
+});
+
+test('a Mac job that never got a machine is named, not blamed on the branch', () => {
+  const mac = job('mac-check');
+  const merge = job('merge');
+  // The first step says the job started, so a job with no step run is told apart.
+  const firstStep = mac.slice(mac.indexOf('    steps:\n'));
+  assert.match(firstStep, /^ {4}steps:\n(?: {6}#.*\n)* {6}- name: Say the Mac job got a machine\n {8}id: started\n/);
+  assert.match(mac, /started: \$\{\{ steps\.started\.outputs\.started \}\}/);
+  assert.match(merge, /MAC_STARTED: \$\{\{ needs\.mac-check\.outputs\.started \}\}/);
+  assert.match(
+    merge,
+    /\[ "\$MAC_STARTED" != "true" \] && \{ \[ "\$MAC_RESULT" = "cancelled" \] \|\| \[ "\$MAC_RESULT" = "failure" \]; \}/,
+  );
+  assert.match(merge, /fail capacity "GitHub did not give the Mac tests a machine\. Nothing merged\. Press Retry later\."/);
+  // Named before the Mac kind is read, so a job with no steps is never reported as broken.
+  assert.ok(merge.indexOf('fail capacity') < merge.indexOf('case "$MAC_KIND" in'));
 });
 
 test('the jobs that hold the secret never check out or install branch code', () => {

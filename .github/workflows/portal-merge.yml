@@ -287,6 +287,8 @@ jobs:
       tree: ${{ steps.merge.outputs.tree }}
       kind: ${{ steps.test.outcome == 'failure' && 'checks' || '' }}
       reason: ${{ steps.test.outcome == 'failure' && steps.test.outputs.reason || steps.merge.outputs.reason || '' }}
+      # 'true' once the job runs its first step. Empty when GitHub never gave it a machine.
+      started: ${{ steps.started.outputs.started }}
     env:
       HEAD_REF: ${{ needs.start.outputs.head_ref }}
       CHECK_HEAD: ${{ needs.check.outputs.head }}
@@ -295,6 +297,12 @@ jobs:
       # The compiler Deploy to main builds with (portal-deploy.yml, job mac).
       DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
     steps:
+      # The first step, so the merge job can tell a job that never got a macOS
+      # machine (no step ran) from one that ran and failed.
+      - name: Say the Mac job got a machine
+        id: started
+        run: echo "started=true" >> "$GITHUB_OUTPUT"
+
       - name: Refuse a head that is not a milestone branch or commits check did not name
         run: |
           set -euo pipefail
@@ -378,6 +386,7 @@ jobs:
       MAC_NEEDED: ${{ needs.check.outputs.mac_needed }}
       MAC_RESULT: ${{ needs.mac-check.result }}
       MAC_KIND: ${{ needs.mac-check.outputs.kind }}
+      MAC_STARTED: ${{ needs.mac-check.outputs.started }}
       MAC_REASON: ${{ needs.mac-check.outputs.reason }}
       MAC_HEAD: ${{ needs.mac-check.outputs.head }}
       MAC_MAIN: ${{ needs.mac-check.outputs.main }}
@@ -423,6 +432,11 @@ jobs:
           case "$MAC_NEEDED" in
             true)
               if [ "$MAC_RESULT" != "success" ]; then
+                # Cancelled or failed with no step run: GitHub never gave the job
+                # a macOS machine. Nothing is wrong with the branch.
+                if [ "$MAC_STARTED" != "true" ] && { [ "$MAC_RESULT" = "cancelled" ] || [ "$MAC_RESULT" = "failure" ]; }; then
+                  fail capacity "GitHub did not give the Mac tests a machine. Nothing merged. Press Retry later."
+                fi
                 case "$MAC_KIND" in
                   checks) fail checks "$(printf '%s' "${MAC_REASON:-Mac supervisor tests failed on the branch merged with main.}" | tr -d '\r\n')" ;;
                   *) fail workflow "$(printf '%s' "${MAC_REASON:-The Mac supervisor tests did not finish. Nothing merged.}" | tr -d '\r\n')" ;;

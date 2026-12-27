@@ -18,6 +18,7 @@ import {
   MERGE_DID_NOT_START,
   MERGE_FIX_TASK,
   MERGE_NOTE_AUTHOR,
+  MERGE_NO_MAC_MACHINE,
   MERGE_NO_REPORT,
   MERGE_RUN_PATH,
   MERGE_RUN_TIMEOUT_MS,
@@ -433,6 +434,26 @@ describe('The merge run after Ship', () => {
     assert.equal(added.length, 1);
     assert.match(String(added[0]!.description), /Mac supervisor tests failed on the branch merged with main\.[\s\S]*AppUpdateTests\.swift:42: error:/);
     assert.equal(world.asks().length, 0);
+    world.bounded();
+  });
+
+  it('GitHub never gave the Mac tests a machine: stays at Ready to Ship, Ask says to retry later', async () => {
+    const world = seed();
+    await world.pressShip();
+    await world.send({ event: 'started', url: LOG });
+    assert.deepEqual(await world.send({ event: 'failed', kind: 'capacity', reason: MERGE_NO_MAC_MACHINE, url: LOG }), { ok: true, wrote: true });
+    assert.equal(world.row().status, 'Ready to Ship');
+    assert.equal(world.row().mergeRunStatus, 'failed');
+    assert.equal(world.row().mergeRunFailureKind, 'capacity');
+    assert.equal(world.row().mergeRunFailureReason, 'GitHub did not give the Mac tests a machine. Nothing merged. Press Retry later.');
+    assert.equal(world.row().mergedAt, undefined);
+    assert.equal(world.openAsks().length, 1);
+    assert.equal(
+      String(world.openAsks()[0]!.body),
+      `Merge failed · GitHub did not give the Mac tests a machine. Nothing merged. Press Retry later.\nWorkflow log: ${LOG}`,
+    );
+    assert.deepEqual(world.tasks().map((task) => task.name), ['Build it']);
+    assert.equal(world.statusRows().length, 0);
     world.bounded();
   });
 
