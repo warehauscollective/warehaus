@@ -19,8 +19,11 @@ import {
   RESTORE_FIRST,
   TASK_CHANGED_IN_NOTION,
   USE_CALENDAR_DAY,
+  applyTaskChangeBatch,
   applyTaskChanges,
+  taskChangeEffects,
   type TaskChange,
+  type TaskChangeBatchResult,
   type TaskChangeOptions,
   type TaskChangeResult,
 } from './taskChange';
@@ -36,6 +39,20 @@ const change = internalMutation({
     const task = await ctx.db.get(args.taskId);
     if (!task) throw new Error('Task not found');
     return applyTaskChanges(ctx, task, args.changes as TaskChange[], args.options as TaskChangeOptions);
+  },
+});
+
+/** Test-only mutation: one batch over several tasks. */
+const changeBatch = internalMutation({
+  args: { items: v.any(), options: v.any() },
+  handler: async (ctx, args) => {
+    const items = [];
+    for (const item of args.items as { taskId: Id<'tasks'>; changes: TaskChange[] }[]) {
+      const task = await ctx.db.get(item.taskId);
+      if (!task) throw new Error('Task not found');
+      items.push({ task, changes: item.changes });
+    }
+    return applyTaskChangeBatch(ctx, items, args.options as TaskChangeOptions);
   },
 });
 
@@ -71,7 +88,7 @@ function world(state: State = 'notion', fields: Record<string, unknown> = {}) {
     ...fields,
   });
   const run = (changes: TaskChange[], options: Partial<TaskChangeOptions> = {}) =>
-    t.call<TaskChangeResult>(change, { taskId, changes, options: { actor: 'staff', actorId: 'contacts:staff', at: AT, ...options } });
+    t.call<TaskChangeResult>(change, { taskId, changes, options: { actor: 'staff', cause: 'person', actorId: 'contacts:staff', at: AT, ...options } });
   return { t, orgId, taskId, run, task: () => t.row(taskId) as Doc<'tasks'>, outbox: () => t.rows('notionOutbox') };
 }
 
@@ -166,10 +183,10 @@ describe('task change: portal-owned and archived tasks', () => {
   it('lets closeout set the status of an archived or portal-owned task', async () => {
     await withWriteback(true, async () => {
       const archived = world('archived');
-      const done = await archived.run([{ field: 'status', status: 'Done' }], { actor: 'closeout' });
+      const done = await archived.run([{ field: 'status', status: 'Done' }], { actor: 'closeout', cause: 'closeout' });
       assert.equal(done.ok && done.notion, 'queued');
       const portal = world('portal');
-      const parked = await portal.run([{ field: 'status', status: 'Done' }], { actor: 'closeout' });
+      const parked = await portal.run([{ field: 'status', status: 'Done' }], { actor: 'closeout', cause: 'closeout' });
       assert.deepEqual(parked, { ok: true, wrote: true, notion: 'portal', outboxIds: [] });
     });
   });
@@ -211,8 +228,8 @@ describe('task change: a hand status move releases the runner', () => {
       t.seed('milestoneNotes', { orgId: w.orgId, milestoneId: w.milestoneId, body: 'Blocked', addedBy: 'runner:runner-1', createdAt: 1, open: true, reason, taskId: id });
     const askId = ask(taskId);
     const otherAskId = ask(otherId);
-    const run = (status: string, actor: TaskChangeOptions['actor'] = 'api') =>
-      t.call<TaskChangeResult>(change, { taskId, changes: [{ field: 'status', status }], options: { actor, actorId: 'token:claude', at: AT } });
+    const run = (status: string, actor: TaskChangeOptions['actor'] = 'api', cause: TaskChangeOptions['cause'] = 'person') =>
+      t.call<TaskChangeResult>(change, { taskId, changes: [{ field: 'status', status }], options: { actor, cause, actorId: 'token:claude', at: AT } });
     const open = (id: string) => (t.row(id) as Doc<'milestoneNotes'>).open === true;
     return { t, run, task: () => t.row(taskId) as Doc<'tasks'>, other: () => t.row(otherId) as Doc<'tasks'>, open, askId, otherAskId };
   }
@@ -248,6 +265,107 @@ describe('task change: a hand status move releases the runner', () => {
     assert.equal((await into.run('Blocked')).ok, true);
     assert.deepEqual(held(into.task()), ['runner-1', 5, 'The push to origin failed']);
     assert.equal(into.open(into.askId), true);
+  });
+
+  it('a run that ends hands the task back unless it leaves it Blocked', async () => {
+    for (const cause of ['runner', 'sweep'] as const) {
+      const back = blockedWorld({ status: 'In Progress', blockedReason: undefined });
+      assert.equal((await back.run('To Do', 'staff', cause)).ok, true, cause);
+      assert.deepEqual(held(back.task()), [null, null, null], cause);
+
+      const stuck = blockedWorld({ status: 'In Progress', blockedReason: undefined });
+      assert.equal((await stuck.run('Blocked', 'staff', cause)).ok, true, cause);
+      assert.deepEqual(held(stuck.task()).slice(0, 2), ['runner-1', 5], cause);
+      assert.equal(stuck.open(stuck.askId), true, cause);
+
+      const done = blockedWorld();
+      assert.equal((await done.run('Done', 'staff', cause)).ok, true, cause);
+      assert.deepEqual(held(done.task()), [null, null, null], cause);
+      assert.equal(done.open(done.askId), false, cause);
+    }
+  });
+});
+
+describe('task change causes', () => {
+  const s = (status: string, isDone = false) => ({ status, isDone });
+
+  it('every cause but a Notion pull writes back', () => {
+    for (const cause of ['person', 'runner', 'sweep', 'closeout'] as const) {
+      assert.equal(taskChangeEffects(cause, s('To Do'), s('Done', true)).writeBack, true, cause);
+    }
+    assert.equal(taskChangeEffects('notion_pull', s('To Do'), s('Done', true)).writeBack, false);
+  });
+
+  it('closes blocked Asks on Done or leaving Blocked, for every cause', () => {
+    for (const cause of ['person', 'runner', 'sweep', 'notion_pull', 'closeout'] as const) {
+      assert.equal(taskChangeEffects(cause, s('In Progress'), s('Done', true)).closeBlockedAsks, true, cause);
+      assert.equal(taskChangeEffects(cause, s('Blocked'), s('To Do')).closeBlockedAsks, true, cause);
+      assert.equal(taskChangeEffects(cause, s('In Progress'), s('To Do')).closeBlockedAsks, false, cause);
+      assert.equal(taskChangeEffects(cause, s('To Do'), s('Blocked')).closeBlockedAsks, false, cause);
+    }
+  });
+
+  it('a Notion pull saves the change, queues nothing and says portal', async () => {
+    await withWriteback(true, async () => {
+      const w = world();
+      const result = await w.run([{ field: 'status', status: 'Done' }], { actor: 'webhook', cause: 'notion_pull' });
+      assert.deepEqual(result, { ok: true, wrote: true, notion: 'portal', outboxIds: [] });
+      assert.deepEqual([w.task().status, w.task().isDone], ['Done', true]);
+      assert.equal(w.outbox().length, 0);
+    });
+  });
+
+  it('a Notion pull cannot set a portal-owned task\'s status', async () => {
+    const w = world('portal');
+    const before = snapshot(w.t);
+    const refused = await w.run([{ field: 'status', status: 'Done' }], { cause: 'notion_pull' });
+    assert.deepEqual(refused, { ok: false, code: 'refused', error: PORTAL_TASK_STATUS });
+    assert.equal(snapshot(w.t), before);
+  });
+});
+
+describe('task change batch', () => {
+  function batchWorld() {
+    const t = memoryCtx();
+    const w = seedMilestoneWorld(t);
+    const task = (n: number, fields: Record<string, unknown> = {}) =>
+      w.task({ notionPageId: `portal-milestone:m1:${n}`, source: 'portal-milestone', status: 'In Progress', claimedBy: 'runner-1', claimedAt: 5, ...fields });
+    const run = (items: { taskId: string; changes: TaskChange[] }[]) =>
+      t.call<TaskChangeBatchResult>(changeBatch, { items, options: { actor: 'staff', cause: 'runner', actorId: 'runner:runner-1', at: AT } });
+    return { t, task, run, row: (id: string) => t.row(id) as Doc<'tasks'> };
+  }
+  const done: TaskChange[] = [{ field: 'status', status: 'Done' }];
+
+  it('finishes several tasks as one change and releases the runner on each', async () => {
+    const w = batchWorld();
+    const a = w.task(1);
+    const b = w.task(2);
+    const c = w.task(3, { status: 'Done', isDone: true });
+    const result = await w.run([{ taskId: a, changes: done }, { taskId: b, changes: done }, { taskId: c, changes: done }]);
+    assert.equal(result.ok, true, JSON.stringify(result));
+    if (!result.ok) return;
+    assert.deepEqual(result.results.map((r) => r.wrote), [true, true, false]);
+    for (const id of [a, b]) {
+      assert.deepEqual([w.row(id).status, w.row(id).isDone, w.row(id).claimedBy ?? null], ['Done', true, null]);
+    }
+  });
+
+  it('writes nothing when any task is refused', async () => {
+    const w = batchWorld();
+    const a = w.task(1);
+    const b = w.task(2, { archivedAt: 1 });
+    const before = snapshot(w.t);
+    const result = await w.run([{ taskId: a, changes: done }, { taskId: b, changes: done }]);
+    assert.deepEqual(result, { ok: false, code: 'refused', error: RESTORE_FIRST, taskId: b });
+    assert.equal(snapshot(w.t), before);
+  });
+
+  it('refuses an empty batch or the same task twice', async () => {
+    const w = batchWorld();
+    const a = w.task(1);
+    assert.equal((await w.run([])).ok, false);
+    const twice = await w.run([{ taskId: a, changes: done }, { taskId: a, changes: done }]);
+    assert.deepEqual(twice, { ok: false, code: 'invalid', error: 'Each task can change once' });
   });
 });
 

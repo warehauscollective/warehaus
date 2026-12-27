@@ -1,18 +1,29 @@
 /**
- * Task change (see GLOSSARY.md, ADR-0003). The one way a task's fields are
- * edited by staff, the staff API, a merged pull request, or closeout.
+ * Task change (see GLOSSARY.md, ADR-0003, ADR-0013). The one way a task's
+ * fields are edited by staff, the staff API, a merged pull request, the
+ * runner, a sweep, a Notion pull, or closeout.
+ *
+ * Every change carries a task change cause (`person`, `runner`, `sweep`,
+ * `notion_pull`, `closeout`). The cause, not the caller, decides the effects
+ * (`taskChangeEffects`): Notion write-back (never for `notion_pull`), whether
+ * the runner's claim is released, and whether the task's blocked Asks close.
  *
  * `applyTaskChanges(ctx, task, changes, options)`:
  * - checks every change first: archived, stale, portal-owned rules, field
  *   rules, a dead or conflicting earlier write. A refusal writes nothing.
  * - then saves the row once: every changed field, its stamp, and for a stage
  *   move the pending stage.
- * - a status change that takes the task out of Blocked, or to Done, also
- *   releases the runner: the claim and blocked reason go in the same write and
- *   the blocked Asks on the task close, as Retry does. Any other move keeps
- *   the claim, so a task a run still holds is not handed out twice.
- * - then, when the task has a Notion page and the write policy allows
- *   write-back, queues one outbox row per write kind.
+ * - a status change that releases the runner (see `taskChangeEffects`) puts the
+ *   cleared claim and blocked reason in the same write; one that takes the task
+ *   out of Blocked, or to Done, closes the blocked Asks on the task, as Retry
+ *   does. Any other move keeps the claim, so a task a run still holds is not
+ *   handed out twice.
+ * - then, when the task has a Notion page, the cause writes back and the write
+ *   policy allows write-back, queues one outbox row per write kind.
+ *
+ * `applyTaskChangeBatch(ctx, items, options)` is the same for several tasks
+ * under one cause, so a Cursor build that finishes many tasks is one change:
+ * every task is checked before any is written, and a refusal writes nothing.
  *
  * It never returns `ok: false` after a write. Anything unexpected after the
  * first write throws, so Convex undoes the whole change.
@@ -72,8 +83,51 @@ export type TaskChangeField = TaskChange['field'];
 /** Who made the change. Closeout may change archived and portal-owned tasks' status. */
 export type TaskChangeActor = 'staff' | 'api' | 'webhook' | 'closeout';
 
+/**
+ * Why the task changed (ADR-0013). `person`: staff, the staff API, MCP, or a
+ * merged pull request. `runner`: a runner's task report. `sweep`: a cron sweep,
+ * such as a stuck run. `notion_pull`: a Notion edit pulled in. `closeout`: a
+ * milestone closing out its tasks.
+ */
+export type TaskChangeCause = 'person' | 'runner' | 'sweep' | 'notion_pull' | 'closeout';
+
+export const TASK_CHANGE_CAUSES: readonly TaskChangeCause[] = ['person', 'runner', 'sweep', 'notion_pull', 'closeout'];
+
+export type TaskChangeEffects = {
+  /** Queue the change for Notion, when the task has a page and the write policy allows it. */
+  writeBack: boolean;
+  /** Clear the runner's claim and the blocked reason and cause. */
+  releaseClaim: boolean;
+  /** Close the blocked Asks on this task. */
+  closeBlockedAsks: boolean;
+};
+
+type StatusState = { status: string; isDone: boolean };
+
+/**
+ * What a status change does beyond the row, decided by its cause.
+ *
+ * - Write-back: every cause but `notion_pull`, which came from Notion.
+ * - Blocked Asks close when the task leaves Blocked or reaches Done.
+ * - The claim: a run that ends (`runner`, `sweep`) hands the task back unless
+ *   it leaves it Blocked, where the claim stays for Rerun. Anyone else
+ *   releases it only on Done or leaving Blocked, so a task a run still holds
+ *   is not handed out twice.
+ */
+export function taskChangeEffects(cause: TaskChangeCause, from: StatusState, to: StatusState): TaskChangeEffects {
+  const writeBack = cause !== 'notion_pull';
+  const toDone = to.isDone === true;
+  const fromBlocked = isBlockedTask(from);
+  const toBlocked = isBlockedTask(to);
+  const closeBlockedAsks = toDone || (fromBlocked && !toBlocked);
+  const releaseClaim = cause === 'runner' || cause === 'sweep' ? !toBlocked : closeBlockedAsks;
+  return { writeBack, releaseClaim, closeBlockedAsks };
+}
+
 export type TaskChangeOptions = {
   actor: TaskChangeActor;
+  /** Why the task changed. Decides write-back, claim release and blocked Asks. */
+  cause: TaskChangeCause;
   /** Contact id or token name. Stamped on each field and kept on the outbox row. */
   actorId?: string;
   /** The task's `lastEditedTime` the caller last saw. A different value refuses the change. */
@@ -95,6 +149,12 @@ export type TaskChangeResult =
       assigneeName?: string | null;
     }
   | { ok: false; code: TaskChangeRefusal; error: string };
+
+export type TaskChangeBatchItem = { task: Doc<'tasks'>; changes: readonly TaskChange[] };
+
+export type TaskChangeBatchResult =
+  | { ok: true; results: Extract<TaskChangeResult, { ok: true }>[] }
+  | { ok: false; code: TaskChangeRefusal; error: string; taskId?: Id<'tasks'> };
 
 export type TaskChangeRefusal = 'stale' | 'refused' | 'conflict' | 'invalid';
 
@@ -159,6 +219,23 @@ export async function deleteUnsentStageRows(ctx: MutationCtx, notionPageId: stri
   return deleted;
 }
 
+/** A checked task change, ready to write. Built by `planTaskChange`, written by `commitTaskChange`. */
+type TaskChangePlan = {
+  task: Doc<'tasks'>;
+  options: TaskChangeOptions;
+  at: number;
+  patch: Partial<Doc<'tasks'>>;
+  stagePatch: Partial<Doc<'tasks'>>;
+  stamped: TaskStampedField[];
+  queued: PlannedWrite[];
+  stageMove: { stage: string; pullRequestLink: string | null; key: string } | null;
+  stageResult: StageMoveResult | null;
+  closesBlockedAsks: boolean;
+  writeBack: boolean;
+  allowed: boolean;
+  assigneeName: string | null | undefined;
+};
+
 /**
  * Apply one task change. Every change in `changes` names a different field.
  * See the module comment for the order of checks and writes.
@@ -169,6 +246,73 @@ export async function applyTaskChanges(
   changes: readonly TaskChange[],
   options: TaskChangeOptions,
 ): Promise<TaskChangeResult> {
+  const plan = await planTaskChange(ctx, task, changes, options);
+  if (!plan.ok) return plan;
+  if (plan.plan.stamped.length === 0) return unchanged(plan.plan);
+  const result = await commitTaskChange(ctx, plan.plan);
+  if (plan.plan.task.milestoneId && touchesDesignAsk(plan.plan)) {
+    await syncMilestoneDesignAsk(ctx, plan.plan.task.milestoneId, options, plan.plan.at);
+  }
+  return result;
+}
+
+/**
+ * Apply task changes to several tasks under one cause, as one change: every
+ * task is checked before any is written, so a refusal writes nothing. Each task
+ * appears once. The Approve designs Ask is synced once per milestone.
+ */
+export async function applyTaskChangeBatch(
+  ctx: MutationCtx,
+  items: readonly TaskChangeBatchItem[],
+  options: TaskChangeOptions,
+): Promise<TaskChangeBatchResult> {
+  if (items.length === 0) return refuse('invalid', 'At least one task is required');
+  const ids = new Set(items.map((item) => item.task._id));
+  if (ids.size !== items.length) return refuse('invalid', 'Each task can change once');
+  const at = options.at ?? Date.now();
+  const plans: TaskChangePlan[] = [];
+  for (const item of items) {
+    const plan = await planTaskChange(ctx, item.task, item.changes, { ...options, at });
+    if (!plan.ok) return { ...plan, taskId: item.task._id };
+    plans.push(plan.plan);
+  }
+  // Writes start here. Nothing below returns a refusal.
+  const results: Extract<TaskChangeResult, { ok: true }>[] = [];
+  const milestones = new Set<Id<'milestones'>>();
+  for (const plan of plans) {
+    if (plan.stamped.length === 0) {
+      results.push(unchanged(plan));
+      continue;
+    }
+    results.push(await commitTaskChange(ctx, plan));
+    if (plan.task.milestoneId && touchesDesignAsk(plan)) milestones.add(plan.task.milestoneId);
+  }
+  for (const milestoneId of milestones) await syncMilestoneDesignAsk(ctx, milestoneId, options, at);
+  return { ok: true, results };
+}
+
+function unchanged(plan: TaskChangePlan): Extract<TaskChangeResult, { ok: true }> {
+  const withName = plan.assigneeName !== undefined ? { assigneeName: plan.assigneeName } : {};
+  return { ok: true, wrote: false, notion: 'portal', outboxIds: [], ...withName };
+}
+
+/** A design task finished or reopened moves the Approve designs Ask too. */
+function touchesDesignAsk(plan: TaskChangePlan): boolean {
+  return 'status' in plan.patch || 'isDone' in plan.patch || 'stage' in plan.stagePatch;
+}
+
+async function syncMilestoneDesignAsk(ctx: MutationCtx, milestoneId: Id<'milestones'>, options: TaskChangeOptions, at: number) {
+  const milestone = await ctx.db.get(milestoneId);
+  if (milestone) await syncDesignAsk(ctx, milestone, { addedBy: options.actorId ?? options.actor, at });
+}
+
+/** Every check for one task's change. Reads only; a refusal here writes nothing. */
+async function planTaskChange(
+  ctx: MutationCtx,
+  task: Doc<'tasks'>,
+  changes: readonly TaskChange[],
+  options: TaskChangeOptions,
+): Promise<{ ok: true; plan: TaskChangePlan } | Refusal> {
   if (changes.length === 0) return refuse('invalid', 'At least one field is required');
   const fields = new Set(changes.map((change) => change.field));
   if (fields.size !== changes.length) return refuse('invalid', 'Each field can change once');
@@ -183,7 +327,6 @@ export async function applyTaskChanges(
 
   const notionBacked = !portalOwned && Boolean(task.notionPageId) && Boolean(base);
   const at = options.at ?? Date.now();
-  const stamp = { updatedAt: at, updatedBy: options.actorId ?? options.actor };
 
   const patch: Partial<Doc<'tasks'>> = {};
   const stamped: TaskStampedField[] = [];
@@ -191,13 +334,14 @@ export async function applyTaskChanges(
   const liveFields: { estimate?: string | null; priority?: string | null; source?: string | null; publishToWarehaus?: boolean; nextAction?: string | null } = {};
   let stageMove: { stage: string; pullRequestLink: string | null; key: string } | null = null;
   let assigneeName: string | null | undefined;
-  let releasesRunner = false;
+  let closesBlockedAsks = false;
+  let causeWritesBack = options.cause !== 'notion_pull';
 
   for (const change of changes) {
     switch (change.field) {
       case 'status': {
         // Staff, the staff API, closeout and the runner set a Portal-only task's status. Notion never does: it has no page.
-        if (portalOwned && options.actor === 'webhook') return refuse('refused', PORTAL_TASK_STATUS);
+        if (portalOwned && (options.actor === 'webhook' || options.cause === 'notion_pull')) return refuse('refused', PORTAL_TASK_STATUS);
         const valid = validateTaskStatusUpdate(change.status);
         if (!valid.ok) return refuse('invalid', valid.errors.join('; '));
         const isDone = change.status === 'Done';
@@ -205,9 +349,11 @@ export async function applyTaskChanges(
         patch.status = change.status;
         patch.isDone = isDone;
         stamped.push('status');
-        // Out of Blocked, or Done: the runner no longer holds this task.
-        if (isDone || (isBlockedTask(task) && !isBlockedTask({ status: change.status, isDone }))) {
-          releasesRunner = true;
+        // The cause decides whether the runner still holds this task.
+        const effects = taskChangeEffects(options.cause, task, { status: change.status, isDone });
+        causeWritesBack = effects.writeBack;
+        closesBlockedAsks = effects.closeBlockedAsks;
+        if (effects.releaseClaim) {
           patch.claimedBy = undefined;
           patch.claimedAt = undefined;
           patch.blockedReason = undefined;
@@ -372,13 +518,19 @@ export async function applyTaskChanges(
     writes.push({ kind: 'task-fields', properties: planned.properties, idempotencyKey: planned.idempotencyKey });
   }
 
-  const withName = assigneeName !== undefined ? { assigneeName } : {};
   if (stamped.length === 0) {
-    return { ok: true, wrote: false, notion: 'portal', outboxIds: [], ...withName };
+    return {
+      ok: true,
+      plan: {
+        task, options, at, patch, stagePatch: {}, stamped, queued: [], stageMove: null, stageResult: null,
+        closesBlockedAsks: false, writeBack: false, allowed: false, assigneeName,
+      },
+    };
   }
 
   // Only fields with a Notion property are written back. Assignee is portal only.
-  const writeBack = notionBacked && writes.length > 0;
+  // A Notion pull never writes back: the change came from Notion.
+  const writeBack = notionBacked && causeWritesBack && writes.length > 0;
   const allowed = writeBack && writebackAllowed();
 
   // Stage sync decides the pending stage: a move back onto Notion's own stage settles instead of writing.
@@ -409,24 +561,47 @@ export async function applyTaskChanges(
     }
   }
 
-  // Writes start here. Nothing below returns a refusal.
+  return {
+    ok: true,
+    plan: {
+      task,
+      options,
+      at,
+      patch,
+      stagePatch: stageResult?.patch ?? {},
+      stamped,
+      queued,
+      stageMove,
+      stageResult,
+      closesBlockedAsks,
+      writeBack,
+      allowed,
+      assigneeName,
+    },
+  };
+}
+
+/** Write one checked task change. Never refuses; anything unexpected throws and Convex undoes the change. */
+async function commitTaskChange(ctx: MutationCtx, plan: TaskChangePlan): Promise<Extract<TaskChangeResult, { ok: true }>> {
+  const { task, options, at, patch, stagePatch, stageMove, stageResult } = plan;
+  const stamp = { updatedAt: at, updatedBy: options.actorId ?? options.actor };
   const fieldStamps: TaskFieldStamps = { ...(task.fieldStamps ?? {}) };
-  for (const field of stamped) fieldStamps[field] = stamp;
-  const stagePatch = stageResult?.patch ?? {};
+  for (const field of plan.stamped) fieldStamps[field] = stamp;
   await ctx.db.patch(task._id, { ...patch, ...stagePatch, fieldStamps, updatedAt: at });
 
+  const stageSettles = stageResult?.settles === true;
   const outboxIds: Id<'notionOutbox'>[] = [];
   if (stageMove && stageResult?.deleteUnsent) {
     await deleteUnsentStageRows(ctx, task.notionPageId, stageSettles ? undefined : stageMove.key);
   }
-  for (const write of queued) {
+  for (const write of plan.queued) {
     const row = await insertOutboxRow(ctx, {
       idempotencyKey: write.idempotencyKey,
       kind: write.kind,
       orgId: task.orgId,
       database: 'tasks',
       notionPageId: task.notionPageId,
-      expectedLastEditedTime: base,
+      expectedLastEditedTime: typeof task.lastEditedTime === 'string' ? task.lastEditedTime : '',
       properties: write.properties,
       actor: 'staff',
       actorId: options.actorId,
@@ -434,17 +609,12 @@ export async function applyTaskChanges(
     outboxIds.push(row.outboxId);
   }
 
-  if (releasesRunner && task.milestoneId) {
+  if (plan.closesBlockedAsks && task.milestoneId) {
     await closeAsksOnMilestone(ctx, task.milestoneId, (ask) => ask.reason === 'blocked' && ask.taskId === task._id);
   }
 
-  // A design task finished or reopened by hand moves the Approve designs Ask too.
-  if (task.milestoneId && ('status' in patch || 'isDone' in patch || 'stage' in stagePatch)) {
-    const milestone = await ctx.db.get(task.milestoneId);
-    if (milestone) await syncDesignAsk(ctx, milestone, { addedBy: options.actorId ?? options.actor, at });
-  }
-
   // A stage that settles back onto Notion's own value queues nothing and needs no note.
-  const notion: TaskChangeNotion = !writeBack ? 'portal' : !allowed ? 'off' : outboxIds.length > 0 ? 'queued' : 'portal';
+  const notion: TaskChangeNotion = !plan.writeBack ? 'portal' : !plan.allowed ? 'off' : outboxIds.length > 0 ? 'queued' : 'portal';
+  const withName = plan.assigneeName !== undefined ? { assigneeName: plan.assigneeName } : {};
   return { ok: true, wrote: true, notion, outboxIds, ...withName };
 }

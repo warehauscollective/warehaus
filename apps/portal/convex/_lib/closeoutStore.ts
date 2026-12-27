@@ -119,7 +119,7 @@ async function closeoutChange(
   changes: TaskChange[],
   actorId: string | undefined,
 ): Promise<{ wrote: boolean; notion: NotionMirror }> {
-  const result = await applyTaskChanges(ctx, task, changes, { actor: 'closeout', actorId });
+  const result = await applyTaskChanges(ctx, task, changes, { actor: 'closeout', cause: 'closeout', actorId });
   if (!result.ok) throw new Error(`Closeout task change refused: ${result.error}`);
   return { wrote: result.wrote, notion: result.notion };
 }

@@ -603,6 +603,7 @@ export const updateTask = internalMutation({
     }
     const result = await applyTaskChanges(ctx, task, changes, {
       actor: 'api',
+      cause: 'person',
       actorId: args.tokenName,
       // Missing still means stale for a Notion-backed task. applyTaskChanges skips the check for Portal-only tasks.
       expectedLastEditedTime: args.expectedLastEditedTime ?? '',
