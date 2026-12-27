@@ -6,6 +6,7 @@ import {
   MERGE_CHECKS_FAILED,
   MERGE_CONFLICT,
   MERGE_DID_NOT_START,
+  MERGE_NO_MAC_MACHINE,
   MERGE_NO_REPORT,
   MERGE_RUN_PATH,
   MERGE_RUN_TIMEOUT_MS,
@@ -120,6 +121,7 @@ describe('failure sorting', () => {
     assert.equal(mergeFault('dispatch'), 'not-branch');
     assert.equal(mergeFault('no_report'), 'not-branch');
     assert.equal(mergeFault('workflow'), 'not-branch');
+    assert.equal(mergeFault('capacity'), 'not-branch');
     assert.equal(mergeFault(null), 'not-branch');
     assert.equal(mergeFault(undefined), 'not-branch');
   });
@@ -130,6 +132,8 @@ describe('failure sorting', () => {
     assert.equal(mergeFailureLine('dispatch'), MERGE_DID_NOT_START);
     assert.equal(mergeFailureLine('no_report'), MERGE_NO_REPORT);
     assert.equal(mergeFailureLine('workflow'), MERGE_WORKFLOW_FAILED);
+    assert.equal(mergeFailureLine('capacity'), 'GitHub did not give the Mac tests a machine. Nothing merged. Press Retry later.');
+    assert.equal(mergeFailureLine('capacity'), MERGE_NO_MAC_MACHINE);
     assert.equal(mergeFailureLine(undefined), MERGE_WORKFLOW_FAILED);
   });
 
@@ -137,7 +141,7 @@ describe('failure sorting', () => {
     for (const event of ['started', 'merged', 'failed']) assert.ok(isMergeReportEvent(event));
     assert.equal(isMergeReportEvent('convex_ok'), false);
     assert.equal(isMergeReportEvent(undefined), false);
-    for (const kind of ['conflict', 'checks', 'dispatch', 'no_report', 'workflow']) assert.ok(isMergeFailureKind(kind));
+    for (const kind of ['conflict', 'checks', 'capacity', 'dispatch', 'no_report', 'workflow']) assert.ok(isMergeFailureKind(kind));
     assert.equal(isMergeFailureKind('vercel'), false);
     assert.equal(isMergeFailureKind(1), false);
   });

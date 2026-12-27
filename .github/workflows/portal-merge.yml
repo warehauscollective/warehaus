@@ -13,8 +13,9 @@ name: portal-merge
 #   check   checks out and runs branch code. No secret, no environment, a
 #           read-only token that is not left in the checkout.
 #   mac-check  the same, on macOS: the Mac supervisor tests (`swift test` in
-#           apps/mac) when the branch changes apps/mac, tools/runner or
-#           packages/native-bridge/swift. No secret, like check.
+#           apps/mac). Runs only when check finds the branch changes
+#           apps/mac, tools/runner or packages/native-bridge/swift, so other
+#           merges never wait for a macOS machine. No secret, like check.
 #   merge   holds DEPLOY_REPORT_SECRET and a token that can write. Never
 #           checks out branch code: it merges through the GitHub API.
 # No new secret: DEPLOY_REPORT_SECRET is the one Deploy to main already set in
@@ -41,9 +42,14 @@ on:
 
 permissions: {}
 
-# One run per pull request. A second run waits; it never cancels one in flight.
+# One merge at a time across every pull request, so two milestones never race
+# main between the checks and the merge. A second run waits; it never cancels
+# one in flight. GitHub keeps only one waiting run in a group, and a newer one
+# cancels it before any job runs, so nothing would report. The Portal prevents
+# that: it refuses Ship while another merge on this repository waits to start
+# (SHIP_ANOTHER_WAITING in apps/portal/convex/_lib/shipMerge.ts).
 concurrency:
-  group: portal-merge-${{ inputs.pr_number }}
+  group: portal-merge
   cancel-in-progress: false
 
 env:
@@ -142,6 +148,8 @@ jobs:
       main: ${{ steps.merge.outputs.main }}
       tree: ${{ steps.merge.outputs.tree }}
       needs_merge: ${{ steps.merge.outputs.needs_merge }}
+      # 'true' when mac-check must run, 'false' when the merge treats it as passed.
+      mac_needed: ${{ steps.paths.outputs.mac_needed }}
       # A conflict or a failed check is the branch's fault. Anything else is not named here.
       kind: >-
         ${{ steps.merge.outputs.conflict == 'true' && 'conflict'
@@ -170,8 +178,9 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      # Recorded before any branch code runs, so the merge job can hold the
-      # branch to exactly this code.
+      # The one place the run picks the head and main it tests. Recorded before
+      # any branch code runs; mac-check tests exactly these commits, and the
+      # merge job holds the branch to exactly this code.
       - name: Merge main into the branch
         id: merge
         run: |
@@ -195,6 +204,23 @@ jobs:
             fi
           fi
           echo "tree=$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
+
+      # Decided here, on Linux, so a branch that leaves the Mac app and the
+      # bundled runner alone never waits for a macOS machine. The branch's own
+      # changes: from the main check picked to the merged head.
+      - name: Does the branch change the Mac app or the bundled runner
+        id: paths
+        env:
+          CHECK_MAIN: ${{ steps.merge.outputs.main }}
+        run: |
+          set -euo pipefail
+          if git diff --name-only "$CHECK_MAIN"...HEAD \
+            | grep -qE '^(apps/mac/|tools/runner/|packages/native-bridge/swift/)'; then
+            echo "mac_needed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "mac_needed=false" >> "$GITHUB_OUTPUT"
+            echo "No change under apps/mac, tools/runner or packages/native-bridge/swift. Mac supervisor tests not needed."
+          fi
 
       - uses: actions/setup-node@v4
         with:
@@ -239,14 +265,24 @@ jobs:
   # failure sends the milestone back to Building before Deploy to main ever
   # builds the app (Deploy to main keeps them as the final guard). Runs branch
   # code, so like check it receives no secret, no environment and keeps no
-  # cache. With no change under apps/mac, tools/runner or
-  # packages/native-bridge/swift it succeeds at once. The merge job holds it
-  # to the tree check recorded.
+  # cache. It runs only when check found a change under apps/mac, tools/runner
+  # or packages/native-bridge/swift; otherwise it is skipped and the merge job
+  # treats the Mac result as passed for the commits check picked.
+  # It never picks a head or a main of its own: it checks out the head check
+  # picked, merges the main check picked, and refuses unless its tree is the
+  # tree check recorded. So a pull request merged into main mid-run cannot
+  # leave the two jobs testing different code. The merge job still holds both
+  # to the same head, main and tree, and its push still refuses if main moved.
   mac-check:
     name: Mac supervisor tests on the branch merged with main
-    needs: start
-    if: needs.start.outputs.merged_sha == ''
-    runs-on: macos-15
+    needs: [start, check]
+    if: needs.start.outputs.merged_sha == '' && needs.check.outputs.mac_needed == 'true'
+    # Intel, not arm64: on 2026-12-26 GitHub dropped three macos-15 (arm64)
+    # jobs for capacity ("not acquired by Runner of type hosted even after
+    # multiple attempts"). This job only runs `swift test` with Xcode 16.4,
+    # which the Intel image has too. portal-deploy.yml and
+    # runner-app-release.yml stay on arm64: they build the shipped app.
+    runs-on: macos-15-intel
     timeout-minutes: 30
     permissions:
       contents: read
@@ -254,55 +290,64 @@ jobs:
       head: ${{ steps.merge.outputs.head }}
       main: ${{ steps.merge.outputs.main }}
       tree: ${{ steps.merge.outputs.tree }}
-      ran: ${{ steps.paths.outputs.run }}
       kind: ${{ steps.test.outcome == 'failure' && 'checks' || '' }}
-      reason: ${{ steps.test.outcome == 'failure' && steps.test.outputs.reason || '' }}
+      reason: ${{ steps.test.outcome == 'failure' && steps.test.outputs.reason || steps.merge.outputs.reason || '' }}
+      # 'true' once the job runs its first step. Empty when GitHub never gave it a machine.
+      started: ${{ steps.started.outputs.started }}
     env:
       HEAD_REF: ${{ needs.start.outputs.head_ref }}
+      CHECK_HEAD: ${{ needs.check.outputs.head }}
+      CHECK_MAIN: ${{ needs.check.outputs.main }}
+      CHECK_TREE: ${{ needs.check.outputs.tree }}
       # The compiler Deploy to main builds with (portal-deploy.yml, job mac).
       DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
     steps:
-      - name: Refuse a head that is not a milestone branch
+      # The first step, so the merge job can tell a job that never got a macOS
+      # machine (no step ran) from one that ran and failed.
+      - name: Say the Mac job got a machine
+        id: started
+        run: echo "started=true" >> "$GITHUB_OUTPUT"
+
+      - name: Refuse a head that is not a milestone branch or commits check did not name
         run: |
           set -euo pipefail
           [[ "$HEAD_REF" =~ ^milestone/[a-z0-9][a-z0-9-]{0,47}$ ]] || { echo "::error::The head is not milestone/<slug>"; exit 1; }
+          for sha in "$CHECK_HEAD" "$CHECK_MAIN" "$CHECK_TREE"; do
+            [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::The check job did not say what it checked"; exit 1; }
+          done
 
+      # The exact head check tested, not whatever the branch is by now.
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.start.outputs.head_ref }}
+          ref: ${{ needs.check.outputs.head }}
           fetch-depth: 0
           persist-credentials: false
 
-      # The same merge as check. A conflict is reported by check.
+      # The same merge as check, of the main commit check merged. A conflict is
+      # reported by check.
       - name: Merge main into the branch
         id: merge
         run: |
           set -euo pipefail
+          fail() { echo "reason=$1" >> "$GITHUB_OUTPUT"; echo "::error::$1"; exit 1; }
           head="$(git rev-parse HEAD)"
-          main="$(git rev-parse origin/main)"
+          [ "$head" = "$CHECK_HEAD" ] || fail "The Mac job did not check out the head the check job tested. Nothing merged."
+          # main only moves forward, so the full fetch holds the commit check merged.
+          git cat-file -e "$CHECK_MAIN^{commit}" 2>/dev/null \
+            || fail "The main commit the check job tested is not on main. Nothing merged."
+          main="$CHECK_MAIN"
           echo "head=$head" >> "$GITHUB_OUTPUT"
           echo "main=$main" >> "$GITHUB_OUTPUT"
           if ! git merge-base --is-ancestor "$main" "$head"; then
             git -c user.name=portal-merge -c user.email=portal-merge@users.noreply.github.com \
               merge --no-ff --no-edit "$main"
           fi
-          echo "tree=$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
-
-      - name: Does the branch change the Mac app or the bundled runner
-        id: paths
-        run: |
-          set -euo pipefail
-          if git diff --name-only origin/main...HEAD \
-            | grep -qE '^(apps/mac/|tools/runner/|packages/native-bridge/swift/)'; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "run=false" >> "$GITHUB_OUTPUT"
-            echo "No change under apps/mac, tools/runner or packages/native-bridge/swift. Mac supervisor tests not needed."
-          fi
+          tree="$(git rev-parse 'HEAD^{tree}')"
+          echo "tree=$tree" >> "$GITHUB_OUTPUT"
+          [ "$tree" = "$CHECK_TREE" ] || fail "The Mac job's merged code is not the code the check job tested. Nothing merged."
 
       - name: Mac supervisor tests
         id: test
-        if: steps.paths.outputs.run == 'true'
         run: |
           set -uo pipefail
           xcodebuild -version
@@ -343,8 +388,10 @@ jobs:
       CHECK_MAIN: ${{ needs.check.outputs.main }}
       CHECK_TREE: ${{ needs.check.outputs.tree }}
       CHECK_NEEDS_MERGE: ${{ needs.check.outputs.needs_merge }}
+      MAC_NEEDED: ${{ needs.check.outputs.mac_needed }}
       MAC_RESULT: ${{ needs.mac-check.result }}
       MAC_KIND: ${{ needs.mac-check.outputs.kind }}
+      MAC_STARTED: ${{ needs.mac-check.outputs.started }}
       MAC_REASON: ${{ needs.mac-check.outputs.reason }}
       MAC_HEAD: ${{ needs.mac-check.outputs.head }}
       MAC_MAIN: ${{ needs.mac-check.outputs.main }}
@@ -384,18 +431,35 @@ jobs:
               *) fail workflow "The checks did not finish. Nothing merged." ;;
             esac
           fi
-          if [ "$MAC_RESULT" != "success" ]; then
-            case "$MAC_KIND" in
-              checks) fail checks "$(printf '%s' "${MAC_REASON:-Mac supervisor tests failed on the branch merged with main.}" | tr -d '\r\n')" ;;
-              *) fail workflow "The Mac supervisor tests did not finish. Nothing merged." ;;
-            esac
-          fi
           for sha in "$CHECK_HEAD" "$CHECK_MAIN" "$CHECK_TREE"; do
             [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || fail workflow "The check job did not say what it checked. Nothing merged."
           done
-          # Both check jobs must have tested the same code the merge pushes.
-          [ "$MAC_HEAD" = "$CHECK_HEAD" ] && [ "$MAC_MAIN" = "$CHECK_MAIN" ] && [ "$MAC_TREE" = "$CHECK_TREE" ] \
-            || fail workflow "The branch or main changed between the checks. Nothing merged."
+          case "$MAC_NEEDED" in
+            true)
+              if [ "$MAC_RESULT" != "success" ]; then
+                # Cancelled or failed with no step run: GitHub never gave the job
+                # a macOS machine. Nothing is wrong with the branch.
+                if [ "$MAC_STARTED" != "true" ] && { [ "$MAC_RESULT" = "cancelled" ] || [ "$MAC_RESULT" = "failure" ]; }; then
+                  fail capacity "GitHub did not give the Mac tests a machine. Nothing merged. Press Retry later."
+                fi
+                case "$MAC_KIND" in
+                  checks) fail checks "$(printf '%s' "${MAC_REASON:-Mac supervisor tests failed on the branch merged with main.}" | tr -d '\r\n')" ;;
+                  *) fail workflow "$(printf '%s' "${MAC_REASON:-The Mac supervisor tests did not finish. Nothing merged.}" | tr -d '\r\n')" ;;
+                esac
+              fi
+              # Both check jobs must have tested the same code the merge pushes.
+              [ "$MAC_HEAD" = "$CHECK_HEAD" ] && [ "$MAC_MAIN" = "$CHECK_MAIN" ] && [ "$MAC_TREE" = "$CHECK_TREE" ] \
+                || fail workflow "The branch or main changed between the checks. Nothing merged."
+              ;;
+            false)
+              # check found no change to the Mac app or the bundled runner in
+              # exactly the commits it tested, so mac-check was skipped and its
+              # result counts as passed for those commits.
+              [ "$MAC_RESULT" = "skipped" ] || fail workflow "The Mac supervisor tests ran when the check job said they were not needed. Nothing merged."
+              echo "Mac supervisor tests not needed for $CHECK_HEAD merged with $CHECK_MAIN."
+              ;;
+            *) fail workflow "The check job did not say whether the Mac supervisor tests were needed. Nothing merged." ;;
+          esac
           echo "do=merge" >> "$GITHUB_OUTPUT"
 
       - name: Push the merge of main

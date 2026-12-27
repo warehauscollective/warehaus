@@ -68,6 +68,7 @@ test('failed carries the kind, the reason and the log link', () => {
     },
   );
   assert.equal(reportBody('failed', { ...env, MERGE_FAILURE_KIND: 'checks' }).kind, 'checks');
+  assert.equal(reportBody('failed', { ...env, MERGE_FAILURE_KIND: 'capacity' }).kind, 'capacity');
 });
 
 test('a failure with no kind, or one the workflow cannot name, is not blamed on the branch', () => {
@@ -120,18 +121,53 @@ test('the jobs that run branch code hold no secret, no token, no environment and
 
 test('the Mac supervisor tests run on the merged code when the Mac app or the runner changes', () => {
   const mac = job('mac-check');
-  assert.match(mac, /runs-on: macos-15/);
-  assert.match(mac, /git diff --name-only origin\/main\.\.\.HEAD/);
-  assert.match(mac, /apps\/mac\/\|tools\/runner\/\|packages\/native-bridge\/swift\//);
+  const check = job('check');
+  // Intel, where GitHub has macOS capacity; the jobs that build the shipped app stay on arm64.
+  assert.match(mac, /runs-on: macos-15-intel$/m);
+  // Linux decides whether the Mac tests are needed, so other merges never wait for a macOS machine.
+  assert.match(check, /git diff --name-only "\$CHECK_MAIN"\.\.\.HEAD/);
+  assert.match(check, /apps\/mac\/\|tools\/runner\/\|packages\/native-bridge\/swift\//);
+  assert.match(check, /mac_needed: \$\{\{ steps\.paths\.outputs\.mac_needed \}\}/);
+  assert.match(check, /CHECK_MAIN: \$\{\{ steps\.merge\.outputs\.main \}\}/);
+  assert.match(mac, /if: needs\.start\.outputs\.merged_sha == '' && needs\.check\.outputs\.mac_needed == 'true'/);
+  assert.doesNotMatch(mac, /git diff --name-only|steps\.paths/);
   assert.match(mac, /cd apps\/mac && swift test/);
   assert.match(mac, /Mac supervisor tests failed on the branch merged with main\./);
   assert.match(mac, /kind: \$\{\{ steps\.test\.outcome == 'failure' && 'checks'/);
   const merge = job('merge');
   assert.match(merge, /needs: \[start, check, mac-check\]/);
+  // The Mac job tests the commits the check job picked, never its own read of main.
+  assert.match(mac, /needs: \[start, check\]/);
+  assert.match(mac, /ref: \$\{\{ needs\.check\.outputs\.head \}\}/);
+  assert.doesNotMatch(mac, /rev-parse origin\/main|origin\/main\.\.\./);
+  assert.match(mac, /merge --no-ff --no-edit "\$main"/);
+  assert.match(mac, /main="\$CHECK_MAIN"/);
+  assert.match(mac, /\[ "\$tree" = "\$CHECK_TREE" \] \|\| fail/);
   // A Mac test failure is a failed check: the Portal sends the milestone back to Building.
   assert.match(merge, /checks\) fail checks "\$\(printf '%s' "\$\{MAC_REASON/);
   // The merge pushes only the tree both check jobs tested.
   assert.match(merge, /"\$MAC_TREE" = "\$CHECK_TREE"/);
+  // A skipped Mac job passes only when check said it was not needed for these commits.
+  assert.match(merge, /MAC_NEEDED: \$\{\{ needs\.check\.outputs\.mac_needed \}\}/);
+  assert.match(merge, /false\)\n[\s\S]*?\[ "\$MAC_RESULT" = "skipped" \] \|\| fail workflow/);
+  assert.match(merge, /\*\) fail workflow "The check job did not say whether the Mac supervisor tests were needed/);
+});
+
+test('a Mac job that never got a machine is named, not blamed on the branch', () => {
+  const mac = job('mac-check');
+  const merge = job('merge');
+  // The first step says the job started, so a job with no step run is told apart.
+  const firstStep = mac.slice(mac.indexOf('    steps:\n'));
+  assert.match(firstStep, /^ {4}steps:\n(?: {6}#.*\n)* {6}- name: Say the Mac job got a machine\n {8}id: started\n/);
+  assert.match(mac, /started: \$\{\{ steps\.started\.outputs\.started \}\}/);
+  assert.match(merge, /MAC_STARTED: \$\{\{ needs\.mac-check\.outputs\.started \}\}/);
+  assert.match(
+    merge,
+    /\[ "\$MAC_STARTED" != "true" \] && \{ \[ "\$MAC_RESULT" = "cancelled" \] \|\| \[ "\$MAC_RESULT" = "failure" \]; \}/,
+  );
+  assert.match(merge, /fail capacity "GitHub did not give the Mac tests a machine\. Nothing merged\. Press Retry later\."/);
+  // Named before the Mac kind is read, so a job with no steps is never reported as broken.
+  assert.ok(merge.indexOf('fail capacity') < merge.indexOf('case "$MAC_KIND" in'));
 });
 
 test('the jobs that hold the secret never check out or install branch code', () => {

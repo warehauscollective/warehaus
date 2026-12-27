@@ -12,7 +12,7 @@
 
 const EVENTS = new Set(['started', 'merged', 'failed']);
 /** What the workflow can name. The Portal sets `dispatch` and `no_report` itself. */
-const KINDS = new Set(['conflict', 'checks', 'workflow']);
+const KINDS = new Set(['conflict', 'checks', 'capacity', 'workflow']);
 const REASON_MAX = 300;
 
 function positiveInteger(value) {

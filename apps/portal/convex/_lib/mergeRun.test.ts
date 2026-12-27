@@ -18,11 +18,13 @@ import {
   MERGE_DID_NOT_START,
   MERGE_FIX_TASK,
   MERGE_NOTE_AUTHOR,
+  MERGE_NO_MAC_MACHINE,
   MERGE_NO_REPORT,
   MERGE_RUN_PATH,
   MERGE_RUN_TIMEOUT_MS,
   MERGE_WORKFLOW,
   MERGE_WORKFLOW_FAILED,
+  SHIP_ANOTHER_WAITING,
   SHIP_DEPLOY_LINE,
   SHIP_NO_RETRY,
   SHIP_ON_MAIN,
@@ -119,6 +121,35 @@ describe('The merge run after Ship', () => {
     // Each call is stamped when it is scheduled, a moment apart.
     const gap = timeout!.at - start!.at;
     assert.ok(gap >= MERGE_RUN_TIMEOUT_MS && gap < MERGE_RUN_TIMEOUT_MS + 1000, `timeout after ${gap}ms`);
+    world.bounded();
+  });
+
+  it('Ship is refused while another merge on the same repository waits to start', async () => {
+    const world = seed();
+    const orgId = world.row().orgId as string;
+    const projectId = world.row().projectId as string;
+    const other = (status: string, prUrl: string) =>
+      seedMilestone(world.t, orgId, projectId, {
+        name: `Other ${status}`,
+        status: 'Ready to Ship',
+        prUrl,
+        mergeRunStatus: status,
+        mergeRunAttempt: 1,
+        mergeRunStartedAt: 1,
+      });
+    // A run already started holds the group; this one may wait behind it.
+    other('running', `https://github.com/${REPO}/pull/230`);
+    // A waiting run on another repository is in another workflow's group.
+    other('dispatching', 'https://github.com/someone/else/pull/5');
+    const waitingId = other('dispatching', `https://github.com/${REPO.toUpperCase()}/pull/229`);
+    await assert.rejects(world.pressShip(), refusedWith(SHIP_ANOTHER_WAITING));
+    assert.equal(world.row().mergeRunStatus, undefined);
+    assert.deepEqual(world.named('merges:dispatch'), []);
+    world.bounded();
+    // Once that run starts, Ship goes through and waits behind it on GitHub.
+    await world.t.db.patch(waitingId, { mergeRunStatus: 'running' });
+    await world.pressShip();
+    assert.equal(world.row().mergeRunStatus, 'dispatching');
     world.bounded();
   });
 
@@ -403,6 +434,26 @@ describe('The merge run after Ship', () => {
     assert.equal(added.length, 1);
     assert.match(String(added[0]!.description), /Mac supervisor tests failed on the branch merged with main\.[\s\S]*AppUpdateTests\.swift:42: error:/);
     assert.equal(world.asks().length, 0);
+    world.bounded();
+  });
+
+  it('GitHub never gave the Mac tests a machine: stays at Ready to Ship, Ask says to retry later', async () => {
+    const world = seed();
+    await world.pressShip();
+    await world.send({ event: 'started', url: LOG });
+    assert.deepEqual(await world.send({ event: 'failed', kind: 'capacity', reason: MERGE_NO_MAC_MACHINE, url: LOG }), { ok: true, wrote: true });
+    assert.equal(world.row().status, 'Ready to Ship');
+    assert.equal(world.row().mergeRunStatus, 'failed');
+    assert.equal(world.row().mergeRunFailureKind, 'capacity');
+    assert.equal(world.row().mergeRunFailureReason, 'GitHub did not give the Mac tests a machine. Nothing merged. Press Retry later.');
+    assert.equal(world.row().mergedAt, undefined);
+    assert.equal(world.openAsks().length, 1);
+    assert.equal(
+      String(world.openAsks()[0]!.body),
+      `Merge failed · GitHub did not give the Mac tests a machine. Nothing merged. Press Retry later.\nWorkflow log: ${LOG}`,
+    );
+    assert.deepEqual(world.tasks().map((task) => task.name), ['Build it']);
+    assert.equal(world.statusRows().length, 0);
     world.bounded();
   });
 
