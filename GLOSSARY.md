@@ -39,8 +39,12 @@ The tasks a milestone is judged by: the same rows its roadmap shows, which are t
 _Avoid_: milestone tasks, linked tasks, close set
 
 **Status change**:
-A milestone moving from one Status to another. Every status change passes the same gate, writes one activity row, and runs what that status asks for on the way in and out, such as Peter's approval Ask on entering Ready to Ship, or the design check on a visual milestone. The cause says why it moved: set by a person or the staff API, play, Mark complete, a merge, a review asking for changes, or a failed design check.
+A milestone moving from one Status to another. Every status change passes the same gate, writes one activity row, and runs what that status asks for on the way in and out, such as Peter's approval Ask on entering Ready to Ship, or the design check on a visual milestone. The cause says why it moved: set by a person or the staff API, play, Mark complete, a merge, a review asking for changes, a failed design check, or every task done (the milestone reconciler).
 _Avoid_: status write, transition, status update
+
+**Milestone reconciler**:
+The rule that brings a Building milestone to Ready to Ship once its milestone task set is all done, whoever finished the last task. It runs after every task change and on a backstop sweep. It only moves a milestone forward to review, never back, and never touches any other status.
+_Avoid_: markReady, auto-ready, status sync
 
 **Task board**:
 The tasks of one milestone or one project as cards in columns. A milestone's task board is its Tasks tab and has four status columns: To Do, In Progress, Blocked and Done. Staff open a task from its card and move a card to another column to change its status. Clients see the board read-only, and a Shipped milestone's board is read-only for everyone.
@@ -121,8 +125,12 @@ _Avoid_: Ship Studio, Mogbot integration, editor app
 ## Tasks
 
 **Task change**:
-An edit to one or more fields of one task by staff, the staff API, a merged pull request, or closeout. A task change is saved in the portal at once and holds against any older Notion edit. When the task has a Notion page and write-back is allowed, it is also written back; otherwise it stays in the portal and says so. A task change is checked whole: every field is saved, or none. A status change that takes the task out of Blocked, or to Done, also releases the runner: its claim and blocked reason are cleared and the blocked Asks on that task close.
+An edit to one or more fields of one task, by any writer: staff, the staff API, the runner, the stuck sweep, a Notion pull, a merged pull request, or closeout. Every task change has a task change cause. A task change is saved in the portal at once and holds against any older Notion edit. When the task has a Notion page and write-back is allowed, it is also written back; otherwise it stays in the portal and says so. A task change is checked whole: every field is saved, or none. A status change that takes the task out of Blocked, or to Done, also releases the runner: its claim and blocked reason are cleared and the blocked Asks on that task close.
 _Avoid_: task update, field save, task write, move
+
+**Task change cause**:
+Who or what made a task change: a person, the runner, the stuck sweep, a Notion pull, or closeout. The cause decides what follows the save, such as whether it is written back to Notion (never for a Notion pull) and whether the runner's claim is released.
+_Avoid_: source, origin, writer type
 
 **Task kind**:
 Design or Build. A design task works in Figma and never changes code; a build task changes code. A task with no kind reads as Build. ADR-0008.
