@@ -17,7 +17,9 @@
 # runtime-cache and checked against the SHA-256 in runtime.lock every time.
 # A mismatch stops the build. Without --identity the binaries are signed ad hoc
 # (Debug). With it, each gets the hardened runtime and a secure timestamp; Node
-# alone gets App/Node.entitlements (allow-jit, allow-unsigned-executable-memory).
+# alone gets App/Node.entitlements (allow-jit, allow-unsigned-executable-memory,
+# and disable-library-validation so the native addons that installs and preview
+# servers load, such as Next's SWC binary, are not refused for their Team ID).
 # Sign the app itself after this script.
 #
 # RUNTIME_LOCK and RUNTIME_CACHE override the lock file and cache (tests).
@@ -128,6 +130,13 @@ while IFS= read -r -d '' file; do
 done < <(find "$DEST/lib" -type f -perm +111 -print0)
 
 "$DEST/bin/node" --version >/dev/null
+# Without disable-library-validation every native addon fails to load under the
+# hardened runtime, so a Node signed without it stops the build. (Mach-O only:
+# entitlements cannot be read from the script the tests stand in for Node.)
+if file -b "$DEST/bin/node" | grep -q 'Mach-O'; then
+  codesign -d --entitlements - "$DEST/bin/node" 2>/dev/null | grep -q 'com.apple.security.cs.disable-library-validation' \
+    || { echo "The bundled node is not signed with disable-library-validation (App/Node.entitlements)" >&2; exit 1; }
+fi
 "$DEST/bin/gh" --version >/dev/null
 # The way the runner calls npm, so a bundle whose npm does not start stops the build.
 "$DEST/bin/node" "$DEST/lib/node_modules/npm/bin/npm-cli.js" --version >/dev/null

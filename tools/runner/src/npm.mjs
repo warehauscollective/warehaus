@@ -84,3 +84,26 @@ export function installFailureCause({ command, code, tail = '' }) {
   if (!line) return '';
   return line.length > LONGEST_LINE ? `${line.slice(0, LONGEST_LINE - 1)}…` : line;
 }
+
+const LAST_LINES = 3;
+const LONGEST_REASON = 400;
+
+/**
+ * Why a server stopped during start, for the feed and the preview tile: the
+ * generic line and exit code, then the last lines of its output, so a cause
+ * like "Failed to load SWC binary for darwin/arm64" shows without the log.
+ *
+ * @param {string} base  the generic reason, e.g. PREVIEW_REASONS.exited
+ * @param {{ code?: number | null, tail?: string }} stopped
+ */
+export function serverExitReason(base, { code = null, tail = '' } = {}) {
+  const head = code == null ? base : `${base} (exit ${code})`;
+  const lines = cleanOutput(tail)
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .slice(-LAST_LINES);
+  if (!lines.length) return head;
+  const shown = lines.join(' / ');
+  return `${head}: ${shown.length > LONGEST_REASON ? `…${shown.slice(-(LONGEST_REASON - 1))}` : shown}`;
+}

@@ -25,7 +25,7 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { assertBranchName, assertPreviewTarget, fastForward, previewEnv, serverEnv } from '../../../scripts/preview-pr.mjs';
-import { bundledNpm, installCommand, installFailureReason } from './npm.mjs';
+import { bundledNpm, installCommand, installFailureReason, serverExitReason } from './npm.mjs';
 import { PORTAL_REPO, resolveSetup } from './runnerSetup.mjs';
 
 /** At most this many previews run at once on one runner. */
@@ -309,7 +309,7 @@ export function previewManager({
     let exitCode = null;
     server.exited.then((code) => {
       exitCode = code;
-      if (!entry.cancelled) fail(entry, `${PREVIEW_REASONS.exited} (exit ${code})`);
+      if (!entry.cancelled) fail(entry, serverExitReason(PREVIEW_REASONS.exited, { code, tail: server.tail?.() ?? '' }));
     });
     const deadline = clock() + liveTimeoutMs;
     while (!entry.cancelled && exitCode == null) {

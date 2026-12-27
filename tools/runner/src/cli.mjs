@@ -31,7 +31,7 @@ import { assistLoop, runAssist } from './assist.mjs';
 import { collectEvidence, DEPLOY_RESOLVE_REASONS, deployResolveArgs, deployResolvePrompt, parseDiagnosisOutput, resolveCommands } from './deployResolve.mjs';
 import { cursorBuild } from './drivers/cursorBuild.mjs';
 import { runInstall, runUninstall } from './install.mjs';
-import { bundledNpm, installCommand, installFailureReason } from './npm.mjs';
+import { bundledNpm, installCommand, installFailureReason, serverExitReason } from './npm.mjs';
 import { repoTools } from './repo.mjs';
 import { hostedPreviews, previewManager, removePreviewWorktrees } from './preview.mjs';
 import { collectUsageLimits } from './usageLimits.mjs';
@@ -784,7 +784,8 @@ async function doDesignCheck(config, work) {
       if (stopped()) return STOPPED;
       if (!up) {
         say(failureOutput(server.tail()));
-        return await couldNotRun(DESIGN_CHECK_REASONS.noBuild);
+        // A server that exited says why from the end of its output.
+        return await couldNotRun(server.ended() ? serverExitReason(DESIGN_CHECK_REASONS.noBuild, { tail: server.tail() }) : DESIGN_CHECK_REASONS.noBuild);
       }
     }
     say(server ? `Build started · ${commit.slice(0, 7)} · ${setup.url}` : `Design check · checking ${setup.url} · ${commit.slice(0, 7)}`);

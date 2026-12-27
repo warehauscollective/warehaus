@@ -43,7 +43,7 @@ async function settle() {
  * promises, a server answers on its port once started, and the Portal is a
  * list of reports.
  */
-function harness({ setup = setupOf(), busy = [], lockfileChanged = false, origin = 'c2', processEnv = {}, npm = null, installEnds = { code: 0, tail: '' } } = {}) {
+function harness({ setup = setupOf(), busy = [], lockfileChanged = false, origin = 'c2', processEnv = {}, npm = null, installEnds = { code: 0, tail: '' }, serverTail = '' } = {}) {
   const folders = new Set();
   const listening = new Set();
   const external = new Set(busy);
@@ -93,7 +93,7 @@ function harness({ setup = setupOf(), busy = [], lockfileChanged = false, origin
       port,
       stopped: false,
       exited,
-      tail: () => (isInstall ? installEnds.tail : ''),
+      tail: () => (isInstall ? installEnds.tail : serverTail),
       stop() {
         if (proc.stopped) return;
         proc.stopped = true;
@@ -462,6 +462,22 @@ describe('local preview manager', () => {
     await settle();
     assert.deepEqual(h.reports.at(-1), { milestoneId: 'a', state: 'failed', reason: `${PREVIEW_REASONS.exited} (exit 1)` });
     assert.equal(h.manager.running().length, 0);
+  });
+
+  it('names the last lines of output when the server stops during start', async () => {
+    const swc = [
+      'Loaded env from .env.local',
+      'Error: dlopen(next-swc.darwin-arm64.node): mapping process and mapped file (non-platform) have different Team IDs',
+      'Failed to load SWC binary for darwin/arm64',
+    ].join('\n');
+    const h = harness({ serverTail: `\u001b[31m${swc}\u001b[0m\n` });
+    await h.manager.sync([item('a')]);
+    await settle();
+    h.servers()[0].exit(0);
+    await settle();
+    const { reason } = h.reports.at(-1);
+    assert.ok(reason.startsWith(`${PREVIEW_REASONS.exited} (exit 0): `), reason);
+    assert.match(reason, /different Team IDs \/ Failed to load SWC binary for darwin\/arm64$/);
   });
 
   it('restarts on Start again', async () => {

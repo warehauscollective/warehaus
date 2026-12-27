@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { join } from 'node:path';
 import { DESIGN_CHECK_REASONS } from './designCheck.mjs';
-import { bundledNpm, installCommand, installFailureCause, installFailureReason, npmCliFor } from './npm.mjs';
+import { bundledNpm, installCommand, installFailureCause, installFailureReason, npmCliFor, serverExitReason } from './npm.mjs';
 
 const NODE = '/Applications/Warehaus Portal.app/Contents/Resources/runner/bin/node';
 const CLI = '/Applications/Warehaus Portal.app/Contents/Resources/runner/lib/node_modules/npm/bin/npm-cli.js';
@@ -49,5 +49,26 @@ describe('npm for installs', () => {
   it('never repeats a token from the output', () => {
     const tail = 'npm error weird failure with token ghp_abcdefghijklmnopqrstuvwxyz0123456789\n';
     assert.equal(installFailureCause({ command: 'npm', code: 1, tail }).includes('ghp_abcdefghijklmnopqrstuvwxyz0123456789'), false);
+  });
+});
+
+describe('serverExitReason', () => {
+  it('keeps the generic line and exit code when there is no output', () => {
+    assert.equal(serverExitReason('The preview server stopped', { code: 0 }), 'The preview server stopped (exit 0)');
+    assert.equal(serverExitReason('The build did not start', { tail: '  \n' }), 'The build did not start');
+  });
+
+  it('adds the last three lines of output', () => {
+    const tail = 'one\ntwo\n\nthree\nFailed to load SWC binary for darwin/arm64\n';
+    assert.equal(
+      serverExitReason('The preview server stopped', { code: 1, tail }),
+      'The preview server stopped (exit 1): two / three / Failed to load SWC binary for darwin/arm64',
+    );
+  });
+
+  it('cuts a long reason from the front, so the last words stay', () => {
+    const reason = serverExitReason('stopped', { code: 1, tail: `${'x'.repeat(900)} the cause` });
+    assert.ok(reason.length < 450, String(reason.length));
+    assert.ok(reason.endsWith('the cause'));
   });
 });
