@@ -146,7 +146,10 @@ import {
   startQueuedRun,
   syncAssistJob,
   syncDeployResolveJob,
+  requeueRun,
+  stallRequeues,
   syncGrillJob,
+  syncGrillJobOf,
   syncPlanningJob,
   type JobKind,
 } from './_lib/runQueue';
@@ -422,8 +425,9 @@ export const touchRunner = internalMutation({
  * Signs of life (protocol 4). Each run id the runner says it holds, that is
  * its own and still running, gets `aliveAt`, at most once a minute. A point
  * read per id, capped at the runner's slots, so this stays a few reads.
- * Returns the held runs staff stopped (Stop run), from the same reads: the
- * runner still works them and has to be told.
+ * Returns the held runs staff stopped (Stop run), and held runs the stuck
+ * sweep sent back to the queue, from the same reads: the runner still works
+ * them and has to be told.
  */
 async function markRunsAlive(ctx: MutationCtx, runnerId: string, runIds: readonly string[], now: number): Promise<string[]> {
   const stopped: string[] = [];
@@ -431,7 +435,12 @@ async function markRunsAlive(ctx: MutationCtx, runnerId: string, runIds: readonl
     const id = ctx.db.normalizeId('agentRuns', raw);
     if (!id) continue;
     const run = await ctx.db.get(id);
-    if (!run || run.runnerId !== runnerId) continue;
+    if (!run) continue;
+    if (run.runnerId !== runnerId) {
+      // The stuck sweep sent the run back to the queue (ADR-0015): it is no longer this runner's to work.
+      if (run.status === 'queued' || run.status === 'running') stopped.push(run._id);
+      continue;
+    }
     if (run.status !== 'running') {
       if (run.stoppedAt != null) stopped.push(run._id);
       continue;
@@ -947,10 +956,13 @@ async function startBuild(ctx: MutationCtx, runner: ClaimRunner, milestone: Doc<
       .order('desc')
       .take(10);
     if (recent.some((run) => run.kind === 'build' && run.status === 'failed')) return null;
-    // The stuck sweep closed the last build but nobody saw its cloud agent
-    // stop. Follow that agent. A second one would push to the same branch.
-    const resume = cursorAgentToResume(recent);
-    const followed = resume ? recent.find((run) => run.kind === 'build' && run.externalId === resume.externalId) : undefined;
+    // The stuck sweep closed or requeued the last build but nobody saw its
+    // cloud agent stop. Follow that agent. A second one would push to the same branch.
+    const requeued = recent.find((run) => run.kind === 'build' && run.status === 'queued' && run.externalId);
+    const resume = requeued?.externalId
+      ? { externalId: requeued.externalId, externalUrl: requeued.externalUrl ?? null }
+      : cursorAgentToResume(recent);
+    const followed = requeued ?? (resume ? recent.find((run) => run.kind === 'build' && run.externalId === resume.externalId) : undefined);
     const runId = await startQueuedRun(ctx, { kind: 'build', milestoneId: milestone._id }, {
       orgId: milestone.orgId,
       milestoneId: milestone._id,
@@ -983,9 +995,8 @@ async function startBuild(ctx: MutationCtx, runner: ClaimRunner, milestone: Doc<
   }
   if (!claim.nextClaimable) return null;
   const task = claim.nextClaimable.doc;
-  if (!(await changeRunTask(ctx, task, claimChanges(runner.runnerId, now), 'runner', `runner:${runner.runnerId}`, now))) return null;
-  await claimLocalPreview(ctx, milestone, runner.runnerId, runner.localPreviews);
-  // The milestone's build job becomes this task run.
+  // The milestone's build job becomes this task run, before the task change:
+  // the reconciler would otherwise drop the queued job, and its attempt with it.
   const runId = await startQueuedRun(ctx, { kind: 'build', milestoneId: milestone._id }, {
     orgId: milestone.orgId,
     milestoneId: milestone._id,
@@ -994,6 +1005,14 @@ async function startBuild(ctx: MutationCtx, runner: ClaimRunner, milestone: Doc<
     tool: 'claude_code',
     ...runningFields(runner),
   });
+  if (!(await changeRunTask(ctx, task, claimChanges(runner.runnerId, now), 'runner', `runner:${runner.runnerId}`, now))) {
+    // The task refused the claim: the job goes back as it was, and the reconciler decides whether it stays.
+    const started = await ctx.db.get(runId);
+    if (started) await requeueRun(ctx, started, { attempt: started.attempt ?? 1, at: now });
+    await refreshBuildJob(ctx, milestone._id, now);
+    return null;
+  }
+  await claimLocalPreview(ctx, milestone, runner.runnerId, runner.localPreviews);
   const order = String((task.milestoneOrder ?? 0) + 1).padStart(2, '0');
   await writeEvent(ctx, {
     orgId: milestone.orgId,
@@ -1895,15 +1914,85 @@ export const reportDeployResolve = internalMutation({
 });
 
 /**
+ * A running run goes back to the queue as the same job (ADR-0015 decision 6),
+ * and its work with it: a task back to To do, a plan, grilling session or
+ * deploy diagnosis back to queued, an assist job back to queued, a design
+ * check's draft dropped. No Ask: the next claim by any runner takes it. Work
+ * that moved on meanwhile drops the job through its kind's queue sync.
+ * Returns the feed line, without the reason.
+ */
+async function returnRunToQueue(
+  ctx: MutationCtx,
+  run: Doc<'agentRuns'>,
+  milestone: Doc<'milestones'> | null,
+  input: { attempt: number; at: number; cause: 'runner' | 'sweep' },
+): Promise<string> {
+  const now = input.at;
+  await requeueRun(ctx, run, { attempt: input.attempt, at: now });
+  switch (run.kind) {
+    case 'task': {
+      const task = run.taskId ? await ctx.db.get(run.taskId) : null;
+      let handedBack = false;
+      if (task && !task.isDone && run.runnerId != null && task.claimedBy === run.runnerId) {
+        handedBack = await changeRunTask(ctx, task, handBackChanges(), input.cause, `runner:${run.runnerId}`, now);
+      }
+      // A task change already asked the reconciler whether the build job stays.
+      if (!handedBack && milestone) await refreshBuildJob(ctx, milestone._id, now);
+      return task ? `Task ${String((task.milestoneOrder ?? 0) + 1).padStart(2, '0')} went back to To do` : 'Build went back to the queue';
+    }
+    case 'build':
+      // The Cursor agent keeps its tasks: the next claim follows the same agent.
+      if (milestone) await refreshBuildJob(ctx, milestone._id, now);
+      return 'Cursor build went back to the queue';
+    case 'planning':
+      if (milestone?.planning === 'running') {
+        await ctx.db.patch(milestone._id, { planning: 'queued', loopChangedAt: now });
+        await syncPlanningJob(ctx, { ...milestone, planning: 'queued' }, now);
+      } else if (milestone) {
+        await syncPlanningJob(ctx, milestone, now);
+      }
+      return 'Planning went back to the queue';
+    case 'design_check':
+      await dropDesignCheckDraft(ctx, run._id);
+      return 'Design check went back to the queue';
+    case 'grilling':
+      if (!(await requeueGrillSession(ctx, run, now)) && run.grillSessionId) await syncGrillJobOf(ctx, run.grillSessionId, now);
+      return 'Grilling went back to the queue';
+    case 'deploy_resolve':
+      if (!(await requeueDeployResolution(ctx, run, now)) && run.deployResolutionId) {
+        const resolution = await ctx.db.get(run.deployResolutionId);
+        if (resolution) await syncDeployResolveJob(ctx, resolution, now);
+      }
+      return 'Deploy diagnosis went back to the queue';
+    case 'assist': {
+      const assist = run.assistJobId ? await ctx.db.get(run.assistJobId) : null;
+      if (assist?.status === 'running') {
+        await ctx.db.patch(assist._id, { status: 'queued', runnerId: undefined, updatedAt: now });
+        await syncAssistJob(ctx, { ...assist, status: 'queued', runnerId: undefined }, now);
+      } else if (assist) {
+        await syncAssistJob(ctx, assist, now);
+      }
+      return 'Assist went back to the queue';
+    }
+  }
+}
+
+/**
  * The runner hands a run back untouched, because Claude hit the account usage
- * limit. The run is cancelled and settled, so it holds nothing. A task goes
- * back to To do and a plan back to the queue, with no Ask: the
- * runner takes new work again once the limit resets. A design check is taken
- * again on the next claim. Idempotent on the run.
+ * limit. The job goes back to the queue with the same attempt: a usage-limit
+ * release does not count as a stall (ADR-0015 decision 6). A task goes back
+ * to To do and a plan back to the queue, with no Ask: another runner can take
+ * it now, and this one once the limit resets. Idempotent on the run.
  */
 export const releaseRun = internalMutation({
   args: { runnerId: v.string(), runId: v.string(), attempt: v.optional(v.number()), reason: v.optional(v.any()), agent: v.optional(v.any()) },
   handler: async (ctx, args) => {
+    // A repeat of a release that went through: the job is back in the queue, at the same attempt.
+    const id = ctx.db.normalizeId('agentRuns', args.runId);
+    const queued = id ? await ctx.db.get(id) : null;
+    if (queued?.status === 'queued' && (args.attempt === undefined || args.attempt === (queued.attempt ?? 1))) {
+      return { ok: true as const, duplicate: true };
+    }
     const owned = await ownedRun(ctx, args.runnerId, args.runId, args.attempt);
     if (!owned.ok) return owned;
     const { run } = owned;
@@ -1919,31 +2008,11 @@ export const releaseRun = internalMutation({
     if (!agent.ok) return failure(400, agent.reason);
     const now = Date.now();
     const why = releaseReason(args.reason);
-    await ctx.db.patch(run._id, { status: 'cancelled', endedAt: now, settledAt: now, blockedReason: why, ...agent.patch });
     const milestone = await runMilestone(ctx, run);
-    let summary = `Run handed back · ${why}`;
-    if (run.kind === 'task' && run.taskId) {
-      const task = await ctx.db.get(run.taskId);
-      if (task && !task.isDone && task.claimedBy === args.runnerId) {
-        await changeRunTask(ctx, task, handBackChanges(), 'runner', `runner:${args.runnerId}`, now);
-      }
-      if (task) summary = `Task ${String((task.milestoneOrder ?? 0) + 1).padStart(2, '0')} went back to To do · ${why}`;
-    } else if (run.kind === 'planning') {
-      if (milestone?.planning === 'running') {
-        await ctx.db.patch(milestone._id, { planning: 'queued', loopChangedAt: now });
-        await syncPlanningJob(ctx, { ...milestone, planning: 'queued' }, now);
-      }
-      summary = `Planning went back to the queue · ${why}`;
-    } else if (run.kind === 'design_check') {
-      await dropDesignCheckDraft(ctx, run._id);
-      summary = `Design check handed back · ${why}`;
-    } else if (run.kind === 'grilling') {
-      await requeueGrillSession(ctx, run, now);
-      summary = `Grilling went back to the queue · ${why}`;
-    } else if (run.kind === 'deploy_resolve') {
-      await requeueDeployResolution(ctx, run, now);
-      summary = `Deploy diagnosis went back to the queue · ${why}`;
-    }
+    const line = await returnRunToQueue(ctx, run, milestone, { attempt: run.attempt ?? 1, at: now, cause: 'runner' });
+    // The queued job keeps why and what the handed-back try reported, until its next try starts.
+    if (await ctx.db.get(run._id)) await ctx.db.patch(run._id, { blockedReason: why, ...agent.patch });
+    const summary = `${line} · ${why}`;
     await writeEvent(ctx, {
       orgId: run.orgId,
       milestoneId: run.milestoneId,
@@ -1956,13 +2025,29 @@ export const releaseRun = internalMutation({
   },
 });
 
+/** A grilling turn that stalled twice fails its session, so no claim takes it again. Staff start a new round. */
+async function failStalledGrill(ctx: MutationCtx, run: Doc<'agentRuns'>, why: string, now: number) {
+  const session = run.grillSessionId ? await ctx.db.get(run.grillSessionId) : null;
+  if (!session || session.runId !== run._id) return;
+  const decision = failSessionDecision(session, why);
+  if (!decision.ok || !decision.wrote) return;
+  await ctx.db.patch(session._id, { status: decision.status, reason: decision.reason, runId: undefined, updatedAt: now });
+  await syncGrillJobOf(ctx, session._id, now);
+}
+
 /**
- * Releases stuck runs: a protocol 4 run with no sign of life for 15 minutes
- * (Stalled), or an older run whose runner went quiet for 30. A task run is
- * cancelled and its task is Blocked. A planning job is blocked for Retry.
- * A Cursor build uses the same failed hold as a stopped agent, so the next
- * claim does not start another cloud agent and Retry can clear it. Reads
- * only running runs, through an index, a few at a time. Called by a cron.
+ * Releases stuck runs: a protocol 4 run with no sign of life for 15 minutes,
+ * or an older run whose runner went quiet for 30 (ADR-0015 decision 6). The
+ * first stall sends any kind back to the queue as the same job with attempt
+ * + 1, for any runner, with no Ask: the branch on GitHub is the truth, since
+ * the runner pushes after every task. A second stall is Blocked (cause
+ * Stalled): a task run is cancelled and its task Blocked, a plan blocked for
+ * Retry, a grilling session or deploy diagnosis failed, a design check failed
+ * for staff to mark by hand. A Cursor build uses the same failed hold as a
+ * stopped agent, so the next claim does not start another cloud agent and
+ * Retry can clear it. An assist job is only ended: its 2-minute expiry has
+ * long passed. Reads only running runs, through an index, a few at a time.
+ * Called by a cron.
  */
 export const releaseStuckRuns = internalMutation({
   args: {},
@@ -1990,18 +2075,38 @@ export const releaseStuckRuns = internalMutation({
       if (!runIsStuck({ lastSeenAt: runner?.lastSeenAt, startedAt: run.startedAt, now, aliveAt: run.aliveAt })) continue;
       const why = stuckRunReason(run.aliveAt);
       const milestone = await runMilestone(ctx, run);
+      if (run.kind === 'assist') {
+        await ctx.db.patch(run._id, { status: 'cancelled', endedAt: now, blockedReason: why });
+        released += 1;
+        continue;
+      }
+      if (stallRequeues(run.attempt)) {
+        const line = await returnRunToQueue(ctx, run, milestone, { attempt: (run.attempt ?? 1) + 1, at: now, cause: 'sweep' });
+        await writeEvent(ctx, {
+          orgId: run.orgId,
+          milestoneId: run.milestoneId,
+          runId: run._id,
+          type: 'note',
+          summary: `${line} · ${why}`,
+          at: now,
+        });
+        released += 1;
+        continue;
+      }
       if (run.kind === 'build' && milestone) {
         await blockCursorBuild(ctx, run, milestone, runnerOf(run), why, now, false, 'stalled');
         released += 1;
         continue;
       }
-      await ctx.db.patch(run._id, { status: 'cancelled', endedAt: now, blockedReason: why });
+      // A design check that stalled twice could not run: staff mark it passed or failed by hand.
+      const ended = run.kind === 'design_check' ? 'failed' : 'cancelled';
+      await ctx.db.patch(run._id, { status: ended, endedAt: now, blockedReason: why });
       if (run.kind === 'design_check') await dropDesignCheckDraft(ctx, run._id);
       if (run.kind === 'grilling') {
-        // Staff are waiting on the round: the next claim takes the session again. No Ask.
-        await requeueGrillSession(ctx, run, now);
+        await failStalledGrill(ctx, run, why, now);
       } else if (run.kind === 'deploy_resolve') {
-        await requeueDeployResolution(ctx, run, now);
+        const resolution = await runResolution(ctx, run);
+        if (resolution) await failResolution(ctx, resolution, why, now);
       } else if (run.kind === 'task' && run.taskId) {
         const task = await ctx.db.get(run.taskId);
         if (task && !task.isDone && run.runnerId != null && task.claimedBy === run.runnerId) {
@@ -2033,7 +2138,7 @@ export const releaseStuckRuns = internalMutation({
             });
           }
         }
-      } else if (milestone?.planning === 'running') {
+      } else if (run.kind === 'planning' && milestone?.planning === 'running') {
         await ctx.db.patch(milestone._id, { planning: 'blocked', planningBlockedReason: why, loopChangedAt: now });
         await openAsk(ctx, milestone, {
           reason: 'blocked',

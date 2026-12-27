@@ -177,7 +177,8 @@ describe('Blocked cause', () => {
   it('marks a task the stuck sweep blocked as Stalled', async () => {
     const { t, taskIds } = await building();
     const run = await claim(t);
-    await t.db.patch(run.runId, { aliveAt: 1 });
+    // A second stall: the job already went back to the queue once.
+    await t.db.patch(run.runId, { aliveAt: 1, attempt: 2 });
     await t.call(releaseStuckRuns, {});
     const task = rowOf(t, taskIds[0]!);
     assert.equal(task.status, 'Blocked');

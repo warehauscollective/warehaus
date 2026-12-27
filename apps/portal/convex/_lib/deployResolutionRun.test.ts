@@ -215,14 +215,25 @@ describe('a diagnosis that is lost goes back to the queue', () => {
     assert.equal((await t.call<Outcome>(releaseRun, { runnerId: RUNNER, runId: first.runId, reason: 'Usage limit' })).ok, true);
     assert.equal(t.row(resolutionId)?.status, 'queued');
     assert.equal(t.row(resolutionId)?.agentRunId, undefined);
+    assert.deepEqual([t.row(first.runId!)?.status, t.row(first.runId!)?.attempt], ['queued', 1]);
 
     const second = await claim();
     assert.equal(second.kind, 'deploy_resolve');
+    assert.equal(second.runId, first.runId);
     const old = Date.now() - RUN_SILENT_BLOCK_AFTER_MS - 60_000;
     await t.db.patch(second.runId!, { startedAt: old, aliveAt: old });
     await t.call(releaseStuckRuns, {});
-    assert.equal(t.row(second.runId!)?.status, 'cancelled');
+    // The first stall: back to the queue with attempt 2.
+    assert.deepEqual([t.row(second.runId!)?.status, t.row(second.runId!)?.attempt], ['queued', 2]);
     assert.equal(t.row(resolutionId)?.status, 'queued');
+
+    // The second stall fails the diagnosis, so staff can ask again.
+    const third = await claim();
+    assert.equal(third.runId, first.runId);
+    await t.db.patch(third.runId!, { startedAt: old, aliveAt: old });
+    await t.call(releaseStuckRuns, {});
+    assert.equal(t.row(third.runId!)?.status, 'cancelled');
+    assert.equal(t.row(resolutionId)?.status, 'failed');
   });
 });
 

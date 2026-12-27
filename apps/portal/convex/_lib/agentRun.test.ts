@@ -332,9 +332,10 @@ describe('finishing a task', () => {
     assert.deepEqual([released.ok, released.duplicate], [true, false]);
     const task = t.row(taskIds[0] as string);
     assert.deepEqual([task?.status, task?.claimedBy, task?.blockedReason], ['To Do', undefined, undefined]);
+    // The job goes back to the queue as the milestone's build job, at the same attempt: a release does not count.
     const row = t.row(run.runId);
-    assert.equal(row?.status, 'cancelled');
-    assert.equal(typeof row?.settledAt, 'number');
+    assert.deepEqual([row?.status, row?.kind, row?.attempt, row?.runnerId, row?.taskId], ['queued', 'build', 1, undefined, undefined]);
+    assert.equal(t.rows('agentRuns').filter((r) => r.status === 'queued').length, 1);
     assert.equal(t.rows('milestoneNotes').filter((note) => note.open === true).length, 0);
     const events = t.rows('agentEvents').filter((event) => event.milestoneId === milestoneId);
     assert.equal(events[events.length - 1]?.type, 'note');
@@ -344,10 +345,11 @@ describe('finishing a task', () => {
     const again = await t.call<{ ok: boolean; duplicate: boolean }>(releaseRun, { runnerId: RUNNER, runId: run.runId, reason });
     assert.deepEqual([again.ok, again.duplicate], [true, true]);
     assert.equal(JSON.stringify(['agentRuns', 'agentEvents', 'tasks'].map((table) => t.rows(table))), before);
-    // The released run holds nothing, so the same task is claimable again.
+    // The released run holds nothing, so the same task is claimable again, as the same job.
     const next = await claim(t);
     assert.equal(next.task?.id, taskIds[0]);
-    assert.notEqual(next.runId, run.runId);
+    assert.equal(next.runId, run.runId);
+    assert.equal(t.row(run.runId)?.attempt, 1);
   });
 
   it('puts a released plan back in the queue, and refuses another runner or a Cursor build', async () => {
@@ -609,7 +611,8 @@ describe('queue rules', () => {
     const { orgId, milestoneId, taskIds } = building(t, ['Stuck task']);
     const taskId = taskIds[0] as string;
     await t.db.patch(taskId, { status: 'In Progress', claimedBy: OTHER_RUNNER, claimedAt: 1 });
-    const runId = seedRun(t, { orgId, milestoneId }, { taskId, startedAt: 1 });
+    // A second stall: the job already went back to the queue once.
+    const runId = seedRun(t, { orgId, milestoneId }, { taskId, startedAt: 1, attempt: 2 });
     t.reads.reset();
     const result = await t.call<{ scanned: number; released: number; pairingsSwept: number }>(releaseStuckRuns, {});
     // No runner is registered here, so the Building milestone also gets the no-runner note.
@@ -643,7 +646,7 @@ describe('queue rules', () => {
     t.seed('agentRunners', { runnerId: OTHER_RUNNER, windowStart: now, count: 0, lastSeenAt: now });
     const silentTask = taskIds[0] as string;
     await t.db.patch(silentTask, { status: 'In Progress', claimedBy: OTHER_RUNNER, claimedAt: 1 });
-    const silent = seedRun(t, { orgId, milestoneId }, { taskId: silentTask, startedAt: now - 20 * 60_000, aliveAt: now - 16 * 60_000 });
+    const silent = seedRun(t, { orgId, milestoneId }, { taskId: silentTask, startedAt: now - 20 * 60_000, aliveAt: now - 16 * 60_000, attempt: 2 });
     const fresh = seedRun(t, { orgId, milestoneId }, { taskId: taskIds[1], startedAt: now - 20 * 60_000, aliveAt: now - 60_000 });
     const result = await t.call<{ released: number }>(releaseStuckRuns, {});
     assert.equal(result.released, 1);

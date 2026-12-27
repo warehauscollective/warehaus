@@ -281,3 +281,85 @@ export async function endAssistRun(
     if (row.assistJobId === assistJobId) await ctx.db.patch(row._id, { status, endedAt: at, settledAt: at });
   }
 }
+
+/**
+ * How many times a stalled run goes back to the queue before it is Blocked
+ * (ADR-0015 decision 6): once. A usage-limit release does not count.
+ */
+export const STALL_REQUEUES = 1;
+
+/** Whether a stalled run at this attempt goes back to the queue (true) or to Blocked (false). Pure. */
+export function stallRequeues(attempt: number | null | undefined): boolean {
+  return (attempt ?? 1) <= STALL_REQUEUES;
+}
+
+/** The queue kind of a run: a task run or a Cursor build is its milestone's build job. Pure. */
+export function jobKindOf(kind: Doc<'agentRuns'>['kind']): JobKind | null {
+  if (kind === 'task' || kind === 'build') return 'build';
+  return kind;
+}
+
+/** The subject a run works, for its kind's queue. Null when the row names none. */
+function subjectOf(run: Doc<'agentRuns'>, kind: JobKind): JobSubject | null {
+  switch (kind) {
+    case 'build':
+    case 'planning':
+    case 'design_check':
+      return run.milestoneId ? { kind, milestoneId: run.milestoneId } : null;
+    case 'grilling':
+      return run.grillSessionId
+        ? { kind, grillSessionId: run.grillSessionId, ...(run.milestoneId ? { milestoneId: run.milestoneId } : {}) }
+        : null;
+    case 'deploy_resolve':
+      return run.deployResolutionId ? { kind, deployResolutionId: run.deployResolutionId } : null;
+    case 'assist':
+      return run.assistJobId ? { kind, assistJobId: run.assistJobId } : null;
+  }
+}
+
+/**
+ * Put a running run back in the queue as the same job (ADR-0015 decision 6):
+ * no runner, `queued`, its place in the queue kept, with the attempt given
+ * (attempt + 1 after a stall, the same after a usage-limit release). A task
+ * run goes back as its milestone's build job, so the claim picks the task
+ * again. A Cursor build keeps its cloud agent, so the next claim follows it
+ * instead of starting a second one. Any other queued job for the same work
+ * goes, so the work stays one row. Call it before the kind's own requeue
+ * (task back to To do, plan or session back to queued): their queue sync
+ * then finds this job and keeps it. False when the row is not running.
+ */
+export async function requeueRun(
+  ctx: MutationCtx,
+  run: Doc<'agentRuns'>,
+  input: { attempt: number; at: number },
+): Promise<boolean> {
+  if (run.status !== 'running') return false;
+  const kind = jobKindOf(run.kind);
+  const subject = kind ? subjectOf(run, kind) : null;
+  if (!kind || !subject) return false;
+  for (const other of await queuedJobs(ctx, subject)) await ctx.db.delete(other._id);
+  const cursorAgent =
+    kind === 'build' && run.tool === 'cursor' && run.externalId
+      ? {
+          externalId: run.externalId,
+          ...(run.externalUrl ? { externalUrl: run.externalUrl } : {}),
+          agentStartedAt: run.agentStartedAt ?? run.startedAt,
+        }
+      : {};
+  await ctx.db.replace(run._id, {
+    orgId: run.orgId,
+    ...(run.milestoneId ? { milestoneId: run.milestoneId } : {}),
+    ...(run.grillSessionId ? { grillSessionId: run.grillSessionId } : {}),
+    ...(run.deployResolutionId ? { deployResolutionId: run.deployResolutionId } : {}),
+    ...(run.assistJobId ? { assistJobId: run.assistJobId } : {}),
+    kind,
+    tool: run.tool,
+    mode: 'headless',
+    status: 'queued',
+    startedAt: input.at,
+    readyAt: run.readyAt ?? run.startedAt,
+    attempt: input.attempt,
+    ...cursorAgent,
+  });
+  return true;
+}
