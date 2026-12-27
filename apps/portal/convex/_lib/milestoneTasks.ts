@@ -260,38 +260,31 @@ export function milestoneTaskState(task: { status: string; isDone: boolean }): M
   return isToDoTask(task) ? 'todo' : 'progress';
 }
 
-export type MilestoneGroupId = 'review' | 'progress' | 'shipped';
+export type MilestoneGroupId = 'progress' | 'shipped';
 
 export const MILESTONE_GROUP_LABEL: Record<MilestoneGroupId, string> = {
-  review: 'NEEDS YOUR REVIEW',
   progress: 'IN PROGRESS',
   shipped: 'SHIPPED',
 };
 
-/** Review waits on a person: Ready to Ship and not yet approved. Staff only. */
-export function milestoneGroup(input: {
-  status: MilestoneStatus;
-  approval?: string | null;
-  staff: boolean;
-}): MilestoneGroupId {
-  if (input.status === 'Shipped') return 'shipped';
-  if (input.staff && input.status === 'Ready to Ship' && input.approval !== 'approved') return 'review';
-  return 'progress';
+/**
+ * Shipped is its own group; every other milestone is open. Status and approval
+ * never move a tile ahead of the others, so tiles keep their creation order.
+ */
+export function milestoneGroup(input: { status: MilestoneStatus }): MilestoneGroupId {
+  return input.status === 'Shipped' ? 'shipped' : 'progress';
 }
 
 /** Groups in display order. Empty groups are left out. Order inside a group is kept. */
-export function groupMilestones<T extends { status: MilestoneStatus; approval?: string | null }>(
+export function groupMilestones<T extends { status: MilestoneStatus }>(
   milestones: readonly T[],
-  staff: boolean,
 ): { id: MilestoneGroupId; label: string; milestones: T[] }[] {
-  const order: MilestoneGroupId[] = ['review', 'progress', 'shipped'];
+  const order: MilestoneGroupId[] = ['progress', 'shipped'];
   return order
     .map((id) => ({
       id,
       label: MILESTONE_GROUP_LABEL[id],
-      milestones: milestones.filter(
-        (milestone) => milestoneGroup({ status: milestone.status, approval: milestone.approval, staff }) === id,
-      ),
+      milestones: milestones.filter((milestone) => milestoneGroup({ status: milestone.status }) === id),
     }))
     .filter((group) => group.milestones.length > 0);
 }

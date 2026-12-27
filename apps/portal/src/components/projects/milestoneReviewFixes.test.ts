@@ -270,7 +270,7 @@ describe('milestone review fixes', () => {
     assert.match(roadmap, /reviewStamp\(storedReview\.decidedAt\)/);
     assert.equal(roadmap.includes('Updated today'), false);
     assert.match(roadmap, /decidedAt: milestone\.decidedAt/);
-    const linkModal = roadmap.slice(roadmap.indexOf('testId="milestone-tile-link"'), roadmap.indexOf('milestone-deploy-confirm'));
+    const linkModal = roadmap.slice(roadmap.indexOf('testId="milestone-tile-link"'), roadmap.indexOf('data-testid="tile-status-error"'));
     assert.match(linkModal, /narrow=\{viewportSheet\}/);
     assert.match(linkModal, /sheet="bottom"/);
     assert.match(linkModal, /width=\{480\}/);
