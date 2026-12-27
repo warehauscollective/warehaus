@@ -6,7 +6,10 @@
  *
  * Reads MERGE_REPORT_URL, DEPLOY_REPORT_SECRET, MERGE_MILESTONE_ID,
  * MERGE_ATTEMPT, MERGE_PR_NUMBER, MERGE_COMMIT_SHA, MERGE_FAILURE_KIND,
- * MERGE_FAILURE_REASON and WORKFLOW_URL from the environment. It merges and
+ * MERGE_FAILURE_REASON and WORKFLOW_URL from the environment, and
+ * GITHUB_RUN_ID, which GitHub Actions sets. Every report carries the attempt
+ * and the GitHub run id (ADR-0014); `started` is refused without the run id,
+ * so the Portal can always ask GitHub whether the run is over. It merges and
  * deploys nothing. It only runs in a job that never checks out branch code.
  */
 
@@ -26,11 +29,14 @@ export function reportBody(event, env) {
   const attempt = positiveInteger(env.MERGE_ATTEMPT);
   if (!milestoneId || attempt == null) throw new Error('MERGE_MILESTONE_ID and a whole MERGE_ATTEMPT are required');
   const prNumber = positiveInteger(env.MERGE_PR_NUMBER);
+  const githubRunId = positiveInteger(env.GITHUB_RUN_ID);
+  if (event === 'started' && githubRunId == null) throw new Error('GITHUB_RUN_ID is required for the started report');
   const body = {
     milestoneId,
     attempt,
     event,
     ...(prNumber != null ? { prNumber } : {}),
+    ...(githubRunId != null ? { githubRunId } : {}),
   };
   if (event === 'merged') {
     const sha = env.MERGE_COMMIT_SHA?.trim() ?? '';

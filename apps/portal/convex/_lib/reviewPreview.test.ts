@@ -36,6 +36,9 @@ import {
   previewDeleteAfterFailure,
   previewDeletedActivity,
   previewProtectionCoversPreviews,
+  previewRunFields,
+  previewStartedPayload,
+  reviewPreviewStoreUrl,
   removalAfterDelete,
   retryActorAllowed,
   retryPreviewPatch,
@@ -828,5 +831,50 @@ describe('backend push to shared dev', () => {
       ok: false,
       reason: 'Backend sha is not a commit',
     });
+  });
+});
+
+describe('preview workflow run reports (ADR-0014)', () => {
+  const github = { serverUrl: 'https://github.com', repository: 'warehauscollective/warehaus', runId: '9123' };
+
+  it('every build report carries the attempt and the GitHub run id when they are whole numbers', () => {
+    assert.deepEqual(previewRunFields({ attempt: '3', runId: '9123' }), { attempt: 3, githubRunId: 9123 });
+    // The ready-for-review label path has no attempt.
+    assert.deepEqual(previewRunFields({ attempt: '', runId: '9123' }), { githubRunId: 9123 });
+    assert.deepEqual(previewRunFields({ attempt: '1.5', runId: 'x' }), {});
+    assert.deepEqual(previewRunFields({ attempt: undefined, runId: undefined }), {});
+  });
+
+  it('the started report names the milestone, the attempt, the GitHub run id and the run link', () => {
+    assert.deepEqual(previewStartedPayload({ ...github, milestoneId: 'k17abc', attempt: '2' }), {
+      op: 'started',
+      milestoneId: 'k17abc',
+      attempt: 2,
+      githubRunId: 9123,
+      workflowUrl: 'https://github.com/warehauscollective/warehaus/actions/runs/9123',
+    });
+    const otherRepo = previewStartedPayload({ ...github, repository: 'someone/else', milestoneId: 'k17abc', attempt: '2' });
+    assert.equal(otherRepo && 'workflowUrl' in otherRepo, false);
+  });
+
+  it('no started report on a run the Portal did not start, or without a milestone or run id', () => {
+    assert.equal(previewStartedPayload({ ...github, milestoneId: 'k17abc', attempt: '' }), null);
+    assert.equal(previewStartedPayload({ ...github, milestoneId: ' ', attempt: '2' }), null);
+    assert.equal(previewStartedPayload({ ...github, runId: '', milestoneId: 'k17abc', attempt: '2' }), null);
+  });
+
+  it('the started report goes to the store the run names', () => {
+    assert.match(reviewPreviewStoreUrl('production', { op: 'started' }), /unique-turtle-383\.convex\.site\/review-preview$/);
+    assert.match(reviewPreviewStoreUrl('dev', { op: 'started' }), /graceful-mastiff-960\.convex\.site\/review-preview$/);
+  });
+
+  it('the preview job has a 20 minute timeout and reports started before the build', () => {
+    const workflow = readFileSync(fileURLToPath(new URL('../../../../.github/workflows/portal-review-preview.yml', import.meta.url)), 'utf8');
+    const job = workflow.slice(workflow.indexOf('\n  preview:\n'), workflow.indexOf('\n  cleanup:\n'));
+    assert.match(job, /^ {4}timeout-minutes: 20$/m);
+    assert.ok(job.indexOf('review-preview.ts started') > 0);
+    assert.ok(job.indexOf('review-preview.ts started') < job.indexOf('review-preview.ts build'));
+    assert.match(job, /PREVIEW_ATTEMPT: \$\{\{ github\.event\.inputs\.attempt \}\}/);
+    assert.match(workflow, /^ {6}attempt:\n(?: {8}.*\n)*? {8}required: false$/m);
   });
 });

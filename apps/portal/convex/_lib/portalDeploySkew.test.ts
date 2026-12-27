@@ -232,11 +232,29 @@ describe('the plan job checks only what every Portal sends', () => {
     }
   });
 
-  it('has one check step and the failure report, so this test runs every check', () => {
+  it('has the started report, one check step and the failure report, so this test runs every check', () => {
     assert.deepEqual([...planJob.matchAll(/^\s*- (.*)$/gm)].map((match) => match[1]), [
+      'uses: actions/checkout@v4',
+      'name: Report started with the GitHub run id',
       'name: Check the inputs against the allow-list',
       'name: Report the failure',
     ]);
+  });
+
+  it('sends the started report for what every Portal sends, with or without an attempt (ADR-0014)', async () => {
+    const { reportBody } = (await import(pathToFileURL(join(ROOT, 'scripts/deploy-report.mjs')).href)) as {
+      reportBody: (event: string, env: Record<string, string>) => Record<string, unknown>;
+    };
+    const env = (inputs: Inputs) => ({ DEPLOY_RUN_ID: inputs.run_id ?? '', DEPLOY_SHA: inputs.sha ?? '', DEPLOY_ATTEMPT: inputs.attempt ?? '', GITHUB_RUN_ID: '42' });
+    assert.equal('attempt' in reportBody('started', env(oldest)), false);
+    assert.deepEqual(reportBody('started', env({ ...oldest, attempt: '2' })), {
+      runId: 'run1',
+      sha: SHA,
+      event: 'started',
+      attempt: 2,
+      githubRunId: 42,
+    });
+    assert.equal(declared.get('attempt')?.required, false);
   });
 
   it('still refuses bad inputs, and an undeclared one', () => {
