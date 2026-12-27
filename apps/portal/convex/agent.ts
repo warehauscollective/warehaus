@@ -128,7 +128,7 @@ import { PRODUCTION_DEPLOYMENT } from './_lib/reviewPreview';
 import { uniqueMilestoneBranch } from './_lib/milestoneBranchStore';
 import { planningRunsInWindow, queuePlanning } from './planningQueue';
 import { grillHoldsPlanning, milestoneBrief } from './_lib/milestoneGrill';
-import { runnerSources } from './_lib/sourceLinks';
+import { designSystemLink, runnerSources } from './_lib/sourceLinks';
 import { pendingBranchCleanups, reportBranchCleanup } from './_lib/branchCleanupStore';
 import { GRILL_DEFAULT_FAILURE, GRILL_NOT_A_GRILL, readGrillReport, savedCounts } from './_lib/grillRun';
 import { openDeployStepsAsk } from './_lib/deployFix';
@@ -250,8 +250,11 @@ async function milestoneContext(ctx: QueryCtx, milestone: Doc<'milestones'>, bra
      * first has main: true), then the milestone's Figma link when it has one.
      */
     sources: runnerSources(project?.sourceLinks, milestone.figmaUrl),
-    /** The project's Figma design-system file, or null. Design tasks and the planner are told it. */
-    designSystemUrl: project?.designSystemUrl ?? null,
+    /**
+     * The project's Figma design-system file: the source link marked on Project
+     * Details, or null. Design tasks, the planner and the design check are told it.
+     */
+    designSystemUrl: designSystemLink(project?.sourceLinks)?.url ?? null,
     /** The design-system protocol (ADR-0012). The runner puts it in every design task. */
     designSystemProtocol: DESIGN_SYSTEM_PROTOCOL,
   };
