@@ -4,7 +4,7 @@
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, it } from 'node:test';
@@ -73,66 +73,180 @@ describe('runner clones', () => {
   });
 });
 
-describe('an existing milestone worktree before a run', () => {
-  const branch = 'milestone/mogbot-edits';
-  const repo = join(home, 'repos/owner/synced');
-  const dir = cloneWorktreePath(home, 'owner/synced', branch);
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, '.git'), 'gitdir: elsewhere\n');
-
-  /** A fake git: `behind` and `ahead` count commits against origin, `dirty` is the status output. */
-  function fakeGit({ behind = 0, ahead = 0, dirty = '', remote = true } = {}) {
-    const calls = [];
-    const ok = (stdout = '') => ({ status: 0, stdout, stderr: '' });
-    const exec = (program, args, options) => {
-      calls.push(args.join(' '));
-      assert.equal(options.cwd, dir);
-      const [cmd] = args;
-      if (cmd === 'branch') return ok(`${branch}\n`);
-      if (cmd === 'fetch') return ok();
-      if (cmd === 'rev-parse') return remote ? ok('abc\n') : { status: 1, stdout: '', stderr: '' };
-      if (cmd === 'rev-list') return ok(`${args[2].startsWith('HEAD..') ? behind : ahead}\n`);
-      if (cmd === 'status') return ok(dirty);
-      if (cmd === 'merge') return ok();
-      return { status: 1, stdout: '', stderr: `unexpected git ${args.join(' ')}` };
-    };
-    return { calls, tools: repoTools({ exec }) };
-  }
-  const blocked = (error) => error.reason === 'The milestone branch moved on origin and cannot fast-forward';
-  const neverRewrites = (calls) => {
-    for (const call of calls) assert.doesNotMatch(call, /^(reset|rebase|push)|--force|-f\b/, call);
+describe('the prepare step before a job', () => {
+  // Real git against a bare origin; the person's own git settings stay out.
+  const env = {
+    ...process.env,
+    GIT_CONFIG_GLOBAL: '/dev/null',
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_AUTHOR_NAME: 'Runner Test',
+    GIT_AUTHOR_EMAIL: 'runner@example.test',
+    GIT_COMMITTER_NAME: 'Runner Test',
+    GIT_COMMITTER_EMAIL: 'runner@example.test',
   };
+  const exec = (program, args, options) =>
+    program === 'git' ? spawnSync(program, args, { ...options, env }) : { status: 1, stdout: '', stderr: 'gh is not used here' };
+  const tools = repoTools({ exec });
+  const run = (cwd, ...args) => {
+    const result = spawnSync('git', args, { cwd, encoding: 'utf8', env });
+    assert.equal(result.status, 0, `git ${args.join(' ')}: ${result.stderr}`);
+    return result.stdout.trim();
+  };
+  const branch = 'milestone/prepare';
+  let count = 0;
 
-  it('fetches the branch and changes nothing when it is up to date', () => {
-    const { calls, tools } = fakeGit();
-    assert.equal(tools.ensureWorktree(repo, branch), dir);
-    assert.ok(calls.includes(`fetch origin ${branch} --quiet`));
-    assert.equal(calls.some((call) => call.startsWith('merge')), false);
-    // No remote branch yet: nothing to sync either.
-    const fresh = fakeGit({ remote: false });
-    assert.equal(fresh.tools.ensureWorktree(repo, branch), dir);
-    assert.equal(fresh.calls.some((call) => call.startsWith('merge')), false);
+  /** Origin with main and the milestone branch, the runner's clone and its worktree, and a second clone playing another Mac. */
+  function world({ pushBranch = true } = {}) {
+    count += 1;
+    const base = join(home, `prepare-${count}`);
+    const origin = join(base, 'origin.git');
+    const other = join(base, 'other');
+    mkdirSync(base, { recursive: true });
+    run(base, 'init', '--quiet', '--bare', '-b', 'main', origin);
+    run(base, 'clone', '--quiet', origin, other);
+    writeFileSync(join(other, 'README.md'), 'hello\n');
+    writeFileSync(join(other, '.gitignore'), 'node_modules/\n.env.local\n');
+    run(other, 'add', '.');
+    run(other, 'commit', '--quiet', '-m', 'Start');
+    run(other, 'push', '--quiet', '-u', 'origin', 'HEAD:main');
+    if (pushBranch) run(other, 'push', '--quiet', 'origin', `HEAD:refs/heads/${branch}`);
+    const repo = join(base, 'repos/owner/name');
+    mkdirSync(join(base, 'repos/owner'), { recursive: true });
+    run(base, 'clone', '--quiet', origin, repo);
+    const dir = tools.ensureWorktree(repo, branch);
+    return { repo, dir, other };
+  }
+  const head = (dir, ref = 'HEAD') => run(dir, 'rev-parse', ref);
+  const leftover = (dir, name) => spawnSync('git', ['rev-parse', '--verify', '--quiet', `refs/warehaus/leftover/${name}`], { cwd: dir, encoding: 'utf8', env }).stdout.trim();
+
+  it('saves uncommitted edits to a leftover ref and starts the next job clean, keeping ignored files', () => {
+    const { repo, dir } = world();
+    writeFileSync(join(dir, 'README.md'), 'half done\n');
+    writeFileSync(join(dir, 'scratch.txt'), 'untracked\n');
+    mkdirSync(join(dir, 'node_modules'), { recursive: true });
+    writeFileSync(join(dir, 'node_modules/kept.js'), 'x\n');
+    writeFileSync(join(dir, '.env.local'), 'KEY=1\n');
+
+    assert.equal(tools.ensureWorktree(repo, branch, { leftover: 'task1-run1' }), dir);
+    assert.equal(run(dir, 'status', '--porcelain'), '');
+    assert.equal(readFileSync(join(dir, 'README.md'), 'utf8'), 'hello\n');
+    assert.equal(existsSync(join(dir, 'scratch.txt')), false);
+    assert.equal(existsSync(join(dir, 'node_modules/kept.js')), true);
+    assert.equal(existsSync(join(dir, '.env.local')), true);
+    const saved = leftover(dir, 'task1-run1');
+    assert.ok(saved);
+    assert.equal(run(dir, 'show', `${saved}:README.md`), 'half done');
+    assert.equal(run(dir, 'show', `${saved}:scratch.txt`), 'untracked');
+    assert.notEqual(spawnSync('git', ['cat-file', '-e', `${saved}:.env.local`], { cwd: dir, env }).status, 0);
+    assert.equal(run(dir, 'stash', 'list'), '');
   });
 
-  it('fast-forwards to origin when Mogbot pushed commits', () => {
-    const { calls, tools } = fakeGit({ behind: 2 });
-    assert.equal(tools.ensureWorktree(repo, branch), dir);
-    assert.ok(calls.includes(`merge --ff-only --quiet origin/${branch}`), calls.join('\n'));
-    neverRewrites(calls);
+  it('takes commits another Mac pushed, even when the worktree is dirty', () => {
+    const { repo, dir, other } = world();
+    writeFileSync(join(other, 'pushed.txt'), 'from elsewhere\n');
+    run(other, 'add', '.');
+    run(other, 'commit', '--quiet', '-m', 'Elsewhere');
+    run(other, 'push', '--quiet', 'origin', `HEAD:refs/heads/${branch}`);
+    writeFileSync(join(dir, 'README.md'), 'dirty\n');
+
+    tools.ensureWorktree(repo, branch, { leftover: 'task2-run1' });
+    assert.equal(head(dir), head(other));
+    assert.ok(leftover(dir, 'task2-run1'));
   });
 
-  it('blocks the run when the branch and origin have diverged', () => {
-    const { calls, tools } = fakeGit({ behind: 1, ahead: 1 });
-    assert.throws(() => tools.ensureWorktree(repo, branch), blocked);
-    assert.equal(calls.some((call) => call.startsWith('merge')), false);
-    neverRewrites(calls);
+  it('pushes local commits GitHub does not have yet', () => {
+    const { repo, dir, other } = world();
+    writeFileSync(join(dir, 'local.txt'), 'mine\n');
+    run(dir, 'add', '.');
+    run(dir, 'commit', '--quiet', '-m', 'Local');
+    const mine = head(dir);
+
+    const result = tools.prepareWorkspace(dir, branch, { leftover: 'task3-run1' });
+    assert.equal(result.pushed, true);
+    assert.deepEqual(result.leftovers, []);
+    assert.equal(head(dir), mine);
+    run(other, 'fetch', '--quiet', 'origin');
+    assert.equal(head(other, `origin/${branch}`), mine);
   });
 
-  it('blocks the run when origin moved and the worktree has uncommitted changes', () => {
-    const { calls, tools } = fakeGit({ behind: 1, dirty: ' M feature.txt\n' });
-    assert.throws(() => tools.ensureWorktree(repo, branch), blocked);
-    assert.equal(calls.some((call) => call.startsWith('merge')), false);
-    neverRewrites(calls);
+  it('saves local commits to a leftover ref when the push is refused, then resets to GitHub', () => {
+    const { repo, dir, other } = world();
+    writeFileSync(join(other, 'theirs.txt'), 'theirs\n');
+    run(other, 'add', '.');
+    run(other, 'commit', '--quiet', '-m', 'Theirs');
+    run(other, 'push', '--quiet', 'origin', `HEAD:refs/heads/${branch}`);
+    writeFileSync(join(dir, 'mine.txt'), 'mine\n');
+    run(dir, 'add', '.');
+    run(dir, 'commit', '--quiet', '-m', 'Mine');
+    const mine = head(dir);
+
+    const result = tools.prepareWorkspace(dir, branch, { leftover: 'task4-run1' });
+    assert.equal(result.pushed, false);
+    assert.equal(leftover(dir, 'task4-run1-commits'), mine);
+    assert.equal(head(dir), head(other));
+  });
+
+  it('starts from main when the milestone branch is not on GitHub', () => {
+    const { repo, dir } = world({ pushBranch: false });
+    writeFileSync(join(dir, 'stray.txt'), 'stray\n');
+    const result = tools.prepareWorkspace(dir, branch, { leftover: 'plan-run1' });
+    assert.equal(result.target, 'refs/remotes/origin/main');
+    assert.equal(head(dir), head(dir, 'origin/main'));
+    assert.equal(existsSync(join(dir, 'stray.txt')), false);
+    assert.ok(leftover(dir, 'plan-run1'));
+  });
+
+  it('blocks the job and touches nothing when GitHub cannot be reached', () => {
+    const { repo, dir } = world();
+    writeFileSync(join(dir, 'README.md'), 'keep me\n');
+    run(dir, 'remote', 'set-url', 'origin', join(home, 'nowhere.git'));
+    assert.throws(() => tools.ensureWorktree(repo, branch), (error) => error.reason === 'The runner could not fetch the milestone branch from GitHub');
+    assert.equal(readFileSync(join(dir, 'README.md'), 'utf8'), 'keep me\n');
+  });
+
+  it('commits a usage-limit release as WIP with the trailer, pushes it, and the next attempt elsewhere starts from it', () => {
+    const { repo, dir, other } = world();
+    writeFileSync(join(dir, 'README.md'), 'half done\n');
+    writeFileSync(join(dir, 'scratch.txt'), 'untracked\n');
+    mkdirSync(join(dir, 'node_modules'), { recursive: true });
+    writeFileSync(join(dir, 'node_modules/kept.js'), 'x\n');
+
+    const wip = tools.saveWipCommit(dir, branch, 'tasks:9', 'Build  the\noverview');
+    assert.equal(wip.committed, true);
+    assert.equal(wip.pushed, true);
+    assert.equal(wip.error, '');
+    assert.equal(head(dir), wip.sha);
+    assert.equal(run(dir, 'log', '-1', '--format=%B').trim(), 'WIP: Build the overview\n\nPortal-Task: tasks:9');
+    assert.equal(run(dir, 'status', '--porcelain'), '');
+    assert.equal(run(dir, 'ls-files', 'node_modules'), '');
+    assert.equal(run(repo, 'ls-remote', 'origin', `refs/heads/${branch}`).split(/\s+/)[0], wip.sha);
+    assert.equal(tools.findTaskCommit(dir, 'tasks:9'), wip.sha);
+
+    // Another Mac's next attempt starts from the WIP commit, not from a clean branch.
+    run(other, 'fetch', '--quiet', 'origin');
+    assert.equal(run(other, 'show', `origin/${branch}:scratch.txt`), 'untracked');
+    // The prepare step that follows has nothing left to save.
+    const prepared = tools.prepareWorkspace(dir, branch, { leftover: 'tasks9-run2' });
+    assert.deepEqual(prepared.leftovers, []);
+    assert.equal(head(dir), wip.sha);
+  });
+
+  it('pushes commits the run made when nothing is left uncommitted, and reports a refused push', () => {
+    const { dir } = world();
+    writeFileSync(join(dir, 'one.txt'), 'one\n');
+    run(dir, 'add', 'one.txt');
+    run(dir, 'commit', '--quiet', '-m', 'Step one\n\nPortal-Task: tasks:9');
+    const mine = head(dir);
+    assert.deepEqual(tools.saveWipCommit(dir, branch, 'tasks:9', 'Build'), { committed: false, sha: '', pushed: true, error: '' });
+    assert.equal(head(dir, `refs/remotes/origin/${branch}`), mine);
+
+    writeFileSync(join(dir, 'two.txt'), 'two\n');
+    run(dir, 'remote', 'set-url', 'origin', join(home, 'nowhere.git'));
+    const refused = tools.saveWipCommit(dir, branch, 'tasks:9', 'Build');
+    assert.equal(refused.committed, true);
+    assert.equal(refused.pushed, false);
+    assert.match(refused.error, /^The push to origin failed/);
+    assert.equal(head(dir), refused.sha);
   });
 });
 
