@@ -167,6 +167,13 @@ export default defineSchema({
     projectId: v.id('projects'),
     ...notionSyncFields,
     name: v.string(),
+    /**
+     * Status and isDone are written only through the Task change module
+     * (`_lib/taskChange.ts`) with a task change cause, which runs the
+     * Milestone reconciler afterwards (ADR-0013). Done, open and Parked come
+     * from `taskState` in `_lib/milestoneTaskSet.ts`: Stage Parked wins,
+     * otherwise done when isDone is set or status is Done.
+     */
     status: v.string(),
     isDone: v.boolean(),
     date: v.optional(v.string()),
@@ -342,9 +349,14 @@ export default defineSchema({
     /** Ordered outcome lines. Text only — not tasks and not checkboxes. */
     goals: v.array(v.string()),
     /**
-     * The one Status field. Every write goes through `transitionMilestone`
-     * in `_lib/milestoneStatus.ts`. Staff can set Shipped when every task
+     * The one Status field. Every write goes through `changeMilestoneStatus`
+     * in `_lib/milestoneLifecycle.ts`, which applies `transitionMilestone`
+     * (`_lib/milestoneStatus.ts`). Staff can set Shipped when every task
      * that is not Parked is Done. The play button never moves to Shipped.
+     * A Building milestone whose tasks are all done moves to Ready to Ship
+     * after any task change, whoever wrote it (Milestone reconciler, cause
+     * `tasks_done`, ADR-0013). It only moves forward; staff use Back to
+     * Building.
      */
     status: v.union(
       v.literal('Idea'),
