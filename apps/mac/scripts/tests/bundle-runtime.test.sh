@@ -76,6 +76,19 @@ fake_node() { # fake_node <dir> <with npm: yes|no>
     printf "console.log('npx');\n" > "$1/node-v0/lib/node_modules/npm/bin/npx-cli.js"
     printf '{"name":"npm","version":"9.9.9"}\n' > "$1/node-v0/lib/node_modules/npm/package.json"
     echo "npm licence" > "$1/node-v0/lib/node_modules/npm/LICENSE"
+    # As in the real npm: undici's CommonJS carries a JSDoc type import and an
+    # extensionless require, neither of which names a file on disk.
+    local ws="$1/node-v0/lib/node_modules/npm/node_modules/undici/lib/web/websocket"
+    mkdir -p "$ws"
+    cat > "$ws/util.js" <<'JS'
+'use strict'
+const { states } = require('./constants')
+/**
+ * @param {import('./websocket').WebSocket} ws
+ */
+function isEstablished (ws) { return ws.readyState === states.OPEN }
+module.exports = { isEstablished }
+JS
   fi
   tar -czf "$1/node.tar.gz" -C "$1" node-v0
 }
@@ -106,6 +119,16 @@ check "the runner runs the bundled npm-cli.js with the bundled node" 0 "9.9.9" -
 check "bin/npm and bin/npx link into the bundled npm" 0 "npx-cli.js" -- \
   bash -c "readlink '$RUNNER/bin/npm' | grep -q 'npm-cli.js' && readlink '$RUNNER/bin/npx'"
 check "the npm version is recorded" 0 "npm 9.9.9" -- cat "$RUNNER/VERSIONS"
+check "the bundled npm's undici util.js is in the bundle" 0 "" -- \
+  test -f "$RUNNER/lib/node_modules/npm/node_modules/undici/lib/web/websocket/util.js"
+check "the import check passes on a bundle with the realistic npm" 0 "Every runner import resolves" -- \
+  node "$HERE/scripts/check-runner-imports.mjs" "$RUNNER"
+printf "import { gone } from './not-bundled.mjs';\n" > "$RUNNER/tools/runner/src/broken.mjs"
+check "a runner import of a missing file still fails beside the realistic npm" 1 "tools/runner/src/broken.mjs imports ./not-bundled.mjs" -- \
+  node "$HERE/scripts/check-runner-imports.mjs" "$RUNNER"
+check "only the runner's import is reported, not npm's" 1 "" -- \
+  bash -c "node '$HERE/scripts/check-runner-imports.mjs' '$RUNNER' 2>&1 | grep -q 'undici'"
+rm "$RUNNER/tools/runner/src/broken.mjs"
 
 mkdir -p "$TMP/nonpm/cache"
 fake_node "$TMP/nonpm/node" no
