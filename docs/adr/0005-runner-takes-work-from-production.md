@@ -224,3 +224,7 @@ Portal milestone "Runner setup per project", brief accepted by Peter in two gril
 - **One preview per repository.** A web app the recipe chooses. For VISIT App that is a Next app (`website`; `tools/runner/examples/visit-social.md` is the commented example for staff to fill in). Expo apps get no local preview.
 
 Docs: `tools/runner/README.md` ("Local previews" and "Runner setup") and `tools/runner/examples/visit-social.md`.
+
+## Amendment, 2026-12-27: runner job queue (protocol 11)
+
+Decided, not built yet: runners take work from one queue of runner jobs, with one claim and one report route, and a stalled run goes back to the queue once before Blocked. Protocol 10 runners keep the old routes for one release. See ADR-0015.

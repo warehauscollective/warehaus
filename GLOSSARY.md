@@ -188,8 +188,12 @@ _Avoid_: runner indicator, runner badge
 A runner that staff set up for one deployment from the Portal by confirming its pairing code. It has an id and a secret that only its own machine holds, never shown to anyone. A runner is allowed only while it is registered; revoking it stops it at once.
 _Avoid_: runner token, runner allowlist
 
+**Runner job**:
+One piece of work queued for a runner: a planning run, a task run, a Cursor build, a design check, a grilling turn, a deploy fix diagnosis or an assist job. Runners take jobs from one queue, interactive kinds first and then oldest first. Each try at a job is an attempt.
+_Avoid_: task (that is a milestone's work item), ticket, work item
+
 **Planning run**:
-A read-only run that reads a milestone and its repository and drafts 3 to 10 tasks for staff to review. It never changes code and always uses Claude Code.
+The read-only runner job that reads a milestone and its repository and drafts 3 to 10 tasks for staff to review. It never changes code and always uses Claude Code.
 _Avoid_: planner job, auto-plan
 
 **Design check**:
@@ -213,7 +217,7 @@ The runner telling the Portal a run it holds is still going, sent with its claim
 _Avoid_: heartbeat (that is the runner itself being online), keepalive
 
 **Stalled**:
-A run with no sign of life for 5 minutes. The milestone shows Building · Stalled to staff; after 15 minutes the stuck sweep blocks the run.
+A run with no sign of life for 5 minutes. The milestone shows Building · Stalled to staff. After 15 minutes the stuck sweep sends the runner job back to the queue once; a second stall blocks it.
 _Avoid_: hung, frozen, stuck (stuck is the older 30-minute quiet-runner rule)
 
 **Blocked cause**:
@@ -241,7 +245,7 @@ The staff-only part of the task modal for a Blocked task or one being run: the B
 _Avoid_: debug panel, logs, error details
 
 **Assist job**:
-One press of Improve brief or Generate from Brief in a staff milestone form, queued for a runner. A ready runner that serves the project runs Claude Code with no checkout and no tools, outside its run slots, and posts the text back to the open form; nothing is saved until the form is. It expires after 2 minutes, and Cancel or closing the form discards it. The Portal uses no Anthropic key for it (ADR-0011).
+The runner job one press of Improve brief or Generate from Brief in a staff milestone form queues. A ready runner that serves the project runs Claude Code with no checkout and no tools, outside its run slots, and posts the text back to the open form; nothing is saved until the form is. It expires after 2 minutes, and Cancel or closing the form discards it. The Portal uses no Anthropic key for it (ADR-0011).
 _Avoid_: AI call, assist request, helper run
 
 **Build agent**:
