@@ -124,6 +124,7 @@ export default defineSchema({
     /**
      * The project's source links (Figma files, docs). Portal-owned: staff edit
      * them, nothing writes them to Notion. The first link is the main source.
+     * One Figma link may be marked as the design-system file (`designSystem`).
      * At most 20 (`SOURCE_LINK_LIMIT` in `_lib/sourceLinks.ts`).
      */
     sourceLinks: v.optional(
@@ -134,13 +135,16 @@ export default defineSchema({
           kind: v.union(v.literal('figma'), v.literal('doc'), v.literal('other')),
           name: v.string(),
           note: v.optional(v.string()),
+          /** Set on the one Figma link that is the project's design-system file. At most one per project. */
+          designSystem: v.optional(v.literal(true)),
         }),
       ),
     ),
     /**
-     * The project's Figma design-system file (https figma.com/design link).
-     * Portal-owned: staff set it on the Context tab, nothing writes it to
-     * Notion. Design tasks and the planner read it (ADR-0012).
+     * Legacy: the old Context tab design-system link. Nothing reads or sets it
+     * now; the design system file is the marked Figma source link. The one-off
+     * `projectSourceLinks:migrateDesignSystemUrls` moves a value onto the
+     * source links and clears it. Drop the field once every deployment ran it.
      */
     designSystemUrl: v.optional(v.string()),
     /** Set once the Notion Figma Link and Docs URL were copied into sourceLinks. A pull never seeds again. */

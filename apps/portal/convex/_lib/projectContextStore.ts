@@ -13,7 +13,6 @@ import {
   findDecisionByTitle,
   isSameContent,
   lengthError,
-  parseDesignSystemUrl,
   nextDecisionNumber,
   termError,
   termKey,
@@ -21,6 +20,7 @@ import {
   type ContextKind,
   type ContextSource,
 } from './projectContext';
+import { designSystemLink } from './sourceLinks';
 
 /**
  * Reads and writes for project context. The callers decide who may call:
@@ -67,24 +67,13 @@ export async function readProjectContext(ctx: QueryCtx | MutationCtx, projectId:
     projectId,
     projectName: project.name,
     sourceLinks,
-    /** The project's Figma design-system file, or null when it has none yet. */
-    designSystemUrl: project.designSystemUrl ?? null,
+    /**
+     * The project's Figma design-system file: the source link staff marked on
+     * Project Details, or null when none is marked.
+     */
+    designSystemUrl: designSystemLink(project.sourceLinks)?.url ?? null,
     ...buildContextView(rows),
   };
-}
-
-/**
- * Set or clear the project's design-system link. Only an https figma.com
- * design link is accepted; empty clears it. An unchanged value writes nothing.
- */
-export async function writeDesignSystemUrl(ctx: MutationCtx, projectId: Id<'projects'>, raw: string) {
-  const project = await requireProject(ctx, projectId);
-  const parsed = parseDesignSystemUrl(raw);
-  if (!parsed.ok) throw new ConvexError(parsed.error);
-  const current = project.designSystemUrl ?? null;
-  if (current === parsed.url) return { designSystemUrl: current, changed: false };
-  await ctx.db.patch(projectId, { designSystemUrl: parsed.url ?? undefined });
-  return { designSystemUrl: parsed.url, changed: true };
 }
 
 /** Glossary term rows only, through the index, capped. Decisions are never read. */

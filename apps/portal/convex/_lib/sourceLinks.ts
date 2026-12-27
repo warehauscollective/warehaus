@@ -1,7 +1,8 @@
 /**
  * Project source links: the Figma files and docs a project's work reads from.
  * Pure helpers. The list lives only in the Portal; nothing writes it to Notion.
- * The first link is the main source.
+ * The first link is the main source. At most one Figma link is marked as the
+ * project's design-system file (`designSystem: true`).
  */
 
 export type SourceLinkKind = 'figma' | 'doc' | 'other';
@@ -12,6 +13,8 @@ export type SourceLink = {
   kind: SourceLinkKind;
   name: string;
   note?: string;
+  /** Set on the one Figma link that is the project's design-system file. */
+  designSystem?: true;
 };
 
 export type SourceLinkInput = {
@@ -32,6 +35,7 @@ export const SOURCE_LINK_NAME_REQUIRED = 'A source link needs a name';
 export const SOURCE_LINK_NAME_TOO_LONG = `A source link name is at most ${SOURCE_LINK_NAME_MAX} characters`;
 export const SOURCE_LINK_NOT_FOUND = 'Source link not found';
 export const SOURCE_LINK_ORDER_MISMATCH = 'The new order must list every source link once';
+export const SOURCE_LINK_DESIGN_SYSTEM_NOT_FIGMA = 'Only a Figma link can be the design system file';
 
 const KINDS: readonly SourceLinkKind[] = ['figma', 'doc', 'other'];
 
@@ -142,9 +146,50 @@ export function sameSourceLinks(a: readonly SourceLink[], b: readonly SourceLink
       link.url === other.url &&
       link.kind === other.kind &&
       link.name === other.name &&
-      (link.note ?? undefined) === (other.note ?? undefined)
+      (link.note ?? undefined) === (other.note ?? undefined) &&
+      link.designSystem === other.designSystem
     );
   });
+}
+
+/** The link marked as the project's design-system file, or null. */
+export function designSystemLink(links: readonly SourceLink[] | null | undefined): SourceLink | null {
+  return (links ?? []).find((link) => link.designSystem === true && link.kind === 'figma') ?? null;
+}
+
+/** A link without the design-system flag. */
+function unmarked(link: SourceLink): SourceLink {
+  if (!link.designSystem) return link;
+  const { designSystem: _flag, ...rest } = link;
+  return rest;
+}
+
+export type MarkDesignSystemResult = { ok: true; links: SourceLink[] } | { ok: false; error: string };
+
+/**
+ * The list with `id` marked as the design-system file and every other link
+ * unmarked, so at most one is marked. A null id clears the mark. Only a Figma
+ * link can be marked.
+ */
+export function markDesignSystemLink(links: readonly SourceLink[], id: string | null): MarkDesignSystemResult {
+  if (id !== null) {
+    const target = links.find((link) => link.id === id);
+    if (!target) return { ok: false, error: SOURCE_LINK_NOT_FOUND };
+    if (target.kind !== 'figma') return { ok: false, error: SOURCE_LINK_DESIGN_SYSTEM_NOT_FIGMA };
+  }
+  return {
+    ok: true,
+    links: links.map((link) => (link.id === id ? { ...unmarked(link), designSystem: true as const } : unmarked(link))),
+  };
+}
+
+/**
+ * A link after staff edit it: keeps the design-system mark of the link it
+ * replaces while it stays a Figma link, and drops the mark otherwise.
+ */
+export function keepDesignSystemMark(previous: SourceLink, next: SourceLink): SourceLink {
+  const base = unmarked(next);
+  return previous.designSystem && base.kind === 'figma' ? { ...base, designSystem: true } : base;
 }
 
 /** One source a runner reads before working. `main` is set on the project's first link. */
@@ -179,4 +224,75 @@ export function runnerSources(
     out.push({ url: figma, kind: 'figma', name: MILESTONE_FIGMA_SOURCE_NAME });
   }
   return out;
+}
+
+/**
+ * The Figma file key of a figma.com link (`/design/<key>`, `/file/<key>`,
+ * `/proto/<key>`, `/board/<key>`; a branch link gives its branch key), or null.
+ */
+export function figmaFileKey(raw: string | null | undefined): string | null {
+  const url = sourceLinkUrl(raw);
+  if (!url) return null;
+  const parsed = new URL(url);
+  const host = parsed.hostname.toLowerCase();
+  if (host !== 'figma.com' && !host.endsWith('.figma.com')) return null;
+  const match = /^\/(?:design|file|proto|board)\/([A-Za-z0-9]+)(?:\/branch\/([A-Za-z0-9]+))?(?:\/|$)/.exec(parsed.pathname);
+  if (!match) return null;
+  return match[2] ?? match[1];
+}
+
+export const DESIGN_SYSTEM_MIGRATED_NAME = 'Design system';
+
+export type DesignSystemMigration =
+  /** The old field is empty: nothing to do. */
+  | { action: 'none' }
+  /** A matching Figma link is marked (or already was); clear the old field. */
+  | { action: 'marked'; links: SourceLink[]; linkId: string }
+  /** A new Figma link holds the old URL, marked; clear the old field. */
+  | { action: 'added'; links: SourceLink[]; linkId: string }
+  /**
+   * Another link is already marked. The old URL is kept as an unmarked Figma
+   * link (added when no link has its file key) and the mark stays; clear the
+   * old field.
+   */
+  | { action: 'kept'; links: SourceLink[]; linkId: string }
+  /** The old URL has no Figma file key: leave everything for staff. */
+  | { action: 'invalid' }
+  /** The list is full, so the old URL cannot be added: leave everything for staff. */
+  | { action: 'full' };
+
+/**
+ * Where a project's old `designSystemUrl` goes in its source links, once.
+ * The first Figma link with the same file key is marked; otherwise a new
+ * Figma link is added and marked. A link staff already marked keeps the mark.
+ */
+export function migrateDesignSystemUrl(
+  links: readonly SourceLink[] | null | undefined,
+  designSystemUrl: string | null | undefined,
+  makeId: () => string,
+): DesignSystemMigration {
+  const url = (designSystemUrl ?? '').trim();
+  if (!url) return { action: 'none' };
+  const key = figmaFileKey(url);
+  const cleanUrl = sourceLinkUrl(url);
+  if (!key || !cleanUrl) return { action: 'invalid' };
+  const current = [...(links ?? [])];
+  const marked = designSystemLink(current);
+  const match = current.find((link) => link.kind === 'figma' && figmaFileKey(link.url) === key) ?? null;
+
+  if (marked && (!match || match.id !== marked.id)) {
+    if (figmaFileKey(marked.url) === key) return { action: 'marked', links: current, linkId: marked.id };
+    if (match) return { action: 'kept', links: current, linkId: match.id };
+    if (current.length >= SOURCE_LINK_LIMIT) return { action: 'full' };
+    const id = makeId();
+    return { action: 'kept', links: [...current, { id, url: cleanUrl, kind: 'figma', name: DESIGN_SYSTEM_MIGRATED_NAME }], linkId: id };
+  }
+  if (match) {
+    const result = markDesignSystemLink(current, match.id);
+    return { action: 'marked', links: result.ok ? result.links : current, linkId: match.id };
+  }
+  if (current.length >= SOURCE_LINK_LIMIT) return { action: 'full' };
+  const id = makeId();
+  const added: SourceLink = { id, url: cleanUrl, kind: 'figma', name: DESIGN_SYSTEM_MIGRATED_NAME, designSystem: true };
+  return { action: 'added', links: [...current.map(unmarked), added], linkId: id };
 }

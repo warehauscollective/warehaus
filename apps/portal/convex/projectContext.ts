@@ -6,7 +6,6 @@ import {
   reviseDecision,
   writeBrief,
   writeDecision,
-  writeDesignSystemUrl,
   writeTerm,
 } from './_lib/projectContextStore';
 
@@ -56,10 +55,4 @@ export const updateDecision = adminMutation({
   args: { ...projectArg, number: v.number(), title: v.string(), body: v.optional(v.string()) },
   handler: (ctx, { projectId, number, title, body }) =>
     reviseDecision(ctx, { contactId: ctx.identity.contactId, source: 'portal' }, projectId, { number, title, body }),
-});
-
-/** Set or clear the project's Figma design-system link. Empty clears it. */
-export const setProjectDesignSystemUrl = adminMutation({
-  args: { ...projectArg, url: v.string() },
-  handler: (ctx, { projectId, url }) => writeDesignSystemUrl(ctx, projectId, url),
 });

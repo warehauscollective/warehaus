@@ -31,6 +31,7 @@ Open item: shared dev still uses the production Notion token, so a local preview
 
 Every project is designed in its own Figma design-system file, following the design-system protocol the Portal serves: MCP `get_design_system_protocol` (`GET /api/v1/context/design-system`, source `apps/portal/convex/_lib/designSystemProtocol.ts`, ADR-0012). Read it before any design task. Full section: `AGENTS.md`, "Design source".
 
+- A project's design-system file is the Figma source link marked as the design system file on its Project Details tab. The Context tab shows it read-only; `get_project_context` returns it as `designSystemUrl`. Staff set it on Project Details, never on Context.
 - The Portal's file is Warehaus Portal Design System, set up in the milestone "Figma Design Skills Update"; its link goes in `AGENTS.md` when it exists. From then on, Warehaus Studio's Portal pages ([Warehaus Studio](https://www.figma.com/design/TS3DcaCgrIdYf0jhvnMy3k/Warehaus-Studio?node-id=689-31057), file key `TS3DcaCgrIdYf0jhvnMy3k`) are a read-only archive. Until then, read current Portal designs there.
 - No new file outside the project's own design-system file, and do not publish.
 
