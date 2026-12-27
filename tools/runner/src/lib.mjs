@@ -1424,17 +1424,14 @@ export function usageHold(clock = () => Date.now()) {
 }
 
 /**
- * Idle wait before the next claim: 15 seconds, doubling to a 2 minute cap
- * (15s, 30s, 60s, 120s) while nothing is waiting. A milestone that enters
- * Planning or Building is picked up within 2 minutes. At the cap an idle
- * runner makes one claim and one ping every 2 minutes.
+ * Wait between claims, idle or with every slot in use (protocol 11, ADR-0015).
+ * Milestone form assist comes only from the claim, runs outside the slots and
+ * expires after 2 minutes, so the runner asks every 5 seconds: about as often
+ * as the assist loop it replaces did, and a queue claim with nothing to hand
+ * out reads at most 10 rows per kind. The Portal writes the runner row at most
+ * once a minute and allows 120 calls a minute.
  */
-export function idleDelayMs(emptyPolls) {
-  return Math.min(IDLE_MAX_MS, IDLE_FIRST_MS * 2 ** Math.min(Math.max(emptyPolls - 1, 0), 3));
-}
-
-export const IDLE_FIRST_MS = 15_000;
-export const IDLE_MAX_MS = 2 * 60_000;
+export const CLAIM_POLL_MS = 5_000;
 /** Wait before following a Cursor agent again, or checking GitHub sign-in again. */
 export const RECHECK_MS = 60_000;
 /** Wait after a claim that failed, so a Portal that is down is not hammered. */
@@ -1537,32 +1534,13 @@ export function attentionForStatus(status) {
 export const HEARTBEAT_MS = 75_000;
 
 /**
- * An idle wait cut into heartbeat-sized pieces. The runner pings between
- * pieces. A wait no longer than one heartbeat is a single piece and no ping.
+ * Whether the runner owes the Portal a ping: a heartbeat has passed since the
+ * last one (`pingedAt`, 0 before the first). Claims every CLAIM_POLL_MS carry
+ * the held runs, and the ping every heartbeat carries the rest (usage, app
+ * version, Paused) without a ping after every short wait.
  */
-export function heartbeatSlices(waitMs, beatMs = HEARTBEAT_MS) {
-  const slices = [];
-  let left = Math.max(0, waitMs);
-  while (left > beatMs) {
-    slices.push(beatMs);
-    left -= beatMs;
-  }
-  if (left > 0 || slices.length === 0) slices.push(left);
-  return slices;
-}
-
-/**
- * Waits between empty polls, pinging the Portal every heartbeat so the runner
- * health chip keeps reading Ready. A ping claims nothing. A failed one is skipped.
- * `ping` and `sleep` are injected so a test can run the real loop.
- */
-export async function idleWait({ ping, ms, sleep = (wait) => new Promise((done) => setTimeout(done, wait)), stopped = () => false }) {
-  const slices = heartbeatSlices(ms);
-  for (let index = 0; index < slices.length; index += 1) {
-    await sleep(slices[index]);
-    if (stopped()) return;
-    if (index < slices.length - 1) await Promise.resolve().then(ping).catch(() => {});
-  }
+export function pingDue(pingedAt, now = Date.now(), beatMs = HEARTBEAT_MS) {
+  return !pingedAt || now - pingedAt >= beatMs;
 }
 
 const SECRET_VALUE =

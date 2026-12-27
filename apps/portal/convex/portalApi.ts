@@ -70,7 +70,7 @@ import {
   statusForBotCreate,
 } from './_lib/milestoneBot';
 import { currentIteration, NEW_ITERATION_TASK_DONE } from './_lib/milestoneReview';
-import { stopRunDecision } from './_lib/agentRun';
+import { runnerOf, stopRunDecision } from './_lib/agentRun';
 import { blockedCause } from './_lib/troubleshoot';
 import { rerunTaskWork, stopRunWork } from './agent';
 import { reviewPreviews } from './_lib/previewLink';
@@ -86,6 +86,7 @@ import { applyTaskChanges, type TaskChange } from './_lib/taskChange';
 import { isTaskDone } from './_lib/milestoneTaskSet';
 import { staffMayReadOrg, staffOrgs, staffTask } from './_lib/staffRead';
 import { insertMilestoneTask } from './_lib/milestoneTaskCreate';
+import { syncPlanningJob } from './_lib/runQueue';
 import { saveMilestoneBrief as saveMilestoneBriefWork } from './_lib/milestoneGrillStore';
 
 const PAGE_CAP = 50;
@@ -677,6 +678,9 @@ export const createMilestone = internalMutation({
         ? { planning: 'queued' as const, planningIteration: 1 }
         : {}),
     });
+    // A milestone sent at Planning with its plan queued gets its runner job (ADR-0015).
+    const createdMilestone = await ctx.db.get(milestoneId);
+    if (createdMilestone) await syncPlanningJob(ctx, createdMilestone, Date.now());
     // The milestone and its task list land in one transaction. The tasks are
     // stored in the portal only: no Notion page and no outbox row.
     const at = Date.now();
@@ -742,19 +746,20 @@ async function runningTaskRuns(ctx: QueryCtx, milestoneId: Id<'milestones'>): Pr
   const out = new Map<string, CurrentRun>();
   for (const run of runs) {
     if (run.kind !== 'task' || !run.taskId) continue;
-    if (!protocols.has(run.runnerId)) {
+    const runnerId = runnerOf(run);
+    if (!protocols.has(runnerId)) {
       const runner = await ctx.db
         .query('agentRunners')
-        .withIndex('by_runnerId', (q) => q.eq('runnerId', run.runnerId))
+        .withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId))
         .unique();
-      protocols.set(run.runnerId, runner?.protocolVersion);
+      protocols.set(runnerId, runner?.protocolVersion);
     }
     out.set(run.taskId, {
       id: run._id,
-      runnerId: run.runnerId,
+      runnerId,
       startedAt: run.startedAt,
       aliveAt: run.aliveAt ?? null,
-      canStop: stopRunDecision({ run, runnerProtocol: protocols.get(run.runnerId) }).ok,
+      canStop: stopRunDecision({ run, runnerProtocol: protocols.get(runnerId) }).ok,
     });
   }
   return out;

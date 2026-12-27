@@ -38,6 +38,7 @@ import type { Doc } from './_generated/dataModel';
 import { runRows } from './_lib/runRows';
 import { requeueGrillSession } from './_lib/grillRunStore';
 import { requeueDeployResolution } from './_lib/deployResolutionStore';
+import { syncPlanningJob } from './_lib/runQueue';
 
 /** Runs one revoke releases. A runner holds one run at a time; this is a cap, not a page. */
 const REVOKE_RUN_SCAN = 5;
@@ -200,6 +201,7 @@ async function revokeRegistration(
       }
     } else if (milestone?.planning === 'running') {
       await ctx.db.patch(milestone._id, { planning: 'queued', loopChangedAt: now });
+      await syncPlanningJob(ctx, { ...milestone, planning: 'queued' }, now);
     }
     await writeEvent(ctx, {
       orgId: run.orgId,
@@ -253,6 +255,7 @@ export const clearQueuedPlanning = internalMutation({
       .take(QUEUE_CLEAR_BATCH);
     for (const milestone of queued) {
       await ctx.db.patch(milestone._id, { planning: undefined, planningReplace: undefined, loopChangedAt: now });
+      await syncPlanningJob(ctx, { ...milestone, planning: undefined }, now);
     }
     return { cleared: queued.length, names: queued.map((milestone) => milestone.name) };
   },

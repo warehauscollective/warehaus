@@ -21,11 +21,10 @@ import {
   defaultBranchName,
   hookEvent,
   HEARTBEAT_MS,
-  heartbeatSlices,
-  idleDelayMs,
+  CLAIM_POLL_MS,
   RECHECK_MS,
   CLAIM_ERROR_WAIT_MS,
-  idleWait,
+  pingDue,
   isMilestoneBranch,
   parseArgs,
   pauseConfirmations,
@@ -728,64 +727,32 @@ describe('task outcome', () => {
     assert.equal('figmaFrameUrls' in taskOutcome({ before: 'aaa', after: 'bbb', blockedReason: '' }), false);
   });
 
-  it('waits 15 seconds, then doubles to a 2 minute cap', () => {
-    assert.deepEqual([0, 1, 2, 3, 4, 5, 9].map(idleDelayMs), [15_000, 15_000, 30_000, 60_000, 120_000, 120_000, 120_000]);
-    // Only the capped wait is longer than a heartbeat: one ping between claims.
-    assert.deepEqual(heartbeatSlices(idleDelayMs(4)), [75_000, 45_000]);
-    assert.deepEqual(heartbeatSlices(idleDelayMs(3)), [60_000]);
-    // The other waits keep their old lengths and no longer follow the idle schedule.
+  it('claims every 5 seconds, idle or with every slot in use, so assist is taken well inside its 2 minutes', () => {
+    assert.equal(CLAIM_POLL_MS, 5_000);
+    // The Portal allows 120 runner calls a minute: a claim every 5 seconds and a ping every heartbeat stay far below.
+    assert.ok(60_000 / CLAIM_POLL_MS + 60_000 / HEARTBEAT_MS < 120);
+    // The other waits keep their old lengths.
     assert.equal(RECHECK_MS, 60_000);
     assert.equal(CLAIM_ERROR_WAIT_MS, 300_000);
     const cli = read('./cli.mjs');
     assert.match(cli, /await wakeableSleep\(CLAIM_ERROR_WAIT_MS\)/);
     assert.match(cli, /report\('attention', \{ reason: 'github' \}\);\n\s+await wakeableSleep\(RECHECK_MS\)/);
+    assert.match(cli, /await waitBusy\(config, coolDown == null \? CLAIM_POLL_MS/);
+    // A full runner still claims, for assist (protocol 11), at the same cadence.
+    assert.match(cli, /await waitBusy\(config, Math\.min\(CLAIM_POLL_MS, slots\.nextCoolDownMs\(\) \?\? CLAIM_POLL_MS\)\)/);
   });
 
-  it('pings every 75 seconds through a long wait, and not at all through a short one', () => {
+  it('pings once a heartbeat, not after every short wait', () => {
     assert.equal(HEARTBEAT_MS, 75_000);
-    assert.deepEqual(heartbeatSlices(60_000), [60_000]);
-    assert.deepEqual(heartbeatSlices(120_000), [75_000, 45_000]);
-    assert.deepEqual(heartbeatSlices(300_000), [75_000, 75_000, 75_000, 75_000]);
-    assert.deepEqual(heartbeatSlices(0), [0]);
-    for (const wait of [60_000, 120_000, 240_000, 300_000]) {
-      const slices = heartbeatSlices(wait);
-      assert.equal(slices.reduce((sum, slice) => sum + slice, 0), wait);
-      assert.equal(Math.max(...slices) <= HEARTBEAT_MS, true);
-    }
+    assert.equal(pingDue(0, 1_000), true);
+    assert.equal(pingDue(100_000, 100_000 + 74_999), false);
+    assert.equal(pingDue(100_000, 100_000 + 75_000), true);
     const cli = read('./cli.mjs');
-    assert.match(cli, /await waitIdle\(config, coolDown == null \? idleDelayMs\(empty\)/);
+    assert.match(cli, /if \(!pingDue\(pingedAt\)\) return;/);
     // The ping goes through the protocol client and carries Paused, and the runs held (protocol 4 signs of life).
     assert.match(cli, /ping\(config, \{ paused: control\.paused, held: heldRuns\(\) \}\)/);
-    assert.match(cli, /ping\(config, \{ held: heldRuns\(\) \}\)/);
     // No ping skips the one wrapper that honours a stop in the answer (protocol 5).
     assert.equal(cli.match(/client\(config\)\.ping\(/g)?.length, 1);
-  });
-
-  it('idleWait runs its pings: one between slices, none after the last, failures skipped', async () => {
-    const slept = [];
-    let pings = 0;
-    await idleWait({ ms: 300_000, sleep: async (ms) => void slept.push(ms), ping: async () => void (pings += 1) });
-    assert.deepEqual(slept, [75_000, 75_000, 75_000, 75_000]);
-    assert.equal(pings, 3);
-    pings = 0;
-    await idleWait({ ms: 60_000, sleep: async () => {}, ping: async () => void (pings += 1) });
-    assert.equal(pings, 0);
-    await idleWait({ ms: 120_000, sleep: async () => {}, ping: () => { throw new Error('sync boom'); } });
-    await idleWait({ ms: 120_000, sleep: async () => {}, ping: async () => { throw new Error('offline'); } });
-  });
-
-  it('idleWait stops early when Pause or Resume changes, without another ping', async () => {
-    const slept = [];
-    let pings = 0;
-    let stop = false;
-    await idleWait({
-      ms: 300_000,
-      sleep: async (ms) => { slept.push(ms); if (slept.length === 2) stop = true; },
-      ping: async () => void (pings += 1),
-      stopped: () => stop,
-    });
-    assert.deepEqual(slept, [75_000, 75_000]);
-    assert.equal(pings, 1);
   });
 
   it('cli.mjs pings through the protocol client, and every call-style identifier it uses is defined', () => {
@@ -1618,7 +1585,7 @@ describe('grilling rounds', () => {
     const cli = read('./cli.mjs');
     assert.match(cli, /grilling: true,/);
     assert.match(cli, /work\.kind === GRILLING_KIND\) status = await doGrilling\(config, work\)/);
-    assert.match(cli, /api\.failGrilling\(\{ runId: work\.runId, reason \}\)/);
+    assert.match(cli, /api\.failGrilling\(\{ \.\.\.jobRef\(work\), reason \}\)/);
     assert.match(cli, /runClaudePlan\(config, dir, grillPrompt\(/);
   });
 });

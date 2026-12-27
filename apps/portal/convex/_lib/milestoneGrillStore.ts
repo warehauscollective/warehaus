@@ -7,6 +7,7 @@
 import type { Doc } from '../_generated/dataModel';
 import type { MutationCtx } from '../_generated/server';
 import { queuePlanning } from '../planningQueue';
+import { syncPlanningJob } from './runQueue';
 import { finishGrillDecision, saveBriefDecision, startGrillDecision } from './milestoneGrill';
 
 type Result = { ok: true; wrote: boolean; planningQueued?: boolean } | { ok: false; reason: string };
@@ -20,6 +21,7 @@ export async function startGrilling(ctx: MutationCtx, milestone: Doc<'milestones
     // A queued plan waits for the answers. Finishing grilling queues it again.
     ...(decision.dequeue ? { planning: undefined, planningIteration: undefined, loopChangedAt: now } : {}),
   });
+  if (decision.dequeue) await syncPlanningJob(ctx, { ...milestone, planning: undefined }, now);
   return { ok: true, wrote: true };
 }
 

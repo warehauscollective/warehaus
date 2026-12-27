@@ -420,14 +420,13 @@ describe('a design check the runner lets go of', () => {
     const released = await t.call<Outcome>(releaseRun, { runnerId: RUNNER, runId: work.runId, reason: 'Claude usage limit' });
     assert.deepEqual(released, { ok: true, duplicate: false });
     const run = rowOf(t, work.runId as string);
-    assert.equal(run.status, 'cancelled');
-    assert.equal(typeof run.settledAt, 'number');
-    assert.equal(events(t).at(-1), 'Design check handed back · Claude usage limit');
+    assert.deepEqual([run.status, run.attempt], ['queued', 1]);
+    assert.equal(events(t).at(-1), 'Design check went back to the queue · Claude usage limit');
     assert.deepEqual(openAsks(t), []);
     assert.equal(rowOf(t, milestoneId).designCheck, undefined);
     const next = await claim(t);
     assert.equal(next.kind, 'design_check');
-    assert.notEqual(next.runId, work.runId);
+    assert.equal(next.runId, work.runId);
   });
 
   it('is closed by the stuck sweep when the runner goes silent, with no Ask, and taken again', async () => {
@@ -437,14 +436,19 @@ describe('a design check the runner lets go of', () => {
     await t.db.patch(work.runId as string, { aliveAt: Date.now() - RUN_SILENT_BLOCK_AFTER_MS - 1_000 });
     await t.call(releaseStuckRuns, {});
     const run = rowOf(t, work.runId as string);
-    assert.equal(run.status, 'cancelled');
-    assert.equal(run.blockedReason, STALLED_RUN_REASON);
+    assert.deepEqual([run.status, run.attempt], ['queued', 2]);
+    assert.equal(events(t).at(-1), `Design check went back to the queue · ${STALLED_RUN_REASON}`);
     assert.deepEqual(openAsks(t), []);
     assert.equal(rowOf(t, milestoneId).designCheck, undefined);
-    // The runner comes back and says it holds nothing: the check starts over.
+    // Any runner takes it again, as the same job.
     const next = await claim(t);
     assert.equal(next.kind, 'design_check');
-    assert.notEqual(next.runId, work.runId);
+    assert.equal(next.runId, work.runId);
+    // A second stall: the check could not run, for staff to mark by hand.
+    await t.db.patch(next.runId as string, { aliveAt: Date.now() - RUN_SILENT_BLOCK_AFTER_MS - 1_000 });
+    await t.call(releaseStuckRuns, {});
+    assert.deepEqual([rowOf(t, work.runId as string).status, rowOf(t, work.runId as string).blockedReason], ['failed', STALLED_RUN_REASON]);
+    assert.equal((await claim(t)).kind, 'none');
   });
 });
 

@@ -140,8 +140,8 @@ describe('cursor build against a real repository', () => {
       key,
       runnerId: 'maya-mbp-prod',
       tools: repoTools({ exec: fakeExec(state), say: (message) => state.said.push(message) }),
-      call: async (path, body) => {
-        state.portal.push({ path, body });
+      reportBuild: async (body) => {
+        state.portal.push({ path: '/agent/build', body });
         return state.portalReply;
       },
       fetchImpl: fakeCursor(state),
@@ -291,6 +291,16 @@ describe('cursor build against a real repository', () => {
     await step(job({ runId: 'agentRuns:4' }), '');
     assert.deepEqual(state.portal.at(-1).body, { runId: 'agentRuns:4', status: 'failed', reason: cursorKeyBlockReason('missing', 'maya-mbp-prod') });
     assert.equal(state.cursor.length, 0);
+
+    // Protocol 11: the step names the job and attempt the claim gave, for the one report route.
+    await step(job({ runId: 'agentRuns:8', jobId: 'agentRuns:8', attempt: 2 }), '');
+    assert.deepEqual(state.portal.at(-1).body, {
+      runId: 'agentRuns:8',
+      jobId: 'agentRuns:8',
+      attempt: 2,
+      status: 'failed',
+      reason: cursorKeyBlockReason('missing', 'maya-mbp-prod'),
+    });
   });
 
   it('names the Mac in a missing or rejected key note, and carries no part of the key', async () => {

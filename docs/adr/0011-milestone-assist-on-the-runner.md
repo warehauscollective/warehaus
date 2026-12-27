@@ -2,6 +2,8 @@
 
 Status: Accepted, Peter, 2026-12-20. Built in the Portal milestone "correction to AI Brief and Down when helper" (Warehaus Portal), a correction to PR 274 ("Create Milestone Auto generate Text").
 
+Decisions 3 and 4 are amended by ADR-0015 decision 8 (milestone "Runner job queue"): an assist job is a queued runner job (`agentRuns`, kind `assist`) handed out by the protocol 11 claim ahead of every other kind, still outside the run slots with no checkout, and answered on `POST /agent/report`. The `assistJobs` table, `POST /agent/assist-claim`, `POST /agent/assist-result` and the runner's separate assist loop are gone.
+
 ## Context
 
 PR 274 added two staff-only buttons to New milestone and Edit all details: **Improve brief** rewrites the brief, and **Generate from Brief** writes 3 to 5 Done when lines. It called the Anthropic API from a Convex action and needed an `ANTHROPIC_API_KEY` set on the deployment. Peter did not want a new key: the Portal already has runners, and every other model call (planning, builds, grilling, the design check) happens on one (ADR-0010, decision 3).

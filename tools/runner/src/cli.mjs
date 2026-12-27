@@ -27,7 +27,7 @@ import {
   startProcess,
   waitForBuild,
 } from './designCheck.mjs';
-import { assistLoop, runAssist } from './assist.mjs';
+import { runAssist } from './assist.mjs';
 import { collectEvidence, DEPLOY_RESOLVE_REASONS, deployResolveArgs, deployResolvePrompt, parseDiagnosisOutput, resolveCommands } from './deployResolve.mjs';
 import { cursorBuild } from './drivers/cursorBuild.mjs';
 import { runInstall, runUninstall } from './install.mjs';
@@ -46,7 +46,18 @@ import {
   removeSavedConfig,
   runSetup,
 } from './setup.mjs';
-import { DEPLOY_RESOLVE_KIND, DESIGN_CHECK_KIND, GRILLING_KIND, isRunKind, runnerClient, setupCheckFrom, stopRequests } from '../../../packages/runner-protocol/index.mjs';
+import {
+  ASSIST_KIND,
+  assistOutcome,
+  DEPLOY_RESOLVE_KIND,
+  DESIGN_CHECK_KIND,
+  GRILLING_KIND,
+  isRunKind,
+  jobRef,
+  runnerClient,
+  setupCheckFrom,
+  stopRequests,
+} from '../../../packages/runner-protocol/index.mjs';
 import {
   agentLabel,
   pickCursorKey,
@@ -59,10 +70,10 @@ import {
   failureOutput,
   grillPrompt,
   HEARTBEAT_MS,
-  idleDelayMs,
+  CLAIM_POLL_MS,
   RECHECK_MS,
   CLAIM_ERROR_WAIT_MS,
-  idleWait,
+  pingDue,
   parseArgs,
   parseGrillOutput,
   parsePlanOutput,
@@ -152,6 +163,9 @@ function honourStops(reply) {
  */
 const APP_VERSION = (process.env.WAREHAUS_APP_VERSION ?? '').trim() || undefined;
 
+/** When the last ping went out: the waits between claims ping once a heartbeat, not after every claim. */
+let pingedAt = 0;
+
 /**
  * A ping, with any stop in its answer honoured, any merged branch it names cleaned up, and its local previews followed.
  * Protocol 9: it carries the plan limits used on this Mac (ADR-0012). The collector runs at most once every
@@ -159,6 +173,7 @@ const APP_VERSION = (process.env.WAREHAUS_APP_VERSION ?? '').trim() || undefined
  */
 async function ping(config, body) {
   const usage = await collectUsageLimits();
+  pingedAt = Date.now();
   return tidy(config, followPreviews(honourStops(await client(config).ping({ ...body, appVersion: APP_VERSION, appUpdate: control.appUpdate, assist: true, usage }))));
 }
 
@@ -457,9 +472,9 @@ function holdForUsage(limit) {
  * the call failed) stays open, and the first claim after the reset hands the
  * same run back to this runner, because an open run it does not list comes back.
  */
-async function releaseRun(config, runId, limit, agent) {
+async function releaseRun(config, work, limit, agent) {
   try {
-    await client(config).release({ runId, reason: usageLimitReason(limit), until: limit.until, agent });
+    await client(config).release({ ...jobRef(work), reason: usageLimitReason(limit), until: limit.until, agent });
     say('Handed the run back to the Portal.');
   } catch (error) {
     say(
@@ -509,7 +524,7 @@ async function doTask(config, work) {
   if (outcome.status === RELEASED) {
     // The work so far stays in the worktree. The next run on this milestone carries on from it.
     holdForUsage(limit);
-    await releaseRun(config, work.runId, limit, agent);
+    await releaseRun(config, work, limit, agent);
     return RELEASED;
   }
   if (outcome.commitSha) {
@@ -517,7 +532,7 @@ async function doTask(config, work) {
     if (!pushed.ok) {
       say(`Push failed: ${pushed.err}`);
       await client(config).completeTask({
-        runId: work.runId,
+        ...jobRef(work),
         status: 'failed',
         cause: 'failed',
         reason: 'The push to origin failed',
@@ -533,7 +548,7 @@ async function doTask(config, work) {
   // The end of Claude's output goes with a failed run only, never with a blocked or done one.
   const output = outcome.status === 'failed' ? failureOutput(ran.tail) : '';
   const result = await client(config).completeTask({
-    runId: work.runId,
+    ...jobRef(work),
     ...outcome,
     ...(prUrl ? { prUrl } : {}),
     ...(output ? { output } : {}),
@@ -563,15 +578,15 @@ async function doPlanning(config, work) {
   const limit = plan.ok ? null : usageLimitFrom(`${claudeText(planned.out)}\n${planned.err}`);
   if (limit) {
     holdForUsage(limit);
-    await releaseRun(config, work.runId, limit, agent);
+    await releaseRun(config, work, limit, agent);
     return RELEASED;
   }
   if (!plan.ok) {
     say(`No usable plan: ${plan.error}`);
-    await client(config).failPlanning({ runId: work.runId, reason: plan.error, agent });
+    await client(config).failPlanning({ ...jobRef(work), reason: plan.error, agent });
     return 'failed';
   }
-  const result = await client(config).writeTasks({ runId: work.runId, tasks: plan.tasks, agent });
+  const result = await client(config).writeTasks({ ...jobRef(work), tasks: plan.tasks, agent });
   say(`Wrote ${plan.tasks.length} tasks${result.milestoneStatus ? ` · milestone is ${result.milestoneStatus}` : ''}`);
   return 'done';
 }
@@ -599,17 +614,17 @@ async function doGrilling(config, work) {
   const limit = round.ok ? null : usageLimitFrom(`${claudeText(ran.out)}\n${ran.err}`);
   if (limit) {
     holdForUsage(limit);
-    await releaseRun(config, work.runId, limit, agent);
+    await releaseRun(config, work, limit, agent);
     return RELEASED;
   }
   if (!round.ok) {
     say(`No usable grilling round: ${round.error}`);
-    await client(config).failGrilling({ runId: work.runId, reason: round.error, agent });
+    await client(config).failGrilling({ ...jobRef(work), reason: round.error, agent });
     return 'failed';
   }
   const { ok: _ok, ...report } = round;
   try {
-    await client(config).reportGrillRound({ runId: work.runId, ...report, agent });
+    await client(config).reportGrillRound({ ...jobRef(work), ...report, agent });
   } catch (error) {
     // Staff cancelled the session while the round ran. The Portal has closed the run already.
     if (error.status === 409) {
@@ -662,15 +677,15 @@ async function doDeployResolve(config, work) {
   const limit = read.ok ? null : usageLimitFrom(`${claudeText(ran.out)}\n${ran.err}`);
   if (limit) {
     holdForUsage(limit);
-    await releaseRun(config, work.runId, limit, agent);
+    await releaseRun(config, work, limit, agent);
     return RELEASED;
   }
   if (!read.ok) {
     say(`No usable diagnosis: ${read.error}`);
-    await api.failDeployResolve({ runId: work.runId, reason: read.error, agent });
+    await api.failDeployResolve({ ...jobRef(work), reason: read.error, agent });
     return 'failed';
   }
-  const sent = await api.reportDeployDiagnosis({ runId: work.runId, ...read.diagnosis, agent });
+  const sent = await api.reportDeployDiagnosis({ ...jobRef(work), ...read.diagnosis, agent });
   say(`Diagnosis sent · ${read.diagnosis.category} · ${read.diagnosis.nextAction}`);
   // Nothing is changed here. A code fix waits for staff to approve the plan in the Portal;
   // a diagnosis that needs Peter opened an Ask with the steps.
@@ -713,7 +728,7 @@ async function doDesignCheck(config, work) {
   // `agent` once Claude ran: its model, effort and usage go with the result.
   const couldNotRun = async (reason, agent) => {
     say(`Design check could not run · ${reason}`);
-    await api.failDesignCheck({ runId: work.runId, reason, ...(agent ? { agent } : {}) });
+    await api.failDesignCheck({ ...jobRef(work), reason, ...(agent ? { agent } : {}) });
     return 'failed';
   };
   const stopped = () => {
@@ -828,7 +843,7 @@ async function doDesignCheck(config, work) {
     const limit = usageLimitFrom(`${claudeText(checked.out)}\n${checked.err}`);
     if (limit) {
       holdForUsage(limit);
-      await releaseRun(config, work.runId, limit, agent);
+      await releaseRun(config, work, limit, agent);
       return RELEASED;
     }
     return couldNotRun(result.error, agent);
@@ -851,7 +866,7 @@ async function doDesignCheck(config, work) {
     screenshots.push({ screen: shot.screen, frame: shot.frame, ...(storageId ? { storageId } : {}) });
   }
   const reported = await api.reportDesignCheck({
-    runId: work.runId,
+    ...jobRef(work),
     result: result.result,
     commit,
     screens: result.screens,
@@ -880,7 +895,7 @@ function doBuild(config, work) {
     key: pickCursorKey({ keychain: readCursorKey(), env: process.env.CURSOR_API_KEY }),
     runnerId: config.id,
     tools,
-    call: (path, body) => client(config).post(path, body),
+    reportBuild: (body) => client(config).reportBuild(body),
     say,
   });
 }
@@ -910,33 +925,19 @@ function wakeableSleep(ms) {
 }
 
 /**
- * Waits between empty polls, pinging the Portal every heartbeat so the runner
- * health chip keeps reading Ready, and carrying Paused. See idleWait in lib.mjs.
- * Pause or Resume from the app ends the wait early.
- */
-function waitIdle(config, ms) {
-  const pausedAtStart = control.paused;
-  const changedAtStart = control.changed;
-  return idleWait({
-    ms,
-    sleep: wakeableSleep,
-    // A run that ends frees a slot, so the wait ends too.
-    stopped: () => control.paused !== pausedAtStart || control.changed !== changedAtStart,
-    ping: () => ping(config, { paused: control.paused, held: heldRuns() }),
-  });
-}
-
-/**
- * Every slot is in use, or the runner is paused with runs still going. Waits
- * one heartbeat, or less when a run ends or Pause changes, then pings so the
- * Portal keeps seeing the runner while it works.
+ * Waits before the next claim (CLAIM_POLL_MS when idle or when every slot is in
+ * use, a heartbeat while paused or held by a usage limit), then pings when a
+ * heartbeat has passed since the last ping, so the Portal chip keeps reading
+ * Ready and gets the usage and app version. Pause or Resume from the app, or a
+ * run that ends, cuts the wait short with no ping.
  */
 async function waitBusy(config, ms = HEARTBEAT_MS) {
   const changedAtStart = control.changed;
   const pausedAtStart = control.paused;
   await wakeableSleep(ms);
   if (control.changed !== changedAtStart || control.paused !== pausedAtStart) return;
-  await ping(config, { held: heldRuns() }).catch((error) => say(error.message));
+  if (!pingDue(pingedAt)) return;
+  await ping(config, { paused: control.paused, held: heldRuns() }).catch((error) => say(error.message));
 }
 
 /** How long a GitHub sign-in check is trusted before `gh auth status` runs again. */
@@ -1019,35 +1020,32 @@ async function runAppRelease({ production }) {
   }
 }
 
+/** Assist jobs going now, by job id. They take no run slot. */
+const assisting = new Set();
+
 /**
- * The assist loop: one milestone form assist job at a time, apart from the run
- * slots. See assist.mjs. Its sleep is a plain timer, so Pause and Resume, which
- * wake the claim loop, take effect here on the next poll.
+ * One milestone form assist job from the claim (protocol 11): Claude in an
+ * empty temp folder (see assist.mjs), then the text or why it failed on the
+ * one report route, with the job's id and attempt. Never throws; a late
+ * answer the Portal no longer wants is ignored there.
  */
-function startAssistLoop(config) {
-  const api = client(config);
-  let unsupportedSaid = false;
-  assistLoop({
-    claim: () => api.assistClaim({ repos: config.repos, ...(supervised ? { paused: false } : {}) }),
-    run: async (job) => {
-      say(`AI assist · ${job.kind ?? 'job'}`);
-      const outcome = await runAssist(config, job);
-      say(outcome.error ? `AI assist failed: ${outcome.error}` : 'AI assist done');
-      return outcome;
-    },
-    report: (body) => api.assistResult(body),
-    sleep: (ms) => new Promise((done) => setTimeout(done, ms)),
-    paused: () => control.paused,
-    onError: (error) => {
-      // A Portal that predates assist has no such route. Said once, then asked again rarely.
-      if (error.status === 404) {
-        if (!unsupportedSaid) say('This Portal takes no AI assist jobs yet.');
-        unsupportedSaid = true;
-        return;
-      }
+function startAssist(config, work) {
+  const ref = jobRef(work);
+  const jobId = ref.jobId ?? work.job?.jobId ?? work.runId;
+  if (!jobId || assisting.has(jobId)) return Promise.resolve();
+  assisting.add(jobId);
+  say(`AI assist · ${work.job?.kind ?? 'job'}`);
+  return (async () => {
+    try {
+      const outcome = assistOutcome(await runAssist(config, work.job));
+      say(outcome.status === 'answered' ? 'AI assist done' : `AI assist failed: ${outcome.error}`);
+      await client(config).report({ jobId, attempt: ref.attempt ?? 1, outcome });
+    } catch (error) {
       say(`AI assist: ${error.message}`);
-    },
-  }).catch((error) => say(`AI assist stopped: ${error.message}`));
+    } finally {
+      assisting.delete(jobId);
+    }
+  })();
 }
 
 async function main() {
@@ -1106,11 +1104,6 @@ async function main() {
   heldRuns = () => slots.held();
   if (slots.size > 1) say(`Works up to ${slots.size} milestones at once`);
 
-  // Milestone form assist runs on its own loop, next to the claim loop below: it
-  // keeps polling while every slot is busy and stops polling while paused. It
-  // never tidies branches or touches a clone. A one-shot run takes no assist jobs.
-  if (!parsed.options.once) startAssistLoop(config);
-
   /** One run in its own slot. It reports working and finished with its run id, then frees the slot. */
   function startRun(work) {
     const driver = selectDriver(work);
@@ -1150,16 +1143,16 @@ async function main() {
           const api = client(config);
           const failure =
             work.kind === 'build'
-              ? api.reportBuild({ runId: work.runId, status: 'failed', reason })
+              ? api.reportBuild({ ...jobRef(work), status: 'failed', reason })
               : work.kind === 'task'
-                ? api.completeTask({ runId: work.runId, status: blocked ? 'blocked' : 'failed', cause: 'failed', reason })
+                ? api.completeTask({ ...jobRef(work), status: blocked ? 'blocked' : 'failed', cause: 'failed', reason })
                 : work.kind === DESIGN_CHECK_KIND
-                  ? api.failDesignCheck({ runId: work.runId, reason })
+                  ? api.failDesignCheck({ ...jobRef(work), reason })
                   : work.kind === GRILLING_KIND
-                    ? api.failGrilling({ runId: work.runId, reason })
+                    ? api.failGrilling({ ...jobRef(work), reason })
                     : work.kind === DEPLOY_RESOLVE_KIND
-                      ? api.failDeployResolve({ runId: work.runId, reason })
-                      : api.failPlanning({ runId: work.runId, reason });
+                      ? api.failDeployResolve({ ...jobRef(work), reason })
+                      : api.failPlanning({ ...jobRef(work), reason });
           await failure.catch((failed) => say(failed.message));
           status = blocked ? 'blocked' : 'failed';
         }
@@ -1177,11 +1170,12 @@ async function main() {
     })();
   }
 
-  let empty = 0;
+  let idleReported = false;
   let failures = 0;
   let usageWaiting = false;
   for (;;) {
     if (control.paused) {
+      idleReported = false;
       // Pause after this run: runs in progress finish first, and only then is the runner Paused.
       if (slots.running > 0) {
         await waitBusy(config);
@@ -1197,6 +1191,7 @@ async function main() {
       continue;
     }
     if (!githubReady()) {
+      idleReported = false;
       report('attention', { reason: 'github' });
       await wakeableSleep(RECHECK_MS);
       continue;
@@ -1205,6 +1200,7 @@ async function main() {
     const held = usage.remainingMs();
     if (held > 0) {
       usageWaiting = true;
+      idleReported = false;
       if (parsed.options.once) break;
       await waitBusy(config, Math.min(HEARTBEAT_MS, held));
       continue;
@@ -1213,9 +1209,13 @@ async function main() {
       usageWaiting = false;
       say('The usage limit has reset. Taking work again.');
     }
-    if (!slots.free()) {
-      await waitBusy(config, Math.min(HEARTBEAT_MS, slots.nextCoolDownMs() ?? HEARTBEAT_MS));
-      continue;
+    const busy = !slots.free();
+    if (busy) {
+      // Every slot is in use. Assist runs outside the slots (protocol 11, ADR-0015 decision 8), so the runner
+      // still claims every CLAIM_POLL_MS: the Portal hands a full runner only assist, or a run it lost first.
+      await waitBusy(config, Math.min(CLAIM_POLL_MS, slots.nextCoolDownMs() ?? CLAIM_POLL_MS));
+      // A run that ended, Pause or a usage limit: look again from the top.
+      if (slots.free() || control.paused || usage.remainingMs() > 0) continue;
     }
     let work;
     try {
@@ -1239,6 +1239,7 @@ async function main() {
       failures = 0;
     } catch (error) {
       say(error.message);
+      idleReported = false;
       failures += 1;
       const reason = attentionForStatus(error.status) ?? (failures >= 3 ? 'unreachable' : null);
       if (reason) report('attention', { reason });
@@ -1246,14 +1247,23 @@ async function main() {
       await wakeableSleep(CLAIM_ERROR_WAIT_MS);
       continue;
     }
+    // Milestone form assist: no slot, no checkout. Ask again at once: more may be queued.
+    if (work.kind === ASSIST_KIND) {
+      idleReported = false;
+      const done = startAssist(config, work);
+      if (parsed.options.once) await done;
+      continue;
+    }
     // A kind this runner does not know (a newer Portal) is left alone, like nothing to do.
     if (isRunKind(work.kind)) {
-      empty = 0;
+      idleReported = false;
       // A Portal that predates parallel runs hands back a run this runner already holds. Wait for it instead.
       if (slots.held().includes(work.runId)) {
         await waitBusy(config);
         continue;
       }
+      // A run handed to a full runner waits: it stays open, and the Portal hands it back once a slot is free.
+      if (!slots.free()) continue;
       const run = startRun(work);
       if (parsed.options.once) {
         await run;
@@ -1262,14 +1272,17 @@ async function main() {
       // Fill the next free slot straight away.
       continue;
     }
-    empty += 1;
-    if (slots.running === 0) {
+    // Nothing for a full runner: back to the wait above.
+    if (busy) continue;
+    // Said once per idle spell, not on every claim.
+    if (slots.running === 0 && !idleReported) {
+      idleReported = true;
       report('idle');
       if (!parsed.options.once) say('Nothing to do. Waiting.');
     }
     if (parsed.options.once) break;
     const coolDown = slots.nextCoolDownMs();
-    await waitIdle(config, coolDown == null ? idleDelayMs(empty) : Math.min(idleDelayMs(empty), Math.max(coolDown, 1_000)));
+    await waitBusy(config, coolDown == null ? CLAIM_POLL_MS : Math.min(CLAIM_POLL_MS, Math.max(coolDown, 1_000)));
   }
 }
 

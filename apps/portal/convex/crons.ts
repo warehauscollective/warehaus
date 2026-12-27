@@ -26,10 +26,11 @@ crons.interval(
 );
 
 /**
- * Stuck runner runs are blocked: a protocol 4 run with no sign of life for 15
- * minutes (Stalled), or an older run whose runner went quiet for 30. The sweep
- * runs every 10 minutes, so a stalled run is blocked 15 to 25 minutes after its
- * last sign of life. One indexed read of running runs, at most 25. With no run
+ * Stuck runner runs are released: a protocol 4 run with no sign of life for 15
+ * minutes (Stalled), or an older run whose runner went quiet for 30. The first
+ * stall sends the job back to the queue with attempt + 1 for any runner; a
+ * second is Blocked (ADR-0015 decision 6). The sweep runs every 10 minutes, so
+ * a stalled run is released 15 to 25 minutes after its last sign of life. One indexed read of running runs, at most 25. With no run
  * open it writes nothing. The same tick runs the Milestone reconciler's
  * backstop sweep: 25 Building milestones by cursor, no write when none moves.
  */

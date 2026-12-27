@@ -226,6 +226,6 @@ describe('the prompt and the answer', () => {
     const cli = read('./cli.mjs');
     assert.match(cli, /deployResolve: true,/);
     assert.match(cli, /work\.kind === DEPLOY_RESOLVE_KIND\) status = await doDeployResolve\(config, work\)/);
-    assert.match(cli, /api\.failDeployResolve\(\{ runId: work\.runId, reason \}\)/);
+    assert.match(cli, /api\.failDeployResolve\(\{ \.\.\.jobRef\(work\), reason \}\)/);
   });
 });
