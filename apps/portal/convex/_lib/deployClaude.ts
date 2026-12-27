@@ -1,9 +1,8 @@
 /**
- * The CLAUDE card on a failed deploy (Figma Organism/ConfirmFrame/Body,
- * Kind=deploy-main, States failed, failed-mac, resolving, diagnosed,
- * diagnosed-transient and fix-pr; docs/design/deploy-modal.md). Pure: what
- * staff read about a resolution, and the words for it. It names no deploy
- * action. The modal's own Retry and Retry Mac release stay the only ones.
+ * The TROUBLESHOOT & FIX card on a failed deploy, web or Mac app release
+ * (Figma Organism/ConfirmFrame/Body, Kind=deploy-main;
+ * docs/design/deploy-modal.md). Pure: what staff read about a resolution,
+ * and the words for it.
  */
 
 /** What staff read about the resolution of the failed run shown. */
@@ -55,9 +54,8 @@ export type TroubleshootState =
 export type DeployClaudeActionKind = 'resolve' | 'approve' | 'stop' | 'retry';
 
 export type DeployClaudeCopy = {
-  /** The Mac release card keeps the Resolve with Claude states; a web failure has the Troubleshoot & fix ones. */
-  state: 'offer' | 'queued' | 'resolving' | 'diagnosed' | 'diagnosed-transient' | 'fix-pr' | TroubleshootState;
-  /** The card header: CLAUDE, or TROUBLESHOOT & FIX. */
+  state: TroubleshootState;
+  /** The card header, TROUBLESHOOT & FIX. */
   heading: string;
   /** The pill on the right of the header. Null on the offer. */
   category: { label: string; tone: DeployClaudeTone } | null;
@@ -77,15 +75,12 @@ export type DeployClaudeCopy = {
   note: string;
 };
 
-export const RESOLVE_WITH_CLAUDE = 'Resolve with Claude';
-export const OPEN_FIX_MILESTONE = 'Open fix milestone';
 export const TROUBLESHOOT_HEADING = 'TROUBLESHOOT & FIX';
 export const TROUBLESHOOT_AND_FIX = 'Troubleshoot & fix';
 export const APPROVE_FIX = 'Approve fix';
 export const STOP_RUN = 'Stop run';
 export const OPEN_DEPLOY_FIX = 'Open Deploy fix';
 export const TROUBLESHOOT_RETRY = 'Retry';
-const READS_ONLY = 'Claude only reads and reports. It never deploys, retries or merges.';
 
 /** The number in a GitHub pull request link, or null. */
 export function pullNumberFromUrl(url: string | null | undefined): number | null {
@@ -102,74 +97,6 @@ export function fixStillOpen(resolution: DeployResolutionView | null | undefined
 function fixLine(fix: NonNullable<DeployResolutionView['fix']>): string {
   const pull = fix.pr == null ? 'No pull request yet' : `PR #${fix.pr} ${fix.merged ? 'merged' : 'open'}`;
   return `${pull} · ${fix.status}`;
-}
-
-/**
- * The card for a failed run. Null for staff other than Peter until there is
- * something to read, because only Peter can ask. `took` is the diagnosis time
- * as words.
- */
-export function deployClaudeCopy(
-  resolution: DeployResolutionView | null,
-  { narrow, isPeter, took }: { narrow: boolean; isPeter: boolean; took: string | null },
-): DeployClaudeCopy | null {
-  const empty = { heading: 'CLAUDE', category: null, feed: [], body: null, failure: null, plan: null, files: [], next: null, action: null, fix: null, note: READS_ONLY };
-  if (!resolution || resolution.status === 'failed') {
-    if (!isPeter) return null;
-    return {
-      ...empty,
-      state: 'offer',
-      body: narrow
-        ? 'Not sure why? Claude reads the job log and what changed since production, then says what to do.'
-        : "Not sure why it failed? Claude reads the failed job's log and what changed in the workflow and deploy code since production, then tells you what to do.",
-      failure: resolution ? `The last diagnosis did not finish: ${resolution.failure ?? 'no reason was given'}` : null,
-      action: { kind: 'resolve', label: RESOLVE_WITH_CLAUDE },
-    };
-  }
-  if (resolution.status === 'queued') {
-    return {
-      ...empty,
-      state: 'queued',
-      category: { label: 'Queued', tone: 'queued' },
-      feed: [{ at: resolution.requestedAt, text: 'Waiting for a runner' }],
-    };
-  }
-  if (resolution.status === 'running') {
-    const { runner } = resolution;
-    return {
-      ...empty,
-      state: 'resolving',
-      category: { label: 'Investigating', tone: 'live' },
-      feed: runner ? [{ at: runner.startedAt, text: `Runner ${runner.id} started${narrow ? '' : ' the diagnosis'}` }] : [],
-    };
-  }
-  const note = took ? `Diagnosed in ${took} · ${READS_ONLY}` : READS_ONLY;
-  if (resolution.category === 'code_fix') {
-    const { fix } = resolution;
-    return {
-      ...empty,
-      state: 'fix-pr',
-      category: { label: 'Code fix', tone: 'danger' },
-      body: resolution.summary,
-      // With no milestone to open, the diagnosis's own next action is what there is to go on.
-      next: fix || !resolution.nextAction ? null : { label: 'NEXT', text: resolution.nextAction },
-      fix: fix ? { id: fix.id, name: fix.name, line: fixLine(fix) } : null,
-      note: !fix
-        ? note
-        : narrow || fix.pr == null
-          ? 'Ship the fix, then press Deploy to main. Claude never merges or deploys.'
-          : 'Ship the fix, then press Deploy to main. Claude opened the milestone and pull request; it never merges or deploys.',
-    };
-  }
-  const transient = resolution.category === 'transient';
-  return {
-    ...empty,
-    state: transient ? 'diagnosed-transient' : 'diagnosed',
-    category: transient ? { label: 'Transient', tone: 'muted' } : { label: 'Operator action', tone: 'fg' },
-    body: resolution.summary,
-    next: resolution.nextAction ? { label: 'NEXT', text: resolution.nextAction } : null,
-    note,
-  };
 }
 
 /** Which Troubleshoot & fix state a failed web deploy is in. `partly` is Convex deployed and Vercel failed. */
@@ -206,11 +133,13 @@ export function troubleshootRowRetry(state: TroubleshootState): boolean {
  * project page and in the Deploy modal. Any staff member gets the same card:
  * Troubleshoot & fix, Stop run, Approve fix and Retry on a transient outage
  * are open to all staff. `sha` is the short commit of the failed run, `took`
- * the diagnosis time as words.
+ * the diagnosis time as words. `mac` is a failed Mac app release: its
+ * transient outage points at Retry Mac release, which stays Peter's, so the
+ * card has no Retry of its own there.
  */
 export function troubleshootCopy(
   resolution: DeployResolutionView | null,
-  { narrow, partly, sha, took }: { narrow: boolean; partly: boolean; sha: string; took: string | null },
+  { narrow, partly, sha, took, mac = false }: { narrow: boolean; partly: boolean; sha: string; took: string | null; mac?: boolean },
 ): DeployClaudeCopy {
   const state = troubleshootState(resolution, partly);
   const base: DeployClaudeCopy = {
@@ -297,6 +226,20 @@ export function troubleshootCopy(
       note: narrow
         ? 'Once the fix merges, the Portal redeploys by itself if main holds nothing new except the fix.'
         : 'Once the fix merges, the Portal redeploys by itself if main holds nothing new except the fix. Otherwise press Deploy to main.',
+    };
+  }
+  if (state === 'transient' && mac) {
+    return {
+      ...base,
+      category: { label: 'Transient', tone: 'warning' },
+      body: done.summary,
+      next: {
+        label: 'NEXT',
+        text: narrow
+          ? `Press Retry Mac release. It rebuilds the Mac app from ${sha}.`
+          : `Press Retry Mac release. It rebuilds the Mac app from ${sha}. Web stays as deployed. No runner is needed.`,
+      },
+      note: diagnosed('Nothing was changed.'),
     };
   }
   if (state === 'transient') {

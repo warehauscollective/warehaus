@@ -273,9 +273,9 @@ export function DeployModalContent({
  * holds, keeps the ticked targets, and hands Deploy to main and Retry back to
  * DeployToMain, which calls `deploys.start`, `deploys.retry` and, for a
  * failed Mac app release, `deploys.retryMac` (Retry Mac release, Peter only).
- * On a failed web deploy the TROUBLESHOOT & FIX card asks for a diagnosis,
- * and the footer approves its plan or opens the Deploy fix while it is open.
- * A failed Mac app release keeps the CLAUDE card.
+ * On a failed deploy, web or Mac app release, the TROUBLESHOOT & FIX card asks
+ * for a diagnosis, and the footer approves its plan or opens the Deploy fix
+ * while it is open.
  */
 export function DeployModal({
   view,

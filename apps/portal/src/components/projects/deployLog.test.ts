@@ -167,11 +167,11 @@ describe('DeployModalContent', () => {
     assert.match(html, />Retry Mac release</);
   });
 
-  it('a failed web deploy offers Troubleshoot & fix beside its retry; a Mac release keeps Resolve with Claude', () => {
+  it('a failed deploy, web or Mac app release, offers Troubleshoot & fix beside its retry', () => {
     for (const [state, retry, label] of [
       ['failed', 'Retry', 'Troubleshoot &amp; fix'],
       ['partly', 'Retry', 'Troubleshoot &amp; fix'],
-      ['failed-mac-web-done', 'Retry Mac release', 'Resolve with Claude'],
+      ['failed-mac-web-done', 'Retry Mac release', 'Troubleshoot &amp; fix'],
     ] as const) {
       const html = render(state);
       assert.match(html, /data-claude-state="(offer|partly)"/);
@@ -179,6 +179,7 @@ describe('DeployModalContent', () => {
       assert.match(html, new RegExp(`>${retry}<`));
     }
     assert.match(render('failed'), />TROUBLESHOOT &amp; FIX</);
+    assert.match(render('failed-mac-web-done'), />TROUBLESHOOT &amp; FIX</);
     for (const state of ['ready', 'running', 'mac-only-zero'] as const) assert.doesNotMatch(render(state), /deploy-claude/);
   });
 

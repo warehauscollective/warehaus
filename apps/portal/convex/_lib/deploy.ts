@@ -8,11 +8,9 @@
 
 import {
   APPROVE_FIX,
-  deployClaudeCopy,
   fixStillOpen,
   isResolutionFixture,
   OPEN_DEPLOY_FIX,
-  OPEN_FIX_MILESTONE,
   RESOLUTION_FIXTURE_STATES,
   resolutionFixture,
   TROUBLESHOOT_COUNTER,
@@ -859,7 +857,7 @@ function webFailureCause(run: NonNullable<DeploySummary['run']>): string {
 export function deployPanelCopy(view: DeploySummary | null | undefined, narrow: boolean): DeployPanelCopy | null {
   const run = view?.run;
   if (!view || !run || run.status !== 'failed' || macReleaseFailed(run)) return null;
-  const card = webTroubleshootCopy(view, run, narrow);
+  const card = troubleshootCardCopy(view, run, narrow);
   return {
     state: card.state as TroubleshootState,
     cause: webFailureCause(run),
@@ -870,10 +868,10 @@ export function deployPanelCopy(view: DeploySummary | null | undefined, narrow: 
   };
 }
 
-function webTroubleshootCopy(view: DeploySummary, run: NonNullable<DeploySummary['run']>, narrow: boolean): DeployClaudeCopy {
+function troubleshootCardCopy(view: DeploySummary, run: NonNullable<DeploySummary['run']>, narrow: boolean): DeployClaudeCopy {
   const { resolution } = view;
   const took = resolution?.tookMs != null ? deployDurationLabel(resolution.tookMs) : null;
-  return troubleshootCopy(resolution, { narrow, partly: run.partlyDeployed, sha: run.sha, took });
+  return troubleshootCopy(resolution, { narrow, partly: run.partlyDeployed, sha: run.sha, took, mac: macReleaseFailed(run) });
 }
 
 function milestonesPhrase(count: number): string {
@@ -939,7 +937,7 @@ export type DeployDialogCopy = {
     link: { label: string; href: string } | null;
   } | null;
   note: { icon: 'InfoCircle' | 'Refresh'; text: string } | null;
-  /** The CLAUDE card, on a failed run only. */
+  /** The TROUBLESHOOT & FIX card, on a failed run only. */
   claude: DeployClaudeCopy | null;
   /** Set when the primary button opens the fix milestone instead of retrying. */
   fixMilestoneId: string | null;
@@ -1087,36 +1085,23 @@ export function deployDialogCopy(view: DeploySummary, narrow: boolean, ticked: b
   const copy = deployStateCopy(view, narrow, ticked);
   const run = view.run;
   if (run?.status !== 'failed') return { ...copy, claude: null, fixMilestoneId: null, footer: null };
-  const { resolution } = view;
-  if (!macReleaseFailed(run)) return webFailedDialog(view, run, copy, narrow);
-  const took = resolution?.tookMs != null ? deployDurationLabel(resolution.tookMs) : null;
-  const claude = deployClaudeCopy(resolution, { narrow, isPeter: view.isPeter, took });
-  const fix = resolution?.fix;
-  // Until the fix ships a retry fails the same way, so the fix milestone takes the place of Retry.
-  if (!fix || !fixStillOpen(resolution)) return { ...copy, claude, fixMilestoneId: null, footer: null };
-  return {
-    ...copy,
-    claude,
-    note: null,
-    fixMilestoneId: fix.id,
-    footer: 'open-fix',
-    primary: copy.primary ? { label: OPEN_FIX_MILESTONE, disabled: false, loading: false } : null,
-  };
+  return failedDialog(view, run, copy, narrow);
 }
 
 /**
- * A failed web deploy with the TROUBLESHOOT & FIX card. The footer's primary
- * follows the card: Approve fix on a plan, Open Deploy fix while the fix is
- * open, and Retry otherwise. Approve fix, Open Deploy fix and Retry on a
- * transient outage are open to any staff member; the other Retry stays Peter's.
+ * A failed deploy, web or Mac app release, with the TROUBLESHOOT & FIX card.
+ * The footer's primary follows the card: Approve fix on a plan, Open Deploy
+ * fix while the fix is open, and Retry or Retry Mac release otherwise.
+ * Approve fix, Open Deploy fix and Retry on a web transient outage are open to
+ * any staff member; the other Retry and Retry Mac release stay Peter's.
  */
-function webFailedDialog(
+function failedDialog(
   view: DeploySummary,
   run: NonNullable<DeploySummary['run']>,
   copy: Omit<DeployDialogCopy, 'claude' | 'fixMilestoneId' | 'footer'>,
   narrow: boolean,
 ): DeployDialogCopy {
-  const claude = webTroubleshootCopy(view, run, narrow);
+  const claude = troubleshootCardCopy(view, run, narrow);
   const fix = view.resolution?.fix ?? null;
   const fixOpen = claude.state === 'fix-open' && fix != null && fixStillOpen(view.resolution);
   if (claude.state === 'plan-ready') {
@@ -1125,7 +1110,7 @@ function webFailedDialog(
   if (fixOpen) {
     return { ...copy, claude, note: null, fixMilestoneId: fix.id, footer: 'open-fix', primary: { label: OPEN_DEPLOY_FIX, disabled: false, loading: false } };
   }
-  if (claude.state === 'transient' && !copy.primary) {
+  if (claude.state === 'transient' && !copy.primary && !macReleaseFailed(run)) {
     return { ...copy, claude, fixMilestoneId: null, footer: 'retry', primary: { label: DEPLOY_RETRY, disabled: false, loading: false } };
   }
   return { ...copy, claude, fixMilestoneId: null, footer: copy.primary ? 'retry' : null };
