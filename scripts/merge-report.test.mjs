@@ -121,13 +121,20 @@ test('the jobs that run branch code hold no secret, no token, no environment and
 test('the Mac supervisor tests run on the merged code when the Mac app or the runner changes', () => {
   const mac = job('mac-check');
   assert.match(mac, /runs-on: macos-15/);
-  assert.match(mac, /git diff --name-only origin\/main\.\.\.HEAD/);
+  assert.match(mac, /git diff --name-only "\$CHECK_MAIN"\.\.\.HEAD/);
   assert.match(mac, /apps\/mac\/\|tools\/runner\/\|packages\/native-bridge\/swift\//);
   assert.match(mac, /cd apps\/mac && swift test/);
   assert.match(mac, /Mac supervisor tests failed on the branch merged with main\./);
   assert.match(mac, /kind: \$\{\{ steps\.test\.outcome == 'failure' && 'checks'/);
   const merge = job('merge');
   assert.match(merge, /needs: \[start, check, mac-check\]/);
+  // The Mac job tests the commits the check job picked, never its own read of main.
+  assert.match(mac, /needs: \[start, check\]/);
+  assert.match(mac, /ref: \$\{\{ needs\.check\.outputs\.head \}\}/);
+  assert.doesNotMatch(mac, /rev-parse origin\/main|origin\/main\.\.\./);
+  assert.match(mac, /merge --no-ff --no-edit "\$main"/);
+  assert.match(mac, /main="\$CHECK_MAIN"/);
+  assert.match(mac, /\[ "\$tree" = "\$CHECK_TREE" \] \|\| fail/);
   // A Mac test failure is a failed check: the Portal sends the milestone back to Building.
   assert.match(merge, /checks\) fail checks "\$\(printf '%s' "\$\{MAC_REASON/);
   // The merge pushes only the tree both check jobs tested.
