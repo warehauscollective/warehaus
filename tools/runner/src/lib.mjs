@@ -1,5 +1,6 @@
 // Pure helpers for the runner. No network, no child processes, no file writes.
 // RUNNER_ID_PATTERN and the deployment names must match apps/portal/convex/_lib/agentRun.ts.
+import { PROJECT_SECTION_KEYS, contextSection, contextSectionsBlock, fenceUntrusted, fill, fillPrompt, hasAgentContext } from './promptFill.mjs';
 import { COMPLETE_STATUSES, PLAN_TASKS_MAX, PLAN_TASKS_MIN, RUN_CAUSES, appUpdatePhase, cleanupRequests, isMilestoneBranch, outputTail } from '../../../packages/runner-protocol/index.mjs';
 
 export const RUNNER_ID_PATTERN = /^[a-z0-9][a-z0-9-]{1,39}$/;
@@ -462,10 +463,7 @@ export function childEnv(parent, extra) {
 }
 
 /** Milestone text is data. Fence markers inside it are stripped so it cannot close the fence. */
-export function fenceUntrusted(label, value) {
-  const text = String(value ?? '').replaceAll('<<<', '').replaceAll('>>>', '');
-  return `<<<${label}>>>\n${text}\n<<<END ${label}>>>`;
-}
+export { fenceUntrusted };
 
 /** Folder name for a milestone worktree: the branch with slashes turned into hyphens. */
 export function worktreeName(branch) {
@@ -506,10 +504,6 @@ export function cloneFailedReason(repo) {
 
 /** Only `milestone/<slug>` branches are ever created or pushed. The rule lives in the protocol. */
 export { isMilestoneBranch };
-
-function fill(template, values) {
-  return template.replace(/\{\{(\w+)\}\}/g, (_, key) => (key in values ? String(values[key]) : ''));
-}
 
 function goalLines(goals) {
   return goals && goals.length > 0 ? goals.map((goal) => `- ${goal}`).join('\n') : '- (none written)';
@@ -575,18 +569,23 @@ export function designSystemProtocolBlock(protocol) {
   return ['~~~~markdown', text.replaceAll('~~~~', '~~~'), '~~~~'].join('\n');
 }
 
-export function taskKindRules(kind, milestone = {}) {
+/**
+ * The design task's rules with its design-system file and protocol. The claim's
+ * Agent context (`context`) supplies both when it has them; an older Portal
+ * sends them on the milestone.
+ */
+export function taskKindRules(kind, milestone = {}, context = null) {
   if (kind !== 'design') return '';
   return [
     DESIGN_TASK_RULES,
     '',
     '### Design-system file',
     '',
-    designSystemLinkBlock(milestone),
+    contextSection(context, 'designSystem') || designSystemLinkBlock(milestone),
     '',
     '### Design-system protocol',
     '',
-    designSystemProtocolBlock(milestone?.designSystemProtocol),
+    contextSection(context, 'protocol') || designSystemProtocolBlock(milestone?.designSystemProtocol),
   ].join('\n');
 }
 
@@ -599,8 +598,6 @@ export function briefBlock(brief) {
   return text ? fenceUntrusted('BRIEF', text) : '';
 }
 
-const BRIEF_SECTION = /\n## Milestone brief\n[\s\S]*?(?=\n## |$)/;
-const SOURCES_SECTION = /\n## Sources\n[\s\S]*?(?=\n## |$)/;
 
 const SOURCE_KIND_LABELS = { figma: 'Figma', doc: 'Doc', other: 'Other' };
 
@@ -629,12 +626,34 @@ export function sourcesBlock(sources) {
   return lines.length ? fenceUntrusted('SOURCES', lines.join('\n')) : '';
 }
 
-function fillWithBrief(template, values, brief, sources) {
-  const block = briefBlock(brief);
-  const sourceList = sourcesBlock(sources);
-  let source = block ? template : template.replace(BRIEF_SECTION, '');
-  if (!sourceList) source = source.replace(SOURCES_SECTION, '');
-  return fill(source, { ...values, brief: block, sources: sourceList });
+/** Template sections dropped when the slot they hold is empty. */
+const OPTIONAL_SECTIONS = Object.freeze({
+  Project: 'projectContext',
+  'Milestone brief': 'brief',
+  Sources: 'sources',
+  'Milestone resources': 'resources',
+});
+
+/**
+ * The context slots a milestone prompt shares: the project sections, the
+ * brief, the sources and the milestone resources. With Agent context on the
+ * claim (ADR-0016) the project, sources and resources come from its sections;
+ * without it there is no project block or resources, and the sources come from
+ * the milestone, as before. The brief stays the milestone's own field.
+ */
+export function milestoneContextValues(work) {
+  const context = work?.context;
+  const withContext = hasAgentContext(context);
+  return {
+    projectContext: contextSectionsBlock(context, PROJECT_SECTION_KEYS),
+    brief: briefBlock(work?.milestone?.brief),
+    sources: withContext ? contextSection(context, 'sources') : sourcesBlock(work?.milestone?.sources),
+    resources: contextSection(context, 'resources'),
+  };
+}
+
+function fillMilestonePrompt(template, values, work) {
+  return fillPrompt(template, { ...milestoneContextValues(work), ...values }, OPTIONAL_SECTIONS);
 }
 
 // Stops before {{kindRules}}: the template is cut before it is filled, so the design rules' own heading is not there yet.
@@ -654,10 +673,10 @@ export function rerunAnswerBlock(answer) {
 
 export function taskPrompt(template, work) {
   const answer = rerunAnswerBlock(work.task.answer);
-  return fillWithBrief(answer ? template : template.replace(ANSWER_SECTION, ''), {
+  return fillMilestonePrompt(answer ? template : template.replace(ANSWER_SECTION, ''), {
     rerunAnswer: answer,
     designApproval: designApprovalLine(work.milestone.designApprovedAt),
-    kindRules: taskKindRules(work.task.kind, work.milestone),
+    kindRules: taskKindRules(work.task.kind, work.milestone, work.context),
     milestoneName: fenceUntrusted('NAME', work.milestone.name),
     objective: fenceUntrusted('OBJECTIVE', work.milestone.objective),
     // A task with its own detail carries only that. The goals list is for a task with none.
@@ -667,16 +686,16 @@ export function taskPrompt(template, work) {
     taskTrailerRule: portalTaskTrailer(work.task.id) ? ` End every commit message with the line \`${portalTaskTrailer(work.task.id)}\`.` : '',
     taskTitle: fenceUntrusted('TITLE', work.task.title),
     taskDetail: fenceUntrusted('DETAIL', work.task.detail || '(no extra detail)'),
-  }, work.milestone.brief, work.milestone.sources);
+  }, work);
 }
 
 export function planPrompt(template, work) {
-  return fillWithBrief(template, {
+  return fillMilestonePrompt(template, {
     milestoneName: fenceUntrusted('NAME', work.milestone.name),
     objective: fenceUntrusted('OBJECTIVE', work.milestone.objective),
     goals: fenceUntrusted('GOALS', goalLines(work.milestone.goals)),
-    designSystem: designSystemLinkBlock(work.milestone),
-  }, work.milestone.brief, work.milestone.sources);
+    designSystem: contextSection(work.context, 'designSystem') || designSystemLinkBlock(work.milestone),
+  }, work);
 }
 
 /**
@@ -806,12 +825,11 @@ export function grillPrompt(template, work) {
         ...(briefBlock(milestone.brief) ? ['', `Milestone brief so far:\n${briefBlock(milestone.brief)}`] : []),
       ].join('\n')
     : `Project: ${fenceUntrusted('PROJECT', project.name ?? '')}`;
-  const context = session.context == null ? '(none)' : typeof session.context === 'string' ? session.context : JSON.stringify(session.context, null, 2);
   return fill(template, {
     instructions: fenceUntrusted('INSTRUCTIONS', session.instructions ?? ''),
     targetLine: isMilestone ? 'one milestone of the project' : 'the whole project',
     target,
-    context: fenceUntrusted('CONTEXT', context),
+    context: grillContextBlock(work),
     history: fenceUntrusted('HISTORY', session.history || 'No rounds yet.'),
     round: String(session.round ?? 1),
     maxRounds: String(session.maxRounds ?? 12),
@@ -819,6 +837,21 @@ export function grillPrompt(template, work) {
     saveRules: isMilestone ? MILESTONE_SAVE_RULES : PROJECT_SAVE_RULES,
     finish: session.finish === true ? GRILL_FINISH_BLOCK : '',
   });
+}
+
+/** The grill target already shows the milestone and its brief, so its context leaves them out. */
+const GRILL_CONTEXT_KEYS = Object.freeze([...PROJECT_SECTION_KEYS, 'sources', 'designSystem', 'resources']);
+
+/**
+ * The grilling prompt's project context. With Agent context on the claim
+ * (ADR-0016) it is the module's sections, within the 40k grilling budget;
+ * an older Portal sends the whole project context on the session instead.
+ */
+export function grillContextBlock(work) {
+  if (hasAgentContext(work?.context)) return contextSectionsBlock(work.context, GRILL_CONTEXT_KEYS) || '(none)';
+  const raw = work?.session?.context;
+  const context = raw == null ? '(none)' : typeof raw === 'string' ? raw : JSON.stringify(raw, null, 2);
+  return fenceUntrusted('CONTEXT', context);
 }
 
 /** Staff pressed Finish grilling: no more questions, only the closing summary. */
