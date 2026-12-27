@@ -228,3 +228,7 @@ Docs: `tools/runner/README.md` ("Local previews" and "Runner setup") and `tools/
 ## Amendment, 2026-12-27: runner job queue (protocol 11)
 
 Decided, not built yet: runners take work from one queue of runner jobs, with one claim and one report route, and a stalled run goes back to the queue once before Blocked. Protocol 10 runners keep the old routes for one release. See ADR-0015.
+
+## Amendment, 2026-12-27: runner workspace
+
+Decided, not built yet: before every job that reads code the runner resets its worktree to the milestone branch on GitHub, saving any leftover edits to a local ref, and a usage-limit release pushes a WIP commit instead of leaving work uncommitted. See ADR-0017.

@@ -196,6 +196,10 @@ _Avoid_: task (that is a milestone's work item), ticket, work item
 What a runner job's prompt is told about its project and milestone: the project brief, glossary, decisions, milestone brief, sources, design-system file and resources, chosen per job kind within a budget. The Context tab and the MCP read the full view.
 _Avoid_: prompt context, project context dump, payload
 
+**Runner workspace**:
+A runner's working copy of one milestone branch on one Mac. Before every job it is reset to the branch tip on GitHub; edits it finds left over are saved aside where staff can see them, never carried into the next job.
+_Avoid_: worktree (the git mechanism), clone, checkout
+
 **Planning run**:
 The read-only runner job that reads a milestone and its repository and drafts 3 to 10 tasks for staff to review. It never changes code and always uses Claude Code.
 _Avoid_: planner job, auto-plan
