@@ -48,6 +48,28 @@ The runner works one task at a time on each milestone, and with `--parallel N` u
 
 The runner never sets Shipped and never merges. Peter moving a milestone with an open pull request to Shipped in the Portal starts the merge (`.github/workflows/portal-merge.yml`, ADR-0009): the workflow squash-merges the pull request and deletes the branch on GitHub, and the Portal posts the deploy instructions on the milestone. Other staff, the staff API and bots are refused with "Only Peter can ship". A milestone with no pull request keeps the plain move: staff set Shipped when every task that is not Parked is Done, subtasks included. A pull request merged on GitHub outside the Portal still moves the milestone to Shipped.
 
+### Agent context (ADR-0016)
+
+What a prompt is told about its project and milestone comes from one module in the Portal, `apps/portal/convex/_lib/agentContext.ts` (Convex reads in `agentContextStore.ts`). Every claim payload carries its sections on an additive `context` field: `{ kind, budget, chars, sections: [{ key, title, text, omitted?, cut? }] }`. There was no runner protocol bump: an older runner ignores the field.
+
+| Kind | Project brief | Glossary | Decisions | Milestone | Sources | Design-system file | Protocol | Resources | Budget |
+|---|---|---|---|---|---|---|---|---|---|
+| Planning | full | yes | yes | yes | yes | yes | no | yes | 16k |
+| Build task | short | yes | no | yes | yes | no | no | yes | 6k |
+| Design task | short | yes | no | yes | yes | yes | yes | yes | 6k plus the protocol |
+| Design check | no | no | no | yes | no | yes | no | no | 6k |
+| Cursor build | short | yes | no | yes | yes | if visual | no | yes | 6k |
+| Assist | full | yes | no | form text | no | no | no | no | 6k |
+| Grilling | full | yes | yes | yes | yes | yes | no | yes | 40k |
+
+- Short is the brief's first set field, at most 1,500 characters. Resources are a title and link only, at most 30.
+- Sections always come in one order, most stable first, so prompt caching reuses the opening: protocol, project brief, glossary, decisions, milestone, sources, design-system file, resources, task.
+- The budget counts characters of section text; the protocol is outside it. Over budget, the glossary and decisions are trimmed first and share what the other sections leave: the glossary keeps terms named in the milestone or task text first, then the rest alphabetically; decisions keep the newest first. A trimmed section ends "N more: call get_project_context". Only when the other sections alone are over budget is the longest one cut, ending "(cut to fit: call get_project_context)".
+- The design-system file is the source link marked as the design system file on Project Details. With none marked, the section lists the project's Figma sources. The Context tab and MCP `get_project_context` read the same rule (`designSystemView`).
+- The protocol goes only to design tasks. The claim's old `milestone.designSystemProtocol` stays on design tasks for one release, for older runners.
+
+The templates stay here in `prompts/*.md`. `src/promptFill.mjs` is the one fill function every prompt builder uses: it fences each section as untrusted (the protocol, Portal text, goes in a plain markdown fence), fills the `{{slots}}`, and drops a `## Heading` whose slot is empty. A claim with no `context` (an older Portal) falls back to the milestone fields, as before. To change what a kind gets or its budget, change `AGENT_CONTEXT_RULES` in the Portal; no runner release is needed.
+
 ### Edits pushed from Mogbot
 
 Peter can push commits to a milestone branch from Mogbot while the milestone is Building or Ready to Ship. Before each run on a branch whose worktree already exists, the runner runs `git fetch origin <branch>` and, when origin is ahead, `git merge --ff-only origin/<branch>` in the worktree, so his commits are kept and the runner's next push is a plain fast-forward. It never forces, resets or rebases. If origin moved and the worktree has uncommitted changes, or the local branch and origin have diverged, the run is blocked with "The milestone branch moved on origin and cannot fast-forward" and waits on Peter instead of overwriting his edits.
@@ -366,4 +388,4 @@ This section records each dry run of the runner on shared dev. To add a later ru
 npm run test:runner
 ```
 
-The main files: `src/lib.test.mjs` for the pure helpers, `src/designCheck.test.mjs` for the design check's rules, `src/deployResolve.test.mjs` for the deploy diagnosis and its guard, `src/cursorFlow.test.mjs` for the Cursor branch flow and the manual check script against a throwaway repository, `src/clone.test.mjs` for the runner's own clones and the fast-forward of an existing worktree before a run, and `src/preview.test.mjs` for the local preview manager (ports, the limit of 2, change-only reports, stops, the production guard, installs only on a lockfile change). `node --test scripts/preview-pr.test.mjs` covers `preview:pr` and its follow mode. Portal CI runs them.
+The main files: `src/lib.test.mjs` for the pure helpers, `src/promptFill.test.mjs` for the shared prompt fill (every prompt builder against one fixed set of Agent context sections, and the fallback without them), `src/designCheck.test.mjs` for the design check's rules, `src/deployResolve.test.mjs` for the deploy diagnosis and its guard, `src/cursorFlow.test.mjs` for the Cursor branch flow and the manual check script against a throwaway repository, `src/clone.test.mjs` for the runner's own clones and the fast-forward of an existing worktree before a run, and `src/preview.test.mjs` for the local preview manager (ports, the limit of 2, change-only reports, stops, the production guard, installs only on a lockfile change). `node --test scripts/preview-pr.test.mjs` covers `preview:pr` and its follow mode. Portal CI runs them. The Agent context module's own tests are `apps/portal/convex/_lib/agentContext.test.ts` (each kind's row, the budgets and the trim order).

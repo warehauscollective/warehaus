@@ -121,7 +121,7 @@ Decided by Peter, 2026-11-25. Full record: `docs/adr/0006-multi-platform-portal.
 
 Every Warehaus project is designed in its own Figma **design-system file**, laid out and changed by the **design-system protocol** the Portal serves. Read it before any design task or Figma edit: MCP `get_design_system_protocol`, or `GET /api/v1/context/design-system`. Source: `apps/portal/convex/_lib/designSystemProtocol.ts`. Decision: ADR-0012 (amends ADR-0006). Do not restate the protocol here.
 
-A project's design-system file is the one Figma source link marked as the design system file on its **Project Details** tab in the Portal. Staff add and mark it there. The Context tab shows it read-only with a link to Project Details and has no editor of its own. `get_project_context` returns it as `designSystemUrl`, and the planner, runner design tasks and the Product Design Lead check all take it from there. When a project has Figma source links but none is marked, staff see a prompt to pick one and design tasks are told which links exist.
+A project's design-system file is the one Figma source link marked as the design system file on its **Project Details** tab in the Portal. Staff add and mark it there. The Context tab shows it read-only with a link to Project Details and has no editor of its own. That is the only design-system rule (ADR-0016; the old `projects.designSystemUrl` field is gone). The Agent context module applies it for everyone: `get_project_context` returns it as `designSystemUrl` and `designSystem`, and the planner, design tasks, Cursor builds on a visual milestone, grilling and the Product Design Lead check get it in their prompt context. When a project has Figma source links but none is marked, staff see a prompt to pick one and those prompts list the Figma sources instead.
 
 The Portal's design-system file is **[Warehaus Portal Design System](https://www.figma.com/design/E9GFLqViSvJOhiykGlZP62/Warehaus-Portal-Design-System?node-id=1-14)** (file key `E9GFLqViSvJOhiykGlZP62`), set up from the Warehaus starter template and marked as the design system file in the Warehaus Portal project's Project Details source links. Design all Portal work there.
 
@@ -154,6 +154,10 @@ Warehaus Studio file key: `TS3DcaCgrIdYf0jhvnMy3k`. Sign-up and invite screens a
 - Copy in the build matches the frame, character for character. When the two differ, say so on the milestone. Do not pick one quietly.
 - Moves out of Warehaus Studio go in `docs/design/figma-id-map.md`.
 
+
+## Agent context
+
+What a runner job's prompt is told about its project and milestone comes from one module, `apps/portal/convex/_lib/agentContext.ts` (ADR-0016; glossary term "Agent context"). It picks the sections per job kind (planning, build task, design task, design check, Cursor build, assist, grilling) in one fixed order, most stable first, within a character budget (planning 16k, tasks and assist 6k, grilling 40k), trimming the glossary (named terms kept first) and decisions (newest kept first) before anything else. The design-system protocol goes only to design tasks; milestone resources go in as title and link. The claim payload carries it on `context`; the runner fills its templates from it with `tools/runner/src/promptFill.mjs`. MCP `get_project_context` and the Context tab read the same module's full view, untrimmed. The matrix and trim rules are in `tools/runner/README.md`, "Agent context". Do not pick prompt context anywhere else: change `AGENT_CONTEXT_RULES`.
 
 ## Testing Convex handlers
 

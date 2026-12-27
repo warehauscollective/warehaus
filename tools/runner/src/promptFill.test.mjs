@@ -126,3 +126,42 @@ describe('prompts filled from Agent context', () => {
     assert.doesNotMatch(older, /Design-system file\.|Project\. /);
   });
 });
+
+describe('one fill function over one fixed set of sections', () => {
+  const task = { id: 'k1', order: 4, title: 'Build the card', detail: 'Edit card.tsx', kind: 'build' };
+  const builders = {
+    planning: () => planPrompt(read('../prompts/plan-milestone.md'), { milestone, context }),
+    buildTask: () => taskPrompt(read('../prompts/task.md'), { milestone, task, context }),
+    designTask: () => taskPrompt(read('../prompts/task.md'), { milestone, task: { ...task, kind: 'design' }, context }),
+    designCheck: () =>
+      designCheckPrompt(read('../prompts/design-check.md'), { milestone, check: { iteration: 1, figmaFrameUrls: [] }, context }, {}),
+    cursorBuild: () => cursorBuildPrompt('', { milestone, repo: 'o/r', tasks: [{ id: 't1', title: 'Build', detail: '' }], context }),
+    grilling: () =>
+      grillPrompt(read('../prompts/grill.md'), {
+        session: { target: 'milestone', project: { name: 'Portal' }, milestone, instructions: 'Grill' },
+        context,
+      }),
+  };
+
+  for (const [kind, build] of Object.entries(builders)) {
+    it(`${kind}: every slot filled, each section at most once, untrusted text fenced`, () => {
+      const prompt = build();
+      assert.doesNotMatch(prompt, /\{\{\w+\}\}/);
+      for (const { key, text } of context.sections) {
+        const count = prompt.split(text.replaceAll('<<<', '').replaceAll('>>>', '').replaceAll('~~~~', '~~~')).length - 1;
+        assert.ok(count <= 1, `${kind}: ${key} appears ${count} times`);
+      }
+      assert.doesNotMatch(prompt, /<<<x>>>/);
+    });
+  }
+
+  it('only the design task prompt carries the protocol', () => {
+    for (const [kind, build] of Object.entries(builders)) {
+      assert.equal(build().includes('Build bottom up.'), kind === 'designTask', kind);
+    }
+  });
+
+  it('the design check prompt carries the design-system link', () => {
+    assert.match(builders.designCheck(), /DS: https:\/\/www\.figma\.com\/design\/ds\/DS/);
+  });
+});

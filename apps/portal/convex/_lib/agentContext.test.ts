@@ -120,6 +120,58 @@ describe('agent context matrix (ADR-0016)', () => {
   });
 });
 
+describe('every kind gets its matrix row (ADR-0016, decision 2)', () => {
+  // A full input: every section has something to give. The design check and
+  // grilling carry no task; assist has its form text.
+  const rows: Record<AgentContextKind, { keys: string[]; brief: 'full' | 'short' | 'none' }> = {
+    planning: { keys: ['projectBrief', 'glossary', 'decisions', 'milestone', 'sources', 'designSystem', 'resources'], brief: 'full' },
+    buildTask: { keys: ['projectBrief', 'glossary', 'milestone', 'sources', 'resources'], brief: 'short' },
+    designTask: { keys: ['protocol', 'projectBrief', 'glossary', 'milestone', 'sources', 'designSystem', 'resources'], brief: 'short' },
+    designCheck: { keys: ['milestone', 'designSystem'], brief: 'none' },
+    cursorBuild: { keys: ['projectBrief', 'glossary', 'milestone', 'sources', 'resources'], brief: 'short' },
+    assist: { keys: ['projectBrief', 'glossary', 'milestone'], brief: 'full' },
+    grilling: { keys: ['projectBrief', 'glossary', 'decisions', 'milestone', 'sources', 'designSystem', 'resources'], brief: 'full' },
+  };
+
+  for (const kind of AGENT_CONTEXT_KINDS) {
+    it(kind, () => {
+      const ctx = buildAgentContext(input(kind, { task: null, formText: 'Form text' }));
+      assert.deepEqual(ctx.sections.map((s) => s.key), rows[kind].keys);
+      const brief = ctx.sections.find((s) => s.key === 'projectBrief');
+      if (rows[kind].brief === 'none') assert.equal(brief, undefined);
+      if (rows[kind].brief === 'short') assert.equal(brief?.text, 'Goal: Run the studio.');
+      if (rows[kind].brief === 'full') assert.equal(brief?.text, 'Goal: Run the studio.\n\nWho it is for: Staff.');
+      const milestone = ctx.sections.find((s) => s.key === 'milestone')!;
+      if (kind === 'assist') assert.equal(milestone.text, 'Form text');
+      else assert.match(milestone.text, /^Name: Agent context[\s\S]*Brief:\nSettled\.$/);
+    });
+  }
+
+  it('a task, when there is one, comes last', () => {
+    for (const kind of ['planning', 'buildTask', 'designTask', 'cursorBuild'] as const) {
+      const got = keys(kind);
+      assert.equal(got[got.length - 1], 'task', kind);
+    }
+  });
+
+  it('the design check gets its design-system link', () => {
+    const ctx = buildAgentContext(input('designCheck', { task: null }));
+    assert.equal(ctx.sections.find((s) => s.key === 'designSystem')?.text, 'DS: https://www.figma.com/design/KEY1/DS');
+    const unmarked = input('designCheck', { task: null, project: { name: 'Portal', sourceLinks: [links[0]] } });
+    const text = buildAgentContext(unmarked).sections.find((s) => s.key === 'designSystem')!.text;
+    assert.match(text, /No design-system file is marked\. The Figma sources:\n- DS: https:\/\/www\.figma\.com\/design\/KEY1\/DS/);
+  });
+
+  it('a non-design task gets no protocol even when one is offered; a design task gets it verbatim', () => {
+    for (const kind of ['buildTask', 'cursorBuild', 'planning', 'designCheck'] as const) {
+      const ctx = buildAgentContext(input(kind, { protocol: 'p'.repeat(9_500) }));
+      assert.equal(ctx.sections.some((s) => s.key === 'protocol' || s.text.includes('ppppp')), false, kind);
+    }
+    const design = buildAgentContext(input('designTask'));
+    assert.deepEqual(design.sections[0], { key: 'protocol', title: 'Design-system protocol', text: 'PROTOCOL TEXT' });
+  });
+});
+
 describe('budgets and trimming', () => {
   it('stays inside the budget and keeps named terms first', () => {
     const terms = Array.from({ length: 400 }, (_, i) => ({ term: `Term ${String(i).padStart(3, '0')}`, definition: 'x'.repeat(40) }));
@@ -150,6 +202,46 @@ describe('budgets and trimming', () => {
     }));
     assert.ok(ctx.chars <= 40_000, String(ctx.chars));
     assert.equal(ctx.sections.find((s) => s.key === 'milestone')!.cut, true);
+  });
+
+  it('trims the glossary and decisions before any fixed section', () => {
+    const base = input('planning').projectContext!;
+    const terms = Array.from({ length: 300 }, (_, i) => ({ term: `Term ${String(i).padStart(3, '0')}`, definition: 'x'.repeat(40) }));
+    const decisions = Array.from({ length: 300 }, (_, i) => ({ number: i + 1, title: `D${i + 1}`, body: 'y'.repeat(40) }));
+    const ctx = buildAgentContext(input('planning', { projectContext: { ...base, terms, decisions } }));
+    assert.ok(ctx.chars <= 16_000, String(ctx.chars));
+    assert.ok(ctx.sections.every((s) => !s.cut), 'no fixed section is cut');
+    const glossary = ctx.sections.find((s) => s.key === 'glossary')!;
+    const decided = ctx.sections.find((s) => s.key === 'decisions')!;
+    assert.ok(glossary.omitted! > 0 && decided.omitted! > 0);
+    // Each gets about half of what the fixed sections leave.
+    assert.ok(Math.abs(glossary.text.length - decided.text.length) < 200);
+    const milestone = ctx.sections.find((s) => s.key === 'milestone')!;
+    assert.match(milestone.text, /Brief:\nSettled\.$/);
+  });
+
+  it('gives the glossary what decisions leave unused', () => {
+    const base = input('planning').projectContext!;
+    const terms = Array.from({ length: 400 }, (_, i) => ({ term: `Term ${String(i).padStart(3, '0')}`, definition: 'x'.repeat(40) }));
+    const ctx = buildAgentContext(input('planning', { projectContext: { ...base, terms } }));
+    const decided = ctx.sections.find((s) => s.key === 'decisions')!;
+    assert.equal(decided.text, '- 2. Second\n- 1. First: old');
+    assert.equal(decided.omitted, undefined);
+    assert.ok(ctx.chars > 15_000 && ctx.chars <= 16_000, String(ctx.chars));
+  });
+
+  it('drops the glossary and decisions to their notes before cutting a fixed section', () => {
+    const ctx = buildAgentContext(input('buildTask', {
+      milestone: { name: 'M', objective: 'o', goals: [], brief: 'b'.repeat(20_000) },
+    }));
+    const glossary = ctx.sections.find((s) => s.key === 'glossary')!;
+    assert.equal(glossary.text, `2 more: ${MORE_HINT}`);
+    const milestone = ctx.sections.find((s) => s.key === 'milestone')!;
+    assert.equal(milestone.cut, true);
+    assert.ok(milestone.text.endsWith(`(cut to fit: ${MORE_HINT})`));
+    assert.ok(ctx.chars <= 6_000, String(ctx.chars));
+    // The task survives whole.
+    assert.equal(ctx.sections.find((s) => s.key === 'task')!.text, 'Build it\n\nUse the runner job queue.');
   });
 
   it('does not count the protocol against the budget', () => {
