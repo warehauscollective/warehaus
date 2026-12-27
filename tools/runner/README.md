@@ -209,15 +209,41 @@ The Product Design Lead check (protocol 6, decision 0021). The Portal hands it o
 
 The build and the browser are stopped when the check ends, however it ends. The screenshots stay in the worktree under `.runner/design-check/` until the next check.
 
-### Setup file
+### Runner setup
 
-One file per repository on the runner's machine, readable by its user only:
+The check reads the repository's Runner setup (`src/runnerSetup.mjs`), the same one the local preview will read. It has two halves:
+
+- The **Setup recipe**, `.warehaus/runner.json` at the repository root, read from the milestone branch. It holds nothing secret:
+
+  ```json
+  {
+    "folder": "apps/web",
+    "install": "bun install",
+    "start": "bun run dev --port {port}",
+    "url": "http://127.0.0.1:{port}/",
+    "env": { "NEXT_PUBLIC_API_URL": "https://api.example.test" },
+    "secrets": ["SUPABASE_SERVICE_ROLE_KEY", "DESIGN_CHECK_EMAIL", "DESIGN_CHECK_PASSWORD"],
+    "designCheck": { "port": 3110, "signInPath": "/api/auth/sign-in/email", "themeStorage": "warehaus-theme" },
+    "noPreview": false
+  }
+  ```
+
+  `install` and `start` run in `folder` (default the root), split on spaces, with no shell. The runner picks the port and puts it wherever `{port}` appears, in `start`, `url` and env values, and passes `PORT` and `PORTAL_PORT`. `url` is a local address with `{port}`. `secrets` lists key names only. `designCheck.port` pins the check's port (the Portal's sign-in trusts 3110 only); without it the check takes a free port from 3200. With `"noPreview": true` there is no start or URL, and the check uses `designCheck.url`: a fixed address, or `"branch-preview"` for the link the Portal stores on the milestone (not built yet: the check ends as could not run). Unknown fields are refused.
+- The **Runner secrets**, `~/warehaus-runner/setup/<owner>/<name>.env` on the runner Mac, readable by its user only, one `KEY=value` line per key the recipe names. `DESIGN_CHECK_EMAIL` and `DESIGN_CHECK_PASSWORD` (both or neither) are a staff user on shared dev for the check to sign in as; they never go into the app's environment.
+
+A setup that names production `unique-turtle-383` anywhere is refused, for every repository. For `warehauscollective/warehaus` the runner also keeps the shared dev only guard in code: every Convex value must be shared dev `graceful-mastiff-960`, the preview needs `CONVEX_DEPLOYMENT` and `NEXT_PUBLIC_CONVEX_URL` on shared dev, and its design check URL can only be `"branch-preview"`.
+
+Without a complete Runner setup the check ends as could not run, with "This runner has no Runner setup for the repository".
+
+#### The old design check file, for one release
+
+When the recipe is missing, or names a secret this Mac does not have, the runner still reads the old file, and says so in the feed:
 
 ```
 ~/warehaus-runner/design-check/<owner>/<name>.env
 ```
 
-It holds the build's environment, the same names as `apps/portal/.env.local` for shared dev, plus the check's own settings. Without the file the check ends as could not run, with "This runner has no design check setup for the repository".
+It holds the build's environment, the same names as `apps/portal/.env.local` for shared dev, plus the check's own settings. The fallback goes in the release after this one.
 
 | Name | Default | What it is |
 |---|---|---|
@@ -244,7 +270,7 @@ Staff read the newest result, with a link to each screenshot, through `milestone
 
 ### Why a check could not run
 
-No setup file, no Chrome, a failed install, the port already in use, a build that did not start, a refused sign-in, or a result Claude did not return or that does not hold together. The reason goes to the feed. Claude's usage limit hands the check back instead: see [Claude's usage limit](#claudes-usage-limit).
+No Runner setup, no Chrome, a failed install, the port already in use, a build that did not start, a refused sign-in, or a result Claude did not return or that does not hold together. The reason goes to the feed. Claude's usage limit hands the check back instead: see [Claude's usage limit](#claudes-usage-limit).
 
 ## The deploy diagnosis
 

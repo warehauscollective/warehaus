@@ -13,7 +13,6 @@ import { basename, dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { findChrome, launchChrome, signIn } from './browser.mjs';
 import {
-  buildEnv,
   captureEnv,
   DESIGN_CHECK_DIR,
   DESIGN_CHECK_REASONS,
@@ -35,6 +34,7 @@ import { runInstall, runUninstall } from './install.mjs';
 import { repoTools } from './repo.mjs';
 import { hostedPreviews, previewManager, removePreviewWorktrees } from './preview.mjs';
 import { collectUsageLimits } from './usageLimits.mjs';
+import { BRANCH_PREVIEW, loadRunnerSetup, pickPort, resolveSetup, setupPort } from './runnerSetup.mjs';
 import { parseEnv } from '../../../scripts/preflight-portal-dev.mjs';
 import {
   deleteCursorKey,
@@ -696,9 +696,6 @@ async function doDesignCheck(config, work) {
     return true;
   };
 
-  const loaded = loadDesignCheckSetup(runnerHome, work.milestone.repo);
-  if (!loaded.ok) return couldNotRun(loaded.error);
-  const { setup } = loaded;
   const chromePath = findChrome();
   if (!chromePath) return couldNotRun(DESIGN_CHECK_REASONS.noChrome);
 
@@ -707,38 +704,61 @@ async function doDesignCheck(config, work) {
   git(dir, ['fetch', 'origin', work.milestone.branch, '--quiet']);
   git(dir, ['merge', '--ff-only', '--quiet', `origin/${work.milestone.branch}`]);
   const commit = git(dir, ['rev-parse', 'HEAD']).out;
+
+  // The Runner setup: the recipe from the branch just brought up to date, the secrets from this Mac.
+  const loaded = loadRunnerSetup(runnerHome, work.milestone.repo, dir);
+  if (!loaded.ok) return couldNotRun(loaded.problem === 'refused' ? loaded.error : DESIGN_CHECK_REASONS.noSetup);
+  if (loaded.source === 'legacy') say('Design check · using the old design check file. Move it to the Setup recipe and Runner secrets.');
+  const target = loaded.setup.designCheck;
+  if (target.kind === BRANCH_PREVIEW) return couldNotRun(DESIGN_CHECK_REASONS.branchPreview);
+  if (target.kind === 'none') return couldNotRun(DESIGN_CHECK_REASONS.noTarget);
+
   const out = join(dir, DESIGN_CHECK_DIR);
   rmSync(out, { recursive: true, force: true });
   mkdirSync(out, { recursive: true });
   writeFileSync(join(out, 'capture.mjs'), `import ${JSON.stringify(pathToFileURL(captureScript).href)};\n`);
 
-  const env = buildEnv(process.env, setup);
-  if (setup.install.length) {
-    say(`Installing · ${setup.install.join(' ')}`);
-    const install = startProcess(setup.install[0], setup.install.slice(1), { cwd: dir, env });
-    const unwatch = stops.watch(work.runId, () => install.stop());
-    const code = await install.exited;
-    unwatch();
-    if (stopped()) return STOPPED;
-    if (code !== 0) return couldNotRun(DESIGN_CHECK_REASONS.install);
+  // What the check needs from the setup, as one object: where the app is, how to sign in, the theme key.
+  let setup;
+  let server = null;
+  if (target.kind === 'url') {
+    setup = { url: target.url, email: target.email, password: target.password, signInPath: target.signInPath, themeStorage: target.themeStorage };
+  } else {
+    const fixed = setupPort(loaded.setup, null, { designCheck: true });
+    const port = fixed ?? (await pickPort(portInUse));
+    if (port == null || (fixed != null && (await portInUse(fixed)))) return couldNotRun(DESIGN_CHECK_REASONS.portBusy);
+    const run = resolveSetup(loaded.setup, port, dir);
+    setup = { ...run, email: target.email, password: target.password, signInPath: target.signInPath, themeStorage: target.themeStorage };
+    const env = { ...childEnv(process.env, {}), ...run.env };
+    if (run.install.length) {
+      say(`Installing · ${run.install.join(' ')}`);
+      const install = startProcess(run.install[0], run.install.slice(1), { cwd: run.cwd, env });
+      const unwatch = stops.watch(work.runId, () => install.stop());
+      const code = await install.exited;
+      unwatch();
+      if (stopped()) return STOPPED;
+      if (code !== 0) return couldNotRun(DESIGN_CHECK_REASONS.install);
+    }
+    if (await portInUse(port)) return couldNotRun(DESIGN_CHECK_REASONS.portBusy);
+    server = startProcess(run.start[0], run.start.slice(1), { cwd: run.cwd, env });
   }
-  if (await portInUse(setup.port)) return couldNotRun(DESIGN_CHECK_REASONS.portBusy);
 
   const profile = mkdtempSync(join(tmpdir(), 'warehaus-design-check-'));
-  const server = startProcess(setup.start[0], setup.start.slice(1), { cwd: dir, env });
   let chrome = null;
   let watch = null;
   let checked;
   try {
-    const unwatch = stops.watch(work.runId, () => server.stop());
-    const up = await waitForBuild(setup.url, server);
-    unwatch();
-    if (stopped()) return STOPPED;
-    if (!up) {
-      say(failureOutput(server.tail()));
-      return await couldNotRun(DESIGN_CHECK_REASONS.noBuild);
+    if (server) {
+      const unwatch = stops.watch(work.runId, () => server.stop());
+      const up = await waitForBuild(setup.url, server);
+      unwatch();
+      if (stopped()) return STOPPED;
+      if (!up) {
+        say(failureOutput(server.tail()));
+        return await couldNotRun(DESIGN_CHECK_REASONS.noBuild);
+      }
     }
-    say(`Build started · ${commit.slice(0, 7)} · ${setup.url}`);
+    say(server ? `Build started · ${commit.slice(0, 7)} · ${setup.url}` : `Design check · checking ${setup.url} · ${commit.slice(0, 7)}`);
     chrome = await launchChrome({ chromePath, profileDir: profile });
     if (setup.email) {
       const status = await signIn(chrome.port, { baseUrl: setup.url, signInPath: setup.signInPath, email: setup.email, password: setup.password });
@@ -767,7 +787,7 @@ async function doDesignCheck(config, work) {
   } finally {
     if (watch) clearInterval(watch);
     chrome?.close();
-    server.stop();
+    server?.stop();
     rmSync(profile, { recursive: true, force: true });
   }
   if (stopped()) return STOPPED;
