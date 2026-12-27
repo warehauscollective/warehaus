@@ -649,7 +649,11 @@ export default defineSchema({
     startedVia: v.optional(v.literal('deploy_fix')),
     startedAt: v.number(),
     finishedAt: v.optional(v.number()),
-    /** Starts at 1. Retry adds one. */
+    /**
+     * Starts at 1. Retry adds one. The same number as its `deploy` Workflow
+     * run row: the workflow gets it as an input and sends it back on every
+     * report, and a report for another attempt is ignored (ADR-0014).
+     */
     attempt: v.number(),
     /** Shipped milestones this run releases. */
     milestoneIds: v.array(v.id('milestones')),
@@ -1805,6 +1809,17 @@ export default defineSchema({
    *   run starts under the same key.
    * - `startDeadline` counts from `dispatchedAt`; `runDeadline` from
    *   `startedAt`, so queue time never eats the run's own limit.
+   *   `runWithinMs` is the workflow's job limits added up plus ten minutes
+   *   (`WORKFLOW_POLICIES`; `workflowLimits.test.ts` holds them to the
+   *   workflow files).
+   * - `githubRunId` comes from the workflow's started report. Past a
+   *   deadline the `workflow-run-deadlines` cron asks GitHub about it before
+   *   the run is failed, and moves `runDeadline` on while GitHub says it is
+   *   still queued or running, up to twice `runWithinMs`.
+   * - `outcome`: succeeded, failed or cancelled as the workflow reported;
+   *   did_not_start (dispatch refused, or no started report by
+   *   `startDeadline`); no_report (GitHub says over, its result in
+   *   `reason`); timed_out (GitHub still running at twice the window).
    */
   workflowRuns: defineTable({
     kind: v.union(

@@ -347,6 +347,81 @@ describe('deadlines', () => {
   });
 });
 
+describe('the deadline sweep against the in-memory GitHub adapter', () => {
+  /** One sweep, end to end: the cron, then each checkRun it scheduled, with its query and applyCheck really run. */
+  async function sweep(t: ReturnType<typeof setup>['t']) {
+    t.scheduled.length = 0;
+    await t.call(checkDeadlines, {});
+    const checks = t.scheduled.filter((call) => call.name === 'workflowRuns:checkRun');
+    for (const check of checks) {
+      await t.call(checkRun, check.args, {
+        respond: (call) => {
+          if (call.name === 'workflowRuns:runForCheck') return t.call(runForCheck, call.args);
+          if (call.name === 'workflowRuns:applyCheck') return t.call(applyCheck, call.args);
+          return null;
+        },
+      });
+    }
+  }
+
+  it('a deadline extends while GitHub says running, and the run ends only when GitHub says it is over', async () => {
+    const { t, start, report, runs } = setup();
+    const github = fakeWorkflowGithub();
+    restore = useWorkflowGithub(github);
+    const window = WORKFLOW_POLICIES.merge.runWithinMs;
+    const started = await start({ at: Date.now() - window - 2 * MINUTE });
+    assert.ok(started.ok);
+    await report({ event: 'started', githubRunId: 77, at: Date.now() - window - MINUTE });
+
+    github.setRun(77, { over: false, status: 'in_progress' });
+    await sweep(t);
+    assert.deepEqual(github.reads, [{ repo: REPO, runId: 77 }]);
+    assert.equal(runs()[0]?.status, 'running');
+    assert.ok(Number(runs()[0]?.runDeadline) > Date.now());
+
+    // Due again, GitHub still running: extended again, not failed.
+    await t.db.patch(started.runId as never, { runDeadline: Date.now() - 1 });
+    await sweep(t);
+    assert.equal(runs()[0]?.status, 'running');
+    assert.equal(github.reads.length, 2);
+
+    // GitHub says over: no report, with GitHub's conclusion.
+    await t.db.patch(started.runId as never, { runDeadline: Date.now() - 1 });
+    github.setRun(77, { over: true, status: 'completed', conclusion: 'success' });
+    await sweep(t);
+    assert.equal(runs()[0]?.outcome, 'no_report');
+    assert.equal(runs()[0]?.reason, `${WORKFLOW_NO_REPORT} GitHub's result: success.`);
+  });
+
+  it('no started report ends did_not_start, and GitHub is never asked', async () => {
+    const { t, start, runs } = setup();
+    const github = fakeWorkflowGithub();
+    restore = useWorkflowGithub(github);
+    await start({ at: Date.now() - START_WITHIN_MS - MINUTE });
+    await sweep(t);
+    assert.equal(runs()[0]?.outcome, 'did_not_start');
+    assert.match(String(runs()[0]?.reason), new RegExp(`^${WORKFLOW_NEVER_STARTED}`));
+    assert.deepEqual(github.reads, []);
+  });
+
+  it("an older attempt's report is ignored, and the newer attempt is still checked by its own run id", async () => {
+    const { t, start, report, runs } = setup();
+    const github = fakeWorkflowGithub();
+    restore = useWorkflowGithub(github);
+    await start();
+    await report({ event: 'finished', outcome: 'cancelled' });
+    const second = await start({ at: Date.now() - 2 * WORKFLOW_POLICIES.merge.runWithinMs });
+    assert.ok(second.ok);
+    await report({ attempt: 2, event: 'started', githubRunId: 88, at: Date.now() - WORKFLOW_POLICIES.merge.runWithinMs - MINUTE });
+    assert.deepEqual(await report({ attempt: 1, event: 'finished', outcome: 'failed', reason: 'old' }), { applied: false, why: 'stale' });
+    github.setRun(88, { over: false, status: 'queued' });
+    await sweep(t);
+    assert.deepEqual(github.reads, [{ repo: REPO, runId: 88 }]);
+    assert.equal(runs()[1]?.status, 'running');
+    assert.equal(runs()[1]?.reason, undefined);
+  });
+});
+
 describe('real GitHub adapter', () => {
   it('dispatches with the token and reads a run', async () => {
     const calls: { url: string; init: RequestInit }[] = [];
