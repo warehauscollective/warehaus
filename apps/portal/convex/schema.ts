@@ -576,7 +576,8 @@ export default defineSchema({
     .index('by_status', ['status'])
     .index('by_planning', ['planning'])
     .index('by_branch', ['branch'])
-    .index('by_localPreviewRunner', ['localPreviewRunnerId', 'localPreviewState']),
+    .index('by_localPreviewRunner', ['localPreviewRunnerId', 'localPreviewState'])
+    .index('by_mergeRunStatus', ['mergeRunStatus']),
 
   /**
    * One Deploy to main run on a project (ADR-0009). Staff only. The Portal

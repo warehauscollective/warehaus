@@ -21,6 +21,14 @@ export const MERGE_RUN_TIMEOUT_MS = 30 * 60 * 1000;
 export const SHIP_ONLY_PETER = 'Only Peter can ship';
 export const SHIP_MERGING = 'Merging…';
 export const SHIP_RUNNING = 'A merge is already running';
+/**
+ * Refused while another milestone's merge on the same repository is waiting
+ * to start. `portal-merge.yml` runs one merge at a time in one concurrency
+ * group, and GitHub keeps only one waiting run in a group: a third run would
+ * cancel the waiting one with no report. So the Portal starts at most one run
+ * that has not started yet.
+ */
+export const SHIP_ANOTHER_WAITING = 'Another merge is waiting to start. Ship this one once it starts.';
 export const SHIP_NOT_SET_UP = 'Shipping from the Portal is not set up yet';
 export const SHIP_NOT_READY = 'Ship is available when the status is Ready to Ship';
 export const SHIP_NEEDS_PULL = 'This milestone has no open pull request to merge.';
@@ -121,6 +129,22 @@ export function isMergeReportEvent(value: unknown): value is MergeReportEvent {
 
 export function isMergeFailureKind(value: unknown): value is MergeFailureKind {
   return value === 'conflict' || value === 'checks' || value === 'dispatch' || value === 'no_report' || value === 'workflow';
+}
+
+/**
+ * True when one of the other merge runs still waiting to start (status
+ * `dispatching`) is on the same repository as this pull request. Repository
+ * names compare without case, as GitHub's do.
+ */
+export function anotherMergeWaiting(
+  pull: Pick<PullRef, 'owner' | 'repo'>,
+  waiting: readonly { prUrl?: string | null }[],
+): boolean {
+  const repo = `${pull.owner}/${pull.repo}`.toLowerCase();
+  return waiting.some((other) => {
+    const ref = shipPullRef(other.prUrl);
+    return ref != null && `${ref.owner}/${ref.repo}`.toLowerCase() === repo;
+  });
 }
 
 export function mergeRunActive(status: MergeRunStatus | null | undefined): boolean {

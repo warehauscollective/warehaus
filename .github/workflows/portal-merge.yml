@@ -41,9 +41,14 @@ on:
 
 permissions: {}
 
-# One run per pull request. A second run waits; it never cancels one in flight.
+# One merge at a time across every pull request, so two milestones never race
+# main between the checks and the merge. A second run waits; it never cancels
+# one in flight. GitHub keeps only one waiting run in a group, and a newer one
+# cancels it before any job runs, so nothing would report. The Portal prevents
+# that: it refuses Ship while another merge on this repository waits to start
+# (SHIP_ANOTHER_WAITING in apps/portal/convex/_lib/shipMerge.ts).
 concurrency:
-  group: portal-merge-${{ inputs.pr_number }}
+  group: portal-merge
   cancel-in-progress: false
 
 env:

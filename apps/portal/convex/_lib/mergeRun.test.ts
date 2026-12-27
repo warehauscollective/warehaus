@@ -23,6 +23,7 @@ import {
   MERGE_RUN_TIMEOUT_MS,
   MERGE_WORKFLOW,
   MERGE_WORKFLOW_FAILED,
+  SHIP_ANOTHER_WAITING,
   SHIP_DEPLOY_LINE,
   SHIP_NO_RETRY,
   SHIP_ON_MAIN,
@@ -119,6 +120,35 @@ describe('The merge run after Ship', () => {
     // Each call is stamped when it is scheduled, a moment apart.
     const gap = timeout!.at - start!.at;
     assert.ok(gap >= MERGE_RUN_TIMEOUT_MS && gap < MERGE_RUN_TIMEOUT_MS + 1000, `timeout after ${gap}ms`);
+    world.bounded();
+  });
+
+  it('Ship is refused while another merge on the same repository waits to start', async () => {
+    const world = seed();
+    const orgId = world.row().orgId as string;
+    const projectId = world.row().projectId as string;
+    const other = (status: string, prUrl: string) =>
+      seedMilestone(world.t, orgId, projectId, {
+        name: `Other ${status}`,
+        status: 'Ready to Ship',
+        prUrl,
+        mergeRunStatus: status,
+        mergeRunAttempt: 1,
+        mergeRunStartedAt: 1,
+      });
+    // A run already started holds the group; this one may wait behind it.
+    other('running', `https://github.com/${REPO}/pull/230`);
+    // A waiting run on another repository is in another workflow's group.
+    other('dispatching', 'https://github.com/someone/else/pull/5');
+    const waitingId = other('dispatching', `https://github.com/${REPO.toUpperCase()}/pull/229`);
+    await assert.rejects(world.pressShip(), refusedWith(SHIP_ANOTHER_WAITING));
+    assert.equal(world.row().mergeRunStatus, undefined);
+    assert.deepEqual(world.named('merges:dispatch'), []);
+    world.bounded();
+    // Once that run starts, Ship goes through and waits behind it on GitHub.
+    await world.t.db.patch(waitingId, { mergeRunStatus: 'running' });
+    await world.pressShip();
+    assert.equal(world.row().mergeRunStatus, 'dispatching');
     world.bounded();
   });
 

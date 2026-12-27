@@ -20,7 +20,9 @@ import {
   SHIP_NEEDS_PULL,
   SHIP_NOT_READY,
   SHIP_NOT_SET_UP,
+  SHIP_ANOTHER_WAITING,
   SHIP_ONLY_PETER,
+  anotherMergeWaiting,
   hasOpenPull,
   mergeAskBody,
   mergeRunActive,
@@ -74,6 +76,9 @@ export async function postMergedNote(ctx: MutationCtx, milestone: Doc<'milestone
   });
 }
 
+/** Merge runs waiting to start that one Ship reads. Only one per repository can wait, so a few is plenty. */
+const WAITING_READ_LIMIT = 20;
+
 export type MergeRunStart = { ok: true; wrote: boolean; attempt: number } | { ok: false; reason: string };
 
 /**
@@ -81,6 +86,9 @@ export type MergeRunStart = { ok: true; wrote: boolean; attempt: number } | { ok
  * task that is not Parked Done, and both secrets set. Status stays Ready to
  * Ship. It schedules the workflow dispatch and the timeout, and closes the Ask
  * of the failed run it replaces. A press while a merge runs writes nothing.
+ * It is refused while another milestone's merge on the same repository waits
+ * to start (`SHIP_ANOTHER_WAITING`): the workflow's one concurrency group
+ * keeps only one waiting run, and a second would cancel the first unreported.
  */
 export async function startMergeRun(
   ctx: MutationCtx,
@@ -98,6 +106,13 @@ export async function startMergeRun(
   const canShip = loaded.set.canShip;
   if (!canShip.ok) return { ok: false, reason: canShip.open != null ? shippedLockedReason(canShip.open) : canShip.reason };
   if (!shipSetUp()) return { ok: false, reason: SHIP_NOT_SET_UP };
+  const waiting = await ctx.db
+    .query('milestones')
+    .withIndex('by_mergeRunStatus', (q) => q.eq('mergeRunStatus', 'dispatching'))
+    .take(WAITING_READ_LIMIT);
+  if (anotherMergeWaiting(pull, waiting.filter((other) => other._id !== milestone._id))) {
+    return { ok: false, reason: SHIP_ANOTHER_WAITING };
+  }
   const attempt = (milestone.mergeRunAttempt ?? 0) + 1;
   await ctx.db.patch(milestone._id, {
     mergeRunStatus: 'dispatching',
