@@ -127,8 +127,8 @@ import { PRODUCTION_DEPLOYMENT } from './_lib/reviewPreview';
 import { uniqueMilestoneBranch } from './_lib/milestoneBranchStore';
 import { planningRunsInWindow, queuePlanning } from './planningQueue';
 import { grillHoldsPlanning, milestoneBrief } from './_lib/milestoneGrill';
-import { designSystemLink, runnerSources } from './_lib/sourceLinks';
-import { designSystemText, type AgentContextKind } from './_lib/agentContext';
+import { runnerSources } from './_lib/sourceLinks';
+import { type AgentContextKind } from './_lib/agentContext';
 import { readAgentContext, type ReadAgentContextArgs } from './_lib/agentContextStore';
 import { pendingBranchCleanups, reportBranchCleanup } from './_lib/branchCleanupStore';
 import { GRILL_DEFAULT_FAILURE, GRILL_NOT_A_GRILL, readGrillReport, savedCounts } from './_lib/grillRun';
@@ -136,7 +136,6 @@ import { openDeployStepsAsk } from './_lib/deployFix';
 import { deployResolvePayload, failResolution, nextDeployResolution, requeueDeployResolution, runResolution } from './_lib/deployResolutionStore';
 import { failLostTarget, grillSessionPayload, grillTargetRows, requeueGrillSession, writeGrillSaves } from './_lib/grillRunStore';
 import { SESSION_NOT_RUNNING, addRoundDecision, failSessionDecision, finishSessionDecision } from './_lib/grillSession';
-import { DESIGN_SYSTEM_PROTOCOL } from './_lib/designSystemProtocol';
 import { recordRunnerSetup } from './_lib/runnerSetupAskStore';
 import { applyTaskChangeBatch, applyTaskChanges, type TaskChange, type TaskChangeCause } from './_lib/taskChange';
 import { sweepBuildingMilestones } from './_lib/milestoneReconciler';
@@ -242,12 +241,7 @@ async function waitingOnPersonNames(ctx: QueryCtx, milestone: Doc<'milestones'>)
 }
 
 /** What a runner is told about the milestone, including the project's repository, so it works in its own clone. */
-async function milestoneContext(
-  ctx: QueryCtx,
-  milestone: Doc<'milestones'>,
-  branch: string,
-  options: { designTask?: boolean } = {},
-) {
+async function milestoneContext(ctx: QueryCtx, milestone: Doc<'milestones'>, branch: string) {
   const project = await ctx.db.get(milestone.projectId);
   return {
     id: milestone._id,
@@ -264,35 +258,14 @@ async function milestoneContext(
     designSystemApprovedAt: milestone.designSystemApprovedAt ?? null,
     /** The settled answers from milestone grilling, or null. The planner and task prompts carry it. */
     brief: milestoneBrief(milestone),
-    /**
-     * What to read before working: the project's source links in order (the
-     * first has main: true), then the milestone's Figma link when it has one.
-     */
-    sources: runnerSources(project?.sourceLinks, milestone.figmaUrl),
-    /**
-     * The project's Figma design-system file: the source link marked on Project
-     * Details, or null. Design tasks, the planner and the design check are told it.
-     */
-    designSystemUrl: designSystemLink(project?.sourceLinks)?.url ?? null,
-    /**
-     * The Design-system file section from the Agent context module (ADR-0016):
-     * the marked link, or with none marked the Figma sources. The runner shows
-     * it as is; an older runner ignores it.
-     */
-    designSystem: designSystemText(project?.sourceLinks, runnerSources(project?.sourceLinks, milestone.figmaUrl)),
-    /**
-     * The design-system protocol (ADR-0012), on design tasks only. Kept for one
-     * release so an older runner still has it; the newer one reads it from
-     * `context`. Without it an older runner points the task at the MCP tool.
-     */
-    ...(options.designTask ? { designSystemProtocol: DESIGN_SYSTEM_PROTOCOL } : {}),
   };
 }
 
 /**
  * The claim payload's `context` field: the Agent context module's sections
- * for this job kind (ADR-0016). Additive, so no runner protocol bump: an older
- * runner ignores it and keeps using the milestone fields.
+ * for this job kind (ADR-0016). The project, sources, design-system file,
+ * protocol and resources come only from here; the milestone fields carry the
+ * milestone itself.
  */
 async function claimContext(
   ctx: QueryCtx,
@@ -533,13 +506,17 @@ async function runPayload(ctx: MutationCtx, run: Doc<'agentRuns'>) {
   if (run.kind === 'design_check') {
     // The milestone left Ready to Ship, or the check got its result another way. Nothing to resume.
     if (!designCheckPending(milestone)) return null;
-    const context = await milestoneContext(ctx, milestone, branch);
+    const project = await ctx.db.get(milestone.projectId);
     return {
       kind: 'design_check' as const,
       driver: 'claude_code' as const,
       runId: run._id,
-      milestone: context,
-      check: designCheckPayload(milestone, await designCheckTasks(ctx, milestone), context.sources),
+      milestone: await milestoneContext(ctx, milestone, branch),
+      check: designCheckPayload(
+        milestone,
+        await designCheckTasks(ctx, milestone),
+        runnerSources(project?.sourceLinks, milestone.figmaUrl),
+      ),
       context: await claimContext(ctx, 'designCheck', { milestoneId: milestone._id }),
     };
   }
@@ -564,7 +541,7 @@ async function runPayload(ctx: MutationCtx, run: Doc<'agentRuns'>) {
   return {
     kind: 'task' as const,
     runId: run._id,
-    milestone: await milestoneContext(ctx, milestone, branch, { designTask }),
+    milestone: await milestoneContext(ctx, milestone, branch),
     task: {
       id: task._id,
       order: (task.milestoneOrder ?? 0) + 1,

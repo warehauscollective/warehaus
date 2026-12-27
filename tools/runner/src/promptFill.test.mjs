@@ -70,10 +70,9 @@ describe('prompts filled from Agent context', () => {
     assert.match(prompt, /## Milestone resources[\s\S]*<<<RESOURCES>>>\n- Spec: https:\/\/example\.com\/spec/);
   });
 
-  it('without context the prompt reads as before: no project or resources section', () => {
+  it('without context there is no project, sources or resources section, and the old milestone fields are ignored', () => {
     const prompt = taskPrompt(read('../prompts/task.md'), { milestone, task });
-    assert.doesNotMatch(prompt, /## Project\n|## Milestone resources/);
-    assert.match(prompt, /Old source/);
+    assert.doesNotMatch(prompt, /## Project\n|## Milestone resources|## Sources|Old source/);
   });
 
   it('context with no sources drops the Sources section instead of using the milestone list', () => {
@@ -101,8 +100,9 @@ describe('prompts filled from Agent context', () => {
     const prompt = designCheckPrompt(read('../prompts/design-check.md'), work, {});
     assert.doesNotMatch(prompt, /\{\{\w+\}\}/);
     assert.match(prompt, /design-system file[\s\S]*<<<DESIGN SYSTEM>>>\nDS: https:\/\/www\.figma\.com\/design\/ds\/DS/);
-    const older = designCheckPrompt(read('../prompts/design-check.md'), { ...work, context: undefined }, {});
-    assert.match(older, /<<<DESIGN SYSTEM>>>\nhttps:\/\/www\.figma\.com\/design\/old\/Old/);
+    const bare = designCheckPrompt(read('../prompts/design-check.md'), { ...work, context: undefined }, {});
+    assert.doesNotMatch(bare, /design\/old\/Old/);
+    assert.match(bare, /This project has no design-system file yet\./);
   });
 
   it('grilling reads the context sections, not the whole project dump', () => {
@@ -113,17 +113,17 @@ describe('prompts filled from Agent context', () => {
     const prompt = grillPrompt(read('../prompts/grill.md'), work);
     assert.match(prompt, /## Project context\n\n### Project brief[\s\S]*### Glossary[\s\S]*### Sources[\s\S]*### Design-system file[\s\S]*### Milestone resources/);
     assert.doesNotMatch(prompt, /huge|<<<CONTEXT>>>|<<<TASK>>>|<<<MILESTONE>>>/);
-    const older = grillPrompt(read('../prompts/grill.md'), { session: work.session });
-    assert.match(older, /<<<CONTEXT>>>[\s\S]*"huge"/);
+    const bare = grillPrompt(read('../prompts/grill.md'), { session: work.session });
+    assert.doesNotMatch(bare, /huge|<<<CONTEXT>>>/);
+    assert.match(bare, /## Project context\n\n\(none\)/);
   });
 
   it('a Cursor build gets the project, sources, design-system file and resources', () => {
     const work = { milestone, repo: 'o/r', tasks: [{ id: 't1', title: 'Build', detail: '' }], context };
     const prompt = cursorBuildPrompt('', work);
     assert.match(prompt, /Project\. [\s\S]*<<<PROJECT BRIEF>>>[\s\S]*Sources\. [\s\S]*Studio \(main source\)[\s\S]*Design-system file\. [\s\S]*<<<DESIGN SYSTEM>>>[\s\S]*Milestone resources\. /);
-    const older = cursorBuildPrompt('', { ...work, context: undefined });
-    assert.match(older, /Old source/);
-    assert.doesNotMatch(older, /Design-system file\.|Project\. /);
+    const bare = cursorBuildPrompt('', { ...work, context: undefined });
+    assert.doesNotMatch(bare, /Old source|Sources\. |Design-system file\.|Project\. /);
   });
 });
 

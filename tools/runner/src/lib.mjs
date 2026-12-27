@@ -1,6 +1,6 @@
 // Pure helpers for the runner. No network, no child processes, no file writes.
 // RUNNER_ID_PATTERN and the deployment names must match apps/portal/convex/_lib/agentRun.ts.
-import { PROJECT_SECTION_KEYS, contextSection, contextSectionsBlock, fenceUntrusted, fill, fillPrompt, hasAgentContext } from './promptFill.mjs';
+import { PROJECT_SECTION_KEYS, contextSection, contextSectionsBlock, fenceUntrusted, fill, fillPrompt } from './promptFill.mjs';
 import { COMPLETE_STATUSES, PLAN_TASKS_MAX, PLAN_TASKS_MIN, RUN_CAUSES, appUpdatePhase, cleanupRequests, isMilestoneBranch, outputTail } from '../../../packages/runner-protocol/index.mjs';
 
 export const RUNNER_ID_PATTERN = /^[a-z0-9][a-z0-9-]{1,39}$/;
@@ -541,51 +541,35 @@ export const DESIGN_TASK_RULES = [
 
 export const NO_DESIGN_SYSTEM_LINE = 'This project has no design-system file yet.';
 
-const FIGMA_DESIGN_LINK = /^https:\/\/(www\.)?figma\.com\/design\/\S+$/;
+/** What a design task is told when the claim carries no protocol. */
+export const NO_PROTOCOL_LINE = 'Read it with the Portal MCP tool `get_design_system_protocol` before you start.';
 
 /**
- * The project's design-system file, fenced as untrusted. The Portal sends the
- * section ready made (`designSystem`, ADR-0016): the marked source link, or
- * with none marked the Figma sources. An older Portal sends only the marked
- * link (`designSystemUrl`). With neither, the fixed line saying there is no
- * design-system file. Only an https figma.com design link counts as a URL.
+ * The project's design-system file from the claim's Agent context (ADR-0016),
+ * fenced as untrusted: the marked source link, or with none marked the Figma
+ * sources. Without the section, the fixed line saying there is no
+ * design-system file.
  */
-export function designSystemLinkBlock(milestone = {}) {
-  const text = typeof milestone?.designSystem === 'string' ? milestone.designSystem.trim() : '';
-  if (text) return fenceUntrusted('DESIGN SYSTEM', text);
-  const value = typeof milestone?.designSystemUrl === 'string' ? milestone.designSystemUrl.trim() : '';
-  if (FIGMA_DESIGN_LINK.test(value)) return fenceUntrusted('DESIGN SYSTEM', value);
-  return NO_DESIGN_SYSTEM_LINE;
+export function designSystemBlock(context) {
+  return contextSection(context, 'designSystem') || NO_DESIGN_SYSTEM_LINE;
 }
 
 /**
- * The Portal's design-system protocol in a plain fence. It is Portal text,
- * not milestone data, so it is not marked untrusted. An older Portal sends
- * none: the task is pointed at the MCP tool instead.
+ * The design task's rules with its design-system file and protocol, both from
+ * the claim's Agent context (`context`). The protocol goes only to design tasks.
  */
-export function designSystemProtocolBlock(protocol) {
-  const text = typeof protocol === 'string' ? protocol.trim() : '';
-  if (!text) return 'Read it with the Portal MCP tool `get_design_system_protocol` before you start.';
-  return ['~~~~markdown', text.replaceAll('~~~~', '~~~'), '~~~~'].join('\n');
-}
-
-/**
- * The design task's rules with its design-system file and protocol. The claim's
- * Agent context (`context`) supplies both when it has them; an older Portal
- * sends them on the milestone.
- */
-export function taskKindRules(kind, milestone = {}, context = null) {
+export function taskKindRules(kind, context = null) {
   if (kind !== 'design') return '';
   return [
     DESIGN_TASK_RULES,
     '',
     '### Design-system file',
     '',
-    contextSection(context, 'designSystem') || designSystemLinkBlock(milestone),
+    designSystemBlock(context),
     '',
     '### Design-system protocol',
     '',
-    contextSection(context, 'protocol') || designSystemProtocolBlock(milestone?.designSystemProtocol),
+    contextSection(context, 'protocol') || NO_PROTOCOL_LINE,
   ].join('\n');
 }
 
@@ -636,18 +620,16 @@ const OPTIONAL_SECTIONS = Object.freeze({
 
 /**
  * The context slots a milestone prompt shares: the project sections, the
- * brief, the sources and the milestone resources. With Agent context on the
- * claim (ADR-0016) the project, sources and resources come from its sections;
- * without it there is no project block or resources, and the sources come from
- * the milestone, as before. The brief stays the milestone's own field.
+ * brief, the sources and the milestone resources. The project, sources and
+ * resources come from the claim's Agent context (ADR-0016); the brief stays
+ * the milestone's own field.
  */
 export function milestoneContextValues(work) {
   const context = work?.context;
-  const withContext = hasAgentContext(context);
   return {
     projectContext: contextSectionsBlock(context, PROJECT_SECTION_KEYS),
     brief: briefBlock(work?.milestone?.brief),
-    sources: withContext ? contextSection(context, 'sources') : sourcesBlock(work?.milestone?.sources),
+    sources: contextSection(context, 'sources'),
     resources: contextSection(context, 'resources'),
   };
 }
@@ -676,7 +658,7 @@ export function taskPrompt(template, work) {
   return fillMilestonePrompt(answer ? template : template.replace(ANSWER_SECTION, ''), {
     rerunAnswer: answer,
     designApproval: designApprovalLine(work.milestone.designApprovedAt),
-    kindRules: taskKindRules(work.task.kind, work.milestone, work.context),
+    kindRules: taskKindRules(work.task.kind, work.context),
     milestoneName: fenceUntrusted('NAME', work.milestone.name),
     objective: fenceUntrusted('OBJECTIVE', work.milestone.objective),
     // A task with its own detail carries only that. The goals list is for a task with none.
@@ -694,7 +676,7 @@ export function planPrompt(template, work) {
     milestoneName: fenceUntrusted('NAME', work.milestone.name),
     objective: fenceUntrusted('OBJECTIVE', work.milestone.objective),
     goals: fenceUntrusted('GOALS', goalLines(work.milestone.goals)),
-    designSystem: contextSection(work.context, 'designSystem') || designSystemLinkBlock(work.milestone),
+    designSystem: designSystemBlock(work.context),
   }, work);
 }
 
@@ -846,15 +828,11 @@ export function grillPrompt(template, work) {
 const GRILL_CONTEXT_KEYS = Object.freeze([...PROJECT_SECTION_KEYS, 'sources', 'designSystem', 'resources']);
 
 /**
- * The grilling prompt's project context. With Agent context on the claim
- * (ADR-0016) it is the module's sections, within the 40k grilling budget;
- * an older Portal sends the whole project context on the session instead.
+ * The grilling prompt's project context: the Agent context module's sections
+ * on the claim (ADR-0016), within the 40k grilling budget.
  */
 export function grillContextBlock(work) {
-  if (hasAgentContext(work?.context)) return contextSectionsBlock(work.context, GRILL_CONTEXT_KEYS) || '(none)';
-  const raw = work?.session?.context;
-  const context = raw == null ? '(none)' : typeof raw === 'string' ? raw : JSON.stringify(raw, null, 2);
-  return fenceUntrusted('CONTEXT', context);
+  return contextSectionsBlock(work?.context, GRILL_CONTEXT_KEYS) || '(none)';
 }
 
 /** Staff pressed Finish grilling: no more questions, only the closing summary. */

@@ -1,8 +1,8 @@
 // Cursor cloud agent. The API key stays in this process. It is never sent to
 // Convex, written into a prompt, or printed.
 
-import { designSystemLinkBlock, milestoneContextValues } from '../lib.mjs';
-import { contextSection, hasAgentContext } from '../promptFill.mjs';
+import { milestoneContextValues } from '../lib.mjs';
+import { contextSection } from '../promptFill.mjs';
 
 export const CURSOR_AGENTS_URL = 'https://api.cursor.com/v0/agents';
 
@@ -36,8 +36,8 @@ export function cursorBuildPrompt(template, work) {
     })
     .join('\n');
   const { projectContext, sources, resources } = milestoneContextValues(work);
-  // A visual milestone's Cursor build gets the design-system file (ADR-0016); an older Portal sends none here.
-  const designSystem = hasAgentContext(work.context) ? contextSection(work.context, 'designSystem') : '';
+  // A visual milestone's Cursor build gets the design-system file (ADR-0016).
+  const designSystem = contextSection(work.context, 'designSystem');
   return [
     template,
     '',

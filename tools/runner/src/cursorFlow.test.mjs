@@ -178,12 +178,12 @@ describe('cursor build against a real repository', () => {
     assert.equal(state.gh.some((args) => args[0] === 'pr'), false);
   });
 
-  it('carries the project source links in the agent prompt', async () => {
+  it('carries the claim context sources in the agent prompt', async () => {
     const work = job();
-    work.milestone = { ...work.milestone, sources: [{ url: 'https://www.figma.com/design/k/Studio', kind: 'figma', name: 'Studio', note: 'Screens', main: true }] };
+    work.context = { sections: [{ key: 'sources', title: 'Sources', text: '- Studio (main source): https://www.figma.com/design/k/Studio' }] };
     assert.equal(await step(work), 'running');
     const text = state.cursor[0].body.prompt.text;
-    assert.match(text, /Sources\. Read these before working:\n<<<SOURCES>>>\n- \[Figma\] Studio: https:\/\/www\.figma\.com\/design\/k\/Studio \(Screens\)\n<<<END SOURCES>>>/);
+    assert.match(text, /Sources\. Read these before working:\n<<<SOURCES>>>\n- Studio \(main source\): https:\/\/www\.figma\.com\/design\/k\/Studio\n<<<END SOURCES>>>/);
   });
 
   it('sends the key to Cursor only, never to the Portal, a prompt or the log', async () => {
