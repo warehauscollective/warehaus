@@ -549,23 +549,19 @@ export const NO_DESIGN_SYSTEM_LINE = 'This project has no design-system file yet
 
 const FIGMA_DESIGN_LINK = /^https:\/\/(www\.)?figma\.com\/design\/\S+$/;
 
-export const UNMARKED_DESIGN_SYSTEM_LINE =
-  "No Figma source link is marked as this project's design-system file yet. Staff mark one on Project Details. The Figma links this work reads:";
-
 /**
- * The project's design-system link, fenced as untrusted. With none marked,
- * the project's Figma source links (`sources` from the claim), fenced, so the
- * task is told which files exist. With neither, the fixed line saying there
- * is no design-system file. Only an https figma.com design link counts.
+ * The project's design-system file, fenced as untrusted. The Portal sends the
+ * section ready made (`designSystem`, ADR-0016): the marked source link, or
+ * with none marked the Figma sources. An older Portal sends only the marked
+ * link (`designSystemUrl`). With neither, the fixed line saying there is no
+ * design-system file. Only an https figma.com design link counts as a URL.
  */
-export function designSystemLinkBlock(url, sources = []) {
-  const value = typeof url === 'string' ? url.trim() : '';
+export function designSystemLinkBlock(milestone = {}) {
+  const text = typeof milestone?.designSystem === 'string' ? milestone.designSystem.trim() : '';
+  if (text) return fenceUntrusted('DESIGN SYSTEM', text);
+  const value = typeof milestone?.designSystemUrl === 'string' ? milestone.designSystemUrl.trim() : '';
   if (FIGMA_DESIGN_LINK.test(value)) return fenceUntrusted('DESIGN SYSTEM', value);
-  const figma = (Array.isArray(sources) ? sources : [])
-    .filter((source) => source?.kind === 'figma' && typeof source.url === 'string' && FIGMA_DESIGN_LINK.test(source.url.trim()))
-    .map((source) => `- ${String(source.name ?? '').replace(/\s+/g, ' ').trim() || 'Figma'}: ${source.url.trim()}`);
-  if (figma.length === 0) return NO_DESIGN_SYSTEM_LINE;
-  return [UNMARKED_DESIGN_SYSTEM_LINE, '', fenceUntrusted('FIGMA SOURCE LINKS', figma.join('\n'))].join('\n');
+  return NO_DESIGN_SYSTEM_LINE;
 }
 
 /**
@@ -586,7 +582,7 @@ export function taskKindRules(kind, milestone = {}) {
     '',
     '### Design-system file',
     '',
-    designSystemLinkBlock(milestone?.designSystemUrl, milestone?.sources),
+    designSystemLinkBlock(milestone),
     '',
     '### Design-system protocol',
     '',
@@ -679,7 +675,7 @@ export function planPrompt(template, work) {
     milestoneName: fenceUntrusted('NAME', work.milestone.name),
     objective: fenceUntrusted('OBJECTIVE', work.milestone.objective),
     goals: fenceUntrusted('GOALS', goalLines(work.milestone.goals)),
-    designSystem: designSystemLinkBlock(work.milestone.designSystemUrl, work.milestone.sources),
+    designSystem: designSystemLinkBlock(work.milestone),
   }, work.milestone.brief, work.milestone.sources);
 }
 

@@ -17,7 +17,6 @@ import {
   taskKindRules,
   designSystemLinkBlock,
   NO_DESIGN_SYSTEM_LINE,
-  UNMARKED_DESIGN_SYSTEM_LINE,
   defaultBranchName,
   hookEvent,
   HEARTBEAT_MS,
@@ -401,33 +400,28 @@ describe('prompts', () => {
     assert.ok(prompt.includes(PROTOCOL));
     assert.match(prompt, /For a task titled "Set up design system": copy the Warehaus starter template/);
     // A link that is not a Figma design link counts as none.
-    assert.equal(designSystemLinkBlock('http://www.figma.com/design/AbC'), NO_DESIGN_SYSTEM_LINE);
-    assert.equal(designSystemLinkBlock('https://evil.test/design/AbC'), NO_DESIGN_SYSTEM_LINE);
+    assert.equal(designSystemLinkBlock({ designSystemUrl: 'http://www.figma.com/design/AbC' }), NO_DESIGN_SYSTEM_LINE);
+    assert.equal(designSystemLinkBlock({ designSystemUrl: 'https://evil.test/design/AbC' }), NO_DESIGN_SYSTEM_LINE);
     // An older Portal sends no protocol: the task is pointed at the MCP tool.
     const older = taskPrompt(read('../prompts/task.md'), { ...unlinked, milestone: { ...work.milestone } });
     assert.match(older, /`get_design_system_protocol`/);
   });
 
-  it('lists the Figma source links when none is marked as the design-system file', () => {
-    const sources = [
-      { url: 'https://docs.example.com/spec', kind: 'doc', name: 'Spec', main: true },
-      { url: FILE_URL, kind: 'figma', name: 'Portal Design System' },
-      { url: 'https://www.figma.com/design/Old/Studio', kind: 'figma', name: 'Warehaus Studio' },
-      { url: 'https://evil.test/design/AbC', kind: 'figma', name: 'Not Figma' },
-    ];
+  it('shows the design-system section the Portal sends, over the bare link', () => {
+    const section = 'No design-system file is marked. The Figma sources:\n- Portal Design System: ' + FILE_URL;
     const prompt = taskPrompt(read('../prompts/task.md'), {
-      milestone: { ...work.milestone, designSystemUrl: null, designSystemProtocol: PROTOCOL, sources },
+      milestone: { ...work.milestone, designSystem: section, designSystemUrl: null, designSystemProtocol: PROTOCOL },
       task: { ...work.task, kind: 'design' },
     });
-    assert.ok(prompt.includes(`### Design-system file\n\n${UNMARKED_DESIGN_SYSTEM_LINE}\n\n<<<FIGMA SOURCE LINKS>>>\n- Portal Design System: ${FILE_URL}\n- Warehaus Studio: https://www.figma.com/design/Old/Studio\n<<<END FIGMA SOURCE LINKS>>>`));
+    assert.ok(prompt.includes(`### Design-system file\n\n<<<DESIGN SYSTEM>>>\n${section}\n<<<END DESIGN SYSTEM>>>`));
     assert.equal(prompt.includes(NO_DESIGN_SYSTEM_LINE), false);
-    assert.equal(designSystemLinkBlock(null, sources).includes('evil.test'), false);
-    const plan = planPrompt(read('../prompts/plan-milestone.md'), { milestone: { ...work.milestone, sources } });
-    assert.ok(plan.includes(UNMARKED_DESIGN_SYSTEM_LINE));
-    // The marked link wins over the list.
-    assert.equal(designSystemLinkBlock(FILE_URL, sources), `<<<DESIGN SYSTEM>>>\n${FILE_URL}\n<<<END DESIGN SYSTEM>>>`);
-    // Only doc links: still the plain line.
-    assert.equal(designSystemLinkBlock(null, [sources[0]]), NO_DESIGN_SYSTEM_LINE);
+    const plan = planPrompt(read('../prompts/plan-milestone.md'), { milestone: { ...work.milestone, designSystem: section } });
+    assert.ok(plan.includes(section));
+    // The runner no longer builds its own list from the sources.
+    const sources = [{ url: FILE_URL, kind: 'figma', name: 'Portal Design System' }];
+    assert.equal(designSystemLinkBlock({ sources }), NO_DESIGN_SYSTEM_LINE);
+    // An older Portal: the marked link alone.
+    assert.equal(designSystemLinkBlock({ designSystemUrl: FILE_URL }), `<<<DESIGN SYSTEM>>>\n${FILE_URL}\n<<<END DESIGN SYSTEM>>>`);
   });
 
   it('leaves a build task prompt unchanged by the design-system fields', () => {
