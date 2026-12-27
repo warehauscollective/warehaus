@@ -1,6 +1,6 @@
 # ADR-0013: Milestone status is reconciled from its task set
 
-Status: Accepted, Peter, 2026-12-27. Settled in the Milestone workflow architecture review (candidate 1, Milestone reconciler). To be built in the Portal milestone "Milestone reconciler" (Warehaus Portal).
+Status: Accepted, Peter, 2026-12-27. Settled in the Milestone workflow architecture review (candidate 1, Milestone reconciler). Built in the Portal milestone "Milestone reconciler" (Warehaus Portal), pull request 291.
 
 ## Context
 
