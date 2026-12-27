@@ -252,9 +252,16 @@ export function readRunnerSetup({ repo, recipeText = null, secretsText = null, s
       secretsPath,
     });
   }
-  const email = values.DESIGN_CHECK_EMAIL ?? '';
-  const password = values.DESIGN_CHECK_PASSWORD ?? '';
+  let email = values.DESIGN_CHECK_EMAIL ?? '';
+  let password = values.DESIGN_CHECK_PASSWORD ?? '';
   if (Boolean(email) !== Boolean(password)) return refused('The Runner secrets need both DESIGN_CHECK_EMAIL and DESIGN_CHECK_PASSWORD, or neither');
+  if (!email && legacyText != null) {
+    // For one release: a recipe that needs no secrets still signs the design
+    // check in with the old file's staff user, until the host moves those two
+    // lines to the Runner secrets.
+    const old = designCheckSetup(legacyText);
+    if (old.ok && old.setup.email) ({ email, password } = old.setup);
+  }
 
   const env = { ...recipe.env };
   for (const key of recipe.secrets) if (!SIGN_IN_KEYS.includes(key)) env[key] = values[key];

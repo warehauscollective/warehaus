@@ -234,6 +234,8 @@ The check reads the repository's Runner setup (`src/runnerSetup.mjs`), the same 
 
 A setup that names production `unique-turtle-383` anywhere is refused, for every repository. For `warehauscollective/warehaus` the runner also keeps the shared dev only guard in code: every Convex value must be shared dev `graceful-mastiff-960`, the preview needs `CONVEX_DEPLOYMENT` and `NEXT_PUBLIC_CONVEX_URL` on shared dev, and its design check URL can only be `"branch-preview"`.
 
+This repository's own recipe, `.warehaus/runner.json`, holds only the public shared dev values the Portal's Next app reads (`CONVEX_DEPLOYMENT`, `NEXT_PUBLIC_CONVEX_URL`, `NEXT_PUBLIC_CONVEX_SITE_URL`; the auth secret lives on the Convex deployment, not in Next). It names no secrets, so a fresh runner clone previews with no Runner secrets file and nobody copies `apps/portal/.env.local`. The design check pins port 3110, the one the Portal's sign-in trusts. For the check to sign in, the host adds `DESIGN_CHECK_EMAIL` and `DESIGN_CHECK_PASSWORD` (a staff user on shared dev) to `~/warehaus-runner/setup/warehauscollective/warehaus.env` once; for one release the old design check file's sign-in is used when those two are not there.
+
 Without a complete Runner setup the check ends as could not run, with "This runner has no Runner setup for the repository".
 
 #### The old design check file, for one release

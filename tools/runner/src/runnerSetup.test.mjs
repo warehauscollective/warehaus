@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
 import {
   BRANCH_PREVIEW,
@@ -243,6 +244,45 @@ describe('the old design check file, for one release', () => {
 
   it('gives way to a complete Runner setup', () => {
     assert.equal(readRunnerSetup({ repo: PORTAL, recipeText: json(portalRecipe), legacyText: LEGACY }).source, 'recipe');
+  });
+
+  it('still lends its design check sign-in when the Runner secrets have none', () => {
+    const lent = readRunnerSetup({ repo: PORTAL, recipeText: json(portalRecipe), legacyText: LEGACY });
+    assert.equal(lent.setup.designCheck.email, 'staff@example.test');
+    assert.equal(lent.setup.designCheck.password, 'pw');
+    assert.equal('DESIGN_CHECK_PASSWORD' in lent.setup.env, false);
+    const own = readRunnerSetup({ repo: PORTAL, recipeText: json(portalRecipe), secretsText: 'DESIGN_CHECK_EMAIL=host@example.test\nDESIGN_CHECK_PASSWORD=pw2\n', legacyText: LEGACY });
+    assert.equal(own.setup.designCheck.email, 'host@example.test');
+  });
+});
+
+describe("the warehaus repository's own Setup recipe", () => {
+  const committed = readFileSync(new URL('../../../.warehaus/runner.json', import.meta.url), 'utf8');
+
+  it('previews a fresh clone on shared dev with no Runner secrets and no .env.local', () => {
+    const read = readRunnerSetup({ repo: PORTAL, recipeText: committed });
+    assert.equal(read.ok, true, read.error);
+    assert.equal(read.source, 'recipe');
+    assert.equal(read.setup.preview, true);
+    const run = resolveSetup(read.setup, 3101, '/tmp/clone');
+    assert.equal(run.url, 'http://localhost:3101');
+    assert.equal(run.env.PORTAL_PORT, '3101');
+    assert.equal(run.env.CONVEX_DEPLOYMENT, 'dev:graceful-mastiff-960');
+    assert.equal(run.env.NEXT_PUBLIC_CONVEX_URL, 'https://graceful-mastiff-960.convex.cloud');
+  });
+
+  it('holds nothing secret and never names production', () => {
+    const recipe = JSON.parse(committed);
+    assert.deepEqual(recipe.secrets ?? [], []);
+    assert.equal(committed.includes('unique-turtle-383'), false);
+    for (const key of Object.keys(recipe.env ?? {})) assert.match(key, /^(CONVEX_DEPLOYMENT|NEXT_PUBLIC_[A-Z_]+)$/);
+  });
+
+  it('pins the design check to the port the Portal sign-in trusts', () => {
+    const read = readRunnerSetup({ repo: PORTAL, recipeText: committed });
+    assert.equal(read.setup.designCheck.kind, 'local');
+    assert.equal(read.setup.designCheck.port, 3110);
+    assert.equal(read.setup.designCheck.themeStorage, 'warehaus-theme');
   });
 });
 

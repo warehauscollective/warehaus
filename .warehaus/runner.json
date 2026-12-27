@@ -1,0 +1,14 @@
+{
+  "folder": ".",
+  "install": "npm install",
+  "start": "node scripts/dev-app.mjs portal",
+  "url": "http://localhost:{port}/",
+  "env": {
+    "CONVEX_DEPLOYMENT": "dev:graceful-mastiff-960",
+    "NEXT_PUBLIC_CONVEX_URL": "https://graceful-mastiff-960.convex.cloud",
+    "NEXT_PUBLIC_CONVEX_SITE_URL": "https://graceful-mastiff-960.convex.site"
+  },
+  "secrets": [],
+  "designCheck": { "port": 3110, "signInPath": "/api/auth/sign-in/email", "themeStorage": "warehaus-theme" },
+  "noPreview": false
+}
