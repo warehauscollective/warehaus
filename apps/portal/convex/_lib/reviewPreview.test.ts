@@ -15,7 +15,6 @@ import {
   assertPreviewNotionFlags,
   assertReviewConvexUrl,
   assertSharedDevDeployKey,
-  authorizeReviewPreview,
   backendReportFields,
   holdsSharedDev,
   blankPreviewNotionEnv,
@@ -394,9 +393,6 @@ describe('preview copy and delete', () => {
   it('requires Vercel Authentication and a bearer secret', () => {
     assert.equal(previewProtectionCoversPreviews({ ssoProtection: null }), false);
     assert.equal(previewProtectionCoversPreviews({ ssoProtection: { deploymentType: 'preview' } }), true);
-    assert.equal(authorizeReviewPreview({ configuredSecret: undefined, authorizationHeader: 'Bearer x' }), 'unconfigured');
-    assert.equal(authorizeReviewPreview({ configuredSecret: 's3cret', authorizationHeader: 'Bearer no' }), 'unauthorized');
-    assert.equal(authorizeReviewPreview({ configuredSecret: 's3cret', authorizationHeader: 'Bearer s3cret' }), 'ok');
     assert.equal(ignoreBuildExitCode({}), 0);
     assert.equal(ignoreBuildExitCode({ REVIEW_PREVIEW: '1' }), 1);
     const ignoreScript = fileURLToPath(new URL('../../scripts/vercel-ignore-build.mjs', import.meta.url));

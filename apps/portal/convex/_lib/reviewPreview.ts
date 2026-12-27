@@ -6,7 +6,6 @@
  * Preview state stays on the milestone. Clients never receive it.
  */
 
-import { timingSafeEqualUtf8 } from './constantTime';
 import { isPeterEmail } from './milestoneReview';
 
 export { isPeterEmail };
@@ -977,17 +976,6 @@ export function previewDeletedActivity(input: {
     tone: input.outcome === 'deleted' || input.outcome === 'already-gone' ? 'accent' : 'warn',
     timestamp: input.timestamp,
   };
-}
-
-export function authorizeReviewPreview(input: {
-  configuredSecret: string | undefined;
-  authorizationHeader: string | null;
-}): 'ok' | 'unconfigured' | 'unauthorized' {
-  const secret = input.configuredSecret?.trim() ?? '';
-  if (!secret) return 'unconfigured';
-  const match = /^Bearer\s+(\S+)\s*$/.exec(input.authorizationHeader ?? '');
-  if (!match?.[1] || !timingSafeEqualUtf8(match[1], secret)) return 'unauthorized';
-  return 'ok';
 }
 
 export function reviewDeploymentBody(input: {

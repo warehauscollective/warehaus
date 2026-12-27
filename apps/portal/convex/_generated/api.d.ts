@@ -81,6 +81,7 @@ import type * as _lib_uploadBlob from "../_lib/uploadBlob.js";
 import type * as _lib_userFacingError from "../_lib/userFacingError.js";
 import type * as _lib_wrappers from "../_lib/wrappers.js";
 import type * as _lib_workflowGithub from "../_lib/workflowGithub.js";
+import type * as _lib_workflowReport from "../_lib/workflowReport.js";
 import type * as _lib_workflowRun from "../_lib/workflowRun.js";
 import type * as _lib_writeAuthz from "../_lib/writeAuthz.js";
 import type * as agent from "../agent.js";
@@ -238,6 +239,7 @@ declare const fullApi: ApiFromModules<{
   "_lib/userFacingError": typeof _lib_userFacingError;
   "_lib/wrappers": typeof _lib_wrappers;
   "_lib/workflowGithub": typeof _lib_workflowGithub;
+  "_lib/workflowReport": typeof _lib_workflowReport;
   "_lib/workflowRun": typeof _lib_workflowRun;
   "_lib/writeAuthz": typeof _lib_writeAuthz;
   agent: typeof agent;

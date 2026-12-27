@@ -69,7 +69,14 @@ import {
 import { DEPLOY_FIX_WAITS, deployFixAloneOnMain, deployFixRedeployLine, deployFixStarter } from './_lib/deployFix';
 import { deployResolutionView } from './_lib/deployResolutionStore';
 import { isPeterEmail } from './_lib/milestoneReview';
-import { PRODUCTION_DEPLOYMENT, authorizeReviewPreview } from './_lib/reviewPreview';
+import { PRODUCTION_DEPLOYMENT } from './_lib/reviewPreview';
+import {
+  authorizeWorkflowReport,
+  passWorkflowReport,
+  reportWhole,
+  staleReportLine,
+  workflowReportGate,
+} from './_lib/workflowReport';
 import { adminMutation, adminQuery } from './_lib/wrappers';
 import { latestMacRelease, latestVersion } from './runnerApp';
 
@@ -1020,18 +1027,43 @@ export const report = internalMutation({
     reason: v.optional(v.string()),
     /** The failed step's log tail, from the workflow. Cleaned and capped again here. */
     log: v.optional(v.string()),
+    /** The attempt the Portal dispatched (ADR-0014). None from a workflow started before it. */
+    attempt: v.optional(v.number()),
+    githubRunId: v.optional(v.number()),
   },
   handler: async (ctx, args): Promise<{ ok: boolean; wrote: boolean }> => {
     const runId = ctx.db.normalizeId('deployRuns', args.runId);
     const run = runId ? await ctx.db.get(runId) : null;
     if (!run || run.sha !== cleanCommitSha(args.sha)) return { ok: false, wrote: false };
+    // A report from an older attempt changes nothing on a newer one (ADR-0014).
+    if (args.attempt !== undefined && args.attempt !== run.attempt) {
+      const line = { kind: 'deploy' as const, subject: run._id, attempt: args.attempt, event: args.event };
+      console.log(staleReportLine({ ...line, latestAttempt: run.attempt }));
+      return { ok: true, wrote: false };
+    }
+    const gate = await workflowReportGate(ctx, { kind: 'deploy', subject: run._id, attempt: args.attempt, event: args.event });
+    if (!gate.take) return { ok: true, wrote: false };
     const result = applyDeployReport(
       { status: run.status, step: run.step, convexDone: run.convexDone, stepsDone: run.stepsDone, targets: run.targets },
       { event: args.event, step: args.step },
     );
     const url = args.url && /^https:\/\/github\.com\//.test(args.url) ? args.url.slice(0, 300) : undefined;
+    const pass = (event: 'started' | 'progress' | 'succeeded' | 'failed', reason?: string) =>
+      passWorkflowReport(ctx, {
+        kind: 'deploy',
+        subject: run._id,
+        attempt: args.attempt,
+        event,
+        at: Date.now(),
+        ...(args.githubRunId !== undefined ? { githubRunId: args.githubRunId } : {}),
+        ...(url ? { workflowUrl: url } : {}),
+        ...(reason ? { reason } : {}),
+      });
     if (url && !run.workflowUrl) await ctx.db.patch(run._id, { workflowUrl: url });
-    if (!result.changed) return { ok: true, wrote: false };
+    if (!result.changed) {
+      await pass(args.event === 'started' ? 'started' : 'progress');
+      return { ok: true, wrote: false };
+    }
     const now = Date.now();
     const current = (await ctx.db.get(run._id)) ?? run;
     const before = stepsDoneOf(run);
@@ -1041,9 +1073,12 @@ export const report = internalMutation({
     }
     if (result.next.status === 'done') {
       await finishRun(ctx, current, now, result.next.stepsDone ?? []);
+      await pass('succeeded');
     } else if (result.next.status === 'failed') {
       await failRunNow(ctx, current, result.next.step ?? 'dispatch', now, undefined, cleanFailureReason(args.reason), cleanFailureLog(args.log));
+      await pass('failed', cleanFailureReason(args.reason) ?? undefined);
     } else {
+      await pass(args.event === 'started' ? 'started' : 'progress');
       await ctx.db.patch(run._id, {
         status: result.next.status,
         step: result.next.step,
@@ -1057,13 +1092,23 @@ export const report = internalMutation({
 
 /** The deploy workflow's reports. Signed with `DEPLOY_REPORT_SECRET`. */
 export const deployRunHttp = httpAction(async (ctx, request) => {
-  const auth = authorizeReviewPreview({
+  const auth = authorizeWorkflowReport({
     configuredSecret: process.env[DEPLOY_REPORT_SECRET_ENV],
     authorizationHeader: request.headers.get('authorization'),
   });
   if (auth === 'unconfigured') return new Response('Deploy to main is not configured', { status: 503 });
   if (auth === 'unauthorized') return new Response('Unauthorized', { status: 401 });
-  let body: { runId?: unknown; sha?: unknown; event?: unknown; step?: unknown; url?: unknown; reason?: unknown; log?: unknown };
+  let body: {
+    runId?: unknown;
+    sha?: unknown;
+    event?: unknown;
+    step?: unknown;
+    url?: unknown;
+    reason?: unknown;
+    log?: unknown;
+    attempt?: unknown;
+    githubRunId?: unknown;
+  };
   try {
     body = (await request.json()) as typeof body;
   } catch {
@@ -1081,6 +1126,8 @@ export const deployRunHttp = httpAction(async (ctx, request) => {
     ...(typeof body.url === 'string' ? { url: body.url } : {}),
     ...(cleanFailureReason(body.reason) ? { reason: cleanFailureReason(body.reason)! } : {}),
     ...(body.event === 'failed' && cleanFailureLog(body.log) ? { log: cleanFailureLog(body.log)! } : {}),
+    ...(reportWhole(body.attempt) !== undefined ? { attempt: reportWhole(body.attempt) } : {}),
+    ...(reportWhole(body.githubRunId) !== undefined ? { githubRunId: reportWhole(body.githubRunId) } : {}),
   });
   return new Response(JSON.stringify(result), {
     status: result.ok ? 200 : 404,

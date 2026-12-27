@@ -27,7 +27,7 @@ import { DEPLOY_GITHUB_TOKEN_ENV, DEPLOY_REPORT_SECRET_ENV, cleanCommitSha, depl
 import { PortalAuthError } from './_lib/identity';
 import { changeMilestoneStatus } from './_lib/milestoneLifecycle';
 import { insertMilestoneTask } from './_lib/milestoneTaskCreate';
-import { authorizeReviewPreview } from './_lib/reviewPreview';
+import { authorizeWorkflowReport, passWorkflowReport, reportWhole, workflowReportGate } from './_lib/workflowReport';
 import {
   MERGE_ACTOR,
   MERGE_FAILED,
@@ -302,6 +302,7 @@ export const report = internalMutation({
     kind: v.optional(v.string()),
     reason: v.optional(v.string()),
     url: v.optional(v.string()),
+    githubRunId: v.optional(v.number()),
   },
   handler: async (ctx, args): Promise<{ ok: boolean; wrote: boolean }> => {
     const refused = { ok: false, wrote: false };
@@ -312,13 +313,29 @@ export const report = internalMutation({
     if (!pull || pull.number !== args.prNumber) return refused;
     const workflowUrl = cleanWorkflowUrl(args.url);
     const now = Date.now();
+    // The Workflow run module (ADR-0014): a report from an older attempt is
+    // logged and ignored, except merged, which always lands.
+    const run = { kind: 'merge' as const, subject: milestone._id, attempt: args.attempt };
+    const gate = await workflowReportGate(ctx, { ...run, event: args.event });
+    const pass = (event: 'started' | 'succeeded' | 'failed', reason?: string) =>
+      passWorkflowReport(ctx, {
+        ...run,
+        event,
+        at: now,
+        ...(args.githubRunId !== undefined ? { githubRunId: args.githubRunId } : {}),
+        ...(workflowUrl ? { workflowUrl } : {}),
+        ...(reason ? { reason } : {}),
+      });
 
     if (args.event === 'merged') {
       const sha = cleanCommitSha(args.sha);
       if (!sha) return refused;
       const wrote = await landMerge(ctx, milestone, { prNumber: pull.number, sha, workflowUrl, at: now });
+      await pass('succeeded');
       return { ok: true, wrote };
     }
+    if (!gate.take) return { ok: true, wrote: false };
+    await pass(args.event === 'started' ? 'started' : 'failed', args.event === 'failed' ? cleanReason(args.reason) : undefined);
 
     const result = applyMergeReport(
       milestone.mergeRunStatus ? { status: milestone.mergeRunStatus, attempt: milestone.mergeRunAttempt ?? 1 } : null,
@@ -345,7 +362,7 @@ export const report = internalMutation({
 
 /** The merge workflow's reports. Signed with `DEPLOY_REPORT_SECRET` (A2). */
 export const mergeRunHttp = httpAction(async (ctx, request) => {
-  const auth = authorizeReviewPreview({
+  const auth = authorizeWorkflowReport({
     configuredSecret: process.env[DEPLOY_REPORT_SECRET_ENV],
     authorizationHeader: request.headers.get('authorization'),
   });
@@ -360,6 +377,7 @@ export const mergeRunHttp = httpAction(async (ctx, request) => {
     kind?: unknown;
     reason?: unknown;
     url?: unknown;
+    githubRunId?: unknown;
   };
   try {
     body = (await request.json()) as typeof body;
@@ -387,6 +405,7 @@ export const mergeRunHttp = httpAction(async (ctx, request) => {
     ...(body.event === 'failed' && typeof body.kind === 'string' ? { kind: body.kind } : {}),
     ...(body.event === 'failed' && typeof body.reason === 'string' ? { reason: body.reason } : {}),
     ...(typeof body.url === 'string' ? { url: body.url } : {}),
+    ...(reportWhole(body.githubRunId) !== undefined ? { githubRunId: reportWhole(body.githubRunId) } : {}),
   });
   return new Response(JSON.stringify(result), {
     status: result.ok ? 200 : 404,
