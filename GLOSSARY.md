@@ -66,8 +66,12 @@ _Avoid_: released, live, deployed, done
 Peter's move of a milestone to Shipped in the Portal, after a confirm step. For a milestone with an open pull request it starts the merge run that merges that pull request into `main`, counts as his approval, and deploys nothing. Only Peter can do it: other staff, the staff API, MCP and bots are refused with "Only Peter can ship". ADR-0009.
 _Avoid_: Ship and deploy (the one-press button from ADR-0007, replaced), release, ship it
 
+**Workflow run**:
+One run of a GitHub workflow the Portal starts, with an attempt, its GitHub run id and an outcome: succeeded, failed, did not start, no report, or cancelled. A merge run, a deploy run and a preview run are its kinds. A run is failed for silence only after GitHub says it is over.
+_Avoid_: job, pipeline, action run
+
 **Merge run**:
-One run of the GitHub workflow that Ship starts (`portal-merge.yml`): merge `main` into the milestone branch, check the merged code, squash-merge, then delete the branch on GitHub. While it runs the milestone stays Ready to Ship and reads Merging. The milestone shows Shipped only when it succeeds; the Portal then posts the deploy instructions as a milestone note, and branch cleanup follows. A merge run that fails on a conflict or a check adds a task and sends the milestone back to Building. One that fails for another reason (the workflow did not start, no report came back) leaves it at Ready to Ship with an Ask on Peter and Retry.
+The workflow run that Ship starts (`portal-merge.yml`): merge `main` into the milestone branch, check the merged code, squash-merge, then delete the branch on GitHub. While it runs the milestone stays Ready to Ship and reads Merging. The milestone shows Shipped only when it succeeds; the Portal then posts the deploy instructions as a milestone note, and branch cleanup follows. A merge run that fails on a conflict or a check adds a task and sends the milestone back to Building. One that fails for another reason (the workflow did not start, no report came back) leaves it at Ready to Ship with an Ask on Peter and Retry.
 _Avoid_: ship run, release pipeline
 
 **Deploy instructions**:
@@ -83,8 +87,12 @@ The button on a project's page that only Peter can press, after a confirm step. 
 _Avoid_: deploy button, release button, "deploy main" in chat (retired 2026-11-27, when the button went live)
 
 **Deploy run**:
-One run of the GitHub workflow that Deploy to main starts: deploy Convex, then Vercel, from one `main` commit. A project has at most one at a time. A failed deploy run opens an Ask on Peter, and Retry runs it again from the same commit.
+The workflow run that Deploy to main starts: deploy Convex, then Vercel, from one `main` commit. A project has at most one at a time. A failed deploy run opens an Ask on Peter, and Retry runs it again from the same commit.
 _Avoid_: deploy job, ship run
+
+**Preview run**:
+The workflow run that builds a milestone's review preview on Vercel, or pushes its backend to shared dev. One milestone has at most one at a time.
+_Avoid_: preview build job, preview deploy
 
 **Deploy resolution**:
 One request for a runner to diagnose a failed deploy run, made with Troubleshoot & fix (a failed web deploy) or Resolve with Claude (a failed Mac app release). It ends with a category (transient, operator or code fix), a summary and the next action. A deploy run has at most one open resolution at a time. It never deploys, retries or merges.
