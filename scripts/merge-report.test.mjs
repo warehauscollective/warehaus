@@ -122,7 +122,8 @@ test('the jobs that run branch code hold no secret, no token, no environment and
 test('the Mac supervisor tests run on the merged code when the Mac app or the runner changes', () => {
   const mac = job('mac-check');
   const check = job('check');
-  assert.match(mac, /runs-on: macos-15/);
+  // Intel, where GitHub has macOS capacity; the jobs that build the shipped app stay on arm64.
+  assert.match(mac, /runs-on: macos-15-intel$/m);
   // Linux decides whether the Mac tests are needed, so other merges never wait for a macOS machine.
   assert.match(check, /git diff --name-only "\$CHECK_MAIN"\.\.\.HEAD/);
   assert.match(check, /apps\/mac\/\|tools\/runner\/\|packages\/native-bridge\/swift\//);

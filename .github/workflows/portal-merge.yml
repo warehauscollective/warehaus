@@ -277,7 +277,12 @@ jobs:
     name: Mac supervisor tests on the branch merged with main
     needs: [start, check]
     if: needs.start.outputs.merged_sha == '' && needs.check.outputs.mac_needed == 'true'
-    runs-on: macos-15
+    # Intel, not arm64: on 2026-12-26 GitHub dropped three macos-15 (arm64)
+    # jobs for capacity ("not acquired by Runner of type hosted even after
+    # multiple attempts"). This job only runs `swift test` with Xcode 16.4,
+    # which the Intel image has too. portal-deploy.yml and
+    # runner-app-release.yml stay on arm64: they build the shipped app.
+    runs-on: macos-15-intel
     timeout-minutes: 30
     permissions:
       contents: read
