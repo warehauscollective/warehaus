@@ -392,5 +392,48 @@ export function repoTools({ exec = spawnSync, say = () => {} } = {}) {
     return '';
   }
 
-  return { git, gh, defaultBranch, stampTaskCommits, findTaskCommit, ensureClone, ensureWorktree, prepareWorkspace, worktreeDir, cleanupMilestoneBranch, ensurePullRequest, markReadyForReview, milestoneBranchOnOrigin, publishMilestoneBranch };
+  /**
+   * A usage-limit release keeps the task's work on GitHub, not in this Mac's
+   * worktree (ADR-0017): uncommitted edits, untracked files git does not
+   * ignore included, become one `WIP: <title>` commit with the task's
+   * `Portal-Task:` trailer, and the branch is pushed with any commits the run
+   * already made. The next attempt, on any Mac, starts from it, and the
+   * earlier-commit lookup finds it by the trailer.
+   *
+   * Never throws. Returns `{ committed, sha, pushed, error }`: `sha` is the WIP
+   * commit ('' when there was nothing uncommitted), `pushed` is true when
+   * origin's branch holds HEAD afterwards. A failed push leaves the commit
+   * local, where the next prepare step pushes it or saves it to a leftover ref.
+   *
+   * @param {string} dir  the milestone worktree
+   * @param {string} branch  milestone/<slug>
+   * @param {string} taskId
+   * @param {string} title  the task's title
+   */
+  function saveWipCommit(dir, branch, taskId, title) {
+    const firstLine = (text) => String(text ?? '').split('\n')[0] ?? '';
+    const result = { committed: false, sha: '', pushed: false, error: '' };
+    const status = git(dir, ['status', '--porcelain', '--untracked-files=all']);
+    if (!status.ok) return { ...result, error: `Could not read the worktree: ${firstLine(status.err)}` };
+    if (status.out) {
+      const added = git(dir, ['add', '-A']);
+      if (!added.ok) return { ...result, error: `Could not stage the work: ${firstLine(added.err)}` };
+      const name = String(title ?? '').replace(/\s+/g, ' ').trim() || 'task';
+      const message = withPortalTask(`WIP: ${name}`, taskId);
+      // No hooks: a pre-commit check on half-done work would refuse it and leave it uncommitted.
+      const made = git(dir, ['commit', '--no-verify', '--quiet', '-F', '-'], { input: `${message}\n` });
+      if (!made.ok) return { ...result, error: `Could not commit the work: ${firstLine(made.err || made.out)}` };
+      result.committed = true;
+      result.sha = git(dir, ['rev-parse', 'HEAD']).out;
+    }
+    const head = git(dir, ['rev-parse', '--verify', '--quiet', 'HEAD']).out;
+    if (!head) return result;
+    const remoteRef = `refs/remotes/origin/${branch}`;
+    if (git(dir, ['merge-base', '--is-ancestor', 'HEAD', remoteRef]).ok) return { ...result, pushed: true };
+    const pushed = git(dir, ['push', '--quiet', '-u', 'origin', `HEAD:refs/heads/${branch}`]);
+    if (!pushed.ok) return { ...result, error: `The push to origin failed: ${firstLine(pushed.err)}` };
+    return { ...result, pushed: true };
+  }
+
+  return { git, gh, defaultBranch, stampTaskCommits, findTaskCommit, saveWipCommit, ensureClone, ensureWorktree, prepareWorkspace, worktreeDir, cleanupMilestoneBranch, ensurePullRequest, markReadyForReview, milestoneBranchOnOrigin, publishMilestoneBranch };
 }

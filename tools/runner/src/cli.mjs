@@ -304,7 +304,7 @@ function client(config) {
 }
 
 const tools = repoTools({ say });
-const { git, defaultBranch, stampTaskCommits, findTaskCommit, ensureClone, ensureWorktree, ensurePullRequest, markReadyForReview } = tools;
+const { git, defaultBranch, stampTaskCommits, findTaskCommit, saveWipCommit, ensureClone, ensureWorktree, ensurePullRequest, markReadyForReview } = tools;
 
 /** The runner's own folder, ~/warehaus-runner. Its clones live in repos/, its worktrees in worktrees/. */
 const runnerHome = join(homedir(), RUNNER_HOME_DIR);
@@ -507,7 +507,12 @@ async function doTask(config, work) {
     earlierCommit,
   });
   if (outcome.status === RELEASED) {
-    // The work so far stays in the worktree. The next run on this milestone carries on from it.
+    // The work so far goes to GitHub as a WIP commit with the task's trailer,
+    // so the next attempt on any Mac carries on from it (ADR-0017).
+    const wip = saveWipCommit(dir, work.milestone.branch, work.task.id, work.task.title);
+    if (wip.committed) say(`Committed the work so far as ${wip.sha.slice(0, 7)} (WIP).`);
+    if (wip.error) say(`${wip.error}. The next run's prepare step pushes it or saves it to a leftover ref.`);
+    else if (wip.pushed && wip.committed) say('Pushed the WIP commit to GitHub.');
     holdForUsage(limit);
     await releaseRun(config, work.runId, limit, agent);
     return RELEASED;

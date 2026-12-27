@@ -203,6 +203,51 @@ describe('the prepare step before a job', () => {
     assert.throws(() => tools.ensureWorktree(repo, branch), (error) => error.reason === 'The runner could not fetch the milestone branch from GitHub');
     assert.equal(readFileSync(join(dir, 'README.md'), 'utf8'), 'keep me\n');
   });
+
+  it('commits a usage-limit release as WIP with the trailer, pushes it, and the next attempt elsewhere starts from it', () => {
+    const { repo, dir, other } = world();
+    writeFileSync(join(dir, 'README.md'), 'half done\n');
+    writeFileSync(join(dir, 'scratch.txt'), 'untracked\n');
+    mkdirSync(join(dir, 'node_modules'), { recursive: true });
+    writeFileSync(join(dir, 'node_modules/kept.js'), 'x\n');
+
+    const wip = tools.saveWipCommit(dir, branch, 'tasks:9', 'Build  the\noverview');
+    assert.equal(wip.committed, true);
+    assert.equal(wip.pushed, true);
+    assert.equal(wip.error, '');
+    assert.equal(head(dir), wip.sha);
+    assert.equal(run(dir, 'log', '-1', '--format=%B').trim(), 'WIP: Build the overview\n\nPortal-Task: tasks:9');
+    assert.equal(run(dir, 'status', '--porcelain'), '');
+    assert.equal(run(dir, 'ls-files', 'node_modules'), '');
+    assert.equal(run(repo, 'ls-remote', 'origin', `refs/heads/${branch}`).split(/\s+/)[0], wip.sha);
+    assert.equal(tools.findTaskCommit(dir, 'tasks:9'), wip.sha);
+
+    // Another Mac's next attempt starts from the WIP commit, not from a clean branch.
+    run(other, 'fetch', '--quiet', 'origin');
+    assert.equal(run(other, 'show', `origin/${branch}:scratch.txt`), 'untracked');
+    // The prepare step that follows has nothing left to save.
+    const prepared = tools.prepareWorkspace(dir, branch, { leftover: 'tasks9-run2' });
+    assert.deepEqual(prepared.leftovers, []);
+    assert.equal(head(dir), wip.sha);
+  });
+
+  it('pushes commits the run made when nothing is left uncommitted, and reports a refused push', () => {
+    const { dir } = world();
+    writeFileSync(join(dir, 'one.txt'), 'one\n');
+    run(dir, 'add', 'one.txt');
+    run(dir, 'commit', '--quiet', '-m', 'Step one\n\nPortal-Task: tasks:9');
+    const mine = head(dir);
+    assert.deepEqual(tools.saveWipCommit(dir, branch, 'tasks:9', 'Build'), { committed: false, sha: '', pushed: true, error: '' });
+    assert.equal(head(dir, `refs/remotes/origin/${branch}`), mine);
+
+    writeFileSync(join(dir, 'two.txt'), 'two\n');
+    run(dir, 'remote', 'set-url', 'origin', join(home, 'nowhere.git'));
+    const refused = tools.saveWipCommit(dir, branch, 'tasks:9', 'Build');
+    assert.equal(refused.committed, true);
+    assert.equal(refused.pushed, false);
+    assert.match(refused.error, /^The push to origin failed/);
+    assert.equal(head(dir), refused.sha);
+  });
 });
 
 describe('task commit trailer', () => {
