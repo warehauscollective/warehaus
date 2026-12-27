@@ -78,6 +78,7 @@ Layout and sizes are the existing link button: 1px `portal/border`, radius `radi
 | live | Runner reported Live | `portal/approve` dot, Local preview / Preview | Opens the link | localhost:`<port>` · `<runner Mac>` | localhost:`<port>` |
 | stopped | Runner reported Stopped | `portal/faint` dot, "Stopped" | No | `<reason>`, then **Start again** | **Start again** |
 | failed | Runner reported Failed | Warning2 icon and "Failed" in `portal/danger` | No | `<reason>` in `portal/danger`, then **Start again** | **Start again** |
+| none | Runner reported None (runner setup per project) | Monitor icon and label, dimmed | No | "No local preview for this project", then **Setup needed** (underlined, opens the panel) when the Runner setup is missing | — |
 | older-runner | Building or Ready to Ship, runner without the preview protocol | `portal/approve` dot, Local preview / Preview | Opens http://localhost:3100/ | localhost:3100 · update the runner (in `portal/warning`) | update runner (in `portal/warning`) |
 | manual | Staff typed a link by hand | `portal/approve` dot, Local preview / Preview | Opens the hand link | `<host:port>` · set by hand | set by hand |
 
@@ -104,6 +105,7 @@ Every panel has, top to bottom: a status row (dot, status label in Geist Medium 
 | live | Live (approve) | since `<time>` | http://localhost:`<port>`/ | `<runner Mac>` | The link opens only on `<runner Mac>`. On another Mac, localhost points at that Mac instead. | Edit link, Open preview |
 | stopped | Stopped (faint) | `<time>` | http://localhost:`<port>`/ (faint) | `<runner Mac>` | Bordered box, InfoCircle: Stopped to make room for `<milestone>`. A runner keeps at most 2 previews running. | Edit link, Start again (Primary) |
 | failed | Failed (danger) | `<time>` | http://localhost:`<port>`/ (faint) | `<runner Mac>` | `portal/danger` box, Warning2: `<reason>`. Sample: npm install failed in the preview worktree. The runner log on `<runner Mac>` has the details. | Edit link, Start again |
+| none | No local preview (faint) · meta "Setup recipe" or "Setup needed" | — | no LINK row; RECIPE `.warehaus/runner.json · no preview` when the recipe turns it off | `<runner Mac>` | plain box, InfoCircle: No local preview for this project. Its Setup recipe (.warehaus/runner.json) turns the preview off. Or, setup missing: No local preview for this project yet. `<reason>`. The setup Ask on `<runner Mac>` names the file and the keys to fill in. No notes block. | Set link by hand |
 | older-runner | Default link (warning) | Older runner | http://localhost:3100/ | Your Mac | `portal/warning` box: Update the runner to start the preview by itself. Then: Until then, run this on your Mac, then open the link: and the command box `npm run preview:pr -- <branch>` with a Copy button (Ghost). | Edit link, Open preview |
 | manual | Set by hand (approve) | Staff link | Input (accent border) holding the link | Whichever Mac serves it | Helper under the input: A link staff typed by hand. The runner never overwrites it. Clear it to go back to the runner's link. | Clear (Ghost), Cancel (Secondary), Save (Primary) |
 

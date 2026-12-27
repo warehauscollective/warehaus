@@ -4,7 +4,7 @@ import { useState, type CSSProperties, type ReactNode } from 'react';
 import { Icon } from '@/components/ui/Icon';
 import { OutlineButton } from '@/components/ui/primitives';
 import { localPreviewHint, type LocalPreviewView } from '@convex/_lib/tileLinks';
-import { localPreviewUrlFor } from '@convex/_lib/localPreview';
+import { LOCAL_PREVIEW_NONE_TEXT, localPreviewSetupNeeded, localPreviewUrlFor } from '@convex/_lib/localPreview';
 import { fieldStyle } from './milestoneChrome';
 
 /**
@@ -20,6 +20,7 @@ export const LOCAL_PREVIEW_NOTES = [
   'Shared dev uses the production Notion token, so a preview that writes can change the real Warehaus Notion.',
 ] as const;
 export const LOCAL_PREVIEW_ROOM_PREFIX = 'Stopped to make room for';
+export const LOCAL_PREVIEW_SETUP_NEEDED = 'Setup needed';
 
 export type LocalPreviewFacts = {
   view: LocalPreviewView;
@@ -122,7 +123,7 @@ export function LocalPreviewLink({
       break;
     default:
       button = (
-        <button type="button" disabled data-testid="milestone-local-preview" data-state="dimmed" className={order} style={{ ...buttonStyle(true), cursor: 'default' }}>
+        <button type="button" disabled data-testid="milestone-local-preview" data-state={view.mode === 'none' ? 'none' : 'dimmed'} className={order} style={{ ...buttonStyle(true), cursor: 'default' }}>
           <Icon name="Monitor" />
           {label}
         </button>
@@ -166,6 +167,24 @@ export function LocalPreviewLink({
       );
       break;
     }
+    case 'none':
+      // Never Failed: the project has no local preview, or its Runner setup is missing (the setup Ask names what).
+      hint = (
+        <>
+          <span data-testid="milestone-local-preview-none">{LOCAL_PREVIEW_NONE_TEXT}</span>
+          {localPreviewSetupNeeded(view.reason) ? (
+            <button
+              type="button"
+              data-testid="milestone-local-preview-setup-needed"
+              onClick={onDetails}
+              style={{ ...MONO, fontWeight: 500, color: 'var(--fg)', textDecoration: 'underline', background: 'none', border: 0, padding: 0, cursor: 'pointer' }}
+            >
+              {LOCAL_PREVIEW_SETUP_NEEDED}
+            </button>
+          ) : null}
+        </>
+      );
+      break;
     case 'legacy':
       hint = (
         <Sized
@@ -274,6 +293,7 @@ export function LocalPreviewPanel({
   const { view, host, branch } = facts;
   const [copied, setCopied] = useState(false);
   const mode = editing ? 'manual' : view.mode;
+  const setupNeeded = localPreviewSetupNeeded(view.reason);
   const mac = host ?? 'the runner’s Mac';
   const runnerUrl = runnerLink(facts);
   const status: { label: string; dot: string; meta: string | null } = (() => {
@@ -286,6 +306,8 @@ export function LocalPreviewPanel({
         return { label: 'Stopped', dot: 'var(--faint)', meta: null };
       case 'failed':
         return { label: 'Failed', dot: 'var(--danger)', meta: null };
+      case 'none':
+        return { label: 'No local preview', dot: 'var(--faint)', meta: setupNeeded ? LOCAL_PREVIEW_SETUP_NEEDED : 'Setup recipe' };
       case 'legacy':
         return { label: 'Default link', dot: 'var(--warning)', meta: 'Older runner' };
       case 'manual':
@@ -295,11 +317,11 @@ export function LocalPreviewPanel({
     }
   })();
   const runsOn =
-    mode === 'dimmed' ? 'The runner that builds this milestone'
+    mode === 'dimmed' || (mode === 'none' && !host) ? 'The runner that builds this milestone'
       : mode === 'legacy' ? 'Your Mac'
         : mode === 'manual' ? 'Whichever Mac serves it'
           : host ?? '—';
-  const linkValue = mode === 'dimmed' ? '—' : mode === 'live' || mode === 'legacy' ? view.href ?? '—' : runnerUrl ?? '—';
+  const linkValue = mode === 'dimmed' || mode === 'none' ? '—' : mode === 'live' || mode === 'legacy' ? view.href ?? '—' : runnerUrl ?? '—';
   const linkFaint = mode === 'starting' || mode === 'stopped' || mode === 'failed';
   const copy = () => {
     if (!view.command) return;
@@ -330,6 +352,20 @@ export function LocalPreviewPanel({
       block = (
         <Box tone="danger" icon="Warning2">
           <span>{`${(view.reason ?? 'The preview failed to start').replace(/\.$/, '')}.`} The runner log on {mac} has the details.</span>
+        </Box>
+      );
+      break;
+    case 'none':
+      block = (
+        <Box tone="plain" icon="InfoCircle">
+          {setupNeeded ? (
+            <>
+              <span>{`${LOCAL_PREVIEW_NONE_TEXT} yet. ${(view.reason ?? 'The Runner setup is missing').replace(/\.$/, '')}.`}</span>
+              <span style={{ color: 'var(--muted)' }}>The setup Ask on {mac} names the file and the keys to fill in. The build goes on, and the preview starts by itself once the file is filled in, with no rerun.</span>
+            </>
+          ) : (
+            <span>{`${LOCAL_PREVIEW_NONE_TEXT}. Its Setup recipe (.warehaus/runner.json) turns the preview off.`}</span>
+          )}
         </Box>
       );
       break;
@@ -385,6 +421,13 @@ export function LocalPreviewPanel({
   );
   let actions: ReactNode;
   switch (mode) {
+    case 'none':
+      actions = (
+        <button type="button" data-testid="local-preview-set" onClick={onEdit} style={{ background: 'none', border: 0, color: 'var(--fg)', fontSize: 14, cursor: 'pointer', padding: '8px 10px' }}>
+          Set link by hand
+        </button>
+      );
+      break;
     case 'dimmed':
       actions = <OutlineButton nowrap onClick={onEdit} testId="local-preview-set">Set link by hand</OutlineButton>;
       break;
@@ -447,19 +490,22 @@ export function LocalPreviewPanel({
         {status.meta ? <span style={{ ...MONO, color: 'var(--muted)', marginLeft: 'auto' }}>{status.meta}</span> : null}
       </div>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-        {mode === 'manual' ? null : <Field name="LINK" faint={linkFaint}>{linkValue}</Field>}
+        {mode === 'manual' || mode === 'none' ? null : <Field name="LINK" faint={linkFaint}>{linkValue}</Field>}
+        {mode === 'none' && !setupNeeded ? <Field name="RECIPE">.warehaus/runner.json · no preview</Field> : null}
         <Field name="RUNS ON">{runsOn}</Field>
         <Field name="BRANCH">{branch ?? '—'}</Field>
       </div>
       {block}
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 8, background: 'var(--surface-2)', borderRadius: 12, padding: '10px 12px' }}>
-        {notes.map((note) => (
-          <div key={note.icon} style={{ display: 'flex', gap: 8, alignItems: 'flex-start', fontSize: 13, lineHeight: '18px', color: 'var(--muted)' }}>
-            <span style={{ flexShrink: 0, marginTop: 1, color: note.warn ? 'var(--warning)' : undefined }}><Icon name={note.icon} /></span>
-            <span>{note.text}</span>
-          </div>
-        ))}
-      </div>
+      {mode === 'none' ? null : (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, background: 'var(--surface-2)', borderRadius: 12, padding: '10px 12px' }}>
+          {notes.map((note) => (
+            <div key={note.icon} style={{ display: 'flex', gap: 8, alignItems: 'flex-start', fontSize: 13, lineHeight: '18px', color: 'var(--muted)' }}>
+              <span style={{ flexShrink: 0, marginTop: 1, color: note.warn ? 'var(--warning)' : undefined }}><Icon name={note.icon} /></span>
+              <span>{note.text}</span>
+            </div>
+          ))}
+        </div>
+      )}
       {startError ? (
         <p role="alert" data-testid="local-preview-start-error" style={{ margin: 0, color: 'var(--danger-text)', fontSize: 13, lineHeight: '18px' }}>{startError}</p>
       ) : null}

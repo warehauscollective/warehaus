@@ -14,7 +14,7 @@ import type { Doc, Id } from '../_generated/dataModel';
 import type { MutationCtx, QueryCtx } from '../_generated/server';
 import { PETER_EMAILS } from './milestoneReview';
 
-export type AskReason = 'approval' | 'blocked' | 'design';
+export type AskReason = 'approval' | 'blocked' | 'design' | 'setup';
 
 /** Open Asks a single read returns. */
 export const OPEN_ASK_LIMIT = 20;
@@ -54,6 +54,8 @@ export async function openAsk(
     waitingOn?: Id<'contacts'>;
     /** Shown first and marked urgent in the Attention feed. */
     urgent?: boolean;
+    /** A setup Ask's runner and repository (`runnerSetupAsk.ts`). It links this milestone. */
+    setup?: { runnerId: string; repo: string };
   },
 ): Promise<Id<'milestoneNotes'>> {
   const waitingOn = input.waitingOn ?? (await peterContactId(ctx));
@@ -68,6 +70,7 @@ export async function openAsk(
     ...(waitingOn ? { waitingOn } : {}),
     ...(input.taskId ? { taskId: input.taskId } : {}),
     ...(input.urgent ? { urgent: true as const } : {}),
+    ...(input.setup ? { setupRunnerId: input.setup.runnerId, setupRepo: input.setup.repo, setupMilestoneIds: [milestone._id] } : {}),
   });
 }
 

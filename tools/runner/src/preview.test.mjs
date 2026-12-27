@@ -2,8 +2,10 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { join } from 'node:path';
 import {
+  PREVIEW_NONE,
   PREVIEW_PORT_MIN,
   PREVIEW_REASONS,
+  SETUP_RECHECK_MS,
   hostedPreviews,
   pickEviction,
   previewDirFor,
@@ -11,6 +13,7 @@ import {
   removePreviewWorktrees,
   roomReason,
 } from './preview.mjs';
+import { readRunnerSetup } from './runnerSetup.mjs';
 
 const SHARED = {
   CONVEX_DEPLOYMENT: 'dev:graceful-mastiff-960',
@@ -20,6 +23,15 @@ const PROD = {
   CONVEX_DEPLOYMENT: 'prod:unique-turtle-383',
   NEXT_PUBLIC_CONVEX_URL: 'https://unique-turtle-383.convex.cloud',
 };
+const PORTAL = 'warehauscollective/warehaus';
+
+/** A Setup recipe's text: the Portal's shape unless a field is given. */
+const recipe = (fields = {}) =>
+  JSON.stringify({ install: 'npm install', start: 'node scripts/dev-app.mjs portal', url: 'http://127.0.0.1:{port}/', env: SHARED, ...fields });
+
+/** The Runner setup as the runner reads it, from a recipe's text (null: none committed) and the secrets file's. */
+const setupOf = (recipeText = recipe(), { repo = PORTAL, secretsText = null } = {}) =>
+  readRunnerSetup({ repo, recipeText, secretsText, secretsPath: `/home/setup/${repo}.env` });
 
 /** Lets every queued promise and launch run to its end. */
 async function settle() {
@@ -31,14 +43,15 @@ async function settle() {
  * promises, a server answers on its port once started, and the Portal is a
  * list of reports.
  */
-function harness({ env = SHARED, busy = [], lockfileChanged = false, origin = 'c2' } = {}) {
+function harness({ setup = setupOf(), busy = [], lockfileChanged = false, origin = 'c2', processEnv = {}, npm = null, installEnds = { code: 0, tail: '' }, serverTail = '' } = {}) {
   const folders = new Set();
   const listening = new Set();
   const external = new Set(busy);
   const reports = [];
   const processes = [];
   const gitCalls = [];
-  const state = { head: 'c1', origin };
+  const setupReads = [];
+  const state = { head: 'c1', origin, setup };
   let now = 1_000;
 
   const git = (cwd, args) => {
@@ -70,7 +83,8 @@ function harness({ env = SHARED, busy = [], lockfileChanged = false, origin = 'c
     const exited = new Promise((done) => {
       finish = done;
     });
-    const port = command === 'npm' ? null : Number(childEnv.PORT);
+    const isInstall = args.includes('install');
+    const port = isInstall ? null : Number(childEnv.PORT);
     const proc = {
       command,
       args,
@@ -79,6 +93,7 @@ function harness({ env = SHARED, busy = [], lockfileChanged = false, origin = 'c
       port,
       stopped: false,
       exited,
+      tail: () => (isInstall ? installEnds.tail : serverTail),
       stop() {
         if (proc.stopped) return;
         proc.stopped = true;
@@ -91,8 +106,8 @@ function harness({ env = SHARED, busy = [], lockfileChanged = false, origin = 'c
       },
     };
     processes.push(proc);
-    // npm install ends at once; a server starts answering on its port.
-    if (command === 'npm') queueMicrotask(() => finish(0));
+    // An install ends at once; a server starts answering on its port.
+    if (isInstall) queueMicrotask(() => finish(installEnds.code));
     else listening.add(port);
     return proc;
   };
@@ -107,10 +122,15 @@ function harness({ env = SHARED, busy = [], lockfileChanged = false, origin = 'c
     },
     findRepo: () => '/home/repos/owner/app',
     buildDirFor: (repo, branch) => `/home/worktrees/owner/app/${branch.replace('/', '-')}`,
-    readEnv: () => env,
+    readSetup: (repo, ref) => {
+      setupReads.push({ repo, ref });
+      return state.setup;
+    },
+    processEnv,
     exists: (path) => folders.has(path.replace(/\/\.git$/, '')),
     sleep: async () => {},
     clock: () => (now += 1),
+    npm,
   });
 
   return {
@@ -118,10 +138,11 @@ function harness({ env = SHARED, busy = [], lockfileChanged = false, origin = 'c
     reports,
     processes,
     gitCalls,
+    setupReads,
     folders,
     state,
-    servers: () => processes.filter((proc) => proc.command !== 'npm'),
-    installs: () => processes.filter((proc) => proc.command === 'npm'),
+    servers: () => processes.filter((proc) => !proc.args.includes('install')),
+    installs: () => processes.filter((proc) => proc.args.includes('install')),
     later: (ms) => (now += ms),
     time: () => now,
   };
@@ -142,6 +163,33 @@ describe('local preview manager', () => {
     );
   });
 
+  it("runs an npm install as the runner's own Node and npm-cli.js, never npm from PATH", async () => {
+    const npm = { node: '/App/Resources/runner/bin/node', cli: '/App/Resources/runner/lib/node_modules/npm/bin/npm-cli.js' };
+    const h = harness({ npm });
+    h.manager.remember({ id: 'a', repo: 'owner/app', name: 'Alpha', branch: 'milestone/a' });
+    await h.manager.sync([item('a')]);
+    await settle();
+    const [install] = h.installs();
+    assert.deepEqual([install.command, ...install.args], [npm.node, npm.cli, 'install']);
+    // The start command runs as the recipe wrote it.
+    assert.deepEqual([h.servers()[0].command, ...h.servers()[0].args], ['node', 'scripts/dev-app.mjs', 'portal']);
+  });
+
+  it("names the cause of a failed install from its output, not only the generic line", async () => {
+    const h = harness({ installEnds: { code: 127, tail: '' } });
+    h.manager.remember({ id: 'a', repo: 'owner/app', name: 'Alpha', branch: 'milestone/a' });
+    await h.manager.sync([item('a')]);
+    await settle();
+    const failed = h.reports.find((body) => body.state === 'failed');
+    assert.equal(failed.reason, `${PREVIEW_REASONS.install}: npm was not found`);
+
+    const conflict = harness({ installEnds: { code: 1, tail: 'npm error code ERESOLVE\nnpm error ERESOLVE unable to resolve dependency tree\n' } });
+    conflict.manager.remember({ id: 'a', repo: 'owner/app', name: 'Alpha', branch: 'milestone/a' });
+    await conflict.manager.sync([item('a')]);
+    await settle();
+    assert.equal(conflict.reports.find((body) => body.state === 'failed').reason, `${PREVIEW_REASONS.install}: npm could not resolve the dependencies (ERESOLVE)`);
+  });
+
   it('runs each preview from its own worktree beside the build folder', async () => {
     const h = harness();
     h.manager.remember({ id: 'a', repo: 'owner/app', name: 'Alpha', branch: 'milestone/a' });
@@ -153,10 +201,42 @@ describe('local preview manager', () => {
     assert.deepEqual(add.args, ['worktree', 'add', '--detach', dir, 'origin/milestone/a']);
     assert.equal(h.servers()[0].cwd, dir);
     assert.equal(h.servers()[0].env.WAREHAUS_PREVIEW_BRANCH, 'milestone/a');
-    // preview:pr's launch: Next through dev-app.mjs, never a Convex CLI.
-    assert.equal(h.servers()[0].args.at(-1), 'portal');
-    assert.ok(h.servers()[0].args[0].endsWith(join('scripts', 'dev-app.mjs')));
+    // The recipe's start command, never a Convex CLI. The setup was read at the commit the preview runs.
+    assert.deepEqual([h.servers()[0].command, ...h.servers()[0].args], ['node', 'scripts/dev-app.mjs', 'portal']);
     assert.equal(h.processes.some((proc) => [proc.command, ...proc.args].join(' ').includes('convex')), false);
+    assert.deepEqual(h.setupReads, [{ repo: 'owner/app', ref: 'origin/milestone/a' }]);
+  });
+
+  it("starts any repository from its setup's folder, start command and port", async () => {
+    const h = harness({
+      setup: setupOf(
+        JSON.stringify({ folder: 'apps/web', install: 'bun install', start: 'bun run dev --port {port}', url: 'http://localhost:{port}/', env: { NEXT_PUBLIC_SITE_URL: 'http://localhost:{port}' }, secrets: ['API_KEY'] }),
+        { repo: 'thevisitapp/visit-social', secretsText: 'API_KEY=secret-value\n' },
+      ),
+    });
+    const dir = previewDirFor('/home/worktrees/owner/app/milestone-a');
+    h.folders.add(join(dir, 'apps', 'web'));
+    await h.manager.sync([item('a')]);
+    await settle();
+    const [install, server] = h.processes;
+    assert.deepEqual([install.command, ...install.args], ['bun', 'install']);
+    assert.equal(install.cwd, join(dir, 'apps', 'web'));
+    assert.deepEqual([server.command, ...server.args], ['bun', 'run', 'dev', '--port', String(PREVIEW_PORT_MIN)]);
+    assert.equal(server.cwd, join(dir, 'apps', 'web'));
+    assert.equal(server.env.PORT, String(PREVIEW_PORT_MIN));
+    assert.equal(server.env.NEXT_PUBLIC_SITE_URL, `http://localhost:${PREVIEW_PORT_MIN}`);
+    assert.equal(server.env.API_KEY, 'secret-value');
+    // No shared dev guard outside the Portal: no Convex here.
+    assert.equal(server.env.CONVEX_DEPLOYMENT, undefined);
+    assert.deepEqual(h.reports.at(-1), { milestoneId: 'a', state: 'live', port: PREVIEW_PORT_MIN });
+  });
+
+  it("fails when the setup's folder is not on the branch", async () => {
+    const h = harness({ setup: setupOf(JSON.stringify({ folder: 'apps/web', start: 'bun run dev', url: 'http://localhost:{port}/' }), { repo: 'owner/app' }) });
+    await h.manager.sync([item('a')]);
+    await settle();
+    assert.equal(h.processes.length, 0);
+    assert.deepEqual(h.reports.at(-1), { milestoneId: 'a', state: 'failed', reason: PREVIEW_REASONS.noFolder });
   });
 
   it('takes the lowest free port from 3100 up', async () => {
@@ -260,8 +340,8 @@ describe('local preview manager', () => {
     assert.equal(now.folders.size, 0);
   });
 
-  it('refuses a production Convex URL and reports Failed with the reason', async () => {
-    const h = harness({ env: PROD });
+  it("keeps the Portal's guard: a production override from the runner's environment is refused as Failed", async () => {
+    const h = harness({ processEnv: PROD });
     await h.manager.sync([item('a')]);
     await settle();
     assert.equal(h.processes.length, 0);
@@ -280,11 +360,98 @@ describe('local preview manager', () => {
     assert.equal(h.processes.length, 0);
   });
 
-  it('fails when there are no shared dev settings', async () => {
-    const h = harness({ env: null });
+  it('reports None, not Failed, for a recipe that names production', async () => {
+    const h = harness({ setup: setupOf(recipe({ env: PROD }), { repo: 'owner/app' }) });
     await h.manager.sync([item('a')]);
     await settle();
-    assert.deepEqual(h.reports.at(-1), { milestoneId: 'a', state: 'failed', reason: PREVIEW_REASONS.noEnv });
+    assert.equal(h.processes.length, 0);
+    assert.equal(h.reports.length, 1);
+    assert.equal(h.reports[0].state, PREVIEW_NONE);
+    assert.match(h.reports[0].reason, /production/);
+    assert.equal(h.reports[0].reason.includes('https://'), false);
+  });
+
+  it('reports None when the recipe says noPreview, and starts nothing', async () => {
+    const h = harness({ setup: setupOf(JSON.stringify({ noPreview: true }), { repo: 'owner/app' }) });
+    await h.manager.sync([item('a')]);
+    await settle();
+    assert.deepEqual(h.reports, [{ milestoneId: 'a', state: PREVIEW_NONE, reason: PREVIEW_REASONS.noPreview }]);
+    assert.equal(h.processes.length, 0);
+    assert.equal(h.folders.size, 0);
+  });
+
+  it('reports None with what is missing, and starts once the setup is filled in', async () => {
+    const h = harness({ setup: setupOf(null) });
+    await h.manager.sync([item('a')]);
+    await settle();
+    assert.equal(h.reports.length, 1);
+    assert.equal(h.reports[0].state, PREVIEW_NONE);
+    assert.match(h.reports[0].reason, /Setup recipe/);
+
+    // Each ping lists it again: no new read or report within the minute.
+    await h.manager.sync([item('a')]);
+    await settle();
+    assert.equal(h.setupReads.length, 1);
+    assert.equal(h.reports.length, 1);
+
+    // The secrets are still missing a key: checked again after the minute, the new reason is said.
+    h.state.setup = setupOf(recipe({ secrets: ['BETTER_AUTH_SECRET'] }));
+    h.later(SETUP_RECHECK_MS);
+    await h.manager.sync([item('a')]);
+    await settle();
+    assert.equal(h.setupReads.length, 2);
+    assert.equal(h.reports.at(-1).state, PREVIEW_NONE);
+    assert.match(h.reports.at(-1).reason, /BETTER_AUTH_SECRET/);
+
+    // A claim checks at once. Filled in: the preview starts with no rerun.
+    h.state.setup = setupOf(recipe({ secrets: ['BETTER_AUTH_SECRET'] }), { secretsText: 'BETTER_AUTH_SECRET=x\n' });
+    h.manager.remember({ id: 'a', repo: '/home/repos/owner/app', name: 'Alpha', branch: 'milestone/a' });
+    await h.manager.sync([item('a')]);
+    await settle();
+    assert.deepEqual(h.reports.slice(-2).map((body) => body.state), ['starting', 'live']);
+    assert.equal(h.servers().length, 1);
+  });
+
+  it('a preview waiting on its setup pushes nobody out', async () => {
+    const h = harness();
+    await h.manager.sync([item('a'), item('b')]);
+    await settle();
+    h.state.setup = setupOf(null);
+    await h.manager.sync([item('a'), item('b'), item('c')]);
+    await settle();
+    assert.deepEqual(h.manager.running().map((entry) => entry.milestoneId).sort(), ['a', 'b']);
+    assert.equal(h.reports.some((body) => body.state === 'stopped'), false);
+    assert.equal(h.reports.at(-1).state, PREVIEW_NONE);
+  });
+
+  it('says a refused None report once, for a Portal that predates the state', async () => {
+    const said = [];
+    const reports = [];
+    const manager = previewManager({
+      git: () => ({ ok: true, out: '' }),
+      startProcess: () => {
+        throw new Error('nothing starts');
+      },
+      portInUse: async () => false,
+      report: async (body) => {
+        reports.push(body);
+        throw Object.assign(new Error('bad report'), { status: 400 });
+      },
+      findRepo: () => '/r',
+      buildDirFor: () => '/w',
+      readSetup: () => setupOf(null),
+      sleep: async () => {},
+      clock: (() => {
+        let now = 0;
+        return () => (now += SETUP_RECHECK_MS);
+      })(),
+      say: (line) => said.push(line),
+    });
+    await manager.sync([item('a')]);
+    await manager.sync([item('a')]);
+    await manager.sync([item('a')]);
+    assert.equal(reports.length, 1);
+    assert.equal(said.filter((line) => line.startsWith('Local preview report failed')).length, 1);
   });
 
   it('reports Failed when the server stops by itself', async () => {
@@ -295,6 +462,22 @@ describe('local preview manager', () => {
     await settle();
     assert.deepEqual(h.reports.at(-1), { milestoneId: 'a', state: 'failed', reason: `${PREVIEW_REASONS.exited} (exit 1)` });
     assert.equal(h.manager.running().length, 0);
+  });
+
+  it('names the last lines of output when the server stops during start', async () => {
+    const swc = [
+      'Loaded env from .env.local',
+      'Error: dlopen(next-swc.darwin-arm64.node): mapping process and mapped file (non-platform) have different Team IDs',
+      'Failed to load SWC binary for darwin/arm64',
+    ].join('\n');
+    const h = harness({ serverTail: `\u001b[31m${swc}\u001b[0m\n` });
+    await h.manager.sync([item('a')]);
+    await settle();
+    h.servers()[0].exit(0);
+    await settle();
+    const { reason } = h.reports.at(-1);
+    assert.ok(reason.startsWith(`${PREVIEW_REASONS.exited} (exit 0): `), reason);
+    assert.match(reason, /different Team IDs \/ Failed to load SWC binary for darwin\/arm64$/);
   });
 
   it('restarts on Start again', async () => {
@@ -308,7 +491,7 @@ describe('local preview manager', () => {
     assert.equal(h.manager.running()[0].state, 'live');
   });
 
-  it('after a push, fast-forwards and runs npm install only when package-lock.json changed', async () => {
+  it("after a push, fast-forwards and runs the setup's install only when package-lock.json changed", async () => {
     const plain = harness({ lockfileChanged: false });
     await plain.manager.sync([item('a')]);
     await settle();

@@ -63,6 +63,58 @@ check "a lock file without every pin is refused" 1 "missing NODE_FILE" -- \
 check "the real lock pins sha-256 values" 0 "" -- \
   bash -c "source '$HERE/runtime.lock' && [[ \$NODE_SHA256 =~ ^[0-9a-f]{64}\$ && \$GH_SHA256 =~ ^[0-9a-f]{64}\$ ]]"
 
+# A whole bundle from stand-in archives: npm comes with the pinned Node, and
+# the runner can run it as bin/node lib/node_modules/npm/bin/npm-cli.js.
+REAL_NODE="$(command -v node)"
+fake_node() { # fake_node <dir> <with npm: yes|no>
+  mkdir -p "$1/node-v0/bin"
+  printf '#!/bin/sh\nexec "%s" "$@"\n' "$REAL_NODE" > "$1/node-v0/bin/node"; chmod 0755 "$1/node-v0/bin/node"
+  echo "node licence" > "$1/node-v0/LICENSE"
+  if [[ "$2" == yes ]]; then
+    mkdir -p "$1/node-v0/lib/node_modules/npm/bin"
+    printf "console.log('9.9.9');\n" > "$1/node-v0/lib/node_modules/npm/bin/npm-cli.js"
+    printf "console.log('npx');\n" > "$1/node-v0/lib/node_modules/npm/bin/npx-cli.js"
+    printf '{"name":"npm","version":"9.9.9"}\n' > "$1/node-v0/lib/node_modules/npm/package.json"
+    echo "npm licence" > "$1/node-v0/lib/node_modules/npm/LICENSE"
+  fi
+  tar -czf "$1/node.tar.gz" -C "$1" node-v0
+}
+mkdir -p "$TMP/whole/cache" "$TMP/whole/gh/gh_0/bin" "$TMP/Whole.app/Contents" "$TMP/NoNpm.app/Contents"
+printf '#!/bin/sh\necho gh 0\n' > "$TMP/whole/gh/gh_0/bin/gh"; chmod 0755 "$TMP/whole/gh/gh_0/bin/gh"
+echo "gh licence" > "$TMP/whole/gh/gh_0/LICENSE"
+ditto -c -k "$TMP/whole/gh" "$TMP/whole/cache/gh.zip"
+whole_lock() { # whole_lock <file> <node archive dir>
+  cat > "$1" <<LOCK
+NODE_VERSION=0.0.0
+NODE_FILE=node.tar.gz
+NODE_URL=https://nodejs.org/dist/v0/node.tar.gz
+NODE_SHA256=$(shasum -a 256 "$2/node.tar.gz" | awk '{print $1}')
+GH_VERSION=0.0.0
+GH_FILE=gh.zip
+GH_URL=https://github.com/cli/cli/releases/download/v0/gh.zip
+GH_SHA256=$(shasum -a 256 "$TMP/whole/cache/gh.zip" | awk '{print $1}')
+LOCK
+}
+fake_node "$TMP/whole/node" yes
+cp "$TMP/whole/node/node.tar.gz" "$TMP/whole/cache/node.tar.gz"
+whole_lock "$TMP/whole.lock" "$TMP/whole/node"
+check "a bundle carries npm with the pinned Node" 0 "npm 9.9.9" -- \
+  env RUNTIME_LOCK="$TMP/whole.lock" RUNTIME_CACHE="$TMP/whole/cache" "$SCRIPT" "$TMP/Whole.app"
+RUNNER="$TMP/Whole.app/Contents/Resources/runner"
+check "the runner runs the bundled npm-cli.js with the bundled node" 0 "9.9.9" -- \
+  "$RUNNER/bin/node" "$RUNNER/lib/node_modules/npm/bin/npm-cli.js" --version
+check "bin/npm and bin/npx link into the bundled npm" 0 "npx-cli.js" -- \
+  bash -c "readlink '$RUNNER/bin/npm' | grep -q 'npm-cli.js' && readlink '$RUNNER/bin/npx'"
+check "the npm version is recorded" 0 "npm 9.9.9" -- cat "$RUNNER/VERSIONS"
+
+mkdir -p "$TMP/nonpm/cache"
+fake_node "$TMP/nonpm/node" no
+cp "$TMP/nonpm/node/node.tar.gz" "$TMP/nonpm/cache/node.tar.gz"
+cp "$TMP/whole/cache/gh.zip" "$TMP/nonpm/cache/gh.zip"
+whole_lock "$TMP/nonpm.lock" "$TMP/nonpm/node"
+check "a Node archive without npm stops the build" 1 "The Node archive has no npm" -- \
+  env RUNTIME_LOCK="$TMP/nonpm.lock" RUNTIME_CACHE="$TMP/nonpm/cache" "$SCRIPT" "$TMP/NoNpm.app"
+
 # The import check: a bundle missing a file the runner imports stops the build.
 CHECK="$HERE/scripts/check-runner-imports.mjs"
 mkdir -p "$TMP/bundle/tools/runner/src" "$TMP/bundle/scripts"

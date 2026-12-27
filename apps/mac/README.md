@@ -273,7 +273,9 @@ It runs `bundle-runtime.sh` first, which downloads the Node and `gh` pinned in
 `runtime.lock`, checks their SHA-256, and copies them with `tools/runner`,
 `packages/runner-protocol`, `scripts/preview-pr.mjs` and
 `scripts/preflight-portal-dev.mjs` into `Contents/Resources/runner` (Node is
-signed with `App/Node.entitlements`). It then runs
+signed with `App/Node.entitlements`: allow-jit, allow-unsigned-executable-memory
+and disable-library-validation, so installs and preview servers can load native
+addons such as Next's SWC binary). It then runs
 `scripts/check-runner-imports.mjs`, which stops the build if any bundled file
 imports one the bundle does not have: such a runner exits on launch and the
 app restarts it over and over. `BUILD_NUMBER` sets the build number.

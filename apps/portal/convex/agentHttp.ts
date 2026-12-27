@@ -17,7 +17,7 @@
  *                         Its answer, and a claim's, names held runs staff stopped (protocol 5)
  *                         Both answers also list merged milestone branches the runner still has to remove (`cleanup`)
  *   POST /agent/branch-cleanup  the runner's word on one of those: cleaned, or kept with why
- *   POST /agent/local-preview   protocol 8: one milestone's local preview state (starting, live, stopped, failed),
+ *   POST /agent/local-preview   protocol 8: one milestone's local preview state (starting, live, stopped, failed, none),
  *                         its port and reason, sent only when it changes. Claim and ping answers list the
  *                         `previews` the runner hosts
  *   POST /agent/app-release  the latest runner app build, for the app to update itself between runs
@@ -83,6 +83,7 @@ export const AGENT_ROUTES = [
   RUNNER_PATHS.assistClaim,
   RUNNER_PATHS.assistResult,
   RUNNER_PATHS.localPreview,
+  RUNNER_PATHS.runnerSetup,
   RUNNER_APP_RELEASE_PATH,
 ] as const;
 export const AGENT_PAIR_ROUTES = [RUNNER_PAIR_PATHS.start, RUNNER_PAIR_PATHS.poll] as const;
@@ -209,6 +210,10 @@ export const agentHttp = httpAction(async (ctx, request) => {
       ...(body.port !== undefined ? { port: body.port } : {}),
       ...(body.reason !== undefined ? { reason: body.reason } : {}),
     });
+    return result.ok ? json(result, 200) : json({ error: result.error }, result.status);
+  }
+  if (path === RUNNER_PATHS.runnerSetup) {
+    const result = await ctx.runMutation(internal.agent.runnerSetupReport, { runnerId, runId: field(body, 'runId'), body });
     return result.ok ? json(result, 200) : json({ error: result.error }, result.status);
   }
   if (path === RUNNER_PATHS.branchCleanup) {
