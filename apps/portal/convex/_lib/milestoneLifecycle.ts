@@ -61,11 +61,13 @@ import { parsePullRequestRef } from './githubPull';
 import { detailActivitySummary } from './milestoneDetails';
 import { currentIteration } from './milestoneReview';
 import { writeMilestoneActivity } from './milestones';
+import { startPreviewRun } from './previewRun';
+import { mergeInHand } from './shipMergeStore';
 import { assertReviewConvexUrl, previewCleanupAtShipped } from './reviewPreview';
 import { SHIPPED_NEEDS_DONE, STATUS_ACTIVITY, transitionMilestone, type MilestoneStatus, type TransitionFailure } from './milestoneStatus';
 import { loadMilestoneTaskSet } from './milestoneTaskSet';
 import { localPreviewStopPatch, localPreviewStopReason } from './localPreview';
-import { SHIP_MERGED_LOCKED, SHIP_ONLY_PETER, SHIP_RUNNING, hasOpenPull, mergeRunActive } from './shipMerge';
+import { SHIP_MERGED_LOCKED, SHIP_ONLY_PETER, SHIP_RUNNING, hasOpenPull } from './shipMerge';
 
 export type StatusChangeCause = 'set' | 'advance' | 'complete' | 'merge' | 'request_changes' | 'design_check_fail' | 'tasks_done';
 
@@ -133,7 +135,8 @@ async function closeApprovalNotes(ctx: MutationCtx, milestone: Doc<'milestones'>
  * ready-for-review label is no longer the only start. Once per iteration: a
  * second entry in the same iteration starts nothing, and Retry covers a failed
  * build. Nothing is written or scheduled when the milestone has no pull
- * request in this repository, or while the dispatch token is not set.
+ * request in this repository, or while the dispatch token is not set. The
+ * run starts through the Workflow run module (`startPreviewRun`).
  */
 async function startReviewPreview(ctx: MutationCtx, milestone: Doc<'milestones'>, input: StatusChangeInput) {
   const iteration = currentIteration(milestone.iteration);
@@ -142,11 +145,11 @@ async function startReviewPreview(ctx: MutationCtx, milestone: Doc<'milestones'>
     parsePullRequestRef(input.prUrl ?? milestone.prUrl ?? '')?.number ?? milestone.previewPrNumber ?? null;
   if (!prNumber) return;
   if (!process.env.REVIEW_PREVIEW_GITHUB_TOKEN?.trim()) return;
+  // Through the Workflow run module (ADR-0014). While this milestone's last
+  // preview run is still active nothing starts, and the iteration stays open.
+  const started = await startPreviewRun(ctx, { milestoneId: milestone._id, prNumber, at: input.at });
+  if (!started.ok) return;
   await ctx.db.patch(milestone._id, { previewDispatchIteration: iteration });
-  await ctx.scheduler.runAfter(0, internal.milestones.startReviewPreview, {
-    milestoneId: milestone._id,
-    prNumber,
-  });
 }
 
 async function enterReadyToShip(ctx: MutationCtx, milestone: Doc<'milestones'>, input: StatusChangeInput) {
@@ -228,7 +231,7 @@ export async function changeMilestoneStatus(
   }
   if (!moved.ok) return moved;
   if (!moved.wrote) return moved;
-  if (input.cause !== 'merge' && mergeRunActive(milestone.mergeRunStatus)) {
+  if (input.cause !== 'merge' && (await mergeInHand(ctx, milestone))) {
     return { ok: false, code: 'locked', reason: SHIP_RUNNING };
   }
   if (moved.from === 'Shipped' && milestone.mergedAt != null) {

@@ -39,6 +39,22 @@ export const TASK_STAGE_HINT = SHIPPED_HOW;
 export const RETRY_WAITS_ON_TOKENS = "Retry isn't available yet. Review previews are still being set up.";
 
 export type PreviewBuildStatus = 'building' | 'failed';
+
+/**
+ * The preview build's attempt and time for the review card (ADR-0014). The
+ * milestone keeps only the card's phase (`previewBuild`); the attempt and
+ * its time come from the latest `preview_build` Workflow run row: when it
+ * finished, or when it was dispatched while it runs. A build from before the
+ * module still reads the old `previewBuildAttempt` and `previewBuildAt`.
+ */
+export function previewBuildStamp(
+  milestone: { previewBuild?: PreviewBuildStatus | null; previewBuildAttempt?: number | null; previewBuildAt?: number | null },
+  run: { attempt: number; dispatchedAt: number; finishedAt?: number } | null,
+): { attempt: number | null; at: number | null } {
+  if (!milestone.previewBuild) return { attempt: null, at: null };
+  if (run) return { attempt: run.attempt, at: run.finishedAt ?? run.dispatchedAt };
+  return { attempt: milestone.previewBuildAttempt ?? null, at: milestone.previewBuildAt ?? null };
+}
 export type PreviewDeleteStatus = 'removing' | 'failed' | 'removed';
 
 export function reviewPreviewRetryReady(env: {
@@ -60,6 +76,7 @@ export function previewStatusPatch(
   },
   next: {
     build?: PreviewBuildStatus | 'ready';
+    /** Not stored: the build's attempt and time live on its Workflow run row (ADR-0014). */
     buildAttempt?: number;
     buildAt?: number;
     deleteStatus?: PreviewDeleteStatus;
@@ -88,10 +105,6 @@ export function previewStatusPatch(
     if (current.previewBuildAt != null) patch.previewBuildAt = undefined;
   } else if (next.build && current.previewBuild !== next.build) {
     patch.previewBuild = next.build;
-    if (next.buildAt != null && current.previewBuildAt !== next.buildAt) patch.previewBuildAt = next.buildAt;
-    if (next.buildAttempt != null && current.previewBuildAttempt !== next.buildAttempt) {
-      patch.previewBuildAttempt = next.buildAttempt;
-    }
   }
   if (next.deleteStatus && current.previewDelete !== next.deleteStatus) {
     patch.previewDelete = next.deleteStatus;

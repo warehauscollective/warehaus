@@ -51,6 +51,7 @@ import type * as _lib_passwordRules from "../_lib/passwordRules.js";
 import type * as _lib_portalResources from "../_lib/portalResources.js";
 import type * as _lib_portalSearch from "../_lib/portalSearch.js";
 import type * as _lib_previewLink from "../_lib/previewLink.js";
+import type * as _lib_previewRun from "../_lib/previewRun.js";
 import type * as _lib_projectContext from "../_lib/projectContext.js";
 import type * as _lib_projectContextStore from "../_lib/projectContextStore.js";
 import type * as _lib_projectListView from "../_lib/projectListView.js";
@@ -80,6 +81,10 @@ import type * as _lib_tokenCrypto from "../_lib/tokenCrypto.js";
 import type * as _lib_uploadBlob from "../_lib/uploadBlob.js";
 import type * as _lib_userFacingError from "../_lib/userFacingError.js";
 import type * as _lib_wrappers from "../_lib/wrappers.js";
+import type * as _lib_workflowGithub from "../_lib/workflowGithub.js";
+import type * as _lib_workflowReport from "../_lib/workflowReport.js";
+import type * as _lib_workflowRun from "../_lib/workflowRun.js";
+import type * as _lib_workflowSwitchOver from "../_lib/workflowSwitchOver.js";
 import type * as _lib_writeAuthz from "../_lib/writeAuthz.js";
 import type * as agent from "../agent.js";
 import type * as agentHttp from "../agentHttp.js";
@@ -154,6 +159,7 @@ import type * as taskPlatform from "../taskPlatform.js";
 import type * as taskResponses from "../taskResponses.js";
 import type * as tasks from "../tasks.js";
 import type * as verificationResend from "../verificationResend.js";
+import type * as workflowRuns from "../workflowRuns.js";
 
 import type {
   ApiFromModules,
@@ -205,6 +211,7 @@ declare const fullApi: ApiFromModules<{
   "_lib/portalResources": typeof _lib_portalResources;
   "_lib/portalSearch": typeof _lib_portalSearch;
   "_lib/previewLink": typeof _lib_previewLink;
+  "_lib/previewRun": typeof _lib_previewRun;
   "_lib/projectContext": typeof _lib_projectContext;
   "_lib/projectContextStore": typeof _lib_projectContextStore;
   "_lib/projectListView": typeof _lib_projectListView;
@@ -234,6 +241,10 @@ declare const fullApi: ApiFromModules<{
   "_lib/uploadBlob": typeof _lib_uploadBlob;
   "_lib/userFacingError": typeof _lib_userFacingError;
   "_lib/wrappers": typeof _lib_wrappers;
+  "_lib/workflowGithub": typeof _lib_workflowGithub;
+  "_lib/workflowReport": typeof _lib_workflowReport;
+  "_lib/workflowRun": typeof _lib_workflowRun;
+  "_lib/workflowSwitchOver": typeof _lib_workflowSwitchOver;
   "_lib/writeAuthz": typeof _lib_writeAuthz;
   agent: typeof agent;
   agentHttp: typeof agentHttp;
@@ -308,6 +319,7 @@ declare const fullApi: ApiFromModules<{
   taskResponses: typeof taskResponses;
   tasks: typeof tasks;
   verificationResend: typeof verificationResend;
+  workflowRuns: typeof workflowRuns;
 }>;
 
 /**

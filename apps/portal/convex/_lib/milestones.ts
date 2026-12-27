@@ -593,23 +593,27 @@ export function mergeRunView(
     status: string;
     mergedAt?: number | null;
     deployFinishedAt?: number | null;
-    mergeRunStatus?: MergeRunStatus | null;
-    mergeRunFailureKind?: MergeFailureKind | null;
-    mergeRunFailureReason?: string | null;
-    mergeRunWorkflowUrl?: string | null;
   },
+  /** The merge run in hand (`loadMergeRun`): its Workflow run row, or the old fields for a run from before it. */
+  run: {
+    status: MergeRunStatus;
+    failureKind?: MergeFailureKind | null;
+    failureReason?: string | null;
+    workflowUrl?: string | null;
+  } | null,
   deployable: boolean,
 ): MergeRunView | null {
   if (milestone.status === 'Shipped') {
     return milestone.mergedAt != null && milestone.deployFinishedAt == null ? { state: 'merged', deployable } : null;
   }
-  if (mergeRunActive(milestone.mergeRunStatus)) return { state: 'merging' };
-  if (milestone.mergeRunStatus !== 'failed' || milestone.status !== 'Ready to Ship') return null;
-  if (mergeFault(milestone.mergeRunFailureKind) === 'branch') return null;
-  const logUrl = pullRequestHref(milestone.mergeRunWorkflowUrl);
+  if (!run) return null;
+  if (mergeRunActive(run.status)) return { state: 'merging' };
+  if (run.status !== 'failed' || milestone.status !== 'Ready to Ship') return null;
+  if (mergeFault(run.failureKind) === 'branch') return null;
+  const logUrl = pullRequestHref(run.workflowUrl);
   return {
     state: 'failed',
-    reason: milestone.mergeRunFailureReason?.trim() || mergeFailureLine(milestone.mergeRunFailureKind),
+    reason: run.failureReason?.trim() || mergeFailureLine(run.failureKind),
     ...(logUrl ? { logUrl } : {}),
   };
 }

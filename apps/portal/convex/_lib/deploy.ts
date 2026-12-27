@@ -541,6 +541,29 @@ export function deploySkipSteps(run: { stepsDone?: readonly DeployStep[] | null;
 }
 
 /**
+ * The inputs portal-deploy.yml gets for a run: the commit, the run id, the
+ * targets and the steps to skip, both comma separated, and the Mac app version
+ * when the Mac app is a target. The Workflow run module adds `attempt`.
+ */
+export function deployDispatchInputs(run: {
+  _id: string;
+  sha: string;
+  targets?: readonly DeployTargetKey[] | null;
+  stepsDone?: readonly DeployStep[] | null;
+  convexDone?: boolean | null;
+  macVersion?: string | null;
+}): Record<string, string> {
+  const targets = runTargets(run.targets);
+  return {
+    sha: run.sha,
+    run_id: run._id,
+    targets: targets.join(','),
+    skip: deploySkipSteps(run).join(','),
+    ...(targets.includes('mac') && run.macVersion ? { mac_version: run.macVersion } : {}),
+  };
+}
+
+/**
  * Partly deployed: a failed run whose Convex deployed and whose Vercel failed.
  * Production's backend runs the run's commit and its web the deployed commit,
  * which does not move. Urgent, on Peter. Nothing is rolled back.

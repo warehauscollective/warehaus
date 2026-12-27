@@ -6,7 +6,6 @@
  * Preview state stays on the milestone. Clients never receive it.
  */
 
-import { timingSafeEqualUtf8 } from './constantTime';
 import { isPeterEmail } from './milestoneReview';
 
 export { isPeterEmail };
@@ -166,7 +165,8 @@ export function previewDispatchStore(cloudUrl: string | undefined | null): { sto
  * stays on shared dev, because production refuses it.
  */
 export function reviewPreviewStoreUrl(store: ReviewPreviewStore, payload: { op?: unknown; state?: unknown }): string {
-  const toProduction = store === 'production' && (isPreviewLinkWrite(payload) || isBackendHolderOp(payload));
+  const toProduction =
+    store === 'production' && (isPreviewLinkWrite(payload) || isBackendHolderOp(payload) || payload.op === PREVIEW_STARTED_OP);
   const host = toProduction ? PRODUCTION_SITE_HOST : SHARED_DEV_SITE_HOST;
   return `https://${host}${REVIEW_PREVIEW_PATH}`;
 }
@@ -416,6 +416,50 @@ export function backendReportFields(input: {
   if (result === 'failed') return { backend: 'failed', ...pushed, ...(log.ok ? { backendLogUrl: log.href } : {}) };
   if (input.phase === 'building') return { backend: 'pushing', ...pushed };
   return { backend: result, ...pushed, ...(log.ok ? { backendLogUrl: log.href } : {}) };
+}
+
+/** The preview build's started report (ADR-0014). */
+export const PREVIEW_STARTED_OP = 'started';
+
+function wholeNumber(value: string | null | undefined): number | null {
+  const text = value?.trim() ?? '';
+  return /^[1-9][0-9]{0,15}$/.test(text) ? Number(text) : null;
+}
+
+/**
+ * The workflow run fields every preview build report carries (ADR-0014): the
+ * attempt the Portal dispatched and the GitHub run id. A run from the
+ * ready-for-review label has no attempt, so it sends the run id alone. A value
+ * that is not a whole number is left out.
+ */
+export function previewRunFields(input: {
+  attempt: string | null | undefined;
+  runId: string | null | undefined;
+}): { attempt?: number; githubRunId?: number } {
+  const attempt = wholeNumber(input.attempt);
+  const githubRunId = wholeNumber(input.runId);
+  return { ...(attempt != null ? { attempt } : {}), ...(githubRunId != null ? { githubRunId } : {}) };
+}
+
+/**
+ * The started report the preview job sends before anything else, so the
+ * Portal holds the GitHub run id and asks GitHub before it fails the build.
+ * Null when the Portal did not start this run (no attempt), or the milestone
+ * or the GitHub run id is missing: there is nothing to report.
+ */
+export function previewStartedPayload(input: {
+  milestoneId: string | null | undefined;
+  attempt: string | null | undefined;
+  serverUrl: string | null | undefined;
+  repository: string | null | undefined;
+  runId: string | null | undefined;
+}): { op: typeof PREVIEW_STARTED_OP; milestoneId: string; attempt: number; githubRunId: number; workflowUrl?: string } | null {
+  const milestoneId = input.milestoneId?.trim();
+  const { attempt, githubRunId } = previewRunFields(input);
+  if (!milestoneId || attempt == null || githubRunId == null) return null;
+  const server = input.serverUrl?.trim().replace(/\/+$/, '') ?? '';
+  const log = assertBackendLogUrl(`${server}/${input.repository?.trim() ?? ''}/actions/runs/${githubRunId}`);
+  return { op: PREVIEW_STARTED_OP, milestoneId, attempt, githubRunId, ...(log.ok ? { workflowUrl: log.href } : {}) };
 }
 
 /** How many `pushed` holders one report reads. Shared dev runs one backend, so one is expected. */
@@ -932,17 +976,6 @@ export function previewDeletedActivity(input: {
     tone: input.outcome === 'deleted' || input.outcome === 'already-gone' ? 'accent' : 'warn',
     timestamp: input.timestamp,
   };
-}
-
-export function authorizeReviewPreview(input: {
-  configuredSecret: string | undefined;
-  authorizationHeader: string | null;
-}): 'ok' | 'unconfigured' | 'unauthorized' {
-  const secret = input.configuredSecret?.trim() ?? '';
-  if (!secret) return 'unconfigured';
-  const match = /^Bearer\s+(\S+)\s*$/.exec(input.authorizationHeader ?? '');
-  if (!match?.[1] || !timingSafeEqualUtf8(match[1], secret)) return 'unauthorized';
-  return 'ok';
 }
 
 export function reviewDeploymentBody(input: {

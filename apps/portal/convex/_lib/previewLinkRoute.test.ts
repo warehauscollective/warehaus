@@ -7,7 +7,8 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { dispatchReviewPreview, reviewForStaff, reviewPreviewHttp, setReviewPreview, startReviewPreview } from '../milestones';
+import { retryReviewPreview, reviewForStaff, reviewPreviewHttp, setReviewPreview } from '../milestones';
+import { startPreviewRun } from './previewRun';
 import { memoryCtx, type MemoryCtx } from './memoryCtx.testkit';
 import {
   PREVIEW_ROUTE_LINK_ONLY,
@@ -562,55 +563,68 @@ describe('where the workflow stores the link', () => {
 });
 
 describe('shared-dev guard on the dispatch', () => {
-  const before = { cloud: process.env.CONVEX_CLOUD_URL, token: process.env.REVIEW_PREVIEW_GITHUB_TOKEN };
-  const realFetch = globalThis.fetch;
-  let requests: Array<{ url: string; body: { ref?: string; inputs?: Record<string, string> } }> = [];
+  const before = {
+    cloud: process.env.CONVEX_CLOUD_URL,
+    token: process.env.REVIEW_PREVIEW_GITHUB_TOKEN,
+    vercel: process.env.VERCEL_TOKEN,
+  };
+  const restore = (name: string, value: string | undefined) => {
+    if (value === undefined) delete process.env[name];
+    else process.env[name] = value;
+  };
+  /** `startPreviewRun` as a mutation, so the test calls it on the in-memory ctx. */
+  const startPreview = {
+    isMutation: true,
+    _handler: (ctx: unknown, args: Record<string, unknown>) =>
+      startPreviewRun(ctx as Parameters<typeof startPreviewRun>[0], {
+        milestoneId: args.milestoneId as Parameters<typeof startPreviewRun>[1]['milestoneId'],
+        prNumber: args.prNumber as number,
+        at: 1,
+      }),
+  };
+  const previewRuns = (t: MemoryCtx) => (t.rows('workflowRuns') as Record<string, unknown>[]).filter((row) => row.kind === 'preview_build');
 
   beforeEach(() => {
-    requests = [];
     process.env.REVIEW_PREVIEW_GITHUB_TOKEN = 'test-token';
-    globalThis.fetch = (async (url: unknown, init?: RequestInit) => {
-      requests.push({ url: String(url), body: JSON.parse(String(init?.body)) });
-      return new Response(null, { status: 204 });
-    }) as typeof fetch;
+    process.env.VERCEL_TOKEN = 'test-vercel';
   });
 
   afterEach(() => {
-    globalThis.fetch = realFetch;
-    if (before.cloud === undefined) delete process.env.CONVEX_CLOUD_URL;
-    else process.env.CONVEX_CLOUD_URL = before.cloud;
-    if (before.token === undefined) delete process.env.REVIEW_PREVIEW_GITHUB_TOKEN;
-    else process.env.REVIEW_PREVIEW_GITHUB_TOKEN = before.token;
+    restore('CONVEX_CLOUD_URL', before.cloud);
+    restore('REVIEW_PREVIEW_GITHUB_TOKEN', before.token);
+    restore('VERCEL_TOKEN', before.vercel);
   });
 
-  it('a retry dispatch runs on shared dev only and asks GitHub for nothing anywhere else', async () => {
+  it('a retry starts a preview run on shared dev only and asks GitHub for nothing anywhere else', async () => {
     const t = memoryCtx();
-    const { milestoneId } = seedMilestoneWorld(t, { status: 'Ready to Ship' });
-    const args = { milestoneId, prNumber: 231 };
+    const { milestoneId } = seedMilestoneWorld(t, { status: 'Ready to Ship', previewBuild: 'failed', previewPrNumber: 231 });
     for (const cloud of [PRODUCTION, 'https://other-animal-1.convex.cloud', undefined]) {
       if (cloud === undefined) delete process.env.CONVEX_CLOUD_URL;
       else process.env.CONVEX_CLOUD_URL = cloud;
-      const refused = await t.call<{ ok: boolean; reason?: string }>(dispatchReviewPreview, args);
+      const refused = await t.call<{ ok: boolean; reason?: string }>(retryReviewPreview, { milestoneId }, { as: 'staff' });
       assert.equal(refused.ok, false, String(cloud));
     }
-    assert.equal(requests.length, 0);
-    assert.equal(t.runs.length, 0);
+    assert.deepEqual(previewRuns(t), []);
+    assert.equal(t.scheduled.length, 0);
 
     process.env.CONVEX_CLOUD_URL = SHARED_DEV;
-    assert.deepEqual(await t.call(dispatchReviewPreview, args), { ok: true });
-    assert.deepEqual(requests[0]?.body, { ref: 'main', inputs: { pr_number: '231', milestone_id: milestoneId, store: 'dev' } });
+    assert.deepEqual(await t.call(retryReviewPreview, { milestoneId }, { as: 'staff' }), { ok: true, changed: true });
+    assert.deepEqual(previewRuns(t)[0]?.inputs, { pr_number: '231', milestone_id: milestoneId, store: 'dev', attempt: '1' });
+    assert.deepEqual(t.scheduled.map((call) => call.name), ['workflowRuns:dispatch']);
   });
 
   it('the start from production sends only the pull request and the milestone, never a Convex URL', async () => {
     process.env.CONVEX_CLOUD_URL = PRODUCTION;
     const t = memoryCtx();
     const { milestoneId } = seedMilestoneWorld(t, { status: 'Ready to Ship' });
-    assert.deepEqual(await t.call(startReviewPreview, { milestoneId, prNumber: 231 }), { ok: true });
-    assert.equal(requests.length, 1);
-    assert.match(requests[0]!.url, /^https:\/\/api\.github\.com\/repos\/warehauscollective\/warehaus\/actions\/workflows\/portal-review-preview\.yml\/dispatches$/);
+    assert.equal((await t.call<{ ok: boolean }>(startPreview, { milestoneId, prNumber: 231 })).ok, true);
+    const [run] = previewRuns(t);
+    assert.equal(run?.repo, 'warehauscollective/warehaus');
+    assert.equal(run?.workflow, 'portal-review-preview.yml');
     // The workflow file and script come from main, and the build target is not an input: it is fixed to shared dev in the script.
-    assert.deepEqual(requests[0]!.body, { ref: 'main', inputs: { pr_number: '231', milestone_id: milestoneId } });
-    assert.equal(JSON.stringify(requests[0]!.body).includes('unique-turtle-383'), false);
+    assert.equal(run?.ref, 'main');
+    assert.deepEqual(run?.inputs, { pr_number: '231', milestone_id: milestoneId, attempt: '1' });
+    assert.equal(JSON.stringify(run).includes('unique-turtle-383'), false);
   });
 
   it('the workflow takes no Convex URL as an input', () => {

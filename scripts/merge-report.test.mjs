@@ -8,16 +8,18 @@ const env = {
   MERGE_MILESTONE_ID: 'k17abc',
   MERGE_ATTEMPT: '2',
   MERGE_PR_NUMBER: '241',
+  GITHUB_RUN_ID: '9',
   WORKFLOW_URL: 'https://github.com/o/r/actions/runs/9',
 };
 const sha = 'a'.repeat(40);
 
-test('started carries the milestone, the attempt, the pull request and the log link', () => {
+test('started carries the milestone, the attempt, the pull request, the GitHub run id and the log link', () => {
   assert.deepEqual(reportBody('started', env), {
     milestoneId: 'k17abc',
     attempt: 2,
     event: 'started',
     prNumber: 241,
+    githubRunId: 9,
     url: 'https://github.com/o/r/actions/runs/9',
   });
 });
@@ -40,6 +42,7 @@ test('merged carries the merge commit sha', () => {
     attempt: 2,
     event: 'merged',
     prNumber: 241,
+    githubRunId: 9,
     sha,
     url: 'https://github.com/o/r/actions/runs/9',
   });
@@ -62,6 +65,7 @@ test('failed carries the kind, the reason and the log link', () => {
       attempt: 2,
       event: 'failed',
       prNumber: 241,
+      githubRunId: 9,
       kind: 'conflict',
       reason: 'The branch conflicts with main.',
       url: 'https://github.com/o/r/actions/runs/9',
@@ -88,6 +92,14 @@ test('the milestone and a whole attempt are required, and the event is known', (
   assert.throws(() => reportBody('started', { ...env, MERGE_ATTEMPT: '1.5' }), /MERGE_ATTEMPT/);
   assert.throws(() => reportBody('started', { ...env, MERGE_ATTEMPT: '0' }), /MERGE_ATTEMPT/);
   assert.throws(() => reportBody('deployed', env), /Unknown event/);
+});
+
+test('started is refused without the GitHub run id; later reports send it when they have it', () => {
+  const { GITHUB_RUN_ID: _, ...bare } = env;
+  assert.throws(() => reportBody('started', bare), /GITHUB_RUN_ID/);
+  assert.throws(() => reportBody('started', { ...env, GITHUB_RUN_ID: 'abc' }), /GITHUB_RUN_ID/);
+  assert.equal('githubRunId' in reportBody('failed', bare), false);
+  assert.equal(reportBody('failed', bare).attempt, 2);
 });
 
 // The secrets split of ADR-0009 amendment A2, held as absences in the workflow file.

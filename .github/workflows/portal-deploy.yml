@@ -7,7 +7,9 @@ name: portal-deploy
 #        only after the web job succeeded when both are ticked, alone for a
 #        Mac app release from the deployed commit. If the web fails, no Mac
 #        app is released. A Mac app failure leaves the web deploy standing.
-# Each step reports back to the Portal (scripts/deploy-report.mjs). A retry
+# Each step reports back to the Portal (scripts/deploy-report.mjs). The plan
+# job reports started first, with the GitHub run id, and every report carries
+# the `attempt` input the Portal sent (ADR-0014). A retry
 # passes the steps that already succeeded on this commit in `skip`; the
 # Portal never skips Convex alone, so the web redeploys Convex and Vercel
 # from one commit. A failed Convex or Vercel step sends the last 4 KB of
@@ -60,6 +62,11 @@ on:
         required: false
         default: ""
         type: string
+      attempt:
+        description: Portal workflow run attempt (ADR-0014). Every report sends it back. Empty from a Portal from before it.
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
@@ -76,6 +83,7 @@ env:
   DEPLOY_TARGETS: ${{ inputs.targets }}
   DEPLOY_SKIP: ${{ inputs.skip }}
   DEPLOY_MAC_VERSION: ${{ inputs.mac_version }}
+  DEPLOY_ATTEMPT: ${{ inputs.attempt }}
   # The Portal's report route on production Convex: /deploy-run
   DEPLOY_REPORT_URL: https://unique-turtle-383.convex.site/deploy-run
   WORKFLOW_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -96,6 +104,17 @@ jobs:
       web: ${{ steps.plan.outputs.web }}
       mac: ${{ steps.plan.outputs.mac }}
     steps:
+      # First, so the Portal holds this run's GitHub run id (ADR-0014) and asks
+      # GitHub before it fails the run. The only started report of a deploy:
+      # the plan job runs first on every run. The script comes from main.
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts
+          persist-credentials: false
+
+      - name: Report started with the GitHub run id
+        run: node scripts/deploy-report.mjs started
+
       - name: Check the inputs against the allow-list
         id: plan
         run: |
@@ -144,7 +163,7 @@ jobs:
         run: |
           [ -n "$DEPLOY_REPORT_SECRET" ] || exit 1
           jq -n --arg runId "$DEPLOY_RUN_ID" --arg sha "$DEPLOY_SHA" --arg url "$WORKFLOW_URL" \
-            '{runId: $runId, sha: $sha, event: "failed", step: "dispatch", url: $url}' \
+            '{runId: $runId, sha: $sha, event: "failed", step: "dispatch", url: $url} + {githubRunId: ($ENV.GITHUB_RUN_ID | tonumber)} + (if ($ENV.DEPLOY_ATTEMPT // "" | test("^[1-9][0-9]*$")) then {attempt: ($ENV.DEPLOY_ATTEMPT | tonumber)} else {} end)' \
           | curl -fsS --retry 3 -X POST "$DEPLOY_REPORT_URL" \
               -H "Authorization: Bearer $DEPLOY_REPORT_SECRET" \
               -H "Content-Type: application/json" \
@@ -183,9 +202,6 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
-
-      - name: Report started
-        run: node scripts/deploy-report.mjs started
 
       - name: Deploy Convex production
         if: env.RUN_CONVEX == 'true'
@@ -240,7 +256,7 @@ jobs:
             node scripts/deploy-report.mjs failed
           else
             jq -n --arg runId "$DEPLOY_RUN_ID" --arg sha "$DEPLOY_SHA" --arg step "$DEPLOY_STEP" --arg url "$WORKFLOW_URL" \
-              '{runId: $runId, sha: $sha, event: "failed", step: $step, url: $url}' \
+              '{runId: $runId, sha: $sha, event: "failed", step: $step, url: $url} + {githubRunId: ($ENV.GITHUB_RUN_ID | tonumber)} + (if ($ENV.DEPLOY_ATTEMPT // "" | test("^[1-9][0-9]*$")) then {attempt: ($ENV.DEPLOY_ATTEMPT | tonumber)} else {} end)' \
             | curl -fsS --retry 3 -X POST "$DEPLOY_REPORT_URL" \
                 -H "Authorization: Bearer $DEPLOY_REPORT_SECRET" \
                 -H "Content-Type: application/json" \
@@ -270,7 +286,6 @@ jobs:
       # Pin the compiler: a runner-image change must not change it under a deploy.
       # Xcode 16.4 (Swift 6.1); local Macs run newer Xcode, see apps/mac/README.md.
       DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
-      WEB_RAN: ${{ needs.deploy.result == 'success' }}
       # The release number from the Portal. build-release.sh refuses an empty or bad one.
       MARKETING_VERSION: ${{ inputs.mac_version }}
       # The notary key id and issuer for every stage, not only notarize:
@@ -315,11 +330,6 @@ jobs:
             echo "::error::mac_version must look like 1.4 when the Mac app is a target, not \"$MARKETING_VERSION\"."
             exit 1
           fi
-
-      - name: Report started
-        # The web job already reported it when it ran.
-        if: env.WEB_RAN != 'true'
-        run: node scripts/deploy-report.mjs started
 
       - name: Cache the pinned Node and gh downloads
         uses: actions/cache@v4
@@ -401,7 +411,7 @@ jobs:
             node scripts/deploy-report.mjs failed
           else
             jq -n --arg runId "$DEPLOY_RUN_ID" --arg sha "$DEPLOY_SHA" --arg step "$DEPLOY_STEP" --arg url "$WORKFLOW_URL" \
-              '{runId: $runId, sha: $sha, event: "failed", step: $step, url: $url}' \
+              '{runId: $runId, sha: $sha, event: "failed", step: $step, url: $url} + {githubRunId: ($ENV.GITHUB_RUN_ID | tonumber)} + (if ($ENV.DEPLOY_ATTEMPT // "" | test("^[1-9][0-9]*$")) then {attempt: ($ENV.DEPLOY_ATTEMPT | tonumber)} else {} end)' \
             | curl -fsS --retry 3 -X POST "$DEPLOY_REPORT_URL" \
                 -H "Authorization: Bearer $DEPLOY_REPORT_SECRET" \
                 -H "Content-Type: application/json" \
