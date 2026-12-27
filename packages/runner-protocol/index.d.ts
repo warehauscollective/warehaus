@@ -13,6 +13,7 @@ export declare const RUNNER_PATHS: Readonly<{
   assistResult: '/agent/assist-result';
   localPreview: '/agent/local-preview';
   runnerSetup: '/agent/runner-setup';
+  report: '/agent/report';
 }>;
 export declare const RUNNER_APP_RELEASE_PATH: '/agent/app-release';
 export declare const RUNNER_PAIR_QUERY: 'runnerPair';

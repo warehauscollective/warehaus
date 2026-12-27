@@ -22,6 +22,7 @@ import {
 import { readGlossaryTerms } from './_lib/projectContextStore';
 import { registeredRunners } from './_lib/runnerRegistryStore';
 import { endAssistRun, syncAssistJob } from './_lib/runQueue';
+import { REPORT_OLD_ATTEMPT } from './_lib/jobReport';
 
 /**
  * Milestone form assist (staff only): Improve brief and Generate from Brief.
@@ -220,27 +221,60 @@ export const resultFromRunner = internalMutation({
   handler: async (ctx, args) => {
     const jobId = ctx.db.normalizeId('assistJobs', args.jobId);
     if (!jobId) return { ok: false as const, status: 400, error: 'Unknown assist job' };
-    const job = await ctx.db.get(jobId);
-    if (!job || job.runnerId !== args.runnerId) return { ok: false as const, status: 404, error: 'Unknown assist job' };
-    if (job.status !== 'running') return { ok: true as const, ignored: true };
-    const now = Date.now();
-    if (typeof args.text === 'string' && args.text.trim()) {
-      const parsed = parseAssistResult(job.kind, args.text);
-      await endAssistRun(ctx, jobId, parsed.ok ? 'succeeded' : 'failed', now);
-      await ctx.db.patch(
-        jobId,
-        parsed.ok
-          ? { status: 'done', result: parsed.result, updatedAt: now }
-          : { status: 'failed', error: parsed.error, updatedAt: now },
-      );
-      return { ok: true as const, ignored: false };
-    }
-    // The runner's own reason is logged, not shown: staff see one short try-again line.
-    if (typeof args.error === 'string' && args.error.trim()) {
-      console.warn(`milestoneAssist: runner ${args.runnerId} failed: ${args.error.slice(0, ASSIST_ERROR_MAX_CHARS)}`);
-    }
-    await endAssistRun(ctx, jobId, 'failed', now);
-    await ctx.db.patch(jobId, { status: 'failed', error: MODEL_FAILED_MESSAGE, updatedAt: now });
-    return { ok: true as const, ignored: false };
+    return answerAssist(ctx, args.runnerId, jobId, args.text, args.error);
   },
 });
+
+/**
+ * An assist job's answer on the one report route (ADR-0015 decision 9): the
+ * runner names the queue job (`agentRuns`) and its attempt, not the assist
+ * request. A report for another attempt is ignored before anything is read.
+ */
+export const assistReport = internalMutation({
+  args: {
+    runnerId: v.string(),
+    runId: v.string(),
+    attempt: v.number(),
+    text: v.optional(v.any()),
+    error: v.optional(v.any()),
+  },
+  handler: async (ctx, args) => {
+    const runId = ctx.db.normalizeId('agentRuns', args.runId);
+    const run = runId ? await ctx.db.get(runId) : null;
+    if (!run || run.kind !== 'assist' || !run.assistJobId) return { ok: false as const, status: 404, error: 'Unknown assist job' };
+    if (args.attempt !== (run.attempt ?? 1)) return { ok: false as const, status: 409, error: REPORT_OLD_ATTEMPT };
+    if (run.runnerId !== args.runnerId) return { ok: false as const, status: 404, error: 'Unknown assist job' };
+    return answerAssist(ctx, args.runnerId, run.assistJobId, args.text, args.error);
+  },
+});
+
+async function answerAssist(
+  ctx: MutationCtx,
+  runnerId: string,
+  jobId: Id<'assistJobs'>,
+  text: unknown,
+  error: unknown,
+): Promise<{ ok: true; ignored: boolean } | { ok: false; status: number; error: string }> {
+  const job = await ctx.db.get(jobId);
+  if (!job || job.runnerId !== runnerId) return { ok: false as const, status: 404, error: 'Unknown assist job' };
+  if (job.status !== 'running') return { ok: true as const, ignored: true };
+  const now = Date.now();
+  if (typeof text === 'string' && text.trim()) {
+    const parsed = parseAssistResult(job.kind, text);
+    await endAssistRun(ctx, jobId, parsed.ok ? 'succeeded' : 'failed', now);
+    await ctx.db.patch(
+      jobId,
+      parsed.ok
+        ? { status: 'done', result: parsed.result, updatedAt: now }
+        : { status: 'failed', error: parsed.error, updatedAt: now },
+    );
+    return { ok: true as const, ignored: false };
+  }
+  // The runner's own reason is logged, not shown: staff see one short try-again line.
+  if (typeof error === 'string' && error.trim()) {
+    console.warn(`milestoneAssist: runner ${runnerId} failed: ${error.slice(0, ASSIST_ERROR_MAX_CHARS)}`);
+  }
+  await endAssistRun(ctx, jobId, 'failed', now);
+  await ctx.db.patch(jobId, { status: 'failed', error: MODEL_FAILED_MESSAGE, updatedAt: now });
+  return { ok: true as const, ignored: false };
+}

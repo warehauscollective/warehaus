@@ -27,6 +27,8 @@ export const RUNNER_PATHS = Object.freeze({
   localPreview: '/agent/local-preview',
   // Protocol 10: the Runner setup check for one claimed milestone's repository. Missing setup opens the setup Ask.
   runnerSetup: '/agent/runner-setup',
+  // Protocol 11 (ADR-0015 decision 9): one report for every job kind, with its job id, attempt and outcome.
+  report: '/agent/report',
 });
 
 /** The latest runner app build. The app asks between runs, with its runner secret. */

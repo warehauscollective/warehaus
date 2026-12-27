@@ -140,6 +140,7 @@ import { DESIGN_SYSTEM_PROTOCOL } from './_lib/designSystemProtocol';
 import { recordRunnerSetup } from './_lib/runnerSetupAskStore';
 import { applyTaskChangeBatch, applyTaskChanges, type TaskChange, type TaskChangeCause } from './_lib/taskChange';
 import { refreshBuildJob, sweepBuildingMilestones } from './_lib/milestoneReconciler';
+import { REPORT_OLD_ATTEMPT } from './_lib/jobReport';
 import {
   dropQueuedJobs,
   startQueuedRun,
@@ -635,7 +636,7 @@ export const claimNext = internalMutation({
     const lost = decision.resume ? open.find((run) => run._id === decision.resume) : undefined;
     if (lost) {
       const payload = await runPayload(ctx, lost);
-      if (payload) return { ok: true as const, resumed: true, ...payload };
+      if (payload) return { ok: true as const, resumed: true, ...payload, ...jobOf(lost) };
       // The task or milestone behind the run is gone. Close it and look again.
       const closedAt = Date.now();
       await ctx.db.patch(lost._id, { status: 'cancelled', endedAt: closedAt, settledAt: closedAt });
@@ -665,7 +666,10 @@ export const claimNext = internalMutation({
         designChecks: args.designChecks === true,
       }).filter((kind) => !decision.full || kind === 'assist');
       const payload = await claimFromQueue(ctx, runner, { kinds, tools, served });
-      if (payload) return { ok: true as const, resumed: false, ...payload };
+      if (payload) {
+        const job = await ctx.db.get(payload.runId);
+        return { ok: true as const, resumed: false, ...payload, ...(job ? jobOf(job) : {}) };
+      }
       if (decision.full) return { ok: true as const, resumed: false, kind: 'none' as const, reason: RUNNER_BUSY };
       return { ok: true as const, resumed: false, kind: 'none' as const };
     }
@@ -753,6 +757,15 @@ export const claimNext = internalMutation({
     return { ok: true as const, resumed: false, kind: 'none' as const };
   },
 });
+
+/**
+ * What a protocol 11 runner sends back on `/agent/report` (ADR-0015 decision
+ * 9): the job, and which try of it this run is. A run that was never queued
+ * counts as attempt 1.
+ */
+function jobOf(run: Doc<'agentRuns'>) {
+  return { jobId: run._id, attempt: run.attempt ?? 1 };
+}
 
 /** The runner a claim starts work for. */
 type ClaimRunner = {
@@ -1223,10 +1236,30 @@ export const branchCleanup = internalMutation({
     }),
 });
 
-async function ownedRun(ctx: MutationCtx, runnerId: string, runId: string) {
+/**
+ * The kind of the job a `/agent/report` names, so the route picks its
+ * handler. One read by id. The handler checks the runner and the attempt.
+ */
+export const reportJobKind = internalQuery({
+  args: { jobId: v.string() },
+  handler: async (ctx, args) => {
+    const id = ctx.db.normalizeId('agentRuns', args.jobId);
+    const run = id ? await ctx.db.get(id) : null;
+    return run ? { ok: true as const, kind: run.kind } : failure(404, RUN_NOT_FOUND);
+  },
+});
+
+/**
+ * The run a runner reports on. With `attempt` (the one report route, ADR-0015
+ * decision 9) a report for any other attempt of the job is refused with
+ * `REPORT_OLD_ATTEMPT` before anything is read or written: the job went back
+ * to the queue and another try owns it. The route answers that as ignored.
+ */
+async function ownedRun(ctx: MutationCtx, runnerId: string, runId: string, attempt?: number) {
   const id = ctx.db.normalizeId('agentRuns', runId);
   const run = id ? await ctx.db.get(id) : null;
   if (!run) return failure(404, RUN_NOT_FOUND);
+  if (attempt !== undefined && attempt !== (run.attempt ?? 1)) return failure(409, REPORT_OLD_ATTEMPT);
   if (run.runnerId !== runnerId) return failure(403, RUN_NOT_YOURS);
   return { ok: true as const, run };
 }
@@ -1289,6 +1322,8 @@ export const completeTask = internalMutation({
   args: {
     runnerId: v.string(),
     runId: v.string(),
+    /** Protocol 11 (ADR-0015): the job attempt the report is for. A report for an older attempt is ignored. */
+    attempt: v.optional(v.number()),
     status: v.any(),
     commitSha: v.optional(v.any()),
     reason: v.optional(v.any()),
@@ -1304,7 +1339,7 @@ export const completeTask = internalMutation({
     agent: v.optional(v.any()),
   },
   handler: async (ctx, args) => {
-    const owned = await ownedRun(ctx, args.runnerId, args.runId);
+    const owned = await ownedRun(ctx, args.runnerId, args.runId, args.attempt);
     if (!owned.ok) return owned;
     const { run } = owned;
     if (run.kind !== 'task' || !run.taskId) return failure(400, 'That run is not a task run');
@@ -1407,9 +1442,9 @@ export const completeTask = internalMutation({
  * edit the draft. A repeat for a run that already ended writes nothing.
  */
 export const writePlannedTasks = internalMutation({
-  args: { runnerId: v.string(), runId: v.string(), tasks: v.any(), agent: v.optional(v.any()) },
+  args: { runnerId: v.string(), runId: v.string(), attempt: v.optional(v.number()), tasks: v.any(), agent: v.optional(v.any()) },
   handler: async (ctx, args) => {
-    const owned = await ownedRun(ctx, args.runnerId, args.runId);
+    const owned = await ownedRun(ctx, args.runnerId, args.runId, args.attempt);
     if (!owned.ok) return owned;
     const { run } = owned;
     if (run.kind !== 'planning') return failure(400, PLAN_NOT_PLANNING);
@@ -1490,9 +1525,9 @@ export const writePlannedTasks = internalMutation({
  * It is not put straight back in the queue (ADR-0001, amendment 2026-11-22).
  */
 export const failPlanning = internalMutation({
-  args: { runnerId: v.string(), runId: v.string(), reason: v.optional(v.any()), agent: v.optional(v.any()) },
+  args: { runnerId: v.string(), runId: v.string(), attempt: v.optional(v.number()), reason: v.optional(v.any()), agent: v.optional(v.any()) },
   handler: async (ctx, args) => {
-    const owned = await ownedRun(ctx, args.runnerId, args.runId);
+    const owned = await ownedRun(ctx, args.runnerId, args.runId, args.attempt);
     if (!owned.ok) return owned;
     const { run } = owned;
     if (run.kind !== 'planning') return failure(400, PLAN_NOT_PLANNING);
@@ -1538,9 +1573,9 @@ export const failPlanning = internalMutation({
  * run that already ended writes nothing.
  */
 export const failDesignCheck = internalMutation({
-  args: { runnerId: v.string(), runId: v.string(), reason: v.optional(v.any()), agent: v.optional(v.any()) },
+  args: { runnerId: v.string(), runId: v.string(), attempt: v.optional(v.number()), reason: v.optional(v.any()), agent: v.optional(v.any()) },
   handler: async (ctx, args) => {
-    const owned = await ownedRun(ctx, args.runnerId, args.runId);
+    const owned = await ownedRun(ctx, args.runnerId, args.runId, args.attempt);
     if (!owned.ok) return owned;
     const { run } = owned;
     if (run.kind !== 'design_check') return failure(400, DESIGN_CHECK_NOT_A_CHECK);
@@ -1607,9 +1642,9 @@ export const saveDesignCheckScreenshot = internalMutation({
  * ended writes nothing.
  */
 export const reportDesignCheck = internalMutation({
-  args: { runnerId: v.string(), runId: v.string(), report: v.any(), agent: v.optional(v.any()) },
+  args: { runnerId: v.string(), runId: v.string(), attempt: v.optional(v.number()), report: v.any(), agent: v.optional(v.any()) },
   handler: async (ctx, args) => {
-    const owned = await ownedRun(ctx, args.runnerId, args.runId);
+    const owned = await ownedRun(ctx, args.runnerId, args.runId, args.attempt);
     if (!owned.ok) return owned;
     const { run } = owned;
     if (run.kind !== 'design_check') return failure(400, DESIGN_CHECK_NOT_A_CHECK);
@@ -1686,6 +1721,8 @@ export const reportGrillRound = internalMutation({
   args: {
     runnerId: v.string(),
     runId: v.string(),
+    /** Protocol 11 (ADR-0015): the job attempt the report is for. A report for an older attempt is ignored. */
+    attempt: v.optional(v.number()),
     questions: v.optional(v.any()),
     done: v.optional(v.any()),
     summary: v.optional(v.any()),
@@ -1693,7 +1730,7 @@ export const reportGrillRound = internalMutation({
     agent: v.optional(v.any()),
   },
   handler: async (ctx, args) => {
-    const owned = await ownedRun(ctx, args.runnerId, args.runId);
+    const owned = await ownedRun(ctx, args.runnerId, args.runId, args.attempt);
     if (!owned.ok) return owned;
     const { run } = owned;
     if (run.kind !== 'grilling') return failure(400, GRILL_NOT_A_GRILL);
@@ -1751,9 +1788,9 @@ export const reportGrillRound = internalMutation({
  * run that already ended writes nothing.
  */
 export const failGrilling = internalMutation({
-  args: { runnerId: v.string(), runId: v.string(), reason: v.optional(v.any()), agent: v.optional(v.any()) },
+  args: { runnerId: v.string(), runId: v.string(), attempt: v.optional(v.number()), reason: v.optional(v.any()), agent: v.optional(v.any()) },
   handler: async (ctx, args) => {
-    const owned = await ownedRun(ctx, args.runnerId, args.runId);
+    const owned = await ownedRun(ctx, args.runnerId, args.runId, args.attempt);
     if (!owned.ok) return owned;
     const { run } = owned;
     if (run.kind !== 'grilling') return failure(400, GRILL_NOT_A_GRILL);
@@ -1803,12 +1840,14 @@ export const reportDeployResolve = internalMutation({
   args: {
     runnerId: v.string(),
     runId: v.string(),
+    /** Protocol 11 (ADR-0015): the job attempt the report is for. A report for an older attempt is ignored. */
+    attempt: v.optional(v.number()),
     diagnosis: v.optional(v.any()),
     reason: v.optional(v.any()),
     agent: v.optional(v.any()),
   },
   handler: async (ctx, args) => {
-    const owned = await ownedRun(ctx, args.runnerId, args.runId);
+    const owned = await ownedRun(ctx, args.runnerId, args.runId, args.attempt);
     if (!owned.ok) return owned;
     const { run } = owned;
     if (run.kind !== 'deploy_resolve') return failure(400, RESOLVE_NOT_A_RESOLVE);
@@ -1863,9 +1902,9 @@ export const reportDeployResolve = internalMutation({
  * again on the next claim. Idempotent on the run.
  */
 export const releaseRun = internalMutation({
-  args: { runnerId: v.string(), runId: v.string(), reason: v.optional(v.any()), agent: v.optional(v.any()) },
+  args: { runnerId: v.string(), runId: v.string(), attempt: v.optional(v.number()), reason: v.optional(v.any()), agent: v.optional(v.any()) },
   handler: async (ctx, args) => {
-    const owned = await ownedRun(ctx, args.runnerId, args.runId);
+    const owned = await ownedRun(ctx, args.runnerId, args.runId, args.attempt);
     if (!owned.ok) return owned;
     const { run } = owned;
     // Every kind but a Cursor build, whose agent keeps going in the cloud.
@@ -2175,6 +2214,8 @@ export const reportBuild = internalMutation({
   args: {
     runnerId: v.string(),
     runId: v.string(),
+    /** Protocol 11 (ADR-0015): the job attempt the report is for. A report for an older attempt is ignored. */
+    attempt: v.optional(v.number()),
     status: v.string(),
     agentId: v.optional(v.string()),
     agentUrl: v.optional(v.string()),
@@ -2183,7 +2224,7 @@ export const reportBuild = internalMutation({
     reason: v.optional(v.any()),
   },
   handler: async (ctx, args) => {
-    const owned = await ownedRun(ctx, args.runnerId, args.runId);
+    const owned = await ownedRun(ctx, args.runnerId, args.runId, args.attempt);
     if (!owned.ok) return owned;
     const { run } = owned;
     if (run.kind !== 'build') return failure(400, 'That run is not a build');

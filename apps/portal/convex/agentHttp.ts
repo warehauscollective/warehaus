@@ -25,6 +25,10 @@
  *   POST /agent/assist-claim   the oldest queued milestone form assist job for a project the runner serves, or none.
  *                              Polled apart from /agent/claim, so assist never waits behind a build. A paused runner gets none
  *   POST /agent/assist-result  an assist job's answer: `text` from Claude Code, or `error` when it could not answer
+ *   POST /agent/report    protocol 11 (ADR-0015 decision 9): any job's result, as its jobId and attempt from the
+ *                         claim and an `outcome` its kind's handler maps (see _lib/jobReport.ts). A report for an
+ *                         older attempt is answered `ignored` and writes nothing. Protocol 10 runners keep the
+ *                         per-kind routes above for one release.
  *
  * Pairing takes no runner token:
  *
@@ -67,6 +71,7 @@ import { sha256Hex } from './_lib/tokenCrypto';
 import { SIGN_OF_LIFE_PROTOCOL } from './_lib/buildRun';
 import { runnerTakesDesignChecks } from './_lib/designCheckRun';
 import { DESIGN_CHECK_SCREENSHOT_INVALID } from './_lib/designCheckStore';
+import { REPORT_JOB_INVALID, REPORT_OLD_ATTEMPT, REPORT_OUTCOME_INVALID, jobReportRoute, reportJob } from './_lib/jobReport';
 
 export const AGENT_ROUTES = [
   '/agent/claim',
@@ -84,6 +89,7 @@ export const AGENT_ROUTES = [
   RUNNER_PATHS.assistResult,
   RUNNER_PATHS.localPreview,
   RUNNER_PATHS.runnerSetup,
+  RUNNER_PATHS.report,
   RUNNER_APP_RELEASE_PATH,
 ] as const;
 export const AGENT_PAIR_ROUTES = [RUNNER_PAIR_PATHS.start, RUNNER_PAIR_PATHS.poll] as const;
@@ -417,8 +423,65 @@ export const agentHttp = httpAction(async (ctx, request) => {
     });
     return result.ok ? json(result, 200) : json({ error: result.error }, result.status);
   }
+  if (path === RUNNER_PATHS.report) return jobReport(ctx, runnerId, body);
   return json({ error: 'Not found' }, 404);
 });
+
+/**
+ * The one report route (ADR-0015 decision 9). The job's kind picks the
+ * handler, which checks the runner and the attempt in the same transaction
+ * as its writes. A report for an older attempt is answered `ignored`.
+ */
+async function jobReport(ctx: ActionCtx, runnerId: string, body: Record<string, unknown>): Promise<Response> {
+  const job = reportJob(body);
+  if (!job) return json({ error: REPORT_JOB_INVALID }, 400);
+  const target = await ctx.runQuery(internal.agent.reportJobKind, { jobId: job.jobId });
+  if (!target.ok) return json({ error: target.error }, target.status);
+  const route = jobReportRoute(target.kind, body.outcome, body.agent);
+  if (!route) return json({ error: REPORT_OUTCOME_INVALID }, 400);
+  const base = { runnerId, runId: job.jobId, attempt: job.attempt };
+  // Each handler takes its own fields: they are cut down and checked there, as on the per-kind routes.
+  const f = route.fields as Record<string, never>;
+  let result: { ok: true } | { ok: false; status: number; error: string };
+  switch (route.handler) {
+    case 'completeTask':
+      result = await ctx.runMutation(internal.agent.completeTask, { ...base, status: '', ...f });
+      break;
+    case 'reportBuild':
+      result = await ctx.runMutation(internal.agent.reportBuild, { ...base, status: '', ...f });
+      break;
+    case 'writePlannedTasks':
+      result = await ctx.runMutation(internal.agent.writePlannedTasks, { ...base, tasks: null, ...f });
+      break;
+    case 'failPlanning':
+      result = await ctx.runMutation(internal.agent.failPlanning, { ...base, ...f });
+      break;
+    case 'reportDesignCheck':
+      result = await ctx.runMutation(internal.agent.reportDesignCheck, { ...base, report: null, ...f });
+      break;
+    case 'failDesignCheck':
+      result = await ctx.runMutation(internal.agent.failDesignCheck, { ...base, ...f });
+      break;
+    case 'reportGrillRound':
+      result = await ctx.runMutation(internal.agent.reportGrillRound, { ...base, ...f });
+      break;
+    case 'failGrilling':
+      result = await ctx.runMutation(internal.agent.failGrilling, { ...base, ...f });
+      break;
+    case 'reportDeployResolve':
+      result = await ctx.runMutation(internal.agent.reportDeployResolve, { ...base, ...f });
+      break;
+    case 'releaseRun':
+      result = await ctx.runMutation(internal.agent.releaseRun, { ...base, ...f });
+      break;
+    case 'assistReport':
+      result = await ctx.runMutation(internal.milestoneAssist.assistReport, { ...base, ...f });
+      break;
+  }
+  if (result.ok) return json(result, 200);
+  if (result.error === REPORT_OLD_ATTEMPT) return json({ ok: true, ignored: true }, 200);
+  return json({ error: result.error }, result.status);
+}
 
 /** Random bytes for a pairing code. Mutations have no real randomness, so the code is made here. */
 function newCode(): string {
