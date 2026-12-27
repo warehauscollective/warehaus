@@ -137,6 +137,7 @@ import { SESSION_NOT_RUNNING, addRoundDecision, failSessionDecision, finishSessi
 import { DESIGN_SYSTEM_PROTOCOL } from './_lib/designSystemProtocol';
 import { recordRunnerSetup } from './_lib/runnerSetupAskStore';
 import { applyTaskChangeBatch, applyTaskChanges, type TaskChange, type TaskChangeCause } from './_lib/taskChange';
+import { sweepBuildingMilestones } from './_lib/milestoneReconciler';
 
 /** Building milestones looked at for one claim. Oldest first. */
 const CLAIM_MILESTONE_SCAN = 25;
@@ -1763,7 +1764,9 @@ export const releaseStuckRuns = internalMutation({
     // Expired runner pairings ride on the same cron: one indexed read, at most 50 deletes.
     const pairingsSwept = await sweepExpiredPairings(ctx, now);
     const noRunner = await noteMissingRunner(ctx, now);
-    return { scanned: running.length, released, pairingsSwept, ...noRunner };
+    // The Milestone reconciler's backstop rides on the same cron: 25 Building milestones by cursor.
+    const reconciled = await sweepBuildingMilestones(ctx, now);
+    return { scanned: running.length, released, pairingsSwept, ...noRunner, reconciled };
   },
 });
 

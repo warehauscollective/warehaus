@@ -179,3 +179,45 @@ export async function backToBuilding(
   if (!moved.ok) return { ok: false, reason: moved.reason };
   return moved;
 }
+
+/** The syncMeta row that holds the sweep's cursor over Building milestones. */
+export const RECONCILE_SWEEP_KEY = 'milestone-reconcile-sweep';
+/** Building milestones the sweep reconciles per cron tick. */
+export const RECONCILE_SWEEP_BATCH = 25;
+
+/**
+ * The backstop sweep (ADR-0013), run on the 10-minute stuck-runs cron. It
+ * reconciles the next 25 Building milestones in `by_status` order, credited
+ * to Sweep, and keeps its place in a syncMeta cursor. At the end of the index
+ * the cursor resets, so the next tick starts over. Indexed reads only, and no
+ * write when no milestone moves and the cursor stays where it was.
+ */
+export async function sweepBuildingMilestones(
+  ctx: MutationCtx,
+  at: number,
+): Promise<{ checked: number; moved: number }> {
+  const meta = await ctx.db
+    .query('syncMeta')
+    .withIndex('by_key', (q) => q.eq('key', RECONCILE_SWEEP_KEY))
+    .unique();
+  const cursor = meta?.details ?? null;
+  const building = () => ctx.db.query('milestones').withIndex('by_status', (q) => q.eq('status', 'Building'));
+  let page;
+  try {
+    page = await building().paginate({ numItems: RECONCILE_SWEEP_BATCH, cursor });
+  } catch {
+    // A cursor Convex no longer accepts: start over rather than stall the backstop.
+    page = await building().paginate({ numItems: RECONCILE_SWEEP_BATCH, cursor: null });
+  }
+  let moved = 0;
+  for (const milestone of page.page) {
+    const status = await reconcileMilestone(ctx, milestone._id, { cause: 'sweep', at });
+    if (status !== null && status !== 'Building') moved += 1;
+  }
+  const next = page.isDone ? null : page.continueCursor;
+  if (next !== cursor) {
+    if (meta) await ctx.db.patch(meta._id, { details: next ?? undefined });
+    else await ctx.db.insert('syncMeta', { key: RECONCILE_SWEEP_KEY, details: next ?? undefined });
+  }
+  return { checked: page.page.length, moved };
+}

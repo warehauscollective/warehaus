@@ -10,9 +10,18 @@ import { v } from 'convex/values';
 import { internalMutation } from '../_generated/server';
 import type { Doc } from '../_generated/dataModel';
 import { memoryCtx } from './memoryCtx.testkit';
-import { seedContact, seedMilestoneWorld } from './seedRows.testkit';
+import { seedContact, seedMilestone, seedMilestoneWorld, seedTask } from './seedRows.testkit';
 import { applyPulledTaskChange, applyTaskChangeBatch, applyTaskChanges, type TaskChange, type TaskChangeOptions } from './taskChange';
-import { BACK_TO_BUILDING_NONE_OPEN, BACK_TO_BUILDING_NOT_READY, TOO_MANY_TASKS_NOTE, backToBuilding, readyLine } from './milestoneReconciler';
+import {
+  BACK_TO_BUILDING_NONE_OPEN,
+  BACK_TO_BUILDING_NOT_READY,
+  RECONCILE_SWEEP_BATCH,
+  RECONCILE_SWEEP_KEY,
+  TOO_MANY_TASKS_NOTE,
+  backToBuilding,
+  readyLine,
+  sweepBuildingMilestones,
+} from './milestoneReconciler';
 import { MILESTONE_TASK_SET_CAP } from './milestoneTaskSet';
 
 const AT = 1_800_000_000_000;
@@ -47,6 +56,11 @@ const pull = internalMutation({
     if (!task) throw new Error('Task not found');
     await applyPulledTaskChange(ctx, task, args.patch as Partial<Doc<'tasks'>>, AT);
   },
+});
+
+const sweep = internalMutation({
+  args: {},
+  handler: async (ctx) => sweepBuildingMilestones(ctx, AT),
 });
 
 const back = internalMutation({
@@ -201,5 +215,55 @@ describe('Back to Building', () => {
     const moved = await w.t.call(back, { milestoneId: w.milestoneId });
     assert.deepEqual(moved, { ok: false, reason: BACK_TO_BUILDING_NOT_READY });
     assert.equal(w.milestone().status, 'Building');
+  });
+});
+
+describe('backstop reconcile sweep', () => {
+  it('moves a Building milestone whose tasks were all finished without the reconciler, credited to Sweep', async () => {
+    const w = world();
+    w.task({ status: 'Done', isDone: true });
+    w.task({ stage: 'Parked' });
+    const result = await w.t.call(sweep, {});
+    assert.deepEqual(result, { checked: 1, moved: 1 });
+    assert.equal(w.milestone().status, 'Ready to Ship');
+    assert.deepEqual(w.readyLines(), [readyLine('Sweep')]);
+  });
+
+  it('leaves a Building milestone with an open task, and a Ready to Ship one with an open task', async () => {
+    const w = world();
+    w.task();
+    const ready = seedMilestone(w.t, w.orgId, w.projectId, { status: 'Ready to Ship' });
+    seedTask(w.t, w.orgId, w.projectId, { milestoneId: ready, status: 'In Progress' });
+    await w.t.call(sweep, {});
+    assert.equal(w.milestone().status, 'Building');
+    assert.equal((w.t.row(ready) as Doc<'milestones'>).status, 'Ready to Ship');
+  });
+
+  it('writes nothing when nothing changes, with indexed, bounded reads', async () => {
+    const w = world();
+    w.task();
+    const tables = ['milestones', 'tasks', 'syncMeta', 'milestoneNotes', 'agentEvents'];
+    const before = tables.map((table) => w.t.rows(table));
+    w.t.reads.reset();
+    const result = await w.t.call(sweep, {});
+    assert.deepEqual(result, { checked: 1, moved: 0 });
+    assert.deepEqual(tables.map((table) => w.t.rows(table)), before);
+    assert.deepEqual(w.t.reads.unbounded(), []);
+    assert.deepEqual(w.t.reads.unindexed(), []);
+  });
+
+  it('takes 25 Building milestones per tick by cursor, then starts over', async () => {
+    const w = world();
+    w.task();
+    for (let i = 0; i < RECONCILE_SWEEP_BATCH + 4; i += 1) {
+      const id = seedMilestone(w.t, w.orgId, w.projectId);
+      seedTask(w.t, w.orgId, w.projectId, { milestoneId: id, status: 'In Progress' });
+    }
+    const cursor = () => (w.t.rows('syncMeta') as Doc<'syncMeta'>[]).find((row) => row.key === RECONCILE_SWEEP_KEY)?.details;
+    assert.deepEqual(await w.t.call(sweep, {}), { checked: RECONCILE_SWEEP_BATCH, moved: 0 });
+    assert.ok(cursor());
+    assert.deepEqual(await w.t.call(sweep, {}), { checked: 5, moved: 0 });
+    assert.equal(cursor(), undefined);
+    assert.deepEqual(await w.t.call(sweep, {}), { checked: RECONCILE_SWEEP_BATCH, moved: 0 });
   });
 });

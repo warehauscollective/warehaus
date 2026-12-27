@@ -613,7 +613,15 @@ describe('queue rules', () => {
     t.reads.reset();
     const result = await t.call<{ scanned: number; released: number; pairingsSwept: number }>(releaseStuckRuns, {});
     // No runner is registered here, so the Building milestone also gets the no-runner note.
-    assert.deepEqual(result, { scanned: 1, released: 1, pairingsSwept: 0, noRunnerOpened: 1, noRunnerClosed: 0 });
+    // The reconcile sweep checks it too; its task is Blocked, so it stays in Building.
+    assert.deepEqual(result, {
+      scanned: 1,
+      released: 1,
+      pairingsSwept: 0,
+      noRunnerOpened: 1,
+      noRunnerClosed: 0,
+      reconciled: { checked: 1, moved: 0 },
+    });
     assert.equal(t.row(runId)?.status, 'cancelled');
     assert.equal(t.row(taskId)?.status, 'Blocked');
     assert.deepEqual(t.reads.unbounded(), []);
