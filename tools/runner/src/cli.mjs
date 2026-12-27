@@ -271,7 +271,27 @@ async function tidy(config, reply) {
     );
   }
   await cleanups.get(config).run(reply);
+  pruneLeftovers();
   return reply;
+}
+
+/**
+ * Leftover refs older than 14 days go during tidy (ADR-0017), looked at no
+ * more than once an hour since tidy runs on every ping.
+ */
+const LEFTOVER_PRUNE_EVERY_MS = 60 * 60 * 1000;
+let leftoversPrunedAt = 0;
+function pruneLeftovers(now = Date.now()) {
+  if (now - leftoversPrunedAt < LEFTOVER_PRUNE_EVERY_MS) return;
+  leftoversPrunedAt = now;
+  for (const repo of runnerClones()) {
+    try {
+      const pruned = tools.pruneLeftoverRefs(repo, { now });
+      if (pruned.length) say(`Removed ${pruned.length} leftover ref(s) older than 14 days from ${repo}.`);
+    } catch (error) {
+      say(`Leftover refs not pruned · ${repo} · ${error?.message ?? 'unknown error'}`);
+    }
+  }
 }
 
 /** Each pause the app asks for gets its own paused line (pauseConfirmations). */

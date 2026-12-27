@@ -8,6 +8,9 @@ import { existsSync, mkdirSync, rmSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { hasPortalTask, withPortalTask, cloneFailedReason, clonePath, cloneRepoName, cloneWorktreePath, defaultBranchName, leftoverLabel, isMilestoneBranch, pullRequestBody, repoFromRemote, worktreeName } from './lib.mjs';
 
+/** How long a leftover ref is kept before branch cleanup removes it (ADR-0017). */
+export const LEFTOVER_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000;
+
 /**
  * @param {{ exec?: typeof spawnSync, say?: (message: string) => void }} [options]
  *   `exec` has the shape of `spawnSync(program, args, options)`.
@@ -111,7 +114,8 @@ export function repoTools({ exec = spawnSync, say = () => {} } = {}) {
 
     const leftovers = [];
     const save = (ref, sha) => {
-      const written = git(dir, ['update-ref', '-m', 'runner: leftover', ref, sha]);
+      // --create-reflog stamps when the ref was saved, which pruneLeftoverRefs ages it by.
+      const written = git(dir, ['update-ref', '--create-reflog', '-m', 'runner: leftover', ref, sha]);
       if (!written.ok) throw blocked('The runner could not save leftover work before resetting', firstLine(written.err));
       leftovers.push(ref);
       say(`Saved leftover work to ${ref}.`);
@@ -263,6 +267,34 @@ export function repoTools({ exec = spawnSync, say = () => {} } = {}) {
     }
     git(repo, ['fetch', '--prune', 'origin', '--quiet']);
     return { status: 'cleaned', removed: true };
+  }
+
+  /**
+   * Removes the leftover refs (refs/warehaus/leftover/*, ADR-0017) older than
+   * `maxAgeMs` from one clone. A ref's age is when the prepare step saved it,
+   * from its reflog; a ref without one falls back to its commit's date.
+   * Returns the refs it removed. Branch cleanup (tidy) calls it; there is no
+   * other loop.
+   *
+   * @param {string} repo  a runner clone
+   * @param {{ now?: number, maxAgeMs?: number }} [options]
+   */
+  function pruneLeftoverRefs(repo, { now = Date.now(), maxAgeMs = LEFTOVER_MAX_AGE_MS } = {}) {
+    if (!existsSync(join(repo, '.git'))) return [];
+    const listed = git(repo, ['for-each-ref', '--format=%(refname) %(committerdate:unix)', 'refs/warehaus/leftover/']);
+    if (!listed.ok || !listed.out) return [];
+    const cutoff = now - maxAgeMs;
+    const pruned = [];
+    for (const line of listed.out.split('\n')) {
+      const [ref, committed] = line.trim().split(' ');
+      if (!ref) continue;
+      const logged = git(repo, ['log', '-g', '-1', '--format=%gd', '--date=unix', ref]);
+      const stamp = /@\{(\d+)\}$/.exec(logged.ok ? logged.out : '');
+      const savedAt = Number(stamp ? stamp[1] : committed) * 1000;
+      if (!Number.isFinite(savedAt) || savedAt <= 0 || savedAt >= cutoff) continue;
+      if (git(repo, ['update-ref', '-d', ref]).ok) pruned.push(ref);
+    }
+    return pruned;
   }
 
   /**
@@ -435,5 +467,5 @@ export function repoTools({ exec = spawnSync, say = () => {} } = {}) {
     return { ...result, pushed: true };
   }
 
-  return { git, gh, defaultBranch, stampTaskCommits, findTaskCommit, saveWipCommit, ensureClone, ensureWorktree, prepareWorkspace, worktreeDir, cleanupMilestoneBranch, ensurePullRequest, markReadyForReview, milestoneBranchOnOrigin, publishMilestoneBranch };
+  return { git, gh, defaultBranch, stampTaskCommits, findTaskCommit, saveWipCommit, ensureClone, ensureWorktree, prepareWorkspace, worktreeDir, cleanupMilestoneBranch, pruneLeftoverRefs, ensurePullRequest, markReadyForReview, milestoneBranchOnOrigin, publishMilestoneBranch };
 }

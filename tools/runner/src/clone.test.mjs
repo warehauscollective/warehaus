@@ -196,6 +196,28 @@ describe('the prepare step before a job', () => {
     assert.ok(leftover(dir, 'plan-run1'));
   });
 
+  it('prunes leftover refs older than 14 days by when they were saved, keeping newer ones', () => {
+    const { repo, dir } = world();
+    // An old local commit saved today: its commit date is old, but it was saved now.
+    writeFileSync(join(dir, 'old.txt'), 'old\n');
+    run(dir, 'add', 'old.txt');
+    spawnSync('git', ['commit', '--quiet', '-m', 'Old work'], { cwd: dir, encoding: 'utf8', env: { ...env, GIT_COMMITTER_DATE: '2000-01-01T00:00:00Z', GIT_AUTHOR_DATE: '2000-01-01T00:00:00Z' } });
+    run(dir, 'remote', 'set-url', '--push', 'origin', join(home, 'nowhere.git'));
+    tools.prepareWorkspace(dir, branch, { leftover: 'old-run1' });
+    writeFileSync(join(dir, 'README.md'), 'half done\n');
+    tools.prepareWorkspace(dir, branch, { leftover: 'new-run1' });
+    assert.ok(leftover(dir, 'old-run1-commits'));
+    assert.ok(leftover(dir, 'new-run1'));
+
+    const day = 24 * 60 * 60 * 1000;
+    assert.deepEqual(tools.pruneLeftoverRefs(repo, { now: Date.now() + 13 * day }), []);
+    const pruned = tools.pruneLeftoverRefs(repo, { now: Date.now() + 15 * day });
+    assert.deepEqual(pruned.sort(), ['refs/warehaus/leftover/new-run1', 'refs/warehaus/leftover/old-run1-commits']);
+    assert.equal(leftover(dir, 'old-run1-commits'), '');
+    assert.equal(leftover(dir, 'new-run1'), '');
+    assert.deepEqual(tools.pruneLeftoverRefs(join(home, 'no-such-clone')), []);
+  });
+
   it('blocks the job and touches nothing when GitHub cannot be reached', () => {
     const { repo, dir } = world();
     writeFileSync(join(dir, 'README.md'), 'keep me\n');
