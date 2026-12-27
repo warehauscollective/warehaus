@@ -12,6 +12,8 @@ Staff never use a terminal. Download **Warehaus Portal** from the Portal (Runner
 
 The full staff guide, with the menu, updates, Remove and troubleshooting, is [`FIRST-RUN.md`](FIRST-RUN.md).
 
+**A setup Ask.** When the Portal asks you to fill in a repository's Runner setup, it names the file on your Mac and the keys it is missing. Open that file in any editor, add one `KEY=value` line per key it names, and save. The Ask closes by itself and the waiting preview or design check starts. When it says the repository has no Setup recipe, that file (`.warehaus/runner.json`) is committed in the repository instead: ask for it on the milestone. A worked example, for VISIT App, is [`examples/visit-social.md`](examples/visit-social.md).
+
 Everything below is for developers and maintainers.
 
 ---
@@ -229,7 +231,7 @@ The check reads the repository's Runner setup (`src/runnerSetup.mjs`), the same 
   }
   ```
 
-  `install` and `start` run in `folder` (default the root), split on spaces, with no shell. The runner picks the port and puts it wherever `{port}` appears, in `start`, `url` and env values, and passes `PORT` and `PORTAL_PORT`. `url` is a local address with `{port}`. `secrets` lists key names only. `designCheck.port` pins the check's port (the Portal's sign-in trusts 3110 only); without it the check takes a free port from 3200. With `"noPreview": true` there is no start or URL, and the check uses `designCheck.url`: a fixed address, or `"branch-preview"` for the link the Portal stores on the milestone (not built yet: the check ends as could not run). Unknown fields are refused.
+  `install` and `start` run in `folder` (default the root), split on spaces, with no shell. The runner picks the port and puts it wherever `{port}` appears, in `start`, `url` and env values, and passes `PORT` and `PORTAL_PORT`. `url` is a local address with `{port}`. `secrets` lists key names only. `designCheck.port` pins the check's port (the Portal's sign-in trusts 3110 only); without it the check takes a free port from 3200. With `"noPreview": true` there is no start or URL, and the check uses `designCheck.url`: a fixed address, or `"branch-preview"` for the link the Portal stores on the milestone (not built yet: the check ends as could not run). Unknown fields are refused. A commented example for another project, VISIT App (`thevisitapp/visit-social`: Bun, Expo and Next, no Convex), is [`examples/visit-social.md`](examples/visit-social.md).
 - The **Runner secrets**, `~/warehaus-runner/setup/<owner>/<name>.env` on the runner Mac, readable by its user only, one `KEY=value` line per key the recipe names. `DESIGN_CHECK_EMAIL` and `DESIGN_CHECK_PASSWORD` (both or neither) are a staff user on shared dev for the check to sign in as; they never go into the app's environment.
 
 A setup that names production `unique-turtle-383` anywhere is refused, for every repository. For `warehauscollective/warehaus` the runner also keeps the shared dev only guard in code: every Convex value must be shared dev `graceful-mastiff-960`, the preview needs `CONVEX_DEPLOYMENT` and `NEXT_PUBLIC_CONVEX_URL` on shared dev, and its design check URL can only be `"branch-preview"`.
