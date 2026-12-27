@@ -35,7 +35,8 @@ const panelMono: CSSProperties = { fontFamily: 'var(--font-mono)', fontSize: 12,
 /**
  * The Troubleshoot & fix panel under the Deploy to main row (Figma
  * Organism/DeployToMain, the panel): the cause, the run line with View GitHub
- * run, then the state. Any staff member gets the same panel.
+ * run, then the state. A failed web deploy and a failed Mac app release get
+ * the same card. Any staff member gets the same panel.
  */
 export function DeployTroubleshootPanel({
   panel,
@@ -150,7 +151,9 @@ export function DeployCounter({ copy, onOpen }: { copy: DeployChipCopy; onOpen?:
  * diagnosed, needs-peter, diagnosed-transient, fix-pr, resolve-failed,
  * read-only, and idle, loose, none for the counter; any of them with `-staff`
  * for staff other than Peter) and `?deployModal=open`, and make no query.
- * On a failed web deploy a Troubleshoot & fix panel sits under the row.
+ * On a failed deploy, web or Mac app release, a Troubleshoot & fix panel sits
+ * under the row, with Approve fix (`deployResolutions.approveFix`) on a plan
+ * and Troubleshoot & fix (`deployResolutions.request`) before a diagnosis.
  * Live, `?deployModal=open` (the Deploy fix milestone's back-link) opens the
  * modal once.
  * Renders nothing for a client or on a project with no deploy set up. With

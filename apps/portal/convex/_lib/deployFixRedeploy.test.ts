@@ -8,7 +8,7 @@
 
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { deployContext, fixRedeployContext, history, redeployAfterFix, retry, runForDispatch, seedTestFailureRun, settleFixMerge, storePending, DEPLOY_TEST_FAILURE, DEPLOY_TEST_ONLY_SHARED_DEV } from '../deploys';
+import { deployContext, fixRedeployContext, history, redeployAfterFix, retry, seedTestFailureRun, settleFixMerge, storePending, DEPLOY_TEST_FAILURE, DEPLOY_TEST_ONLY_SHARED_DEV } from '../deploys';
 import { report as mergeReport } from '../merges';
 import { DEPLOY_GITHUB_TOKEN_ENV, DEPLOY_REPORT_SECRET_ENV } from './deploy';
 import { DEPLOY_FIX_WAITS, deployFixAloneOnMain, deployFixRedeployLine } from './deployFix';
@@ -163,8 +163,11 @@ describe('Redeploy after a Deploy fix merges', () => {
     assert.equal(run.startedBy, w.peter);
     assert.equal(run.startedVia, 'deploy_fix');
     assert.deepEqual(new Set(run.milestoneIds as string[]), new Set([w.released, w.milestoneId]));
-    assert.deepEqual(w.named('deploys:dispatch').map((call) => call.args), [{ runId: run._id }]);
-    assert.equal(w.named('deploys:expire').length, 1);
+    // Started through the Workflow run module (ADR-0014), as attempt 1 of the new run.
+    const started = (w.t.rows('workflowRuns') as Row[]).filter((row) => row.kind === 'deploy');
+    assert.deepEqual(started.map((row) => [row.subject, row.attempt, row.status]), [[run._id, 1, 'dispatched']]);
+    assert.deepEqual(w.named('workflowRuns:dispatch').map((call) => call.args), [{ runId: started[0]!._id }]);
+    assert.equal(w.named('deploys:expire').length, 0);
     // The failed run's Ask closes; the redeploy line is on the fix milestone.
     assert.equal(w.ask().open, undefined);
     assert.ok(w.notes().includes(deployFixRedeployLine(FIX)));
@@ -175,7 +178,7 @@ describe('Redeploy after a Deploy fix merges', () => {
     // A repeat (a second report, or the action again) starts nothing more.
     await runRedeploy(w);
     assert.equal(w.runs().length, 2);
-    assert.equal(w.named('deploys:dispatch').length, 1);
+    assert.equal(w.named('workflowRuns:dispatch').length, 1);
   });
 
   it('a main with other commits dispatches nothing and says Peter presses Deploy to main', async () => {
@@ -184,7 +187,7 @@ describe('Redeploy after a Deploy fix merges', () => {
     mockCompare([FAILED, OTHER, FIX]);
     assert.deepEqual(await runRedeploy(w), { started: false });
     assert.equal(w.runs().length, 1);
-    assert.equal(w.named('deploys:dispatch').length, 0);
+    assert.equal(w.named('workflowRuns:dispatch').length, 0);
     assert.ok(w.notes().includes(DEPLOY_FIX_WAITS));
     assert.equal(w.ask().open, true);
     assert.match(String(w.ask().body), new RegExp(DEPLOY_FIX_WAITS));
@@ -203,7 +206,7 @@ describe('Redeploy after a Deploy fix merges', () => {
     assert.deepEqual(await runRedeploy(w), { started: false });
     assert.equal(fetched.length, 0);
     assert.equal(w.runs().length, 1);
-    assert.equal(w.named('deploys:dispatch').length, 0);
+    assert.equal(w.named('workflowRuns:dispatch').length, 0);
   });
 
   it('a failure after the redeploy started does not redeploy again', async () => {
@@ -263,7 +266,7 @@ describe('The shared dev test failure record', () => {
     assert.equal(seeded.ok, true);
     assert.equal(seeded.sha, DEPLOYED);
     assert.equal((w.t.row(seeded.runId) as Row).testFailure, true);
-    assert.equal(await w.t.call(runForDispatch, { runId: seeded.runId }), null);
+    assert.deepEqual(w.t.rows('workflowRuns'), []);
     await w.t.db.patch(seeded.runId as never, { status: 'failed', step: 'vercel' } as never);
     assert.deepEqual(await w.t.call(retry, { runId: seeded.runId }, { as: 'peter' }), { ok: false, error: DEPLOY_TEST_FAILURE });
     assert.equal(w.t.scheduled.length, 0);

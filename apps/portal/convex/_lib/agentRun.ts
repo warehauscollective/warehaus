@@ -15,6 +15,7 @@ import {
   type RunCause,
 } from '@warehaus/runner-protocol';
 import { isBlockedTask } from './milestoneTasks';
+import { isTaskDone } from './milestoneTaskSet';
 import { RUN_SILENT_BLOCK_AFTER_MS } from './buildRun';
 
 export const RUNNER_ID_PATTERN = /^[a-z0-9][a-z0-9-]{1,39}$/;
@@ -605,9 +606,9 @@ export function planningBlockedNote(input: { milestoneName: string; reason: stri
 
 export type BuildTaskState = 'queued' | 'claimed' | 'in_progress' | 'done' | 'blocked';
 
-/** Live task state while a milestone is Building. */
+/** Live task state while a milestone is Building: a view of `taskState`, with open split by claim and status. */
 export function buildTaskState(task: { status: string; isDone: boolean; claimedBy?: string | null }): BuildTaskState {
-  if (task.isDone) return 'done';
+  if (isTaskDone(task)) return 'done';
   if (isBlockedTask(task)) return 'blocked';
   if (/in[\s_-]*progress/i.test(task.status)) return 'in_progress';
   if (task.claimedBy) return 'claimed';

@@ -30,12 +30,26 @@ crons.interval(
  * minutes (Stalled), or an older run whose runner went quiet for 30. The sweep
  * runs every 10 minutes, so a stalled run is blocked 15 to 25 minutes after its
  * last sign of life. One indexed read of running runs, at most 25. With no run
- * open it writes nothing.
+ * open it writes nothing. The same tick runs the Milestone reconciler's
+ * backstop sweep: 25 Building milestones by cursor, no write when none moves.
  */
 crons.interval(
   'release-stuck-runs',
   { minutes: 10 },
   internal.agent.releaseStuckRuns,
+  {},
+);
+
+/**
+ * Workflow runs past a deadline (ADR-0014). A run that never reported it
+ * started is settled here; a started one is checked with GitHub first, with
+ * the token that started it. Indexed reads of at most 25 rows in all; with
+ * nothing due it writes nothing.
+ */
+crons.interval(
+  'workflow-run-deadlines',
+  { minutes: 5 },
+  internal.workflowRuns.checkDeadlines,
   {},
 );
 

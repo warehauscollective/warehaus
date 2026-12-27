@@ -8,6 +8,8 @@ const sha = 'a'.repeat(40);
 const env = {
   DEPLOY_RUN_ID: 'k17run',
   DEPLOY_SHA: sha,
+  DEPLOY_ATTEMPT: '2',
+  GITHUB_RUN_ID: '9',
   WORKFLOW_URL: 'https://github.com/o/r/actions/runs/9',
 };
 
@@ -18,12 +20,14 @@ test('every step the workflow reports is an event', () => {
   assert.ok(!EVENTS.has('dispatch_ok'));
 });
 
-test('the Mac app events carry the run, the commit and the log link, and no step', () => {
+test('the Mac app events carry the run, the commit, the attempt, the GitHub run id and the log link, and no step', () => {
   for (const event of ['mac_build_ok', 'mac_sign_ok', 'mac_notarize_ok', 'mac_publish_ok']) {
     assert.deepEqual(reportBody(event, { ...env, DEPLOY_STEP: 'mac_build' }), {
       runId: 'k17run',
       sha,
       event,
+      attempt: 2,
+      githubRunId: 9,
       url: env.WORKFLOW_URL,
     });
   }
@@ -64,6 +68,21 @@ test('the reason comes from the environment, or from the first line of the file 
 test('an unknown event or a missing run is refused', () => {
   assert.throws(() => reportBody('mac_staple_ok', env), /Unknown event/);
   assert.throws(() => reportBody('mac_build_ok', { DEPLOY_SHA: sha }), /required/);
+});
+
+test('every report carries the attempt and the GitHub run id; started needs the run id', () => {
+  for (const event of EVENTS) {
+    const body = reportBody(event, env);
+    assert.equal(body.attempt, 2, event);
+    assert.equal(body.githubRunId, 9, event);
+  }
+  const { GITHUB_RUN_ID: _, ...noRun } = env;
+  assert.throws(() => reportBody('started', noRun), /GITHUB_RUN_ID/);
+  assert.equal('githubRunId' in reportBody('failed', noRun), false);
+  // A Portal from before the attempt input sends none: the report goes without it.
+  assert.equal('attempt' in reportBody('started', { ...env, DEPLOY_ATTEMPT: '' }), false);
+  assert.throws(() => reportBody('started', { ...env, DEPLOY_ATTEMPT: '1.5' }), /DEPLOY_ATTEMPT/);
+  assert.throws(() => reportBody('started', { ...env, DEPLOY_ATTEMPT: '0' }), /DEPLOY_ATTEMPT/);
 });
 
 test('the workflow reports every Mac app stage and allows only known targets and steps', () => {

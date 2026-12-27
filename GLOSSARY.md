@@ -39,8 +39,12 @@ The tasks a milestone is judged by: the same rows its roadmap shows, which are t
 _Avoid_: milestone tasks, linked tasks, close set
 
 **Status change**:
-A milestone moving from one Status to another. Every status change passes the same gate, writes one activity row, and runs what that status asks for on the way in and out, such as Peter's approval Ask on entering Ready to Ship, or the design check on a visual milestone. The cause says why it moved: set by a person or the staff API, play, Mark complete, a merge, a review asking for changes, or a failed design check.
+A milestone moving from one Status to another. Every status change passes the same gate, writes one activity row, and runs what that status asks for on the way in and out, such as Peter's approval Ask on entering Ready to Ship, or the design check on a visual milestone. The cause says why it moved: set by a person or the staff API, play, Mark complete, a merge, a review asking for changes, a failed design check, or every task done (the milestone reconciler).
 _Avoid_: status write, transition, status update
+
+**Milestone reconciler**:
+The rule that brings a Building milestone to Ready to Ship once its milestone task set is all done, whoever finished the last task. It runs after every task change and on a backstop sweep. It only moves a milestone forward to review, never back, and never touches any other status.
+_Avoid_: markReady, auto-ready, status sync
 
 **Task board**:
 The tasks of one milestone or one project as cards in columns. A milestone's task board is its Tasks tab and has four status columns: To Do, In Progress, Blocked and Done. Staff open a task from its card and move a card to another column to change its status. Clients see the board read-only, and a Shipped milestone's board is read-only for everyone.
@@ -62,8 +66,12 @@ _Avoid_: released, live, deployed, done
 Peter's move of a milestone to Shipped in the Portal, after a confirm step. For a milestone with an open pull request it starts the merge run that merges that pull request into `main`, counts as his approval, and deploys nothing. Only Peter can do it: other staff, the staff API, MCP and bots are refused with "Only Peter can ship". ADR-0009.
 _Avoid_: Ship and deploy (the one-press button from ADR-0007, replaced), release, ship it
 
+**Workflow run**:
+One run of a GitHub workflow the Portal starts, with an attempt, its GitHub run id and an outcome: succeeded, failed, did not start, no report, or cancelled. A merge run, a deploy run and a preview run are its kinds. A run is failed for silence only after GitHub says it is over.
+_Avoid_: job, pipeline, action run
+
 **Merge run**:
-One run of the GitHub workflow that Ship starts (`portal-merge.yml`): merge `main` into the milestone branch, check the merged code, squash-merge, then delete the branch on GitHub. While it runs the milestone stays Ready to Ship and reads Merging. The milestone shows Shipped only when it succeeds; the Portal then posts the deploy instructions as a milestone note, and branch cleanup follows. A merge run that fails on a conflict or a check adds a task and sends the milestone back to Building. One that fails for another reason (the workflow did not start, no report came back) leaves it at Ready to Ship with an Ask on Peter and Retry.
+The workflow run that Ship starts (`portal-merge.yml`): merge `main` into the milestone branch, check the merged code, squash-merge, then delete the branch on GitHub. While it runs the milestone stays Ready to Ship and reads Merging. The milestone shows Shipped only when it succeeds; the Portal then posts the deploy instructions as a milestone note, and branch cleanup follows. A merge run that fails on a conflict or a check adds a task and sends the milestone back to Building. One that fails for another reason (the workflow did not start, no report came back) leaves it at Ready to Ship with an Ask on Peter and Retry.
 _Avoid_: ship run, release pipeline
 
 **Deploy instructions**:
@@ -79,8 +87,12 @@ The button on a project's page that only Peter can press, after a confirm step. 
 _Avoid_: deploy button, release button, "deploy main" in chat (retired 2026-11-27, when the button went live)
 
 **Deploy run**:
-One run of the GitHub workflow that Deploy to main starts: deploy Convex, then Vercel, from one `main` commit. A project has at most one at a time. A failed deploy run opens an Ask on Peter, and Retry runs it again from the same commit.
+The workflow run that Deploy to main starts: deploy Convex, then Vercel, from one `main` commit. A project has at most one at a time. A failed deploy run opens an Ask on Peter, and Retry runs it again from the same commit.
 _Avoid_: deploy job, ship run
+
+**Preview run**:
+The workflow run that builds a milestone's review preview on Vercel, or pushes its backend to shared dev. One milestone has at most one at a time.
+_Avoid_: preview build job, preview deploy
 
 **Deploy resolution**:
 One request for a runner to diagnose a failed deploy run, made with Troubleshoot & fix (a failed web deploy) or Resolve with Claude (a failed Mac app release). It ends with a category (transient, operator or code fix), a summary and the next action. A deploy run has at most one open resolution at a time. It never deploys, retries or merges.
@@ -121,8 +133,12 @@ _Avoid_: Ship Studio, Mogbot integration, editor app
 ## Tasks
 
 **Task change**:
-An edit to one or more fields of one task by staff, the staff API, a merged pull request, or closeout. A task change is saved in the portal at once and holds against any older Notion edit. When the task has a Notion page and write-back is allowed, it is also written back; otherwise it stays in the portal and says so. A task change is checked whole: every field is saved, or none. A status change that takes the task out of Blocked, or to Done, also releases the runner: its claim and blocked reason are cleared and the blocked Asks on that task close.
+An edit to one or more fields of one task, by any writer: staff, the staff API, the runner, the stuck sweep, a Notion pull, a merged pull request, or closeout. Every task change has a task change cause. A task change is saved in the portal at once and holds against any older Notion edit. When the task has a Notion page and write-back is allowed, it is also written back; otherwise it stays in the portal and says so. A task change is checked whole: every field is saved, or none. A status change that takes the task out of Blocked, or to Done, also releases the runner: its claim and blocked reason are cleared and the blocked Asks on that task close.
 _Avoid_: task update, field save, task write, move
+
+**Task change cause**:
+Who or what made a task change: a person, the runner, the stuck sweep, a Notion pull, or closeout. The cause decides what follows the save, such as whether it is written back to Notion (never for a Notion pull) and whether the runner's claim is released.
+_Avoid_: source, origin, writer type
 
 **Task kind**:
 Design or Build. A design task works in Figma and never changes code; a build task changes code. A task with no kind reads as Build. ADR-0008.
@@ -172,8 +188,20 @@ _Avoid_: runner indicator, runner badge
 A runner that staff set up for one deployment from the Portal by confirming its pairing code. It has an id and a secret that only its own machine holds, never shown to anyone. A runner is allowed only while it is registered; revoking it stops it at once.
 _Avoid_: runner token, runner allowlist
 
+**Runner job**:
+One piece of work queued for a runner: a planning run, a task run, a Cursor build, a design check, a grilling turn, a deploy fix diagnosis or an assist job. Runners take jobs from one queue, interactive kinds first and then oldest first. Each try at a job is an attempt.
+_Avoid_: task (that is a milestone's work item), ticket, work item
+
+**Agent context**:
+What a runner job's prompt is told about its project and milestone: the project brief, glossary, decisions, milestone brief, sources, design-system file and resources, chosen per job kind within a budget. The Context tab and the MCP read the full view.
+_Avoid_: prompt context, project context dump, payload
+
+**Runner workspace**:
+A runner's working copy of one milestone branch on one Mac. Before every job it is reset to the branch tip on GitHub; edits it finds left over are saved aside where staff can see them, never carried into the next job.
+_Avoid_: worktree (the git mechanism), clone, checkout
+
 **Planning run**:
-A read-only run that reads a milestone and its repository and drafts 3 to 10 tasks for staff to review. It never changes code and always uses Claude Code.
+The read-only runner job that reads a milestone and its repository and drafts 3 to 10 tasks for staff to review. It never changes code and always uses Claude Code.
 _Avoid_: planner job, auto-plan
 
 **Design check**:
@@ -197,7 +225,7 @@ The runner telling the Portal a run it holds is still going, sent with its claim
 _Avoid_: heartbeat (that is the runner itself being online), keepalive
 
 **Stalled**:
-A run with no sign of life for 5 minutes. The milestone shows Building · Stalled to staff; after 15 minutes the stuck sweep blocks the run.
+A run with no sign of life for 5 minutes. The milestone shows Building · Stalled to staff. After 15 minutes the stuck sweep sends the runner job back to the queue once; a second stall blocks it.
 _Avoid_: hung, frozen, stuck (stuck is the older 30-minute quiet-runner rule)
 
 **Blocked cause**:
@@ -225,7 +253,7 @@ The staff-only part of the task modal for a Blocked task or one being run: the B
 _Avoid_: debug panel, logs, error details
 
 **Assist job**:
-One press of Improve brief or Generate from Brief in a staff milestone form, queued for a runner. A ready runner that serves the project runs Claude Code with no checkout and no tools, outside its run slots, and posts the text back to the open form; nothing is saved until the form is. It expires after 2 minutes, and Cancel or closing the form discards it. The Portal uses no Anthropic key for it (ADR-0011).
+The runner job one press of Improve brief or Generate from Brief in a staff milestone form queues. A ready runner that serves the project runs Claude Code with no checkout and no tools, outside its run slots, and posts the text back to the open form; nothing is saved until the form is. It expires after 2 minutes, and Cancel or closing the form discards it. The Portal uses no Anthropic key for it (ADR-0011).
 _Avoid_: AI call, assist request, helper run
 
 **Build agent**:

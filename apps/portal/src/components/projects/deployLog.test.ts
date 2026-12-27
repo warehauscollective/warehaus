@@ -4,6 +4,7 @@ import { describe, it } from 'node:test';
 import React, { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { deployDialogCopy, deployFixture, deployLogFixture, type DeployFixtureState, type DeployLogRow } from '@convex/_lib/deploy';
+import { resolutionFixture } from '@convex/_lib/deployClaude';
 import { DeployLogView, deploySteps, workflowLabel, type DeployLogListState } from './DeployLog';
 import { DeployModalContent } from './DeployModal';
 
@@ -167,11 +168,11 @@ describe('DeployModalContent', () => {
     assert.match(html, />Retry Mac release</);
   });
 
-  it('a failed web deploy offers Troubleshoot & fix beside its retry; a Mac release keeps Resolve with Claude', () => {
+  it('a failed deploy, web or Mac app release, offers Troubleshoot & fix beside its retry', () => {
     for (const [state, retry, label] of [
       ['failed', 'Retry', 'Troubleshoot &amp; fix'],
       ['partly', 'Retry', 'Troubleshoot &amp; fix'],
-      ['failed-mac-web-done', 'Retry Mac release', 'Resolve with Claude'],
+      ['failed-mac-web-done', 'Retry Mac release', 'Troubleshoot &amp; fix'],
     ] as const) {
       const html = render(state);
       assert.match(html, /data-claude-state="(offer|partly)"/);
@@ -179,6 +180,7 @@ describe('DeployModalContent', () => {
       assert.match(html, new RegExp(`>${retry}<`));
     }
     assert.match(render('failed'), />TROUBLESHOOT &amp; FIX</);
+    assert.match(render('failed-mac-web-done'), />TROUBLESHOOT &amp; FIX</);
     for (const state of ['ready', 'running', 'mac-only-zero'] as const) assert.doesNotMatch(render(state), /deploy-claude/);
   });
 
@@ -233,6 +235,43 @@ describe('DeployModalContent', () => {
         assert.match(render(`${state}-staff`, narrow), /data-testid="deploy-claude"/);
       }
     }
+  });
+
+  it('a failed Mac app release with a plan shows Approve fix in the footer for any staff, Open Deploy fix while the fix is open, and Retry Mac release otherwise', () => {
+    const renderMac = (state: Parameters<typeof resolutionFixture>[0] | null, isPeter = true, narrow = false) =>
+      renderToStaticMarkup(
+        createElement(DeployModalContent, {
+          copy: deployDialogCopy({ ...deployFixture('failed-mac-web-done')!, isPeter, resolution: state ? resolutionFixture(state) : null }, narrow),
+          narrow,
+          busy: false,
+          error: null,
+          onClose: () => undefined,
+          onPrimary: () => undefined,
+          onToggle: () => undefined,
+          onAction: () => undefined,
+          onOpenMilestone: () => undefined,
+        }),
+      );
+    for (const isPeter of [true, false]) {
+      for (const narrow of [false, true]) {
+        const plan = renderMac('plan-ready', isPeter, narrow);
+        assert.match(plan, />TROUBLESHOOT &amp; FIX</);
+        assert.match(plan, /data-claude-state="plan-ready"/);
+        assert.match(plan, />PLAN</);
+        assert.match(plan, />apps\/portal\/next.config.ts</);
+        assert.match(plan, /data-testid="deploy-confirm"[\s\S]*Approve fix/);
+        assert.doesNotMatch(plan, />Retry Mac release</);
+        const open = renderMac('fix-pr', isPeter, narrow);
+        assert.match(open, /href="\?milestone=fixture-fix"/);
+        assert.match(open, /data-testid="deploy-confirm"[\s\S]*Open Deploy fix/);
+        assert.doesNotMatch(open, />Retry Mac release</);
+      }
+    }
+    const offer = renderMac(null);
+    assert.match(offer, /data-claude-state="offer"/);
+    assert.match(offer, /data-testid="deploy-confirm"[\s\S]*Retry Mac release/);
+    assert.doesNotMatch(offer, /Approve fix/);
+    assert.doesNotMatch(renderMac(null, false), /data-testid="deploy-confirm"/);
   });
 
   it('read-only shows the notice and only Close', () => {

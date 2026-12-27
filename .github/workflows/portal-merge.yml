@@ -77,6 +77,19 @@ jobs:
       merged_sha: ${{ steps.pull.outputs.merged_sha }}
       reason: ${{ steps.pull.outputs.reason }}
     steps:
+      # First, so the Portal holds this run's GitHub run id (ADR-0014) and asks
+      # GitHub before it fails the run. The report script comes from main, the
+      # ref this workflow runs on, and checks the milestone id and attempt itself.
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts
+          persist-credentials: false
+
+      - name: Report started with the GitHub run id
+        env:
+          DEPLOY_REPORT_SECRET: ${{ secrets.DEPLOY_REPORT_SECRET }}
+        run: node scripts/merge-report.mjs started
+
       - name: Check the inputs
         env:
           DEPLOY_REPORT_SECRET: ${{ secrets.DEPLOY_REPORT_SECRET }}
@@ -89,17 +102,6 @@ jobs:
           [ "${#MERGE_TITLE}" -le 256 ] || { echo "title is too long"; exit 1; }
           [[ "$MERGE_TITLE" != *[[:cntrl:]]* ]] || { echo "title must be one line"; exit 1; }
           [ -n "$DEPLOY_REPORT_SECRET" ] || { echo "DEPLOY_REPORT_SECRET is not set in the production environment"; exit 1; }
-
-      # The report script comes from main, the ref this workflow runs on.
-      - uses: actions/checkout@v4
-        with:
-          sparse-checkout: scripts
-          persist-credentials: false
-
-      - name: Report started
-        env:
-          DEPLOY_REPORT_SECRET: ${{ secrets.DEPLOY_REPORT_SECRET }}
-        run: node scripts/merge-report.mjs started
 
       - name: Read the pull request
         id: pull

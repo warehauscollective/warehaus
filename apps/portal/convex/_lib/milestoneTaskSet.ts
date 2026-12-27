@@ -61,10 +61,21 @@ export type MilestoneTaskSet<T extends TaskSetRow> = {
   canShip: ShipDecision;
 };
 
+/**
+ * The one task-state rule. Parked (Stage is Parked) wins over everything;
+ * otherwise a task is done when `isDone` is set or its status is Done, and
+ * open when not. Every other view of a task (the board's state, the build
+ * state, closeout, claimable, Blocked) asks `taskState` or `isTaskDone`;
+ * display labels such as In review sit on top of it.
+ */
 export function taskState(task: Pick<TaskSetRow, 'stage' | 'status' | 'isDone'>): TaskState {
   if (task.stage === 'Parked') return 'parked';
-  if (task.isDone === true || task.status === 'Done') return 'done';
-  return 'open';
+  return isTaskDone(task) ? 'done' : 'open';
+}
+
+/** Done, whatever the stage: `isDone` is set or the status is Done. The done half of `taskState`. */
+export function isTaskDone(task: Pick<TaskSetRow, 'status' | 'isDone'>): boolean {
+  return task.isDone === true || task.status === 'Done';
 }
 
 /** Open work: not archived, not Parked, not done. */

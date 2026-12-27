@@ -37,8 +37,8 @@ import { deployTargetFor } from '../_lib/deploy';
 import { openApprovalAsk } from '../_lib/designCheckStore';
 import { queueBranchCleanup } from '../_lib/branchCleanupStore';
 import { changeMilestoneStatus } from '../_lib/milestoneLifecycle';
-import { mergeRunActive, mergedByPortalLine, mergedOnGithubLine } from '../_lib/shipMerge';
-import { postMergedNote } from '../_lib/shipMergeStore';
+import { mergedByPortalLine, mergedOnGithubLine } from '../_lib/shipMerge';
+import { mergeInHand, postMergedNote } from '../_lib/shipMergeStore';
 import { assertStaffPreviewLink } from '../_lib/previewLink';
 import { processedSyncEventPatch } from '../_lib/syncEventRetention';
 import { applyTaskChanges } from '../_lib/taskChange';
@@ -306,7 +306,7 @@ async function applyMilestoneInbound(
   if (inbound.merged && milestone.mergedAt != null && milestone.status === 'Shipped') return { wrote: false, shipped: false };
   // A merge that lands while Peter's merge run is active is the Portal's: it ships in his
   // name without waiting for the report, which then only adds the merge commit.
-  const portalMerge = inbound.merged && mergeRunActive(milestone.mergeRunStatus);
+  const portalMerge = inbound.merged && (await mergeInHand(ctx, milestone));
   let pushed = false;
 
   // A new commit at Ready to Ship: the feed line, and approval back to unreviewed when it was approved.
@@ -513,7 +513,8 @@ export const applyInbound = internalMutation({
         ctx,
         current,
         [{ field: 'stage', stage: stage.stage, pullRequestLink: item.url, allowReviewStage: true }],
-        { actor: 'webhook', actorId: 'github-webhook', at: now },
+        // A merged pull request is a person's merge.
+        { actor: 'webhook', cause: 'person', actorId: 'github-webhook', at: now },
       );
       if (moved.ok && moved.wrote) stageMoves += 1;
     }

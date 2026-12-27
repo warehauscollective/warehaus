@@ -8,11 +8,9 @@
 
 import {
   APPROVE_FIX,
-  deployClaudeCopy,
   fixStillOpen,
   isResolutionFixture,
   OPEN_DEPLOY_FIX,
-  OPEN_FIX_MILESTONE,
   RESOLUTION_FIXTURE_STATES,
   resolutionFixture,
   TROUBLESHOOT_COUNTER,
@@ -543,6 +541,29 @@ export function deploySkipSteps(run: { stepsDone?: readonly DeployStep[] | null;
 }
 
 /**
+ * The inputs portal-deploy.yml gets for a run: the commit, the run id, the
+ * targets and the steps to skip, both comma separated, and the Mac app version
+ * when the Mac app is a target. The Workflow run module adds `attempt`.
+ */
+export function deployDispatchInputs(run: {
+  _id: string;
+  sha: string;
+  targets?: readonly DeployTargetKey[] | null;
+  stepsDone?: readonly DeployStep[] | null;
+  convexDone?: boolean | null;
+  macVersion?: string | null;
+}): Record<string, string> {
+  const targets = runTargets(run.targets);
+  return {
+    sha: run.sha,
+    run_id: run._id,
+    targets: targets.join(','),
+    skip: deploySkipSteps(run).join(','),
+    ...(targets.includes('mac') && run.macVersion ? { mac_version: run.macVersion } : {}),
+  };
+}
+
+/**
  * Partly deployed: a failed run whose Convex deployed and whose Vercel failed.
  * Production's backend runs the run's commit and its web the deployed commit,
  * which does not move. Urgent, on Peter. Nothing is rolled back.
@@ -791,9 +812,6 @@ export function deployChipCopy(view: DeploySummary | null | undefined): DeployCh
   if (view.run && view.run.status !== 'failed') {
     return { state: 'deploying', label: DEPLOY_BUTTON_BUSY, button: peter ? { label: DEPLOY_BUTTON_BUSY, disabled: true } : null };
   }
-  if (view.run && macReleaseFailed(view.run)) {
-    return { state: 'failed', label: 'Deploy failed', tone: 'danger', button: peter ? { label: DEPLOY_RETRY, disabled: false } : null };
-  }
   if (view.run) {
     const trouble = troubleshootState(view.resolution, view.run.partlyDeployed);
     const counter = TROUBLESHOOT_COUNTER[trouble];
@@ -832,9 +850,9 @@ const CHIP_STATE: Record<TroubleshootState, DeployChipState> = {
 
 /**
  * The Troubleshoot & fix panel under the Deploy to main row on the project
- * page (Figma Organism/DeployToMain, the panel). Only on a failed web deploy:
- * a failed Mac app release keeps its modal card. Staff only, like the whole
- * summary; any staff member gets the same panel.
+ * page (Figma Organism/DeployToMain, the panel), on a failed deploy, web or
+ * Mac app release, with the same TROUBLESHOOT & FIX card as the modal. Staff
+ * only, like the whole summary; any staff member gets the same panel.
  */
 export type DeployPanelCopy = {
   state: TroubleshootState;
@@ -858,22 +876,24 @@ function webFailureCause(run: NonNullable<DeploySummary['run']>): string {
 
 export function deployPanelCopy(view: DeploySummary | null | undefined, narrow: boolean): DeployPanelCopy | null {
   const run = view?.run;
-  if (!view || !run || run.status !== 'failed' || macReleaseFailed(run)) return null;
-  const card = webTroubleshootCopy(view, run, narrow);
+  if (!view || !run || run.status !== 'failed') return null;
+  const card = troubleshootCardCopy(view, run, narrow);
+  const mac = macReleaseFailed(run);
+  const step = run.step ?? 'dispatch';
   return {
     state: card.state as TroubleshootState,
-    cause: webFailureCause(run),
-    runLine: `${run.sha} · ${deployStepName(run.step ?? 'dispatch')} failed`,
+    cause: mac ? failedMacLead(view, run, narrow) : webFailureCause(run),
+    runLine: `${run.sha} · ${mac ? deployFailedStepName(step, view.failureReason) : deployStepName(step)} failed`,
     link: run.workflowUrl ? { label: DEPLOY_VIEW_RUN, href: run.workflowUrl } : null,
     urgent: card.state === 'partly' ? DEPLOY_PANEL_URGENT : null,
     card,
   };
 }
 
-function webTroubleshootCopy(view: DeploySummary, run: NonNullable<DeploySummary['run']>, narrow: boolean): DeployClaudeCopy {
+function troubleshootCardCopy(view: DeploySummary, run: NonNullable<DeploySummary['run']>, narrow: boolean): DeployClaudeCopy {
   const { resolution } = view;
   const took = resolution?.tookMs != null ? deployDurationLabel(resolution.tookMs) : null;
-  return troubleshootCopy(resolution, { narrow, partly: run.partlyDeployed, sha: run.sha, took });
+  return troubleshootCopy(resolution, { narrow, partly: run.partlyDeployed, sha: run.sha, took, mac: macReleaseFailed(run) });
 }
 
 function milestonesPhrase(count: number): string {
@@ -939,7 +959,7 @@ export type DeployDialogCopy = {
     link: { label: string; href: string } | null;
   } | null;
   note: { icon: 'InfoCircle' | 'Refresh'; text: string } | null;
-  /** The CLAUDE card, on a failed run only. */
+  /** The TROUBLESHOOT & FIX card, on a failed run only. */
   claude: DeployClaudeCopy | null;
   /** Set when the primary button opens the fix milestone instead of retrying. */
   fixMilestoneId: string | null;
@@ -1087,36 +1107,23 @@ export function deployDialogCopy(view: DeploySummary, narrow: boolean, ticked: b
   const copy = deployStateCopy(view, narrow, ticked);
   const run = view.run;
   if (run?.status !== 'failed') return { ...copy, claude: null, fixMilestoneId: null, footer: null };
-  const { resolution } = view;
-  if (!macReleaseFailed(run)) return webFailedDialog(view, run, copy, narrow);
-  const took = resolution?.tookMs != null ? deployDurationLabel(resolution.tookMs) : null;
-  const claude = deployClaudeCopy(resolution, { narrow, isPeter: view.isPeter, took });
-  const fix = resolution?.fix;
-  // Until the fix ships a retry fails the same way, so the fix milestone takes the place of Retry.
-  if (!fix || !fixStillOpen(resolution)) return { ...copy, claude, fixMilestoneId: null, footer: null };
-  return {
-    ...copy,
-    claude,
-    note: null,
-    fixMilestoneId: fix.id,
-    footer: 'open-fix',
-    primary: copy.primary ? { label: OPEN_FIX_MILESTONE, disabled: false, loading: false } : null,
-  };
+  return failedDialog(view, run, copy, narrow);
 }
 
 /**
- * A failed web deploy with the TROUBLESHOOT & FIX card. The footer's primary
- * follows the card: Approve fix on a plan, Open Deploy fix while the fix is
- * open, and Retry otherwise. Approve fix, Open Deploy fix and Retry on a
- * transient outage are open to any staff member; the other Retry stays Peter's.
+ * A failed deploy, web or Mac app release, with the TROUBLESHOOT & FIX card.
+ * The footer's primary follows the card: Approve fix on a plan, Open Deploy
+ * fix while the fix is open, and Retry or Retry Mac release otherwise.
+ * Approve fix, Open Deploy fix and Retry on a web transient outage are open to
+ * any staff member; the other Retry and Retry Mac release stay Peter's.
  */
-function webFailedDialog(
+function failedDialog(
   view: DeploySummary,
   run: NonNullable<DeploySummary['run']>,
   copy: Omit<DeployDialogCopy, 'claude' | 'fixMilestoneId' | 'footer'>,
   narrow: boolean,
 ): DeployDialogCopy {
-  const claude = webTroubleshootCopy(view, run, narrow);
+  const claude = troubleshootCardCopy(view, run, narrow);
   const fix = view.resolution?.fix ?? null;
   const fixOpen = claude.state === 'fix-open' && fix != null && fixStillOpen(view.resolution);
   if (claude.state === 'plan-ready') {
@@ -1125,7 +1132,7 @@ function webFailedDialog(
   if (fixOpen) {
     return { ...copy, claude, note: null, fixMilestoneId: fix.id, footer: 'open-fix', primary: { label: OPEN_DEPLOY_FIX, disabled: false, loading: false } };
   }
-  if (claude.state === 'transient' && !copy.primary) {
+  if (claude.state === 'transient' && !copy.primary && !macReleaseFailed(run)) {
     return { ...copy, claude, fixMilestoneId: null, footer: 'retry', primary: { label: DEPLOY_RETRY, disabled: false, loading: false } };
   }
   return { ...copy, claude, fixMilestoneId: null, footer: copy.primary ? 'retry' : null };

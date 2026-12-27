@@ -1,9 +1,12 @@
 /**
- * The writers that now go through the task change (ADR-0003): the staff API
- * `updateTask`, closeout park and undo, and the pending-stage drain.
+ * The writers that now go through the task change (ADR-0003, ADR-0013): the
+ * staff API `updateTask`, closeout park and undo, the pending-stage drain, and
+ * every run writer (claim, report, release, the stuck sweep, Retry, Stop run, revoke).
  */
 
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { describe, it } from 'node:test';
 import { v } from 'convex/values';
 import { internalMutation } from '../_generated/server';
@@ -305,5 +308,14 @@ describe('confirms', () => {
     assert.equal(notices().length, 2);
     assert.match(String(notices()[1]?.args.message), /saved in the portal but Notion refused it/);
     assert.equal(w.task().priority, 'High');
+  });
+});
+
+describe('task writers on a run (ADR-0013)', () => {
+  it('no run writer patches a task status directly: each goes through the task change', () => {
+    for (const file of ['../agent.ts', '../runners.ts']) {
+      const source = readFileSync(fileURLToPath(new URL(file, import.meta.url)), 'utf8');
+      assert.doesNotMatch(source, /db\.patch\(task\._id, \{[^}]*\b(status|isDone|claimedBy):/, file);
+    }
   });
 });

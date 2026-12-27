@@ -53,6 +53,7 @@ import {
 } from './_lib/milestones';
 import {
   PORTAL_MILESTONE_TASK_SOURCE,
+  isBlockedTask,
   isPortalOwnedTask,
   taskMilestoneGate,
   taskOrigin,
@@ -82,6 +83,7 @@ import { apiStatusFields, apiStatusInput } from './_lib/milestoneStatus';
 import { contextSourceForToken } from './_lib/projectContext';
 import { convexFailureText } from './_lib/userFacingError';
 import { applyTaskChanges, type TaskChange } from './_lib/taskChange';
+import { isTaskDone } from './_lib/milestoneTaskSet';
 import { staffMayReadOrg, staffOrgs, staffTask } from './_lib/staffRead';
 import { insertMilestoneTask } from './_lib/milestoneTaskCreate';
 import { saveMilestoneBrief as saveMilestoneBriefWork } from './_lib/milestoneGrillStore';
@@ -603,6 +605,7 @@ export const updateTask = internalMutation({
     }
     const result = await applyTaskChanges(ctx, task, changes, {
       actor: 'api',
+      cause: 'person',
       actorId: args.tokenName,
       // Missing still means stale for a Notion-backed task. applyTaskChanges skips the check for Portal-only tasks.
       expectedLastEditedTime: args.expectedLastEditedTime ?? '',
@@ -760,7 +763,7 @@ async function runningTaskRuns(ctx: QueryCtx, milestoneId: Id<'milestones'>): Pr
 
 /** Why a task stopped, for staff: the Blocked cause and reason. Both null unless the task is Blocked. */
 function taskTrouble(task: Doc<'tasks'>): { cause: string | null; reason: string | null } {
-  if (task.isDone || task.status !== 'Blocked') return { cause: null, reason: null };
+  if (!isBlockedTask(task)) return { cause: null, reason: null };
   return { cause: blockedCause(task.blockedCause), reason: task.blockedReason ?? null };
 }
 
@@ -820,7 +823,7 @@ export const getMilestoneStatus = internalQuery({
         design: designSummary(ordered, milestone.designApprovedAt),
         taskCounts: {
           total: ordered.length,
-          done: ordered.filter((task) => task.isDone).length,
+          done: ordered.filter(isTaskDone).length,
         },
         previews: { local: previews.local, vercel: previews.vercel },
         branch: milestone.branch ?? null,

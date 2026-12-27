@@ -9,6 +9,9 @@
  * When a pull request closes, `holder` asks whether shared dev runs its
  * branch and `restored` reports that main's backend is back (ADR-0009
  * decision 6). The push itself is a workflow step, not this script.
+ * `started` is the preview job's first report on a run the Portal started:
+ * the attempt and the GitHub run id (ADR-0014). Every build report carries
+ * them too, from PREVIEW_ATTEMPT and GITHUB_RUN_ID.
  */
 import { appendFileSync } from 'node:fs';
 import {
@@ -23,6 +26,8 @@ import {
   isBackendBranchName,
   postReviewPreview,
   previewProtectionCoversPreviews,
+  previewRunFields,
+  previewStartedPayload,
   redactSecrets,
   reviewDeploymentBody,
   reviewPreviewCliShouldRun,
@@ -156,7 +161,10 @@ async function build(): Promise<void> {
       repository: process.env.GITHUB_REPOSITORY,
       runId: process.env.GITHUB_RUN_ID,
     });
+  // The attempt and the GitHub run id ride on every build report (ADR-0014).
+  const run = previewRunFields({ attempt: process.env.PREVIEW_ATTEMPT, runId: process.env.GITHUB_RUN_ID });
   const started = await postConvex(store, {
+    ...run,
     milestoneId,
     state: 'building',
     sha: pull.sha,
@@ -170,7 +178,7 @@ async function build(): Promise<void> {
     body: JSON.stringify(deployment.body),
   });
   if (!created.ok) {
-    await postConvex(store, { milestoneId, state: 'failed', sha: pull.sha, prNumber, branch: pull.ref, ...backend('failed') });
+    await postConvex(store, { ...run, milestoneId, state: 'failed', sha: pull.sha, prNumber, branch: pull.ref, ...backend('failed') });
     fail(`Vercel create deployment returned ${created.status}`);
   }
   const createdBody = (await created.json()) as { id?: string };
@@ -180,10 +188,11 @@ async function build(): Promise<void> {
     url = await pollReady(createdBody.id);
   } catch (error) {
     await deleteVercelDeployment({ token: process.env.VERCEL_TOKEN, teamId: VERCEL_TEAM_ID, deploymentId: createdBody.id });
-    await postConvex(store, { milestoneId, state: 'failed', sha: pull.sha, prNumber, branch: pull.ref, ...backend('failed') });
+    await postConvex(store, { ...run, milestoneId, state: 'failed', sha: pull.sha, prNumber, branch: pull.ref, ...backend('failed') });
     fail(error instanceof Error ? error.message : 'Preview deployment failed');
   }
   const stored = await postConvex(store, {
+    ...run,
     milestoneId,
     state: 'ready',
     url,
@@ -260,8 +269,34 @@ async function restored(): Promise<void> {
   say('Shared dev is back on main. Holder cleared.');
 }
 
+/** The started report: first thing the preview job sends on a run the Portal started. */
+async function reportStarted(): Promise<void> {
+  const target = reviewPreviewStore(process.env.PREVIEW_STORE);
+  if (!target.ok) fail(target.reason);
+  const payload = previewStartedPayload({
+    milestoneId: process.env.MILESTONE_ID,
+    attempt: process.env.PREVIEW_ATTEMPT,
+    serverUrl: process.env.GITHUB_SERVER_URL,
+    repository: process.env.GITHUB_REPOSITORY,
+    runId: process.env.GITHUB_RUN_ID,
+  });
+  if (!payload) {
+    say('The Portal did not start this run with an attempt. No started report.');
+    return;
+  }
+  const stored = await postConvex(target.store, payload);
+  if (stored.ok === false) fail(stored.reason ?? 'The Portal refused the started report');
+  say(`Reported started: attempt ${payload.attempt}, GitHub run ${payload.githubRunId}`);
+}
+
 const command = process.argv[2];
-if (command === 'holder' || command === 'restored') {
+if (command === 'started') {
+  if (!process.env.REVIEW_PREVIEW_SECRET?.trim()) {
+    say('REVIEW_PREVIEW_SECRET is unset. Nothing to do.');
+    process.exit(0);
+  }
+  reportStarted().catch((error: unknown) => fail(error instanceof Error ? error.message : 'Started report failed'));
+} else if (command === 'holder' || command === 'restored') {
   if (!process.env.REVIEW_PREVIEW_SECRET?.trim()) {
     say('REVIEW_PREVIEW_SECRET is unset. Nothing to do.');
     process.exit(0);
@@ -270,7 +305,7 @@ if (command === 'holder' || command === 'restored') {
     fail(error instanceof Error ? error.message : 'Shared dev holder check failed'),
   );
 } else {
-  if (command !== 'build' && command !== 'close') fail('Use build, close, holder or restored');
+  if (command !== 'build' && command !== 'close') fail('Use build, close, started, holder or restored');
   if (!reviewPreviewCliShouldRun({ vercelToken: process.env.VERCEL_TOKEN, previewSecret: process.env.REVIEW_PREVIEW_SECRET })) {
     say('Review preview secrets are unset. Nothing to do.');
     process.exit(0);
