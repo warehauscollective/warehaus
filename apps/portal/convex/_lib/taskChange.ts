@@ -25,6 +25,15 @@
  * under one cause, so a Cursor build that finishes many tasks is one change:
  * every task is checked before any is written, and a refusal writes nothing.
  *
+ * A `run` change carries the runner's bookkeeping (claim, blocked reason and
+ * cause, last commit, the spent Rerun answer). It is Portal-only, never
+ * stamped or written back, and what it names overrides what the status move's
+ * effects would leave, so a claim and the status that goes with it are one write.
+ *
+ * `applyPulledTaskChange(ctx, task, patch, at)` writes a Notion pull's merged
+ * row (the pull owns the merge and its stamps) and applies what the status move
+ * does under cause `notion_pull`.
+ *
  * It never returns `ok: false` after a write. Anything unexpected after the
  * first write throws, so Convex undoes the whole change.
  */
@@ -76,12 +85,32 @@ export type TaskChange =
   | { field: 'nextAction'; nextAction: string | null }
   | { field: 'description'; description: string }
   | { field: 'resources'; resourceNotionIds: string[] }
-  | { field: 'assignee'; assigneeContactId: Id<'contacts'> | null };
+  | { field: 'assignee'; assigneeContactId: Id<'contacts'> | null }
+  | ({ field: 'run' } & TaskRunFields);
+
+/**
+ * The runner's bookkeeping on a task. A field left out is left to the status
+ * move's effects; a field given is written as given (null clears it).
+ */
+export type TaskRunFields = {
+  /** The runner holding the task. Null hands it back. */
+  claimedBy?: string | null;
+  /** When the claim was taken. Defaults to the change time when `claimedBy` is set. */
+  claimedAt?: number | null;
+  blockedReason?: string | null;
+  blockedCause?: BlockedCause | null;
+  /** The commit the run pushed. */
+  lastCommitSha?: string;
+  /** The Rerun answer is spent. */
+  clearRerunAnswer?: boolean;
+};
+
+type BlockedCause = NonNullable<Doc<'tasks'>['blockedCause']>;
 
 export type TaskChangeField = TaskChange['field'];
 
 /** Who made the change. Closeout may change archived and portal-owned tasks' status. */
-export type TaskChangeActor = 'staff' | 'api' | 'webhook' | 'closeout';
+export type TaskChangeActor = 'staff' | 'api' | 'webhook' | 'closeout' | 'runner';
 
 /**
  * Why the task changed (ADR-0013). `person`: staff, the staff API, MCP, or a
@@ -227,6 +256,8 @@ type TaskChangePlan = {
   patch: Partial<Doc<'tasks'>>;
   stagePatch: Partial<Doc<'tasks'>>;
   stamped: TaskStampedField[];
+  /** A `run` change wrote at least one field. Not stamped. */
+  runChanged: boolean;
   queued: PlannedWrite[];
   stageMove: { stage: string; pullRequestLink: string | null; key: string } | null;
   stageResult: StageMoveResult | null;
@@ -248,7 +279,7 @@ export async function applyTaskChanges(
 ): Promise<TaskChangeResult> {
   const plan = await planTaskChange(ctx, task, changes, options);
   if (!plan.ok) return plan;
-  if (plan.plan.stamped.length === 0) return unchanged(plan.plan);
+  if (!plan.plan.stamped.length && !plan.plan.runChanged) return unchanged(plan.plan);
   const result = await commitTaskChange(ctx, plan.plan);
   if (plan.plan.task.milestoneId && touchesDesignAsk(plan.plan)) {
     await syncMilestoneDesignAsk(ctx, plan.plan.task.milestoneId, options, plan.plan.at);
@@ -280,7 +311,7 @@ export async function applyTaskChangeBatch(
   const results: Extract<TaskChangeResult, { ok: true }>[] = [];
   const milestones = new Set<Id<'milestones'>>();
   for (const plan of plans) {
-    if (plan.stamped.length === 0) {
+    if (!plan.stamped.length && !plan.runChanged) {
       results.push(unchanged(plan));
       continue;
     }
@@ -336,6 +367,7 @@ async function planTaskChange(
   let assigneeName: string | null | undefined;
   let closesBlockedAsks = false;
   let causeWritesBack = options.cause !== 'notion_pull';
+  let runFields: TaskRunFields | null = null;
 
   for (const change of changes) {
     switch (change.field) {
@@ -372,6 +404,12 @@ async function planTaskChange(
         if (options.actor === 'closeout') {
           // Closeout parks a leftover or puts a task back as Undo had it, so
           // the staff move rules (unstaged, Shipped) do not apply.
+          if (change.stage === '') {
+            // Undo back to no stage clears it in the portal only: Notion has no empty stage to write.
+            patch.stage = undefined;
+            stamped.push('stage');
+            break;
+          }
           if (!isTaskStage(change.stage)) return refuse('invalid', 'Unknown stage');
           const key = `task-stage:${task.notionPageId}:${change.stage}::${base || 'portal'}`;
           patch.stage = change.stage;
@@ -504,7 +542,35 @@ async function planTaskChange(
         stamped.push('assignee');
         break;
       }
+      case 'run': {
+        if (options.actor === 'webhook' || options.actor === 'api' || options.cause === 'notion_pull') {
+          return refuse('refused', 'Only the runner and staff actions change run fields');
+        }
+        runFields = change;
+        break;
+      }
     }
+  }
+
+  // Run bookkeeping goes on top of the status move's effects. Only fields that change are written.
+  let runChanged = false;
+  if (runFields) {
+    const run = runFields;
+    const runPatch: Partial<Doc<'tasks'>> = {};
+    if (run.claimedBy !== undefined) {
+      runPatch.claimedBy = run.claimedBy ?? undefined;
+      runPatch.claimedAt = run.claimedBy == null ? undefined : (run.claimedAt ?? at);
+    } else if (run.claimedAt !== undefined) {
+      runPatch.claimedAt = run.claimedAt ?? undefined;
+    }
+    if (run.blockedReason !== undefined) runPatch.blockedReason = run.blockedReason ?? undefined;
+    if (run.blockedCause !== undefined) runPatch.blockedCause = run.blockedCause ?? undefined;
+    if (run.lastCommitSha) runPatch.lastCommitSha = run.lastCommitSha;
+    if (run.clearRerunAnswer && task.rerunAnswer) runPatch.rerunAnswer = undefined;
+    for (const [key, value] of Object.entries(runPatch) as [keyof Doc<'tasks'>, unknown][]) {
+      if (task[key] !== value) runChanged = true;
+    }
+    Object.assign(patch, runPatch);
   }
 
   if (Object.keys(liveFields).length > 0) {
@@ -522,7 +588,7 @@ async function planTaskChange(
     return {
       ok: true,
       plan: {
-        task, options, at, patch, stagePatch: {}, stamped, queued: [], stageMove: null, stageResult: null,
+        task, options, at, patch, stagePatch: {}, stamped, runChanged, queued: [], stageMove: null, stageResult: null,
         closesBlockedAsks: false, writeBack: false, allowed: false, assigneeName,
       },
     };
@@ -570,6 +636,7 @@ async function planTaskChange(
       patch,
       stagePatch: stageResult?.patch ?? {},
       stamped,
+      runChanged,
       queued,
       stageMove,
       stageResult,
@@ -617,4 +684,33 @@ async function commitTaskChange(ctx: MutationCtx, plan: TaskChangePlan): Promise
   const notion: TaskChangeNotion = !plan.writeBack ? 'portal' : !plan.allowed ? 'off' : outboxIds.length > 0 ? 'queued' : 'portal';
   const withName = plan.assigneeName !== undefined ? { assigneeName: plan.assigneeName } : {};
   return { ok: true, wrote: true, notion, outboxIds, ...withName };
+}
+
+/**
+ * Write a Notion pull's merged row onto an existing task (cause `notion_pull`).
+ * The pull owns the merge and its field stamps (`mergePulledTask`), so the
+ * patch is written as merged. A status move in it does what any task change
+ * does under that cause (`taskChangeEffects`): no write-back, the runner's claim
+ * released and the blocked Asks closed on Done or leaving Blocked, and the
+ * Approve designs Ask synced.
+ */
+export async function applyPulledTaskChange(
+  ctx: MutationCtx,
+  task: Doc<'tasks'>,
+  patch: Partial<Doc<'tasks'>>,
+  at: number,
+): Promise<void> {
+  const status = patch.status ?? task.status;
+  const isDone = patch.isDone ?? task.isDone;
+  const moved = status !== task.status || isDone !== task.isDone;
+  const effects = moved ? taskChangeEffects('notion_pull', task, { status, isDone }) : null;
+  const release: Partial<Doc<'tasks'>> = effects?.releaseClaim
+    ? { claimedBy: undefined, claimedAt: undefined, blockedReason: undefined, blockedCause: undefined }
+    : {};
+  await ctx.db.patch(task._id, { ...patch, ...release });
+  if (!moved || !task.milestoneId) return;
+  if (effects?.closeBlockedAsks) {
+    await closeAsksOnMilestone(ctx, task.milestoneId, (ask) => ask.reason === 'blocked' && ask.taskId === task._id);
+  }
+  await syncMilestoneDesignAsk(ctx, task.milestoneId, { actor: 'webhook', cause: 'notion_pull', actorId: 'notion' }, at);
 }

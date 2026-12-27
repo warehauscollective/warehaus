@@ -19,6 +19,7 @@ import {
   RESTORE_FIRST,
   TASK_CHANGED_IN_NOTION,
   USE_CALENDAR_DAY,
+  applyPulledTaskChange,
   applyTaskChangeBatch,
   applyTaskChanges,
   taskChangeEffects,
@@ -39,6 +40,16 @@ const change = internalMutation({
     const task = await ctx.db.get(args.taskId);
     if (!task) throw new Error('Task not found');
     return applyTaskChanges(ctx, task, args.changes as TaskChange[], args.options as TaskChangeOptions);
+  },
+});
+
+/** Test-only mutation: a Notion pull's merged patch on an existing task. */
+const pull = internalMutation({
+  args: { taskId: v.id('tasks'), patch: v.any() },
+  handler: async (ctx, args) => {
+    const task = await ctx.db.get(args.taskId);
+    if (!task) throw new Error('Task not found');
+    await applyPulledTaskChange(ctx, task, args.patch as Partial<Doc<'tasks'>>, AT);
   },
 });
 
@@ -541,5 +552,81 @@ describe('task change: assignee', () => {
       assert.deepEqual(await w.run([{ field: 'assignee', assigneeContactId: contactId }]), { ok: false, code: 'invalid', error: CHOOSE_ASSIGNEE });
       assert.equal(snapshot(w.t), before);
     });
+  });
+});
+
+describe('task change: run fields', () => {
+  function runWorld(fields: Record<string, unknown> = {}) {
+    const t = memoryCtx();
+    const w = seedMilestoneWorld(t);
+    const taskId = w.task({ notionPageId: 'portal-milestone:m1:1', source: 'portal-milestone', ...fields });
+    const run = (changes: TaskChange[], options: Partial<TaskChangeOptions> = {}) =>
+      t.call<TaskChangeResult>(change, { taskId, changes, options: { actor: 'runner', cause: 'runner', actorId: 'runner:r1', at: AT, ...options } });
+    return { t, run, task: () => t.row(taskId) as Doc<'tasks'> };
+  }
+
+  it('a claim and In Progress are one write, though a runner status move would release the claim', async () => {
+    const w = runWorld({ blockedReason: 'old', blockedCause: 'failed' });
+    const result = await w.run([
+      { field: 'status', status: 'In Progress' },
+      { field: 'run', claimedBy: 'r1', blockedReason: null, blockedCause: null },
+    ]);
+    assert.equal(result.ok && result.wrote, true);
+    const task = w.task();
+    assert.deepEqual([task.status, task.claimedBy, task.claimedAt, task.blockedReason ?? null, task.blockedCause ?? null], ['In Progress', 'r1', AT, null, null]);
+    assert.ok(task.fieldStamps?.status);
+  });
+
+  it('writes run fields alone when the status already holds, and nothing when they hold too', async () => {
+    const w = runWorld({ status: 'Blocked' });
+    const first = await w.run([{ field: 'status', status: 'Blocked' }, { field: 'run', blockedReason: 'Stalled', blockedCause: 'stalled' }], { cause: 'sweep' });
+    assert.equal(first.ok && first.wrote, true);
+    assert.deepEqual([w.task().blockedReason, w.task().blockedCause], ['Stalled', 'stalled']);
+    const again = await w.run([{ field: 'status', status: 'Blocked' }, { field: 'run', blockedReason: 'Stalled', blockedCause: 'stalled' }], { cause: 'sweep' });
+    assert.equal(again.ok && again.wrote, false);
+  });
+
+  it('keeps the last commit and spends the Rerun answer', async () => {
+    const w = runWorld({ status: 'In Progress', claimedBy: 'r1', claimedAt: 5, rerunAnswer: { question: 'q', answer: 'a', by: 'Peter', at: 1 } });
+    await w.run([{ field: 'status', status: 'Done' }, { field: 'run', lastCommitSha: 'abc1234', clearRerunAnswer: true }]);
+    const task = w.task();
+    assert.deepEqual([task.isDone, task.claimedBy ?? null, task.lastCommitSha, task.rerunAnswer ?? null], [true, null, 'abc1234', null]);
+  });
+
+  it('is refused from the staff API, a webhook and a Notion pull', async () => {
+    for (const options of [{ actor: 'api', cause: 'person' }, { actor: 'webhook', cause: 'person' }, { actor: 'staff', cause: 'notion_pull' }] as const) {
+      const w = runWorld();
+      const result = await w.run([{ field: 'run', claimedBy: 'r1' }], options);
+      assert.equal(result.ok ? 'ok' : result.code, 'refused', options.actor);
+      assert.equal(w.task().claimedBy ?? null, null);
+    }
+  });
+});
+
+describe('task change: a Notion pull', () => {
+  function pullWorld(fields: Record<string, unknown> = {}) {
+    const t = memoryCtx();
+    const w = seedMilestoneWorld(t);
+    const taskId = w.task({ notionPageId: 'page-pull', lastEditedTime: TIME, status: 'Blocked', claimedBy: 'r1', claimedAt: 5, blockedReason: 'stuck', ...fields });
+    const askId = t.seed('milestoneNotes', { orgId: w.orgId, milestoneId: w.milestoneId, body: 'Blocked', addedBy: 'runner:r1', createdAt: 1, open: true, reason: 'blocked', taskId });
+    return { t, taskId, askId, task: () => t.row(taskId) as Doc<'tasks'>, open: () => (t.row(askId) as Doc<'milestoneNotes'>).open === true };
+  }
+
+  it('Done from Notion releases the claim and closes the blocked Ask, with nothing queued for Notion', async () => {
+    await withWriteback(true, async () => {
+      const w = pullWorld();
+      await w.t.call(pull, { taskId: w.taskId, patch: { status: 'Done', isDone: true, lastSyncedAt: AT } });
+      const task = w.task();
+      assert.deepEqual([task.status, task.isDone, task.claimedBy ?? null, task.blockedReason ?? null], ['Done', true, null, null]);
+      assert.equal(w.open(), false);
+      assert.equal(w.t.rows('notionOutbox').length, 0);
+    });
+  });
+
+  it('a pull that leaves the status as it is keeps the claim and the Ask', async () => {
+    const w = pullWorld();
+    await w.t.call(pull, { taskId: w.taskId, patch: { status: 'Blocked', isDone: false, name: 'Renamed' } });
+    assert.deepEqual([w.task().name, w.task().claimedBy], ['Renamed', 'r1']);
+    assert.equal(w.open(), true);
   });
 });
