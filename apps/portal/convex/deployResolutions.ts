@@ -9,7 +9,7 @@
 import { v } from 'convex/values';
 import type { Doc, Id } from './_generated/dataModel';
 import type { QueryCtx } from './_generated/server';
-import { STOP_RUNNER_TOO_OLD, stopRunDecision, stoppedReason } from './_lib/agentRun';
+import { STOP_RUNNER_TOO_OLD, runnerOf, stopRunDecision, stoppedReason } from './_lib/agentRun';
 import { DEPLOY_NO_TARGET, deployTargetFor } from './_lib/deploy';
 import { openDeployFix } from './_lib/deployFix';
 import { failResolution } from './_lib/deployResolutionStore';
@@ -105,7 +105,7 @@ export const stop = adminMutation({
     if (run && run.status === 'running') {
       const runner = await ctx.db
         .query('agentRunners')
-        .withIndex('by_runnerId', (q) => q.eq('runnerId', run.runnerId))
+        .withIndex('by_runnerId', (q) => q.eq('runnerId', runnerOf(run)))
         .unique();
       const decision = stopRunDecision({ run, runnerProtocol: runner?.protocolVersion, kind: 'deploy_resolve' });
       // The diagnosis is read only, so an older runner finishing it is harmless, but its result would be lost.

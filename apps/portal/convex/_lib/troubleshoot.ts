@@ -96,7 +96,8 @@ export const TROUBLESHOOT_EVENTS = 12;
 
 type RunFacts = {
   status: string;
-  runnerId: string;
+  /** Absent on a queued job: no runner holds it yet. */
+  runnerId?: string;
   aliveAt?: number | null;
   failureOutput?: string | null;
 };

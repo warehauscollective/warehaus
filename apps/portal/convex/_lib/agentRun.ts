@@ -22,6 +22,15 @@ export const RUNNER_UNAUTHORIZED = 'Unauthorized';
 export const RUNNER_ID_INVALID = 'Runner id must be 2 to 40 lowercase letters, digits or hyphens';
 export const RUNNER_RATE_LIMITED = 'Too many requests from this runner. Wait a minute.';
 export const RUN_NOT_FOUND = 'Run not found';
+
+/**
+ * The runner that holds a claimed run. A queued job has no runner yet
+ * (ADR-0015); it reads as the empty string, which matches no runner row
+ * and no runner id (RUNNER_ID_PATTERN needs at least two characters).
+ */
+export function runnerOf(run: { runnerId?: string }): string {
+  return run.runnerId ?? '';
+}
 export const RUN_NOT_YOURS = 'That run belongs to another runner';
 export const RUN_ENDED = 'That run has ended';
 export const PLAN_NOT_PLANNING = 'That run is not a planning run';

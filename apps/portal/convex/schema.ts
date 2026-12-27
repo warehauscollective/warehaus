@@ -859,11 +859,28 @@ export default defineSchema({
      * `deploy_resolve` diagnoses a failed Deploy to main run. It deploys nothing.
      */
     kind: v.union(v.literal('planning'), v.literal('task'), v.literal('build'), v.literal('design_check'), v.literal('grilling'), v.literal('deploy_resolve')),
-    runnerId: v.string(),
+    /** The runner that claimed the run. Absent while the run is queued: a queued row has no runner. */
+    runnerId: v.optional(v.string()),
     tool: v.union(v.literal('claude_code'), v.literal('cursor')),
     mode: v.union(v.literal('interactive'), v.literal('headless')),
-    status: v.union(v.literal('running'), v.literal('succeeded'), v.literal('failed'), v.literal('cancelled')),
+    /**
+     * `queued` is a runner job waiting in the queue (ADR-0015): no runner holds
+     * it yet. A claim sets the runner and moves it to `running`.
+     */
+    status: v.union(v.literal('queued'), v.literal('running'), v.literal('succeeded'), v.literal('failed'), v.literal('cancelled')),
     startedAt: v.number(),
+    /**
+     * Queue only (ADR-0015): the earliest time a runner may claim the job.
+     * Claims read the oldest ready job of each kind through
+     * `by_status_kind_readyAt`. Absent on a run that was never queued.
+     */
+    readyAt: v.optional(v.number()),
+    /**
+     * Queue only (ADR-0015): which try this is, counting from 1. A stalled run
+     * is requeued once with attempt 2 before it goes to Blocked. Absent on a
+     * run that was never queued, which counts as attempt 1.
+     */
+    attempt: v.optional(v.number()),
     endedAt: v.optional(v.number()),
     /** Why a run failed or stuck. Staff only. Never a credential. */
     blockedReason: v.optional(v.string()),
@@ -921,7 +938,8 @@ export default defineSchema({
     .index('by_task', ['taskId'])
     .index('by_runner_status', ['runnerId', 'status'])
     .index('by_milestone_status', ['milestoneId', 'status'])
-    .index('by_status', ['status', 'startedAt']),
+    .index('by_status', ['status', 'startedAt'])
+    .index('by_status_kind_readyAt', ['status', 'kind', 'readyAt']),
 
   /**
    * Short lines for a milestone's run feed. Summaries and payloads are

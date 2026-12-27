@@ -69,7 +69,7 @@ import {
   statusForBotCreate,
 } from './_lib/milestoneBot';
 import { currentIteration, NEW_ITERATION_TASK_DONE } from './_lib/milestoneReview';
-import { stopRunDecision } from './_lib/agentRun';
+import { runnerOf, stopRunDecision } from './_lib/agentRun';
 import { blockedCause } from './_lib/troubleshoot';
 import { rerunTaskWork, stopRunWork } from './agent';
 import { reviewPreviews } from './_lib/previewLink';
@@ -739,19 +739,20 @@ async function runningTaskRuns(ctx: QueryCtx, milestoneId: Id<'milestones'>): Pr
   const out = new Map<string, CurrentRun>();
   for (const run of runs) {
     if (run.kind !== 'task' || !run.taskId) continue;
-    if (!protocols.has(run.runnerId)) {
+    const runnerId = runnerOf(run);
+    if (!protocols.has(runnerId)) {
       const runner = await ctx.db
         .query('agentRunners')
-        .withIndex('by_runnerId', (q) => q.eq('runnerId', run.runnerId))
+        .withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId))
         .unique();
-      protocols.set(run.runnerId, runner?.protocolVersion);
+      protocols.set(runnerId, runner?.protocolVersion);
     }
     out.set(run.taskId, {
       id: run._id,
-      runnerId: run.runnerId,
+      runnerId,
       startedAt: run.startedAt,
       aliveAt: run.aliveAt ?? null,
-      canStop: stopRunDecision({ run, runnerProtocol: protocols.get(run.runnerId) }).ok,
+      canStop: stopRunDecision({ run, runnerProtocol: protocols.get(runnerId) }).ok,
     });
   }
   return out;

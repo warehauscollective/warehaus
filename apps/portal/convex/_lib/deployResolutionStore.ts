@@ -35,7 +35,7 @@ export async function deployResolutionView(ctx: QueryCtx, deploy: Doc<'deployRun
   return {
     status: last.status,
     requestedAt: last.requestedAt,
-    runner: run ? { id: run.runnerId, startedAt: run.startedAt } : null,
+    runner: run?.runnerId ? { id: run.runnerId, startedAt: run.startedAt } : null,
     tookMs: run?.endedAt != null ? run.endedAt - run.startedAt : null,
     category: last.category ?? null,
     summary: last.summary ?? null,

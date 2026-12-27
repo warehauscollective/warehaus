@@ -68,6 +68,7 @@ import {
   type UsageTotals,
   FEED_RUNS,
   LOCAL_PREVIEW_DEFAULT,
+  runnerOf,
 } from './_lib/agentRun';
 import { runRows } from './_lib/runRows';
 import {
@@ -1718,13 +1719,13 @@ export const releaseStuckRuns = internalMutation({
     for (const run of running) {
       const runner = await ctx.db
         .query('agentRunners')
-        .withIndex('by_runnerId', (q) => q.eq('runnerId', run.runnerId))
+        .withIndex('by_runnerId', (q) => q.eq('runnerId', runnerOf(run)))
         .unique();
       if (run.kind === 'build' && cursorBuildTooLong({ agentStartedAt: run.agentStartedAt, startedAt: run.startedAt, now })) {
         // One Cursor agent per milestone, and none past 2 hours: blocked with an Ask waiting on Peter.
         const long = await runMilestone(ctx, run);
         if (long) {
-          await blockCursorBuild(ctx, run, long, run.runnerId, CURSOR_BUILD_TOO_LONG, now, false, 'failed');
+          await blockCursorBuild(ctx, run, long, runnerOf(run), CURSOR_BUILD_TOO_LONG, now, false, 'failed');
           released += 1;
           continue;
         }
@@ -1733,7 +1734,7 @@ export const releaseStuckRuns = internalMutation({
       const why = stuckRunReason(run.aliveAt);
       const milestone = await runMilestone(ctx, run);
       if (run.kind === 'build' && milestone) {
-        await blockCursorBuild(ctx, run, milestone, run.runnerId, why, now, false, 'stalled');
+        await blockCursorBuild(ctx, run, milestone, runnerOf(run), why, now, false, 'stalled');
         released += 1;
         continue;
       }
@@ -1746,7 +1747,7 @@ export const releaseStuckRuns = internalMutation({
         await requeueDeployResolution(ctx, run, now);
       } else if (run.kind === 'task' && run.taskId) {
         const task = await ctx.db.get(run.taskId);
-        if (task && !task.isDone && task.claimedBy === run.runnerId) {
+        if (task && !task.isDone && run.runnerId != null && task.claimedBy === run.runnerId) {
           await ctx.db.patch(task._id, {
             status: 'Blocked',
             claimedBy: undefined,
@@ -2201,14 +2202,14 @@ export async function stopRunWork(
   if (!run) return failure(409, STOP_NO_RUN);
   const runner = await ctx.db
     .query('agentRunners')
-    .withIndex('by_runnerId', (q) => q.eq('runnerId', run.runnerId))
+    .withIndex('by_runnerId', (q) => q.eq('runnerId', runnerOf(run)))
     .unique();
   const decision = stopRunDecision({ run, runnerProtocol: runner?.protocolVersion });
   if (!decision.ok) return failure(409, decision.reason);
   const now = Date.now();
   const why = stoppedReason(args.by);
   await ctx.db.patch(run._id, { status: 'cancelled', endedAt: now, stoppedAt: now, blockedReason: why });
-  if (!task.isDone && task.claimedBy === run.runnerId) {
+  if (!task.isDone && run.runnerId != null && task.claimedBy === run.runnerId) {
     await ctx.db.patch(task._id, {
       status: 'Blocked',
       claimedBy: undefined,
@@ -2297,7 +2298,7 @@ export const buildingProgress = adminQuery({
     const runner = latest
       ? await ctx.db
           .query('agentRunners')
-          .withIndex('by_runnerId', (q) => q.eq('runnerId', latest.runnerId))
+          .withIndex('by_runnerId', (q) => q.eq('runnerId', runnerOf(latest)))
           .unique()
       : null;
     return {
@@ -2365,7 +2366,7 @@ export const taskTroubleshoot = adminQuery({
       run?.status === 'running'
         ? await ctx.db
             .query('agentRunners')
-            .withIndex('by_runnerId', (q) => q.eq('runnerId', run.runnerId))
+            .withIndex('by_runnerId', (q) => q.eq('runnerId', runnerOf(run)))
             .unique()
         : null;
     const milestone = await ctx.db.get(task.milestoneId);
@@ -2403,7 +2404,7 @@ export const feedForMilestone = adminQuery({
     const runner = latest
       ? await ctx.db
           .query('agentRunners')
-          .withIndex('by_runnerId', (q) => q.eq('runnerId', latest.runnerId))
+          .withIndex('by_runnerId', (q) => q.eq('runnerId', runnerOf(latest)))
           .unique()
       : null;
     return {
