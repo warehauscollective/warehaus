@@ -34,6 +34,12 @@
  * row (the pull owns the merge and its stamps) and applies what the status move
  * does under cause `notion_pull`.
  *
+ * At the end of a change that moved a task's status or stage, the Milestone
+ * reconciler runs once for each affected milestone (the task's own and the one
+ * its parent task is linked to): it keeps the Approve designs Ask in step and
+ * moves a Building milestone whose tasks are all done to Ready to Ship
+ * (`milestoneReconciler`, ADR-0013).
+ *
  * It never returns `ok: false` after a write. Anything unexpected after the
  * first write throws, so Convex undoes the whole change.
  */
@@ -63,7 +69,7 @@ import type { MutationCtx } from '../_generated/server';
 import { findOutboxRow, insertOutboxRow } from '../sync/outbox';
 import { writebackAllowed } from '../sync/notion';
 import { closeAsksOnMilestone } from './askStore';
-import { syncDesignAsk } from './designGateStore';
+import { affectedMilestones, reconcileMilestone } from './milestoneReconciler';
 import { isBlockedTask, isPortalOwnedTask } from './milestoneTasks';
 import { isTaskDone } from './milestoneTaskSet';
 
@@ -282,8 +288,8 @@ export async function applyTaskChanges(
   if (!plan.ok) return plan;
   if (!plan.plan.stamped.length && !plan.plan.runChanged) return unchanged(plan.plan);
   const result = await commitTaskChange(ctx, plan.plan);
-  if (plan.plan.task.milestoneId && touchesDesignAsk(plan.plan)) {
-    await syncMilestoneDesignAsk(ctx, plan.plan.task.milestoneId, options, plan.plan.at);
+  if (touchesMilestone(plan.plan)) {
+    await reconcileMilestones(ctx, await affectedMilestones(ctx, plan.plan.task), options, plan.plan.at);
   }
   return result;
 }
@@ -291,7 +297,7 @@ export async function applyTaskChanges(
 /**
  * Apply task changes to several tasks under one cause, as one change: every
  * task is checked before any is written, so a refusal writes nothing. Each task
- * appears once. The Approve designs Ask is synced once per milestone.
+ * appears once. Each affected milestone is reconciled once, after every write.
  */
 export async function applyTaskChangeBatch(
   ctx: MutationCtx,
@@ -317,9 +323,10 @@ export async function applyTaskChangeBatch(
       continue;
     }
     results.push(await commitTaskChange(ctx, plan));
-    if (plan.task.milestoneId && touchesDesignAsk(plan)) milestones.add(plan.task.milestoneId);
+    if (!touchesMilestone(plan)) continue;
+    for (const milestoneId of await affectedMilestones(ctx, plan.task)) milestones.add(milestoneId);
   }
-  for (const milestoneId of milestones) await syncMilestoneDesignAsk(ctx, milestoneId, options, at);
+  await reconcileMilestones(ctx, [...milestones], options, at);
   return { ok: true, results };
 }
 
@@ -328,14 +335,21 @@ function unchanged(plan: TaskChangePlan): Extract<TaskChangeResult, { ok: true }
   return { ok: true, wrote: false, notion: 'portal', outboxIds: [], ...withName };
 }
 
-/** A design task finished or reopened moves the Approve designs Ask too. */
-function touchesDesignAsk(plan: TaskChangePlan): boolean {
+/** A task finished, reopened or moved can finish its milestone or move the Approve designs Ask. */
+function touchesMilestone(plan: TaskChangePlan): boolean {
   return 'status' in plan.patch || 'isDone' in plan.patch || 'stage' in plan.stagePatch;
 }
 
-async function syncMilestoneDesignAsk(ctx: MutationCtx, milestoneId: Id<'milestones'>, options: TaskChangeOptions, at: number) {
-  const milestone = await ctx.db.get(milestoneId);
-  if (milestone) await syncDesignAsk(ctx, milestone, { addedBy: options.actorId ?? options.actor, at });
+/** The Milestone reconciler, once per milestone, credited to the change's writer. */
+async function reconcileMilestones(
+  ctx: MutationCtx,
+  milestoneIds: readonly Id<'milestones'>[],
+  options: Pick<TaskChangeOptions, 'actor' | 'actorId' | 'cause'>,
+  at: number,
+) {
+  for (const milestoneId of milestoneIds) {
+    await reconcileMilestone(ctx, milestoneId, { cause: options.cause, actorId: options.actorId ?? options.actor, at });
+  }
 }
 
 /** Every check for one task's change. Reads only; a refusal here writes nothing. */
@@ -692,8 +706,8 @@ async function commitTaskChange(ctx: MutationCtx, plan: TaskChangePlan): Promise
  * The pull owns the merge and its field stamps (`mergePulledTask`), so the
  * patch is written as merged. A status move in it does what any task change
  * does under that cause (`taskChangeEffects`): no write-back, the runner's claim
- * released and the blocked Asks closed on Done or leaving Blocked, and the
- * Approve designs Ask synced.
+ * released and the blocked Asks closed on Done or leaving Blocked, and each
+ * affected milestone reconciled.
  */
 export async function applyPulledTaskChange(
   ctx: MutationCtx,
@@ -711,9 +725,11 @@ export async function applyPulledTaskChange(
     : {};
   const statusPair: Partial<Doc<'tasks'>> = moved ? { status, isDone } : {};
   await ctx.db.patch(task._id, { ...patch, ...statusPair, ...release });
-  if (!moved || !task.milestoneId) return;
-  if (effects?.closeBlockedAsks) {
+  if (!moved) return;
+  if (effects?.closeBlockedAsks && task.milestoneId) {
     await closeAsksOnMilestone(ctx, task.milestoneId, (ask) => ask.reason === 'blocked' && ask.taskId === task._id);
   }
-  await syncMilestoneDesignAsk(ctx, task.milestoneId, { actor: 'webhook', cause: 'notion_pull', actorId: 'notion' }, at);
+  // The pull may have relinked the task: the milestones before and after are both affected.
+  const affected = new Set([...(await affectedMilestones(ctx, task)), ...(await affectedMilestones(ctx, { ...task, ...patch }))]);
+  await reconcileMilestones(ctx, [...affected], { actor: 'webhook', cause: 'notion_pull', actorId: 'notion' }, at);
 }

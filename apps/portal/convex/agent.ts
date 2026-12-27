@@ -104,7 +104,6 @@ import {
   saveDesignCheckScreenshot as keepDesignCheckScreenshot,
 } from './_lib/designCheckStore';
 import { figmaFrameUrlsAfter } from './_lib/tileLinks';
-import { syncDesignAsk } from './_lib/designGateStore';
 import { loadClaimableTasks, loadLinkedTasks, loadMilestoneTaskSet, loadedTask, type LoadedTask } from './_lib/milestoneTaskSet';
 import { PortalAuthError } from './_lib/identity';
 import { adminMutation, adminQuery } from './_lib/wrappers';
@@ -230,27 +229,6 @@ export async function writeEvent(
     ...(input.key ? { key: input.key } : {}),
     at: input.at,
   });
-}
-
-export const TOO_MANY_TASKS_NOTE = 'This milestone has too many tasks to check. Close or split some.';
-
-/**
- * The note wrap-up leaves when the task set is over the cap. Open: one note,
- * never a second. Closed: the note goes once the set can be read again.
- */
-async function tooManyTasksNote(
-  ctx: MutationCtx,
-  milestone: Doc<'milestones'>,
-  input: { open: true; addedBy: string; at: number } | { open: false },
-) {
-  const notes = await openAsksOnMilestone(ctx, milestone._id);
-  const existing = notes.filter((note) => note.reason === 'blocked' && note.body === TOO_MANY_TASKS_NOTE);
-  if (!input.open) {
-    for (const note of existing) await closeAsk(ctx, note);
-    return;
-  }
-  if (existing.length > 0) return;
-  await openAsk(ctx, milestone, { reason: 'blocked', body: TOO_MANY_TASKS_NOTE, addedBy: input.addedBy, at: input.at });
 }
 
 /** The first open tasks a person has to close, from the whole task set. */
@@ -1103,7 +1081,15 @@ export const completeTask = internalMutation({
     });
     if (!task || !milestone) return { ok: true as const, duplicate: false, run: decision.run, milestoneStatus: null };
 
-    // A done task's blocked Asks close in the same change.
+    // The pull request and design frames go on the milestone first: the task change may move it to Ready to Ship.
+    const prUrl = pullRequestUrl(args.prUrl);
+    if (prUrl && milestone.prUrl !== prUrl) await ctx.db.patch(milestone._id, { prUrl });
+    if (decision.status === 'done' && taskKind(task) === 'design') {
+      const figmaFrameUrls = figmaFrameUrlsAfter(milestone.figmaFrameUrls, args.figmaFrameUrls);
+      if (figmaFrameUrls) await ctx.db.patch(milestone._id, { figmaFrameUrls });
+    }
+
+    // A done task's blocked Asks close in the same change, and the Milestone reconciler runs after it.
     await changeRunTask(
       ctx,
       task,
@@ -1125,12 +1111,6 @@ export const completeTask = internalMutation({
       `runner:${args.runnerId}`,
       now,
     );
-    const prUrl = pullRequestUrl(args.prUrl);
-    if (prUrl && milestone.prUrl !== prUrl) await ctx.db.patch(milestone._id, { prUrl });
-    if (decision.status === 'done' && taskKind(task) === 'design') {
-      const figmaFrameUrls = figmaFrameUrlsAfter(milestone.figmaFrameUrls, args.figmaFrameUrls);
-      if (figmaFrameUrls) await ctx.db.patch(milestone._id, { figmaFrameUrls });
-    }
     const order = String((task.milestoneOrder ?? 0) + 1).padStart(2, '0');
     const sha = shortSha(decision.commitSha);
     await writeEvent(ctx, {
@@ -1163,49 +1143,10 @@ export const completeTask = internalMutation({
       });
     }
 
-    let milestoneStatus: MilestoneStatus = milestone.status;
-    if (decision.status === 'done' && milestone.status === 'Building') {
-      milestoneStatus = await markReady(ctx, milestone, args.runnerId, now, prUrl ?? milestone.prUrl ?? null);
-    }
+    const milestoneStatus: MilestoneStatus = (await ctx.db.get(milestone._id))?.status ?? milestone.status;
     return { ok: true as const, duplicate: false, run: decision.run, milestoneStatus };
   },
 });
-
-/**
- * When every task that is not Parked is done, move to Ready to Ship, store the local preview,
- * and leave Peter's note. The Vercel preview is labeled later, at review
- * time, and only against shared dev. Both agents use this.
- */
-async function markReady(
-  ctx: MutationCtx,
-  milestone: Doc<'milestones'>,
-  runnerId: string,
-  now: number,
-  prUrl: string | null,
-): Promise<MilestoneStatus> {
-  if (milestone.status !== 'Building') return milestone.status;
-  const loaded = await loadMilestoneTaskSet(ctx, milestone);
-  if (!loaded.ok) {
-    // Too many tasks to check. It stays in Building and says so, once.
-    await tooManyTasksNote(ctx, milestone, { open: true, addedBy: `runner:${runnerId}`, at: now });
-    return milestone.status;
-  }
-  await tooManyTasksNote(ctx, milestone, { open: false });
-  // The last design task done on a visual milestone asks Peter to approve the designs.
-  await syncDesignAsk(ctx, milestone, { addedBy: `runner:${runnerId}`, at: now, rows: loaded.set.tasks });
-  if (!loaded.set.allDone) return milestone.status;
-  const moved = await changeMilestoneStatus(ctx, milestone, {
-    cause: 'set',
-    to: 'Ready to Ship',
-    actorName: `Runner ${runnerId}`,
-    noteAuthor: `runner:${runnerId}`,
-    at: now,
-    readyLine: 'All tasks done · milestone is Ready to Ship',
-    prUrl,
-  });
-  if (!moved.ok || !moved.wrote) return milestone.status;
-  return 'Ready to Ship';
-}
 
 /**
  * The task list a planning run wrote. 3 to 10 tasks, stored in the portal
@@ -2060,7 +2001,8 @@ export const reportBuild = internalMutation({
       return { ok: true as const, duplicate: false, milestoneStatus: milestone.status };
     }
     await ctx.db.patch(run._id, { status: 'succeeded', endedAt: now, settledAt: now });
-    const milestoneStatus = await markReady(ctx, milestone, args.runnerId, now, prUrl ?? milestone.prUrl ?? null);
+    // The task changes ran the Milestone reconciler.
+    const milestoneStatus: MilestoneStatus = (await ctx.db.get(milestone._id))?.status ?? milestone.status;
     return { ok: true as const, duplicate: false, milestoneStatus };
   },
 });

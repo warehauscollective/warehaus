@@ -18,6 +18,9 @@
  * - `request_changes`: a review asking for changes. Ready to Ship to Building.
  * - `design_check_fail`: the Product Design Lead check failed (decision 0021).
  *   Ready to Ship to Building, after its findings became iteration tasks.
+ * - `tasks_done`: the Milestone reconciler (ADR-0013). Building to Ready to
+ *   Ship, only when the task set is all done. From any other status it moves
+ *   nothing: a Ready to Ship milestone that gains an open task stays there.
  *
  * Locks (ADR-0009 decision 13 and amendment A4):
  * - A milestone with a merge time cannot leave Shipped.
@@ -64,7 +67,7 @@ import { loadMilestoneTaskSet } from './milestoneTaskSet';
 import { localPreviewStopPatch, localPreviewStopReason } from './localPreview';
 import { SHIP_MERGED_LOCKED, SHIP_ONLY_PETER, SHIP_RUNNING, hasOpenPull, mergeRunActive } from './shipMerge';
 
-export type StatusChangeCause = 'set' | 'advance' | 'complete' | 'merge' | 'request_changes' | 'design_check_fail';
+export type StatusChangeCause = 'set' | 'advance' | 'complete' | 'merge' | 'request_changes' | 'design_check_fail' | 'tasks_done';
 
 export type StatusChangeInput = {
   cause: StatusChangeCause;
@@ -98,7 +101,11 @@ const TRANSITION_CAUSE = {
   merge: 'merge',
   request_changes: 'request_changes',
   design_check_fail: 'request_changes',
+  tasks_done: 'set',
 } as const;
+
+/** `tasks_done` refused: a task in the set is still open. */
+export const TASKS_NOT_DONE = 'Every task that is not Parked has to be done first.';
 
 /** The Shipped gate for this cause, from the task set. Null when it passes. */
 async function shippedGate(
@@ -191,11 +198,22 @@ export async function changeMilestoneStatus(
   milestone: Doc<'milestones'>,
   input: StatusChangeInput,
 ): Promise<StatusChange> {
+  // All tasks done only moves forward, and only out of Building.
+  if (input.cause === 'tasks_done' && milestone.status !== 'Building') {
+    return { ok: true, from: milestone.status, status: milestone.status, wrote: false };
+  }
   // The gate is checked below, from the task set. Here only the move itself is decided.
   const moved = transitionMilestone({
     from: milestone.status,
     cause: TRANSITION_CAUSE[input.cause],
-    to: input.cause === 'complete' ? 'Shipped' : input.cause === 'design_check_fail' ? 'Building' : input.to,
+    to:
+      input.cause === 'complete'
+        ? 'Shipped'
+        : input.cause === 'design_check_fail'
+          ? 'Building'
+          : input.cause === 'tasks_done'
+            ? 'Ready to Ship'
+            : input.to,
     expected: input.expected,
     actor: input.actor,
     approval: milestone.approval,
@@ -219,6 +237,11 @@ export async function changeMilestoneStatus(
   if (moved.status === 'Shipped') {
     const refused = await shippedGate(ctx, milestone, input.cause);
     if (refused) return { ok: false, code: 'shipped', ...refused };
+  }
+  if (input.cause === 'tasks_done') {
+    const loaded = await loadMilestoneTaskSet(ctx, milestone);
+    if (!loaded.ok) return { ok: false, code: 'not_ready', reason: loaded.reason };
+    if (!loaded.set.allDone) return { ok: false, code: 'not_ready', reason: TASKS_NOT_DONE, open: loaded.set.open.length };
   }
 
   const from = moved.from;
