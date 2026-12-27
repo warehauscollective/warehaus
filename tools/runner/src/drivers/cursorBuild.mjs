@@ -6,7 +6,7 @@
 // Everything outside this function is passed in, so the whole branch flow
 // runs in a test against a throwaway repository with the Cursor API mocked.
 
-import { cursorKeyBlockReason } from '../../../../packages/runner-protocol/index.mjs';
+import { cursorKeyBlockReason, jobRef } from '../../../../packages/runner-protocol/index.mjs';
 import { mapCursorCommits, parseGitLog } from '../lib.mjs';
 import { cursorBuildPrompt, cursorCreateBody, cursorRequest } from './cursor.mjs';
 
@@ -19,15 +19,16 @@ import { cursorBuildPrompt, cursorCreateBody, cursorRequest } from './cursor.mjs
  * @param {string} input.key  The Cursor API key, read by the caller. Empty blocks the build.
  * @param {string} [input.runnerId]  This runner's id. A missing or rejected key's reason names it, so the Mac's owner knows it is theirs.
  * @param {ReturnType<import('../repo.mjs').repoTools>} input.tools
- * @param {(path: string, body: object) => Promise<object>} input.call  Posts to the Portal.
+ * @param {(body: object) => Promise<object>} input.reportBuild  Sends one build step to the Portal: the client's reportBuild,
+ *   which takes it to /agent/report when the claim named the job and attempt (protocol 11).
  * @param {typeof fetch} [input.fetchImpl]  The Cursor HTTP client. Tests pass a mock.
  * @param {(message: string) => void} [input.say]
  * @returns {Promise<'running' | 'settled'>}
  */
-export async function cursorBuild({ config, checkout = config.repo, repoName, work, key, runnerId = '', tools, call, fetchImpl, say = () => {} }) {
+export async function cursorBuild({ config, checkout = config.repo, repoName, work, key, runnerId = '', tools, reportBuild, fetchImpl, say = () => {} }) {
   const branch = work.milestone.branch;
   const fail = async (reason, extra = {}) => {
-    await call('/agent/build', { runId: work.runId, status: 'failed', reason, ...extra });
+    await reportBuild({ ...jobRef(work), status: 'failed', reason, ...extra });
     return 'settled';
   };
   // Only this build blocks. The reason names the Mac and never carries any part of the key.
@@ -50,8 +51,8 @@ export async function cursorBuild({ config, checkout = config.repo, repoName, wo
     if (!created.ok) return refused(created);
     agentId = created.agent.id;
     agentUrl = created.agent.url;
-    await call('/agent/build', {
-      runId: work.runId,
+    await reportBuild({
+      ...jobRef(work),
       status: 'running',
       ...(agentId ? { agentId } : {}),
       ...(agentUrl ? { agentUrl } : {}),
@@ -77,8 +78,8 @@ export async function cursorBuild({ config, checkout = config.repo, repoName, wo
   }
   const dir = tools.ensureWorktree(checkout, branch);
   const prUrl = looked.agent.prUrl || tools.ensurePullRequest(dir, work);
-  const result = await call('/agent/build', {
-    runId: work.runId,
+  const result = await reportBuild({
+    ...jobRef(work),
     status: 'finished',
     ...(agentId ? { agentId } : {}),
     ...(link ? { agentUrl: link } : {}),

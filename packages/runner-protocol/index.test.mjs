@@ -45,6 +45,10 @@ import {
   setupCheckFrom,
   USAGE_REASON_MAX,
   usageLimitsReport,
+  ASSIST_KIND,
+  assistOutcome,
+  JOB_QUEUE_PROTOCOL,
+  jobRef,
 } from './index.mjs';
 
 function recorder(status = 200, body = { ok: true }) {
@@ -660,7 +664,7 @@ describe('setup check contract (protocol 10)', () => {
   const secretsPath = '/Users/host/warehaus-runner/setup/thevisitapp/visit-social.env';
 
   it('bumps the protocol and names the route', () => {
-    assert.equal(RUNNER_PROTOCOL_VERSION, RUNNER_SETUP_PROTOCOL);
+    assert.ok(RUNNER_PROTOCOL_VERSION >= RUNNER_SETUP_PROTOCOL);
     assert.equal(RUNNER_SETUP_PROTOCOL, 10);
     assert.equal(RUNNER_PATHS.runnerSetup, '/agent/runner-setup');
     assert.equal(SETUP_RECIPE_PATH, '.warehaus/runner.json');
@@ -738,5 +742,98 @@ describe('setup check contract (protocol 10)', () => {
     const { seen, fetch } = recorder();
     assert.throws(() => api(fetch).runnerSetup({ runId: 'r', repo: 'a/b', status: 'missing' }));
     assert.equal(seen.length, 0);
+  });
+});
+
+// Protocol 11 (ADR-0015): the runner claims from the job queue and sends every
+// result to the one report route with the job id and attempt the claim named.
+describe('runner on protocol 11', () => {
+  const api = (fetch) => runnerClient({ url: 'u', token: 't', runnerId: 'r', fetch });
+  const job = { runId: 'run1', jobId: 'run1', attempt: 2 };
+
+  it('speaks protocol 11, and assist is not a run kind', () => {
+    assert.equal(RUNNER_PROTOCOL_VERSION, JOB_QUEUE_PROTOCOL);
+    assert.equal(JOB_QUEUE_PROTOCOL, 11);
+    assert.equal(RUNNER_PATHS.report, '/agent/report');
+    assert.equal(ASSIST_KIND, 'assist');
+    assert.equal(isRunKind(ASSIST_KIND), false);
+  });
+
+  it('jobRef keeps the job and attempt only when the claim named both', () => {
+    assert.deepEqual(jobRef({ runId: 'run1', jobId: 'run1', attempt: 2, kind: 'task' }), job);
+    assert.deepEqual(jobRef({ runId: 'run1' }), { runId: 'run1' });
+    assert.deepEqual(jobRef({ runId: 'run1', jobId: 'run1' }), { runId: 'run1' });
+    assert.deepEqual(jobRef({ runId: 'run1', jobId: '', attempt: 1 }), { runId: 'run1' });
+    assert.deepEqual(jobRef({ runId: 'run1', jobId: 'run1', attempt: 0 }), { runId: 'run1' });
+    assert.deepEqual(jobRef({ runId: 'run1', jobId: 'run1', attempt: 1.5 }), { runId: 'run1' });
+  });
+
+  it('sends each kind of result to the report route as an outcome its kind knows', async () => {
+    const { seen, fetch } = recorder();
+    const client = api(fetch);
+    const agent = { model: 'claude-opus-5-5', effort: 'high' };
+    await client.completeTask({ ...job, status: 'failed', reason: 'x', cause: 'failed', output: 'tail', agent });
+    await client.writeTasks({ ...job, tasks: [{ title: 'One' }] });
+    await client.failPlanning({ ...job, reason: 'No JSON' });
+    await client.failDesignCheck({ ...job, reason: 'No build' });
+    await client.reportGrillRound({ ...job, done: true, summary: 'Settled' });
+    await client.failGrilling({ ...job, reason: 'No round' });
+    await client.failDeployResolve({ ...job, reason: 'No diagnosis' });
+    await client.release({ ...job, reason: 'Claude usage limit', until: 1_800_000_000_000 });
+    await client.reportBuild({ ...job, status: 'running', agentId: 'bc-1' });
+    await client.report({ jobId: 'a1', attempt: 1, outcome: assistOutcome({ text: ' Brief ' }) });
+    for (const call of seen) assert.equal(call.url, `u${RUNNER_PATHS.report}`);
+    const bodies = seen.map((call) => call.body);
+    assert.deepEqual(bodies[0], { jobId: 'run1', attempt: 2, outcome: { status: 'failed', reason: 'x', cause: 'failed', output: 'tail' }, agent });
+    assert.deepEqual(bodies[1], { jobId: 'run1', attempt: 2, outcome: { status: 'planned', tasks: [{ title: 'One' }] } });
+    assert.deepEqual(bodies[2].outcome, { status: 'failed', reason: 'No JSON' });
+    assert.deepEqual(bodies[3].outcome, { status: 'failed', reason: 'No build' });
+    assert.deepEqual(bodies[4].outcome, { status: 'round', done: true, summary: 'Settled' });
+    assert.deepEqual(bodies[5].outcome, { status: 'failed', reason: 'No round' });
+    assert.deepEqual(bodies[6].outcome, { status: 'failed', reason: 'No diagnosis' });
+    // A usage release keeps the attempt; the queue holds the reset time itself.
+    assert.deepEqual(bodies[7].outcome, { status: 'released', reason: 'Claude usage limit' });
+    assert.deepEqual(bodies[8], { jobId: 'run1', attempt: 2, outcome: { status: 'running', agentId: 'bc-1' } });
+    assert.deepEqual(bodies[9], { jobId: 'a1', attempt: 1, outcome: { status: 'answered', text: 'Brief' } });
+    // No result names the run id outside the job: the report route reads the job.
+    for (const body of bodies) assert.equal('runId' in body, false);
+  });
+
+  it('sends a design check and a deploy diagnosis checked, under their own status', async () => {
+    const { seen, fetch } = recorder();
+    await api(fetch).reportDeployDiagnosis({ ...job, category: 'transient', summary: 'Flaky network', nextAction: 'retry' });
+    assert.equal(seen[0].url, `u${RUNNER_PATHS.report}`);
+    assert.equal(seen[0].body.outcome.status, 'diagnosed');
+    assert.equal(seen[0].body.outcome.category, 'transient');
+    assert.equal('kind' in seen[0].body.outcome, false);
+  });
+
+  it('keeps the old per-kind routes when the claim named no job (a Portal before the queue)', async () => {
+    const { seen, fetch } = recorder();
+    const client = api(fetch);
+    await client.completeTask({ runId: 'r1', status: 'done', commitSha: 'abc' });
+    await client.writeTasks({ runId: 'r1', tasks: [] });
+    await client.failGrilling({ runId: 'r1', reason: 'x' });
+    await client.reportGrillRound({ runId: 'r1', questions: [] });
+    await client.release({ runId: 'r1', reason: 'limit', until: 5 });
+    await client.reportBuild({ runId: 'r1', status: 'failed', reason: 'x' });
+    assert.deepEqual(
+      seen.map((call) => [call.url, call.body]),
+      [
+        [`u${RUNNER_PATHS.complete}`, { runId: 'r1', status: 'done', commitSha: 'abc' }],
+        [`u${RUNNER_PATHS.tasks}`, { runId: 'r1', tasks: [] }],
+        [`u${RUNNER_PATHS.complete}`, { runId: 'r1', kind: GRILLING_KIND, reason: 'x' }],
+        [`u${RUNNER_PATHS.grillRound}`, { runId: 'r1', questions: [] }],
+        [`u${RUNNER_PATHS.release}`, { runId: 'r1', reason: 'limit', until: 5 }],
+        [`u${RUNNER_PATHS.build}`, { runId: 'r1', status: 'failed', reason: 'x' }],
+      ],
+    );
+  });
+
+  it('assistOutcome is the text, or why there is none', () => {
+    assert.deepEqual(assistOutcome({ text: 'Goal: ship' }), { status: 'answered', text: 'Goal: ship' });
+    assert.deepEqual(assistOutcome({ text: '   ', error: 'Timed out' }), { status: 'failed', error: 'Timed out' });
+    assert.deepEqual(assistOutcome({}), { status: 'failed', error: 'No answer' });
+    assert.deepEqual(assistOutcome(null), { status: 'failed', error: 'No answer' });
   });
 });
