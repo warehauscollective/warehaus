@@ -1,8 +1,10 @@
 /**
  * Shipped merges the pull request (ADR-0009 decisions 7 to 13, amendment of
- * 2026-11-28). Peter's Ship (`milestones.ship`) starts a merge run; this file
- * starts the GitHub merge workflow for it and handles what the workflow
- * reports to `MERGE_RUN_PATH`. The Portal never merges and never deploys:
+ * 2026-11-28). Peter's Ship (`milestones.ship`) starts a merge run through
+ * the Workflow run module (ADR-0014, `startMergeRun`), which dispatches the
+ * GitHub merge workflow and owns its deadlines; this file handles what the
+ * workflow reports to `MERGE_RUN_PATH`, and what the module hands back when it
+ * ends a run itself (`workflowRunEnded`). The Portal never merges and never deploys:
  * Convex holds a token that can start workflows, never one that can write to
  * the repository.
  *
@@ -14,16 +16,16 @@
  *   the redeploy only when `main` holds nothing new except the fix.
  * - a conflict or a failed check: a task is added and the milestone goes back
  *   to Building (decision 10).
- * - did not start, no report, or the workflow itself failed: the milestone
- *   stays Ready to Ship with an Ask on Peter and Retry (A5).
+ * - did not start, no report, timed out, or the workflow itself failed: the
+ *   milestone stays Ready to Ship with an Ask on Peter and Retry (A5).
  */
 
 import { v } from 'convex/values';
 import type { Doc } from './_generated/dataModel';
 import type { MutationCtx } from './_generated/server';
-import { httpAction, internalAction, internalMutation, internalQuery } from './_generated/server';
+import { httpAction, internalMutation } from './_generated/server';
 import { internal } from './_generated/api';
-import { DEPLOY_GITHUB_TOKEN_ENV, DEPLOY_REPORT_SECRET_ENV, cleanCommitSha, deployTargetFor } from './_lib/deploy';
+import { DEPLOY_REPORT_SECRET_ENV, cleanCommitSha, deployTargetFor } from './_lib/deploy';
 import { PortalAuthError } from './_lib/identity';
 import { changeMilestoneStatus } from './_lib/milestoneLifecycle';
 import { insertMilestoneTask } from './_lib/milestoneTaskCreate';
@@ -32,15 +34,12 @@ import {
   MERGE_ACTOR,
   MERGE_FAILED,
   MERGE_FIX_TASK,
-  MERGE_WORKFLOW,
   SHIP_NO_RETRY,
   SHIP_ONLY_PETER,
   applyMergeReport,
-  hasOpenPull,
   isMergeReportEvent,
   mergeFailureLine,
   mergeRunActive,
-  mergeSquashTitle,
   mergedByPortalLine,
   shipActorError,
   shipPullRef,
@@ -65,64 +64,6 @@ function cleanReason(reason: string | undefined): string | undefined {
   const text = reason?.replace(/\s+/g, ' ').trim();
   return text ? text.slice(0, REASON_MAX) : undefined;
 }
-
-/** What the dispatch sends, read when it runs. Null when this attempt is no longer the one waiting to start. */
-export const runForDispatch = internalQuery({
-  args: { milestoneId: v.id('milestones'), attempt: v.number() },
-  handler: async (ctx, args) => {
-    const milestone = await ctx.db.get(args.milestoneId);
-    if (!milestone || milestone.mergeRunStatus !== 'dispatching' || milestone.mergeRunAttempt !== args.attempt) return null;
-    const pull = hasOpenPull(milestone) ? shipPullRef(milestone.prUrl) : null;
-    if (!pull) return null;
-    return { repo: `${pull.owner}/${pull.repo}`, prNumber: pull.number, title: mergeSquashTitle(milestone.name, pull.number) };
-  },
-});
-
-/**
- * Starts the GitHub merge workflow on `main` for one attempt, with
- * `DEPLOY_GITHUB_TOKEN` (A2). Anything but 204 fails the run as "did not start".
- */
-export const dispatch = internalAction({
-  args: { milestoneId: v.id('milestones'), attempt: v.number() },
-  handler: async (ctx, args): Promise<{ ok: boolean }> => {
-    const run: { repo: string; prNumber: number; title: string } | null = await ctx.runQuery(
-      internal.merges.runForDispatch,
-      args,
-    );
-    if (!run) return { ok: false };
-    const token = process.env[DEPLOY_GITHUB_TOKEN_ENV]?.trim();
-    let started = false;
-    if (token) {
-      try {
-        const response = await fetch(`https://api.github.com/repos/${run.repo}/actions/workflows/${MERGE_WORKFLOW}/dispatches`, {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${token}`,
-            Accept: 'application/vnd.github+json',
-            'X-GitHub-Api-Version': '2022-11-28',
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            ref: 'main',
-            inputs: {
-              pr_number: String(run.prNumber),
-              milestone_id: args.milestoneId,
-              attempt: String(args.attempt),
-              title: run.title,
-            },
-          }),
-          signal: AbortSignal.timeout(10000),
-        });
-        started = response.status === 204;
-      } catch {
-        started = false;
-      }
-    }
-    if (started) return { ok: true };
-    await ctx.runMutation(internal.merges.failDispatch, args);
-    return { ok: false };
-  },
-});
 
 /**
  * A failure that is not the branch's fault (A5): the run is marked failed, the
@@ -195,22 +136,6 @@ async function sendBackToBuilding(
     ].join('\n'),
   });
 }
-
-/** The dispatch did not start the workflow. Nothing merged; Peter gets an Ask with Retry. */
-export const failDispatch = internalMutation({
-  args: { milestoneId: v.id('milestones'), attempt: v.number() },
-  handler: async (ctx, args) => {
-    const milestone = await ctx.db.get(args.milestoneId);
-    if (!milestone?.mergeRunStatus) return { wrote: false };
-    const result = applyMergeReport(
-      { status: milestone.mergeRunStatus, attempt: milestone.mergeRunAttempt ?? 1 },
-      { event: 'failed', attempt: args.attempt, kind: 'dispatch' },
-    );
-    if (!result.changed || result.outcome !== 'failed') return { wrote: false };
-    await failRun(ctx, milestone, { kind: result.kind, at: Date.now() });
-    return { wrote: true };
-  },
-});
 
 /**
  * The Workflow run module finished this merge's run itself (ADR-0014): the

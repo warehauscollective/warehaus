@@ -147,13 +147,13 @@ describe('dispatch', () => {
     await t.call(failDispatch, fail!.args);
     assert.equal(runs()[0]?.status, 'finished');
     assert.equal(runs()[0]?.outcome, 'did_not_start');
-    assert.equal(runs()[0]?.reason, `${WORKFLOW_DID_NOT_START} GitHub answered 422`);
+    assert.equal(runs()[0]?.reason, `${WORKFLOW_DID_NOT_START} GitHub answered 422.`);
     const handed = t.scheduled.find((call) => call.name === 'merges:workflowRunEnded');
     assert.deepEqual(handed?.args, {
       subject: 'milestones:1',
       attempt: 1,
       outcome: 'did_not_start',
-      reason: `${WORKFLOW_DID_NOT_START} GitHub answered 422`,
+      reason: `${WORKFLOW_DID_NOT_START} GitHub answered 422.`,
     });
   });
 });

@@ -14,7 +14,7 @@
  * their own mutations, and act on the finished row they get back. A run this
  * file finishes (a refused dispatch or a deadline) is handed to its caller by
  * `handOff`: merge to `merges.workflowRunEnded`, deploy to
- * `deploys.workflowRunEnded`. They replace the old fixed expire timers.
+ * `deploys.workflowRunEnded`, preview build to `milestones.previewRunEnded`. They replace the old fixed expire timers.
  */
 
 import { v } from 'convex/values';
@@ -25,9 +25,10 @@ import { workflowGithub, type WorkflowTokenEnv } from './_lib/workflowGithub';
 import { applyDeadlineCheck, dueWorkflowRuns, failWorkflowDispatch, tokenEnvOf, type WorkflowRun } from './_lib/workflowRun';
 
 /**
- * Tells the caller that this file finished one of its runs. Merge and deploy
- * act on it; preview kinds are handed off once previews start through the
- * module. The caller checks the attempt is still its current one.
+ * Tells the caller that this file finished one of its runs: merge, deploy and
+ * the preview build each act on it. The caller checks the attempt is still its
+ * current one. `preview_backend` has no caller yet: the backend push rides in
+ * the preview build's run.
  */
 async function handOff(ctx: MutationCtx, run: WorkflowRun): Promise<void> {
   if (run.status !== 'finished' || !run.outcome) return;
@@ -40,6 +41,7 @@ async function handOff(ctx: MutationCtx, run: WorkflowRun): Promise<void> {
   };
   if (run.kind === 'merge') await ctx.scheduler.runAfter(0, internal.merges.workflowRunEnded, ended);
   if (run.kind === 'deploy') await ctx.scheduler.runAfter(0, internal.deploys.workflowRunEnded, ended);
+  if (run.kind === 'preview_build') await ctx.scheduler.runAfter(0, internal.milestones.previewRunEnded, ended);
 }
 
 const githubView = v.union(

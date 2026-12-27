@@ -5,8 +5,10 @@
  * the one in production, built from an earlier `main`. An input check that
  * refuses what that Portal sends blocks the very deploy that would replace it.
  *
- * So this runs the previous `main`'s own `runForDispatch` and `dispatch`, takes
- * the inputs they send, and runs this checkout's plan step on them. Nothing
+ * So this takes the inputs the previous `main` sends for a run (its own
+ * `runForDispatch` and `dispatch`, or since the Workflow run module its
+ * `deployDispatchInputs` plus `attempt`), and runs this checkout's plan step
+ * on them. Nothing
  * here calls GitHub: `fetch` is replaced and the plan step is a shell script.
  *
  * If this fails, move the new check out of the plan job and into the job that
@@ -134,13 +136,23 @@ function checkOutPortal(rev: string, dir: string) {
   for (const name of readdirSync(join(dir, 'packages'))) symlinkSync(join(dir, 'packages', name), join(dir, 'node_modules/@warehaus', name));
 }
 
-type DeployedPortal = { runForDispatch: unknown; dispatch: unknown; tokenEnv: string };
+/**
+ * How a Portal turns a run into workflow inputs. Before the Workflow run module
+ * (ADR-0014) its own `runForDispatch` and `dispatch` posted them; since then
+ * `deployDispatchInputs` builds them and the module adds `attempt`.
+ */
+type DeployedPortal =
+  | { kind: 'action'; runForDispatch: unknown; dispatch: unknown; tokenEnv: string }
+  | { kind: 'module'; inputsOf: (run: Record<string, unknown>) => Inputs };
 
 async function loadPortal(dir: string): Promise<DeployedPortal> {
   const load = (path: string) => import(pathToFileURL(join(dir, 'apps/portal/convex', path)).href) as Promise<Record<string, unknown>>;
-  const deploys = await load('deploys.ts');
   const lib = await load('_lib/deploy.ts');
-  return { runForDispatch: deploys.runForDispatch, dispatch: deploys.dispatch, tokenEnv: String(lib.DEPLOY_GITHUB_TOKEN_ENV) };
+  if (typeof lib.deployDispatchInputs === 'function') {
+    return { kind: 'module', inputsOf: lib.deployDispatchInputs as (run: Record<string, unknown>) => Inputs };
+  }
+  const deploys = await load('deploys.ts');
+  return { kind: 'action', runForDispatch: deploys.runForDispatch, dispatch: deploys.dispatch, tokenEnv: String(lib.DEPLOY_GITHUB_TOKEN_ENV) };
 }
 
 /** What that Portal posts to GitHub for a run. */
@@ -159,6 +171,10 @@ async function dispatchedInputs(portal: DeployedPortal, run: Record<string, unkn
     startedAt: 1,
     ...run,
   });
+  if (portal.kind === 'module') {
+    const row = t.row(runId) as Record<string, unknown>;
+    return { ...portal.inputsOf(row), attempt: String(row.attempt) };
+  }
   const planned = await t.call(portal.runForDispatch, { runId });
   const bodies: { ref: string; inputs: Inputs }[] = [];
   const realFetch = globalThis.fetch;

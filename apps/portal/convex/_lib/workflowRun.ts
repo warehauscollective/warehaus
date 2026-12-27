@@ -61,6 +61,21 @@ export const WORKFLOW_POLICIES: Record<WorkflowKind, WorkflowPolicy> = {
   preview_backend: { startWithinMs: START_WITHIN_MS, runWithinMs: 25 * MINUTE },
 };
 
+/**
+ * The callers' one-at-a-time keys: one merge per repository (names compare
+ * without case, as GitHub's do), one deploy per project, one preview run per
+ * milestone.
+ */
+export function mergeConcurrencyKey(repo: string): string {
+  return `merge:${repo.toLowerCase()}`;
+}
+export function deployConcurrencyKey(projectId: string): string {
+  return `deploy:${projectId}`;
+}
+export function previewConcurrencyKey(milestoneId: string): string {
+  return `preview:${milestoneId}`;
+}
+
 /** The token each kind dispatches with, unless the caller names another. */
 export const WORKFLOW_TOKENS: Record<WorkflowKind, WorkflowTokenEnv> = {
   merge: DEPLOY_GITHUB_TOKEN_ENV,
@@ -193,6 +208,13 @@ export type StartInput = {
   policy?: Partial<WorkflowPolicy>;
   /** The token to dispatch with. Defaults per kind (`WORKFLOW_TOKENS`); the deadline check reads with the same one. */
   tokenEnv?: WorkflowTokenEnv;
+  /**
+   * The attempt number the caller keeps on its own row. The module takes it
+   * when it is above its own last attempt for the subject, so the caller's
+   * number and the workflow's `attempt` input stay the same; otherwise the
+   * module's next number wins and the caller stores that one.
+   */
+  attempt?: number;
   at: number;
 };
 
@@ -210,7 +232,7 @@ export async function startWorkflowRun(ctx: MutationCtx, input: StartInput): Pro
   if (holder) return { ok: false, reason: 'busy', activeRun: holder };
   const latest = await latestWorkflowRun(ctx, input.kind, input.subject);
   if (latest && active(latest)) return { ok: false, reason: 'busy', activeRun: latest };
-  const attempt = (latest?.attempt ?? 0) + 1;
+  const attempt = Math.max((latest?.attempt ?? 0) + 1, input.attempt ?? 0);
   const policy = { ...WORKFLOW_POLICIES[input.kind], ...input.policy };
   const runId = await ctx.db.insert('workflowRuns', {
     kind: input.kind,
@@ -252,6 +274,12 @@ async function finish(
   return (await ctx.db.get(run._id)) ?? run;
 }
 
+/** Ends a reason with a full stop, so the line after it reads as its own sentence. */
+function sentence(text: string): string {
+  const trimmed = text.trim();
+  return /[.!?]$/.test(trimmed) ? trimmed : `${trimmed}.`;
+}
+
 /** The dispatch was refused. Only an attempt still waiting to start is finished. */
 export async function failWorkflowDispatch(
   ctx: MutationCtx,
@@ -261,7 +289,7 @@ export async function failWorkflowDispatch(
   if (!run || run.status !== 'dispatched' || run.githubRunId !== undefined) return null;
   return finish(ctx, run, {
     outcome: 'did_not_start',
-    reason: input.reason ? `${WORKFLOW_DID_NOT_START} ${input.reason}` : WORKFLOW_DID_NOT_START,
+    reason: input.reason ? `${WORKFLOW_DID_NOT_START} ${sentence(input.reason)}` : WORKFLOW_DID_NOT_START,
     at: input.at,
   });
 }

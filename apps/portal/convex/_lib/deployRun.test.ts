@@ -6,7 +6,7 @@
 
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { DEPLOY_NO_MAC_FAILURE, check, deployRunHttp, expire, history, report, retry, retryMac, runForDispatch, start, storePending, summary, workflowRunEnded } from '../deploys';
+import { DEPLOY_NO_MAC_FAILURE, check, deployRunHttp, expire, history, report, retry, retryMac, start, storePending, summary, workflowRunEnded } from '../deploys';
 import { recordRelease } from '../runnerApp';
 import {
   DEPLOY_GITHUB_TOKEN_ENV,
@@ -38,6 +38,24 @@ const NEXT = 'c'.repeat(40);
 const RELEASED = 'd'.repeat(40);
 
 type Row = Record<string, unknown>;
+
+/**
+ * What the latest Workflow run module attempt for a deploy run sends to
+ * portal-deploy.yml (ADR-0014), read back in the old dispatch's shape.
+ */
+function dispatchedOf(t: { rows(table: string): unknown[] }, runId: string) {
+  const runs = (t.rows('workflowRuns') as Row[]).filter((run) => run.kind === 'deploy' && run.subject === runId);
+  const inputs = runs[runs.length - 1]?.inputs as Record<string, string> | undefined;
+  if (!inputs) return null;
+  const list = (value: string | undefined) => (value ? value.split(',') : []);
+  return {
+    sha: inputs.sha!,
+    targets: list(inputs.targets),
+    skip: list(inputs.skip),
+    macVersion: inputs.mac_version ?? null,
+    attempt: Number(inputs.attempt),
+  };
+}
 
 type Parts = { convexFunctions: boolean; convexSchema: boolean; portalWeb: boolean; macApp: boolean };
 const WEB_PARTS: Parts = { convexFunctions: true, convexSchema: false, portalWeb: true, macApp: false };
@@ -215,7 +233,7 @@ describe('deploy to main', () => {
     assert.equal(forced.ok, true);
     assert.deepEqual((web.t.row(forced.runId) as Row).targets, ['web', 'mac']);
     assert.equal((web.t.row(forced.runId) as Row).macVersion, '1.0');
-    const dispatched = await web.t.call<{ targets: string[]; skip: string[]; macVersion: string | null } | null>(runForDispatch, { runId: forced.runId });
+    const dispatched = dispatchedOf(web.t, forced.runId);
     assert.deepEqual([dispatched?.targets, dispatched?.skip, dispatched?.macVersion], [['web', 'mac'], [], '1.0']);
   });
 
@@ -266,7 +284,7 @@ describe('deploy to main', () => {
     assert.match(String((t.rows('milestoneNotes') as Row[])[0]?.body), /Sign failed/);
 
     assert.deepEqual(await t.call(retry, { runId }, { as: 'peter' }), { ok: true });
-    const dispatched = await t.call<{ targets: string[]; skip: string[] } | null>(runForDispatch, { runId });
+    const dispatched = dispatchedOf(t, runId);
     assert.deepEqual(dispatched?.targets, ['web', 'mac']);
     assert.deepEqual(dispatched?.skip, ['convex', 'vercel', 'mac_build']);
     await t.call(report, { runId, sha: HEAD, event: 'started' });
@@ -334,9 +352,7 @@ describe('deploy to main', () => {
     assert.deepEqual(run.milestoneIds, []);
     assert.equal(run.looseCount, 0);
     assert.equal(run.macVersion, '1.5');
-    const dispatched = await t.call<{ sha: string; targets: string[]; skip: string[]; macVersion: string | null } | null>(runForDispatch, {
-      runId: (result as { runId: string }).runId,
-    });
+    const dispatched = dispatchedOf(t, (result as { runId: string }).runId);
     assert.deepEqual(dispatched && [dispatched.sha, dispatched.targets, dispatched.skip, dispatched.macVersion], [HEAD, ['mac'], [], '1.5']);
   });
 
@@ -436,7 +452,7 @@ describe('deploy to main', () => {
     assert.equal(again.macVersion, '1.5');
     // The web steps stay done and are skipped. The Mac app is built, signed and notarized again.
     assert.deepEqual(again.stepsDone, ['convex', 'vercel']);
-    const dispatched = await t.call<{ sha: string; targets: string[]; skip: string[]; macVersion: string | null } | null>(runForDispatch, { runId });
+    const dispatched = dispatchedOf(t, runId);
     assert.deepEqual(dispatched && [dispatched.sha, dispatched.targets, dispatched.skip, dispatched.macVersion], [HEAD, ['web', 'mac'], ['convex', 'vercel'], '1.5']);
     await t.call(report, { runId, sha: HEAD, event: 'started' });
     assert.equal((t.row(runId) as Row).step, 'mac_build');
@@ -586,9 +602,51 @@ describe('deploy to main', () => {
     assert.deepEqual(run.milestoneIds, [milestoneId]);
     assert.equal(run.looseCount, 1);
     // No fixed timer: the Workflow run sweep ends a run with no report.
-    assert.deepEqual(t.scheduled.map((call) => call.name), ['deploys:dispatch']);
+    assert.deepEqual(t.scheduled.map((call) => call.name), ['workflowRuns:dispatch']);
     assert.deepEqual(await t.call(start, { projectId, sha: HEAD }, { as: 'peter' }), { ok: false, error: DEPLOY_RUNNING });
     assert.equal(t.rows('deployRuns').length, 1);
+  });
+
+  it('starts through the Workflow run module: one deploy per project, the attempt on the row is the one dispatched', async () => {
+    const { t, projectId } = world();
+    const runId = await startRun(t, projectId);
+    const moduleRuns = () => (t.rows('workflowRuns') as Row[]).filter((run) => run.kind === 'deploy' && run.subject === runId);
+    assert.deepEqual(moduleRuns().map((run) => [run.attempt, run.status, run.concurrencyKey, run.ref]), [[1, 'dispatched', `deploy:${projectId}`, 'main']]);
+    assert.equal(dispatchedOf(t, runId)?.attempt, 1);
+    // A failed report with no attempt is for the run's current one, and ends the module run too.
+    await t.call(report, { runId, sha: HEAD, event: 'started' });
+    await t.call(report, { runId, sha: HEAD, event: 'failed', step: 'convex' });
+    assert.deepEqual(moduleRuns().map((run) => [run.status, run.outcome]), [['finished', 'failed']]);
+
+    // Another deploy workflow of this project still active in the module: Retry waits.
+    const holder = t.seed('workflowRuns', {
+      kind: 'deploy',
+      subject: 'other-run',
+      attempt: 1,
+      concurrencyKey: `deploy:${projectId}`,
+      repo: 'warehauscollective/warehaus',
+      workflow: 'portal-deploy.yml',
+      ref: 'main',
+      inputs: {},
+      runWithinMs: 1,
+      status: 'running',
+      dispatchedAt: 1,
+      startDeadline: 2,
+    });
+    assert.deepEqual(await t.call(retry, { runId }, { as: 'peter' }), { ok: false, error: DEPLOY_RUNNING });
+    assert.equal((t.row(runId) as Row).status, 'failed');
+    await t.db.patch(holder, { status: 'finished', outcome: 'succeeded' });
+
+    assert.deepEqual(await t.call(retry, { runId }, { as: 'peter' }), { ok: true });
+    assert.equal((t.row(runId) as Row).attempt, 2);
+    assert.deepEqual(moduleRuns().map((run) => [run.attempt, run.status]), [
+      [1, 'finished'],
+      [2, 'dispatched'],
+    ]);
+    assert.equal(dispatchedOf(t, runId)?.attempt, 2);
+    // A late report from attempt 1 changes nothing on attempt 2.
+    assert.deepEqual(await t.call(report, { runId, sha: HEAD, event: 'failed', step: 'convex', attempt: 1 }), { ok: true, wrote: false });
+    assert.equal((t.row(runId) as Row).status, 'starting');
   });
 
   it('a finished run records the deployed commit and marks its milestones deployed', async () => {
@@ -665,7 +723,7 @@ describe('deploy to main', () => {
     // Convex and Vercel redeploy from one commit: the retry skips nothing on the web.
     assert.equal(again.stepsDone, undefined);
     assert.equal(again.convexDone, undefined);
-    const dispatched = await t.call<{ skip: string[] } | null>(runForDispatch, { runId });
+    const dispatched = dispatchedOf(t, runId);
     assert.deepEqual(dispatched?.skip, []);
     await t.call(report, { runId, sha: HEAD, event: 'started' });
     assert.equal((t.row(runId) as Row).step, 'convex');

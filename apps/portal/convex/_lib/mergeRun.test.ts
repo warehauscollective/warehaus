@@ -23,13 +23,15 @@ import {
   MERGE_RUN_PATH,
   MERGE_WORKFLOW,
   MERGE_WORKFLOW_FAILED,
+  SHIP_ANOTHER_RUNNING,
   SHIP_ANOTHER_WAITING,
   SHIP_DEPLOY_LINE,
   SHIP_NO_RETRY,
   SHIP_ON_MAIN,
   SHIP_ONLY_PETER,
 } from './shipMerge';
-import { dispatch, expire, failDispatch, mergeRunHttp, report, retryShip, workflowRunEnded } from '../merges';
+import { expire, mergeRunHttp, report, retryShip, workflowRunEnded } from '../merges';
+import { failDispatch as failWorkflowDispatch } from '../workflowRuns';
 import { ship } from '../milestones';
 import { applyInbound } from '../sync/inbound';
 
@@ -90,7 +92,20 @@ function seed(milestone: Row = {}, project: Row = {}) {
     assert.deepEqual(t.reads.unbounded(), []);
     assert.deepEqual(t.reads.unindexed(), []);
   };
-  return { t, milestoneId, row, named, asks, mergedNotes, openAsks, statusRows, feed, tasks, pressShip, send, webhookMerged, snapshot, bounded };
+  /** The Workflow run module's merge rows for this milestone (ADR-0014). */
+  const moduleRuns = () =>
+    (t.rows('workflowRuns') as Row[]).filter((run) => run.kind === 'merge' && run.subject === milestoneId);
+  /**
+   * GitHub refused the dispatch: the module finishes the attempt and hands it
+   * to `merges.workflowRunEnded`, which runs here as the scheduler would.
+   */
+  const didNotStart = async (attempt = 1) => {
+    const run = moduleRuns().find((row) => row.attempt === attempt)!;
+    await t.call(failWorkflowDispatch, { runId: run._id as string, reason: 'GitHub answered 422' });
+    const handed = named('merges:workflowRunEnded').slice(-1)[0]!;
+    return t.call<{ wrote: boolean }>(workflowRunEnded, handed.args);
+  };
+  return { t, milestoneId, row, named, moduleRuns, didNotStart, asks, mergedNotes, openAsks, statusRows, feed, tasks, pressShip, send, webhookMerged, snapshot, bounded };
 }
 
 describe('The merge run after Ship', () => {
@@ -110,10 +125,14 @@ describe('The merge run after Ship', () => {
     }
   });
 
-  it('Ship schedules the dispatch for the attempt, and no fixed timer: the Workflow run sweep ends a run', async () => {
+  it('Ship starts the attempt through the Workflow run module, and no fixed timer: the sweep ends a run', async () => {
     const world = seed();
     await world.pressShip();
-    assert.deepEqual(world.named('merges:dispatch').map((call) => call.args), [{ milestoneId: world.milestoneId, attempt: 1 }]);
+    const runs = world.moduleRuns();
+    assert.equal(runs.length, 1);
+    assert.equal(runs[0]!.attempt, 1);
+    assert.equal(runs[0]!.status, 'dispatched');
+    assert.deepEqual(world.named('workflowRuns:dispatch').map((call) => call.args), [{ runId: runs[0]!._id }]);
     assert.deepEqual(world.named('merges:expire'), []);
     world.bounded();
   });
@@ -131,14 +150,15 @@ describe('The merge run after Ship', () => {
         mergeRunAttempt: 1,
         mergeRunStartedAt: 1,
       });
-    // A run already started holds the group; this one may wait behind it.
+    // A run from before the module that already started holds the group; this one may wait behind it.
     other('running', `https://github.com/${REPO}/pull/230`);
     // A waiting run on another repository is in another workflow's group.
     other('dispatching', 'https://github.com/someone/else/pull/5');
     const waitingId = other('dispatching', `https://github.com/${REPO.toUpperCase()}/pull/229`);
     await assert.rejects(world.pressShip(), refusedWith(SHIP_ANOTHER_WAITING));
     assert.equal(world.row().mergeRunStatus, undefined);
-    assert.deepEqual(world.named('merges:dispatch'), []);
+    assert.deepEqual(world.moduleRuns(), []);
+    assert.deepEqual(world.named('workflowRuns:dispatch'), []);
     world.bounded();
     // Once that run starts, Ship goes through and waits behind it on GitHub.
     await world.t.db.patch(waitingId, { mergeRunStatus: 'running' });
@@ -147,57 +167,68 @@ describe('The merge run after Ship', () => {
     world.bounded();
   });
 
-  it('dispatch starts portal-merge.yml on main with the four inputs', async () => {
+  it('one merge per repository: Ship is refused while a module run of another milestone on it waits or runs', async () => {
     const world = seed();
-    const calls: { url: string; init: RequestInit }[] = [];
-    globalThis.fetch = (async (url: string, init: RequestInit) => {
-      calls.push({ url, init });
-      return new Response(null, { status: 204 });
-    }) as typeof fetch;
-    const result = await world.t.call<{ ok: boolean }>(
-      dispatch,
-      { milestoneId: world.milestoneId, attempt: 1 },
-      { respond: () => ({ repo: REPO, prNumber: 231, title: 'Ship gate (Portal milestone: Ship gate) (#231)' }) },
-    );
-    assert.equal(result.ok, true);
-    assert.equal(calls.length, 1);
-    assert.equal(calls[0]!.url, `https://api.github.com/repos/${REPO}/actions/workflows/${MERGE_WORKFLOW}/dispatches`);
-    assert.deepEqual(JSON.parse(String(calls[0]!.init.body)), {
-      ref: 'main',
-      inputs: {
-        pr_number: '231',
-        milestone_id: world.milestoneId,
-        attempt: '1',
-        title: 'Ship gate (Portal milestone: Ship gate) (#231)',
-      },
+    const orgId = world.row().orgId as string;
+    const projectId = world.row().projectId as string;
+    const otherId = seedMilestone(world.t, orgId, projectId, {
+      name: 'Other',
+      status: 'Ready to Ship',
+      prUrl: `https://github.com/${REPO}/pull/230`,
     });
-    assert.deepEqual(world.t.runs.map((call) => call.name), ['merges:runForDispatch']);
+    seedTask(world.t, orgId, projectId, {
+      name: 'Other task',
+      stage: 'Building',
+      source: 'portal-milestone',
+      milestoneId: otherId,
+      status: 'Done',
+      isDone: true,
+    });
+    await world.t.call(ship, { milestoneId: otherId }, { as: 'peter' });
+    await assert.rejects(world.pressShip(), refusedWith(SHIP_ANOTHER_WAITING));
+    const otherRun = (world.t.rows('workflowRuns') as Row[]).find((run) => run.subject === otherId)!;
+    // Its started report: GitHub runs it.
+    await world.t.db.patch(otherRun._id as string, { status: 'running', githubRunId: 9, startedAt: 1, runDeadline: 2 });
+    await world.t.db.patch(otherId, { mergeRunStatus: 'running' });
+    await assert.rejects(world.pressShip(), refusedWith(SHIP_ANOTHER_RUNNING));
+    assert.deepEqual(world.moduleRuns(), []);
+    // Once it finishes, Ship goes through.
+    await world.t.db.patch(otherRun._id as string, { status: 'finished', outcome: 'succeeded' });
+    await world.t.db.patch(otherId, { mergeRunStatus: undefined });
+    await world.pressShip();
+    assert.equal(world.moduleRuns().length, 1);
+    world.bounded();
   });
 
-  it('anything but 204 from GitHub fails the run as did not start', async () => {
-    for (const answer of [() => new Response('no', { status: 422 }), () => Promise.reject(new Error('offline'))]) {
-      const world = seed();
-      globalThis.fetch = (async () => answer()) as typeof fetch;
-      const result = await world.t.call<{ ok: boolean }>(
-        dispatch,
-        { milestoneId: world.milestoneId, attempt: 1 },
-        { respond: (call) => (call.name === 'merges:runForDispatch' ? { repo: REPO, prNumber: 231, title: 'x' } : { wrote: true }) },
-      );
-      assert.equal(result.ok, false);
-      assert.deepEqual(
-        world.t.runs.map((call) => [call.name, call.args]),
-        [
-          ['merges:runForDispatch', { milestoneId: world.milestoneId, attempt: 1 }],
-          ['merges:failDispatch', { milestoneId: world.milestoneId, attempt: 1 }],
-        ],
-      );
-    }
+  it('the run dispatches portal-merge.yml on main with the four inputs', async () => {
+    const world = seed();
+    await world.pressShip();
+    const run = world.moduleRuns()[0]!;
+    assert.equal(run.repo, REPO);
+    assert.equal(run.workflow, MERGE_WORKFLOW);
+    assert.equal(run.ref, 'main');
+    assert.equal(run.concurrencyKey, `merge:${REPO}`);
+    assert.equal(run.tokenEnv, DEPLOY_GITHUB_TOKEN_ENV);
+    assert.deepEqual(run.inputs, {
+      pr_number: '231',
+      milestone_id: world.milestoneId,
+      attempt: '1',
+      title: 'Ship gate (Portal milestone: Ship gate) (#231)',
+    });
+  });
+
+  it('the attempt follows the count on the milestone, so the workflow input matches it', async () => {
+    const world = seed({ mergeRunStatus: 'failed', mergeRunAttempt: 4 });
+    await world.t.call(retryShip, { milestoneId: world.milestoneId }, { as: 'peter' });
+    assert.equal(world.row().mergeRunAttempt, 5);
+    assert.equal(world.moduleRuns()[0]!.attempt, 5);
+    assert.equal((world.moduleRuns()[0]!.inputs as Row).attempt, '5');
   });
 
   it('did not start: stays Ready to Ship with one Ask on Peter, and Retry starts the next attempt', async () => {
     const world = seed();
     await world.pressShip();
-    assert.deepEqual(await world.t.call(failDispatch, { milestoneId: world.milestoneId, attempt: 1 }), { wrote: true });
+    assert.deepEqual(await world.didNotStart(1), { wrote: true });
     assert.equal(world.row().status, 'Ready to Ship');
     assert.equal(world.row().mergeRunStatus, 'failed');
     assert.equal(world.row().mergeRunFailureKind, 'dispatch');
@@ -205,7 +236,10 @@ describe('The merge run after Ship', () => {
     assert.equal(world.openAsks().length, 1);
     const ask = world.openAsks()[0]!;
     assert.equal(ask.reason, 'blocked');
-    assert.match(String(ask.body), /Merge failed · The merge workflow did not start\. Nothing merged\. Press Retry on the milestone\./);
+    assert.match(
+      String(ask.body),
+      /Merge failed · The merge workflow did not start\. Nothing merged\. GitHub did not start the workflow\. GitHub answered 422\. Press Retry on the milestone\./,
+    );
     const peter = (world.t.rows('contacts') as Row[]).find((contact) => contact.name === 'Peter');
     assert.equal(ask.waitingOn, peter?._id);
     assert.deepEqual(world.statusRows(), []);
@@ -213,7 +247,8 @@ describe('The merge run after Ship', () => {
 
     // The same failure again writes nothing.
     const before = world.snapshot();
-    assert.deepEqual(await world.t.call(failDispatch, { milestoneId: world.milestoneId, attempt: 1 }), { wrote: false });
+    const handed = world.named('merges:workflowRunEnded')[0]!;
+    assert.deepEqual(await world.t.call(workflowRunEnded, handed.args), { wrote: false });
     assert.equal(world.snapshot(), before);
 
     // Other staff cannot retry.
@@ -225,7 +260,7 @@ describe('The merge run after Ship', () => {
     assert.equal(world.row().mergeRunFailureKind, undefined);
     assert.equal(world.openAsks().length, 0);
     assert.equal(world.asks().length, 1);
-    assert.deepEqual(world.named('merges:dispatch').map((call) => (call.args as { attempt: number }).attempt), [1, 2]);
+    assert.deepEqual(world.moduleRuns().map((run) => [run.attempt, run.status]), [[1, 'finished'], [2, 'dispatched']]);
     assert.deepEqual(world.named('merges:expire'), []);
 
     // A second press while it runs writes nothing.
@@ -500,7 +535,7 @@ describe('The merge run after Ship', () => {
   it('a report for an older attempt, another pull request or no milestone writes nothing', async () => {
     const world = seed();
     await world.pressShip();
-    await world.t.call(failDispatch, { milestoneId: world.milestoneId, attempt: 1 });
+    await world.didNotStart(1);
     await world.t.call(retryShip, { milestoneId: world.milestoneId }, { as: 'peter' });
     const before = world.snapshot();
     assert.deepEqual(await world.send({ event: 'failed', kind: 'conflict' }), { ok: true, wrote: false });

@@ -1,8 +1,10 @@
 /**
  * Deploy to main (ADR-0009). Staff see how many Shipped milestones are not
  * deployed yet; Peter starts a deploy run. The Portal never deploys: it starts
- * the GitHub deploy workflow, and the workflow reports each step to
- * `DEPLOY_RUN_PATH`. Convex holds a token that can start workflows and read
+ * the GitHub deploy workflow through the Workflow run module (ADR-0014, one
+ * deploy per project at a time), and the workflow reports each step to
+ * `DEPLOY_RUN_PATH`. A run the module ends itself (did not start, no report,
+ * timed out) comes back through `workflowRunEnded`. Convex holds a token that can start workflows and read
  * commits, never one that can write to the repository or deploy.
  */
 
@@ -40,7 +42,7 @@ import {
   deployRetryRefusal,
   deployParts,
   deployRunActive,
-  deploySkipSteps,
+  deployDispatchInputs,
   deployStepStates,
   deployTargetFor,
   deployedCommitOf,
@@ -76,7 +78,7 @@ import {
   staleReportLine,
   workflowReportGate,
 } from './_lib/workflowReport';
-import { workflowRunEndedArgs } from './_lib/workflowRun';
+import { activeRunFor, deployConcurrencyKey, startWorkflowRun, workflowRunEndedArgs } from './_lib/workflowRun';
 import { adminMutation, adminQuery } from './_lib/wrappers';
 import { latestMacRelease, latestVersion } from './runnerApp';
 
@@ -584,7 +586,15 @@ export const settleFixMerge = internalMutation({
     const pending = project.deployPending ?? null;
     const sha = cleanCommitSha(args.sha);
     const peter = args.onlyFix ? await peterContactId(ctx) : null;
-    if (sha && peter && !run.testFailure && deploySetUp() && pending?.sha === sha && mainIsAhead(pending, deployedCommitOf(project, target))) {
+    if (
+      sha &&
+      peter &&
+      !run.testFailure &&
+      deploySetUp() &&
+      pending?.sha === sha &&
+      mainIsAhead(pending, deployedCommitOf(project, target)) &&
+      !(await deployWorkflowBusy(ctx, project._id))
+    ) {
       const split = await splitPending(ctx, project._id, pending.commits);
       const runId = await ctx.db.insert('deployRuns', {
         orgId: project.orgId,
@@ -603,7 +613,7 @@ export const settleFixMerge = internalMutation({
       if (ask && ask.open === true) await closeAsk(ctx, ask);
       if (run.askId) await ctx.db.patch(run._id, { askId: undefined });
       await postFixNote(ctx, milestone, deployFixRedeployLine(sha), now);
-      await ctx.scheduler.runAfter(0, internal.deploys.dispatch, { runId });
+      await startDeployWorkflow(ctx, runId, now);
       return { outcome: 'started' };
     }
     await postFixNote(ctx, milestone, DEPLOY_FIX_WAITS, now);
@@ -613,6 +623,38 @@ export const settleFixMerge = internalMutation({
     return { outcome: 'waits' };
   },
 });
+
+/** True while a deploy workflow run of this project is active in the Workflow run module. */
+async function deployWorkflowBusy(ctx: QueryCtx, projectId: Id<'projects'>): Promise<boolean> {
+  return (await activeRunFor(ctx, deployConcurrencyKey(projectId))) !== null;
+}
+
+/**
+ * Starts the GitHub deploy workflow for a run row just written as `starting`,
+ * through the Workflow run module (ADR-0014): on `main`, with the commit, the
+ * targets and the steps to skip (`deployDispatchInputs`). The row's attempt
+ * becomes the module's, so every report matches it. Callers check `deployWorkflowBusy` first; a busy
+ * refusal here throws, so nothing the caller wrote stays.
+ */
+async function startDeployWorkflow(ctx: MutationCtx, runId: Id<'deployRuns'>, at: number): Promise<void> {
+  const run = await ctx.db.get(runId);
+  const project = run ? await ctx.db.get(run.projectId) : null;
+  const target = project ? deployTargetFor(project.agentRepo) : null;
+  if (!run || !project || !target) throw new Error(DEPLOY_NO_TARGET);
+  const started = await startWorkflowRun(ctx, {
+    kind: 'deploy',
+    subject: run._id,
+    concurrencyKey: deployConcurrencyKey(project._id),
+    repo: target.repo,
+    workflow: target.workflow,
+    ref: 'main',
+    inputs: deployDispatchInputs(run),
+    attempt: run.attempt,
+    at,
+  });
+  if (!started.ok) throw new Error(DEPLOY_RUNNING);
+  if (started.attempt !== run.attempt) await ctx.db.patch(run._id, { attempt: started.attempt });
+}
 
 /**
  * Starts a deploy run. Peter only, from `main` only. `sha` is the commit his
@@ -633,6 +675,7 @@ export const start = adminMutation({
     if (!deploySetUp()) return { ok: false, error: DEPLOY_NOT_SET_UP };
     const last = await latestRun(ctx, project._id);
     if (last && deployRunActive(last.status)) return { ok: false, error: DEPLOY_RUNNING };
+    if (await deployWorkflowBusy(ctx, project._id)) return { ok: false, error: DEPLOY_RUNNING };
     const pending = project.deployPending ?? null;
     // Until `main` is compared nobody knows what it holds.
     if (!pending) return { ok: false, error: DEPLOY_NOTHING };
@@ -664,7 +707,7 @@ export const start = adminMutation({
       looseCount: ahead ? Math.max(0, pending.total - split.milestones.length) : 0,
       ...(mac ? { macVersion: nextMacVersion(await latestVersion(ctx)) } : {}),
     });
-    await ctx.scheduler.runAfter(0, internal.deploys.dispatch, { runId });
+    await startDeployWorkflow(ctx, runId, now);
     return { ok: true, runId };
   },
 });
@@ -709,6 +752,7 @@ export const retry = adminMutation({
     if (run.testFailure) return { ok: false, error: DEPLOY_TEST_FAILURE };
     const last = await latestRun(ctx, run.projectId);
     if (!last || last._id !== run._id || run.status !== 'failed') return { ok: false, error: DEPLOY_RUNNING };
+    if (await deployWorkflowBusy(ctx, run.projectId)) return { ok: false, error: DEPLOY_RUNNING };
     if (await supersededByMain(ctx, run)) return { ok: false, error: DEPLOY_STALE };
     const attempt = run.attempt + 1;
     // Convex and Vercel redeploy together from one commit: unless both are done,
@@ -728,7 +772,7 @@ export const retry = adminMutation({
       ...(webDone ? {} : { convexDone: undefined, stepsDone: stepsDone.length > 0 ? stepsDone : undefined }),
       attempt,
     });
-    await ctx.scheduler.runAfter(0, internal.deploys.dispatch, { runId: run._id });
+    await startDeployWorkflow(ctx, run._id, Date.now());
     return { ok: true };
   },
 });
@@ -750,6 +794,7 @@ export const retryMac = adminMutation({
     if (run.testFailure) return { ok: false, error: DEPLOY_TEST_FAILURE };
     const last = await latestRun(ctx, run.projectId);
     if (!last || last._id !== run._id || run.status !== 'failed') return { ok: false, error: DEPLOY_RUNNING };
+    if (await deployWorkflowBusy(ctx, run.projectId)) return { ok: false, error: DEPLOY_RUNNING };
     if (await supersededByMain(ctx, run)) return { ok: false, error: DEPLOY_STALE };
     if (!runTargets(run.targets).includes('mac') || !isMacStep(run.step)) return { ok: false, error: DEPLOY_NO_MAC_FAILURE };
     if (macAlreadyReleased(run.sha, (await latestMacRelease(ctx))?.sha)) {
@@ -771,73 +816,8 @@ export const retryMac = adminMutation({
       macVersion: nextMacVersion(await latestVersion(ctx)),
       attempt,
     });
-    await ctx.scheduler.runAfter(0, internal.deploys.dispatch, { runId: run._id });
+    await startDeployWorkflow(ctx, run._id, Date.now());
     return { ok: true };
-  },
-});
-
-export const runForDispatch = internalQuery({
-  args: { runId: v.id('deployRuns') },
-  handler: async (ctx, args) => {
-    const run = await ctx.db.get(args.runId);
-    // A test failure record never starts the real workflow.
-    if (!run || run.status !== 'starting' || run.testFailure) return null;
-    const project = await ctx.db.get(run.projectId);
-    const target = project ? deployTargetFor(project.agentRepo) : null;
-    if (!target) return null;
-    const targets = runTargets(run.targets);
-    return {
-      repo: target.repo,
-      workflow: target.workflow,
-      sha: run.sha,
-      attempt: run.attempt,
-      targets,
-      skip: deploySkipSteps(run),
-      macVersion: targets.includes('mac') ? (run.macVersion ?? null) : null,
-    };
-  },
-});
-
-/**
- * Starts the GitHub deploy workflow on `main` with the targets and the steps
- * to skip, both comma separated, and the Mac app version when the Mac app is
- * a target. Anything but 204 fails the run at the dispatch step.
- */
-export const dispatch = internalAction({
-  args: { runId: v.id('deployRuns') },
-  handler: async (ctx, args): Promise<{ ok: boolean }> => {
-    const run = await ctx.runQuery(internal.deploys.runForDispatch, { runId: args.runId });
-    if (!run) return { ok: false };
-    const token = process.env[DEPLOY_GITHUB_TOKEN_ENV]?.trim();
-    let started = false;
-    if (token) {
-      try {
-        const response = await fetch(
-          `https://api.github.com/repos/${run.repo}/actions/workflows/${run.workflow}/dispatches`,
-          {
-            method: 'POST',
-            headers: { ...githubHeaders(token), 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              ref: 'main',
-              inputs: {
-                sha: run.sha,
-                run_id: args.runId,
-                targets: run.targets.join(','),
-                skip: run.skip.join(','),
-                ...(run.macVersion ? { mac_version: run.macVersion } : {}),
-              },
-            }),
-            signal: AbortSignal.timeout(10000),
-          },
-        );
-        started = response.status === 204;
-      } catch {
-        started = false;
-      }
-    }
-    if (started) return { ok: true };
-    await ctx.runMutation(internal.deploys.failRun, { runId: args.runId, attempt: run.attempt, step: 'dispatch', note: DEPLOY_DID_NOT_START });
-    return { ok: false };
   },
 });
 
@@ -940,21 +920,6 @@ async function failRunNow(
     ...(log ? { failureLog: log, failureLogAt: now } : {}),
   });
 }
-
-export const failRun = internalMutation({
-  args: {
-    runId: v.id('deployRuns'),
-    attempt: v.number(),
-    step: stepValidator,
-    note: v.optional(v.string()),
-  },
-  handler: async (ctx, args) => {
-    const run = await ctx.db.get(args.runId);
-    if (!run || run.attempt !== args.attempt || !deployRunActive(run.status)) return { wrote: false };
-    await failRunNow(ctx, run, args.step, Date.now(), args.note);
-    return { wrote: true };
-  },
-});
 
 /**
  * The Workflow run module finished this deploy's run itself (ADR-0014): the
@@ -1060,7 +1025,9 @@ export const report = internalMutation({
       console.log(staleReportLine({ ...line, latestAttempt: run.attempt }));
       return { ok: true, wrote: false };
     }
-    const gate = await workflowReportGate(ctx, { kind: 'deploy', subject: run._id, attempt: args.attempt, event: args.event });
+    // The report names this Portal's own run, so one with no attempt is for the run's current attempt.
+    const attempt = args.attempt ?? run.attempt;
+    const gate = await workflowReportGate(ctx, { kind: 'deploy', subject: run._id, attempt, event: args.event });
     if (!gate.take) return { ok: true, wrote: false };
     const result = applyDeployReport(
       { status: run.status, step: run.step, convexDone: run.convexDone, stepsDone: run.stepsDone, targets: run.targets },
@@ -1071,7 +1038,7 @@ export const report = internalMutation({
       passWorkflowReport(ctx, {
         kind: 'deploy',
         subject: run._id,
-        attempt: args.attempt,
+        attempt,
         event,
         at: Date.now(),
         ...(args.githubRunId !== undefined ? { githubRunId: args.githubRunId } : {}),

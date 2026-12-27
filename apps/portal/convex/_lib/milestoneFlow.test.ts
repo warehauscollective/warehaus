@@ -23,7 +23,7 @@ import {
   saveMilestoneBrief,
   setStatus,
   startGrilling,
-  startReviewPreview,
+  previewRunEnded,
 } from '../milestones';
 import { BRIEF_TOO_LONG, GRILL_NOT_OPEN, GRILL_WRONG_STATUS, MILESTONE_BRIEF_MAX_BYTES } from './milestoneGrill';
 import { CHAT_CHANGES_NOTE } from './milestoneReview';
@@ -34,6 +34,9 @@ import { RETRY_RUN_ACTIVE, RETRY_RUN_WINDING_DOWN, RUN_LEASE_GRACE_MS } from './
 import { transitionMilestone } from './milestoneStatus';
 import { MILESTONE_TASK_SET_CAP, TOO_MANY_LINKED } from './milestoneTaskSet';
 import { taskOrigin } from './milestoneTasks';
+import { PREVIEW_BACKEND_WAIT_MS, PREVIEW_WORKFLOW, startPreviewRun } from './previewRun';
+import { START_WITHIN_MS } from './workflowRun';
+import { failDispatch as failWorkflowDispatch } from '../workflowRuns';
 import { memoryCtx, type MemoryCtx } from './memoryCtx.testkit';
 import { cursorKeyBlockReason } from '@warehaus/runner-protocol';
 import { seedContact, seedMilestone, seedOrg, seedProject, seedTask } from './seedRows.testkit';
@@ -750,8 +753,27 @@ describe('status change from the staff API and a merge', () => {
     assertBounded(run.t);
   });
 
-  const PREVIEW_START = 'milestones:startReviewPreview';
-  const previewStarts = (run: ReturnType<typeof seed>) => run.t.scheduled.filter((call) => call.name === PREVIEW_START);
+  /** The preview runs started through the Workflow run module (ADR-0014), in the old start's shape. */
+  const previewRuns = (run: ReturnType<typeof seed>) =>
+    (run.t.rows('workflowRuns') as Record<string, unknown>[]).filter((row) => row.kind === 'preview_build');
+  const previewStarts = (run: ReturnType<typeof seed>) =>
+    previewRuns(run).map((row) => ({
+      args: { milestoneId: row.subject, prNumber: Number((row.inputs as Record<string, string>).pr_number) },
+    }));
+  /** The preview build reported ready: its run is over. */
+  const finishPreviewRuns = async (run: ReturnType<typeof seed>) => {
+    for (const row of previewRuns(run)) await run.t.db.patch(row._id as string, { status: 'finished', outcome: 'succeeded' });
+  };
+  /** `startPreviewRun` as a mutation, so the test calls it on the in-memory ctx. */
+  const startPreview = {
+    isMutation: true,
+    _handler: (ctx: unknown, args: Record<string, unknown>) =>
+      startPreviewRun(ctx as Parameters<typeof startPreviewRun>[0], {
+        milestoneId: args.milestoneId as Parameters<typeof startPreviewRun>[1]['milestoneId'],
+        prNumber: args.prNumber as number,
+        at: 1_000,
+      }),
+  };
   async function withDispatchToken<T>(token: string | undefined, body: () => Promise<T>): Promise<T> {
     const before = process.env.REVIEW_PREVIEW_GITHUB_TOKEN;
     if (token === undefined) delete process.env.REVIEW_PREVIEW_GITHUB_TOKEN;
@@ -780,7 +802,8 @@ describe('status change from the staff API and a merge', () => {
       assert.equal((await update(run, 'k3', 'Ready to Ship')).status, 200);
       assert.equal(previewStarts(run).length, 1);
 
-      // A new iteration starts one more.
+      // A new iteration starts one more, once the last preview run is over.
+      await finishPreviewRuns(run);
       assert.equal((await update(run, 'k4', 'Awaiting Go')).status, 200);
       await run.t.db.patch(run.milestoneId, { iteration: 2 });
       assert.equal((await update(run, 'k5', 'Ready to Ship')).status, 200);
@@ -811,60 +834,70 @@ describe('status change from the staff API and a merge', () => {
     });
   });
 
-  it('the preview start asks GitHub for the workflow on main, and a refusal marks the preview failed', async () => {
+  it('a preview run still active holds the next start, and the iteration stays open for it', async () => {
+    await withDispatchToken('test-token', async () => {
+      const run = seed('Building', [{ status: 'Done', isDone: true }]);
+      await run.t.db.patch(run.milestoneId, { prUrl: `https://github.com/${REPO}/pull/231` });
+      assert.equal((await update(run, 'k1', 'Ready to Ship')).status, 200);
+      assert.equal((await update(run, 'k2', 'Awaiting Go')).status, 200);
+      await run.t.db.patch(run.milestoneId, { iteration: 2 });
+      assert.equal((await update(run, 'k3', 'Ready to Ship')).status, 200);
+      assert.equal(previewStarts(run).length, 1);
+      assert.equal(run.milestone().previewDispatchIteration, 1);
+      await finishPreviewRuns(run);
+      assert.equal((await update(run, 'k4', 'Awaiting Go')).status, 200);
+      assert.equal((await update(run, 'k5', 'Ready to Ship')).status, 200);
+      assert.equal(previewStarts(run).length, 2);
+      assert.equal(run.milestone().previewDispatchIteration, 2);
+    });
+  });
+
+  it('the preview run asks GitHub for the workflow on main, and a refusal marks the preview failed', async () => {
     const run = seed('Ready to Ship', []);
-    const realFetch = globalThis.fetch;
-    const requests: Array<{ url: string; body: unknown; authorization: string | null }> = [];
-    let status = 204;
-    globalThis.fetch = (async (url: unknown, init?: RequestInit) => {
-      requests.push({
-        url: String(url),
-        body: JSON.parse(String(init?.body)),
-        authorization: new Headers(init?.headers).get('authorization'),
-      });
-      return new Response(null, { status });
-    }) as typeof fetch;
+    const args = { milestoneId: run.milestoneId, prNumber: 231 };
+    await run.t.call(startPreview, args);
+    const [first] = previewRuns(run);
+    assert.equal(first?.repo, REPO);
+    assert.equal(first?.workflow, PREVIEW_WORKFLOW);
+    assert.equal(first?.ref, 'main');
+    assert.equal(first?.concurrencyKey, `preview:${run.milestoneId}`);
+    assert.equal(first?.tokenEnv, 'REVIEW_PREVIEW_GITHUB_TOKEN');
+    assert.deepEqual(first?.inputs, { pr_number: '231', milestone_id: run.milestoneId, attempt: '1' });
+    // The started report comes after the backend job, so the start window covers that job.
+    assert.equal(first?.startDeadline, 1_000 + START_WITHIN_MS + PREVIEW_BACKEND_WAIT_MS);
+    assert.deepEqual(run.t.scheduled.map((call) => [call.name, call.args]), [['workflowRuns:dispatch', { runId: first?._id }]]);
+
+    // One preview run per milestone at a time.
+    const busy = await run.t.call<{ ok: boolean }>(startPreview, args);
+    assert.equal(busy.ok, false);
+    assert.equal(previewRuns(run).length, 1);
+
+    // GitHub refuses: the module ends the attempt and hands it to the milestone, which shows Failed.
+    await run.t.call(failWorkflowDispatch, { runId: first!._id as string, reason: 'GitHub answered 422' });
+    const handed = run.t.scheduled.filter((call) => call.name === 'milestones:previewRunEnded');
+    assert.equal(handed.length, 1);
+    assert.deepEqual(handed[0]!.args, {
+      subject: run.milestoneId,
+      attempt: 1,
+      outcome: 'did_not_start',
+      reason: 'GitHub did not start the workflow. GitHub answered 422.',
+    });
+    // The end of an older attempt changes nothing.
+    assert.deepEqual(await run.t.call(previewRunEnded, { ...handed[0]!.args, attempt: 0 }), { wrote: false });
+    assert.deepEqual(await run.t.call(previewRunEnded, handed[0]!.args), { wrote: true });
+    assert.equal(run.milestone().previewBuild, 'failed');
+    assert.deepEqual(await run.t.call(previewRunEnded, handed[0]!.args), { wrote: false });
+
+    // Shared dev names itself, so the workflow stores the link there and not on production.
+    const cloud = process.env.CONVEX_CLOUD_URL;
+    process.env.CONVEX_CLOUD_URL = 'https://graceful-mastiff-960.convex.cloud';
     try {
-      await withDispatchToken('test-token', async () => {
-        const args = { milestoneId: run.milestoneId, prNumber: 231 };
-        const started = await run.t.call<{ ok: boolean }>(startReviewPreview, args);
-        assert.equal(started.ok, true);
-        assert.match(requests[0]?.url ?? '', /\/actions\/workflows\/portal-review-preview\.yml\/dispatches$/);
-        assert.deepEqual(requests[0]?.body, { ref: 'main', inputs: { pr_number: '231', milestone_id: run.milestoneId } });
-        assert.equal(requests[0]?.authorization, 'Bearer test-token');
-        assert.equal(run.t.runs.length, 0);
-
-        // Shared dev names itself, so the workflow stores the link there and not on production.
-        const cloud = process.env.CONVEX_CLOUD_URL;
-        process.env.CONVEX_CLOUD_URL = 'https://graceful-mastiff-960.convex.cloud';
-        try {
-          await run.t.call<{ ok: boolean }>(startReviewPreview, args);
-        } finally {
-          if (cloud === undefined) delete process.env.CONVEX_CLOUD_URL;
-          else process.env.CONVEX_CLOUD_URL = cloud;
-        }
-        assert.deepEqual(requests[1]?.body, {
-          ref: 'main',
-          inputs: { pr_number: '231', milestone_id: run.milestoneId, store: 'dev' },
-        });
-
-        status = 422;
-        const refused = await run.t.call<{ ok: boolean; reason?: string }>(startReviewPreview, args);
-        assert.deepEqual(refused, { ok: false, reason: 'Preview did not start' });
-        assert.deepEqual(
-          run.t.runs.map((call) => [call.name, call.args]),
-          [['milestones:setReviewPreview', { milestoneId: run.milestoneId, state: 'failed', prNumber: 231 }]],
-        );
-      });
-      await withDispatchToken(undefined, async () => {
-        const before = requests.length;
-        const waiting = await run.t.call<{ ok: boolean }>(startReviewPreview, { milestoneId: run.milestoneId, prNumber: 231 });
-        assert.equal(waiting.ok, false);
-        assert.equal(requests.length, before);
-      });
+      await run.t.call(startPreview, args);
     } finally {
-      globalThis.fetch = realFetch;
+      if (cloud === undefined) delete process.env.CONVEX_CLOUD_URL;
+      else process.env.CONVEX_CLOUD_URL = cloud;
     }
+    assert.deepEqual(previewRuns(run)[1]?.inputs, { pr_number: '231', milestone_id: run.milestoneId, store: 'dev', attempt: '2' });
   });
 
   it('the runner, the play button, the status menu and the staff API each start the preview once', async () => {

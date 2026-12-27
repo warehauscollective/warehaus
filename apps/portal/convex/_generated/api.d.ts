@@ -51,6 +51,7 @@ import type * as _lib_passwordRules from "../_lib/passwordRules.js";
 import type * as _lib_portalResources from "../_lib/portalResources.js";
 import type * as _lib_portalSearch from "../_lib/portalSearch.js";
 import type * as _lib_previewLink from "../_lib/previewLink.js";
+import type * as _lib_previewRun from "../_lib/previewRun.js";
 import type * as _lib_projectContext from "../_lib/projectContext.js";
 import type * as _lib_projectContextStore from "../_lib/projectContextStore.js";
 import type * as _lib_projectListView from "../_lib/projectListView.js";
@@ -209,6 +210,7 @@ declare const fullApi: ApiFromModules<{
   "_lib/portalResources": typeof _lib_portalResources;
   "_lib/portalSearch": typeof _lib_portalSearch;
   "_lib/previewLink": typeof _lib_previewLink;
+  "_lib/previewRun": typeof _lib_previewRun;
   "_lib/projectContext": typeof _lib_projectContext;
   "_lib/projectContextStore": typeof _lib_projectContextStore;
   "_lib/projectListView": typeof _lib_projectListView;

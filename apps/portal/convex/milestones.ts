@@ -15,7 +15,7 @@ import {
 } from '@warehaus/portal-sync';
 import { v, type ObjectType } from 'convex/values';
 import type { Doc, Id } from './_generated/dataModel';
-import type { ActionCtx, MutationCtx, QueryCtx } from './_generated/server';
+import type { MutationCtx, QueryCtx } from './_generated/server';
 import { httpAction, internalAction, internalMutation, internalQuery } from './_generated/server';
 import { internal } from './_generated/api';
 import { PortalAuthError } from './_lib/identity';
@@ -138,7 +138,6 @@ import {
   assertReviewConvexUrl,
   PREVIEW_ROUTE_LINK_ONLY,
   PREVIEW_ROUTE_WRONG_DEPLOYMENT,
-  previewDispatchStore,
   clearedBackendFields,
   PREVIEW_BACKEND_HOLDER_LIMIT,
   BACKEND_HOLDER_OP,
@@ -164,6 +163,8 @@ import {
   PREVIEW_STARTED_OP,
 } from './_lib/reviewPreview';
 import { authorizeWorkflowReport, passWorkflowReport, reportWhole, workflowReportGate } from './_lib/workflowReport';
+import { latestWorkflowRun, workflowRunEndedArgs } from './_lib/workflowRun';
+import { PREVIEW_RUN_BUSY, startPreviewRun } from './_lib/previewRun';
 import { adminMutation, adminQuery, clientMutation, clientQuery } from './_lib/wrappers';
 import { latestDesignCheck, setDesignCheck } from './_lib/designCheckStore';
 import { DESIGN_CHECK_OVERRIDE_STAFF_ONLY, runDesignCheckOverride } from './_lib/designCheckOverride';
@@ -2085,6 +2086,31 @@ export const reportPreviewStarted = internalMutation({
   },
 });
 
+/**
+ * The Workflow run module ended this milestone's preview run itself
+ * (ADR-0014): the dispatch was refused, the workflow never reported that it
+ * started, or GitHub says the run is over (or past twice its limit) with no
+ * report. Only the milestone's latest preview run counts: the preview shows
+ * Failed, and staff can Retry.
+ */
+export const previewRunEnded = internalMutation({
+  args: workflowRunEndedArgs,
+  handler: async (ctx, args) => {
+    const milestoneId = ctx.db.normalizeId('milestones', args.subject);
+    const milestone = milestoneId ? await ctx.db.get(milestoneId) : null;
+    if (!milestone) return { wrote: false };
+    const latest = await latestWorkflowRun(ctx, 'preview_build', milestone._id);
+    if (!latest || latest.attempt !== args.attempt) return { wrote: false };
+    if (args.outcome === 'succeeded') return { wrote: false };
+    const result = await storeReviewPreview(ctx, {
+      milestoneId: milestone._id,
+      state: 'failed',
+      ...(milestone.previewPrNumber ? { prNumber: milestone.previewPrNumber } : {}),
+    });
+    return { wrote: result.ok && result.changed };
+  },
+});
+
 async function applyPreviewOutcome(
   ctx: MutationCtx,
   milestone: Doc<'milestones'>,
@@ -2283,68 +2309,11 @@ export const deleteReviewPreview = internalAction({
   },
 });
 
-export const dispatchReviewPreview = internalAction({
-  args: { prNumber: v.number(), milestoneId: v.id('milestones') },
-  handler: async (ctx, args) => {
-    const cloud = assertReviewConvexUrl(process.env.CONVEX_CLOUD_URL);
-    if (!cloud.ok) return { ok: false as const, reason: cloud.reason };
-    return await sendPreviewDispatch(ctx, args, 'Retry did not start');
-  },
-});
-
-/** Ask GitHub to run portal-review-preview for one pull request. A refusal marks the preview failed. */
-async function sendPreviewDispatch(
-  ctx: ActionCtx,
-  args: { prNumber: number; milestoneId: Id<'milestones'> },
-  refused: string,
-) {
-  const token = process.env.REVIEW_PREVIEW_GITHUB_TOKEN?.trim();
-  if (!token) return { ok: false as const, reason: RETRY_WAITS_ON_TOKENS };
-  const response = await fetch(
-    'https://api.github.com/repos/warehauscollective/warehaus/actions/workflows/portal-review-preview.yml/dispatches',
-    {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${token}`,
-        Accept: 'application/vnd.github+json',
-        'X-GitHub-Api-Version': '2022-11-28',
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        ref: 'main',
-        // Shared dev names itself so the link comes back to its own milestone. Production is the workflow's default.
-        inputs: {
-          pr_number: String(args.prNumber),
-          milestone_id: args.milestoneId,
-          ...previewDispatchStore(process.env.CONVEX_CLOUD_URL),
-        },
-      }),
-    },
-  );
-  if (response.status === 204) return { ok: true as const };
-  await ctx.runMutation(internal.milestones.setReviewPreview, {
-    milestoneId: args.milestoneId,
-    state: 'failed',
-    prNumber: args.prNumber,
-  });
-  return { ok: false as const, reason: refused };
-}
-
-/**
- * The start scheduled on entering Ready to Ship (ADR-0009 decision 2). Unlike a
- * retry it also runs on production, where real milestones live. It only asks
- * GitHub to run the workflow: the workflow builds against shared dev
- * graceful-mastiff-960 and never production Convex.
- */
-export const startReviewPreview = internalAction({
-  args: { prNumber: v.number(), milestoneId: v.id('milestones') },
-  handler: async (ctx, args) => sendPreviewDispatch(ctx, args, 'Preview did not start'),
-});
-
 /**
  * Retry a failed preview build or a failed preview delete.
  * Peter cannot retry. Missing tokens write nothing.
- * A failed delete calls the Vercel DELETE again. A failed build dispatches the workflow.
+ * A failed delete calls the Vercel DELETE again, on its own backoff. A failed
+ * build starts the next preview run through the Workflow run module.
  */
 export const retryReviewPreview = adminMutation({
   args: { milestoneId: v.id('milestones') },
@@ -2371,11 +2340,14 @@ export const retryReviewPreview = adminMutation({
     if (!next.patch) return { ok: true as const, changed: false };
     if (!milestone.previewPrNumber) return { ok: false as const, reason: 'Pull request number is missing' };
     if (!process.env.REVIEW_PREVIEW_GITHUB_TOKEN?.trim()) return { ok: false as const, reason: RETRY_WAITS_ON_TOKENS };
-    await ctx.db.patch(milestone._id, next.patch);
-    await ctx.scheduler.runAfter(0, internal.milestones.dispatchReviewPreview, {
+    // Shared dev only (checked above), through the Workflow run module (ADR-0014).
+    const started = await startPreviewRun(ctx, {
       milestoneId: milestone._id,
       prNumber: milestone.previewPrNumber,
+      at: Date.now(),
     });
+    if (!started.ok) return { ok: false as const, reason: PREVIEW_RUN_BUSY };
+    await ctx.db.patch(milestone._id, next.patch);
     return { ok: true as const, changed: true };
   },
 });
@@ -2948,9 +2920,9 @@ export const markComplete = adminMutation({
 
 /**
  * Ship: Peter moves a milestone with an open pull request to Shipped
- * (ADR-0009 decisions 8 and 9, A4). It starts a merge run and schedules the
- * workflow dispatch (`merges.dispatch`) and its timeout. Status stays Ready to
- * Ship: the merge writes Shipped. Nothing merges here and nothing deploys. A
+ * (ADR-0009 decisions 8 and 9, A4). It starts a merge run through the
+ * Workflow run module (`startMergeRun`, ADR-0014), which dispatches the
+ * workflow and owns its deadlines. Status stays Ready to Ship: the merge writes Shipped. Nothing merges here and nothing deploys. A
  * second press while the merge runs writes nothing. After a failed merge it
  * starts the next attempt.
  */

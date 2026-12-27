@@ -6,7 +6,6 @@
  * Every read here is indexed and bounded.
  */
 
-import { internal } from '../_generated/api';
 import type { Doc } from '../_generated/dataModel';
 import type { MutationCtx } from '../_generated/server';
 import { closeAsksOnMilestone, openAsk, openAsksOnMilestone } from './askStore';
@@ -19,16 +18,20 @@ import {
   SHIP_NEEDS_PULL,
   SHIP_NOT_READY,
   SHIP_NOT_SET_UP,
+  SHIP_ANOTHER_RUNNING,
   SHIP_ANOTHER_WAITING,
   SHIP_ONLY_PETER,
   anotherMergeWaiting,
   hasOpenPull,
   mergeAskBody,
+  MERGE_WORKFLOW,
   mergeRunActive,
+  mergeSquashTitle,
   shipActorError,
   shipPullRef,
   type MergeFailureKind,
 } from './shipMerge';
+import { mergeConcurrencyKey, startWorkflowRun } from './workflowRun';
 
 /** Both secrets are in place, so a merge run can start and report back (A2). */
 export function shipSetUp(): boolean {
@@ -83,11 +86,13 @@ export type MergeRunStart = { ok: true; wrote: boolean; attempt: number } | { ok
 /**
  * Starts a merge run: Peter only, Ready to Ship, an open pull request, every
  * task that is not Parked Done, and both secrets set. Status stays Ready to
- * Ship. It schedules the workflow dispatch and the timeout, and closes the Ask
- * of the failed run it replaces. A press while a merge runs writes nothing.
- * It is refused while another milestone's merge on the same repository waits
- * to start (`SHIP_ANOTHER_WAITING`): the workflow's one concurrency group
- * keeps only one waiting run, and a second would cancel the first unreported.
+ * Ship. The run starts through the Workflow run module (ADR-0014), which
+ * dispatches portal-merge.yml on `main` and owns its deadlines; this closes
+ * the Ask of the failed run it replaces. A press while a merge runs writes
+ * nothing. One merge per repository at a time: Ship is refused while another
+ * milestone's merge on the same repository waits to start
+ * (`SHIP_ANOTHER_WAITING`) or runs (`SHIP_ANOTHER_RUNNING`), so the
+ * workflow's one concurrency group never cancels a waiting run unreported.
  */
 export async function startMergeRun(
   ctx: MutationCtx,
@@ -105,6 +110,7 @@ export async function startMergeRun(
   const canShip = loaded.set.canShip;
   if (!canShip.ok) return { ok: false, reason: canShip.open != null ? shippedLockedReason(canShip.open) : canShip.reason };
   if (!shipSetUp()) return { ok: false, reason: SHIP_NOT_SET_UP };
+  // Merge runs dispatched before the Workflow run module have no module row.
   const waiting = await ctx.db
     .query('milestones')
     .withIndex('by_mergeRunStatus', (q) => q.eq('mergeRunStatus', 'dispatching'))
@@ -112,16 +118,35 @@ export async function startMergeRun(
   if (anotherMergeWaiting(pull, waiting.filter((other) => other._id !== milestone._id))) {
     return { ok: false, reason: SHIP_ANOTHER_WAITING };
   }
-  const attempt = (milestone.mergeRunAttempt ?? 0) + 1;
+  const repo = `${pull.owner}/${pull.repo}`;
+  const now = Date.now();
+  const started = await startWorkflowRun(ctx, {
+    kind: 'merge',
+    subject: milestone._id,
+    concurrencyKey: mergeConcurrencyKey(repo),
+    repo,
+    workflow: MERGE_WORKFLOW,
+    ref: 'main',
+    inputs: {
+      pr_number: String(pull.number),
+      milestone_id: milestone._id,
+      title: mergeSquashTitle(milestone.name, pull.number),
+    },
+    attempt: (milestone.mergeRunAttempt ?? 0) + 1,
+    at: now,
+  });
+  if (!started.ok) {
+    return { ok: false, reason: started.activeRun.status === 'dispatched' ? SHIP_ANOTHER_WAITING : SHIP_ANOTHER_RUNNING };
+  }
+  const attempt = started.attempt;
   await ctx.db.patch(milestone._id, {
     mergeRunStatus: 'dispatching',
     mergeRunAttempt: attempt,
-    mergeRunStartedAt: Date.now(),
+    mergeRunStartedAt: now,
     mergeRunWorkflowUrl: undefined,
     mergeRunFailureKind: undefined,
     mergeRunFailureReason: undefined,
   });
   await closeMergeAsks(ctx, milestone);
-  await ctx.scheduler.runAfter(0, internal.merges.dispatch, { milestoneId: milestone._id, attempt });
   return { ok: true, wrote: true, attempt };
 }

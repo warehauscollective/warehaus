@@ -29,6 +29,7 @@ export const SHIP_RUNNING = 'A merge is already running';
  * that has not started yet.
  */
 export const SHIP_ANOTHER_WAITING = 'Another merge is waiting to start. Ship this one once it starts.';
+export const SHIP_ANOTHER_RUNNING = 'Another merge on this repository is running. Ship this one once it finishes.';
 export const SHIP_NOT_SET_UP = 'Shipping from the Portal is not set up yet';
 export const SHIP_NOT_READY = 'Ship is available when the status is Ready to Ship';
 export const SHIP_NEEDS_PULL = 'This milestone has no open pull request to merge.';
