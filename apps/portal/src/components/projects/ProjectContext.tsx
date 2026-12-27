@@ -7,7 +7,8 @@ import { api } from '@convex/_generated/api';
 import type { Id } from '@convex/_generated/dataModel';
 import { BRIEF_FIELDS, CONTEXT_LIMITS, type BriefFieldKey, type ContextView } from '@convex/_lib/projectContext';
 import { userFacingErrorMessage } from '@convex/_lib/userFacingError';
-import { designSystemLink, type SourceLink } from '@convex/_lib/sourceLinks';
+import type { SourceLink } from '@convex/_lib/sourceLinks';
+import { designSystemView } from '@convex/_lib/agentContext';
 import { SourceLinkKindTag, sourceLinkHost } from './ProjectSourceLinks';
 import { OutlineButton, PrimaryButton } from '@/components/ui/primitives';
 import { useSafeQuery } from '@/hooks/useSafeQuery';
@@ -290,10 +291,12 @@ export function DesignSystemSection({
   sourceLinks?: readonly SourceLink[];
   onOpenDetails?: () => void;
 }) {
-  const marked = designSystemLink(sourceLinks);
-  const url = marked?.url ?? view.designSystemUrl ?? null;
-  const name = marked?.name ?? null;
-  const hasFigma = (sourceLinks ?? []).some((link) => link.kind === 'figma');
+  // The Agent context module's one design-system rule (ADR-0016): the live
+  // read carries it; fixtures and a bare view work it out from the links.
+  const designSystem = view.designSystem ?? designSystemView(sourceLinks, sourceLinks ?? []);
+  const url = designSystem.marked?.url ?? null;
+  const name = designSystem.marked?.name ?? null;
+  const hasFigma = designSystem.figma.length > 0;
   const note = url ? DESIGN_SYSTEM_MARKED_NOTE : hasFigma ? DESIGN_SYSTEM_PICK_NOTE : DESIGN_SYSTEM_NONE_NOTE;
   return (
     <Panel testId="context-design-system">

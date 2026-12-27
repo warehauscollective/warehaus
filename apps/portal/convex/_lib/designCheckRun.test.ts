@@ -202,7 +202,7 @@ describe('claiming a design check', () => {
     assert.equal(work.milestone?.branch, 'milestone/review-card-1');
     assert.equal(work.milestone?.status, 'Ready to Ship');
     assert.equal(work.task, undefined);
-    assert.deepEqual(work.milestone?.sources, work.check?.sources);
+    assert.equal((work.milestone as Record<string, unknown> | undefined)?.sources, undefined);
     assert.deepEqual(work.check?.tasks.map((task) => task.kind).sort(), ['build', 'design']);
     assert.deepEqual(work.check, {
       iteration: 2,

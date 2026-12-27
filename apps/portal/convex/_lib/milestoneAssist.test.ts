@@ -19,7 +19,6 @@ import {
   authorizeMilestoneAssist,
   parseAssistResult,
   doneWhenPrompt,
-  glossaryFromRows,
   improveBriefPrompt,
   parseDoneWhen,
   parseImprovedBrief,
@@ -53,9 +52,10 @@ function convexMessage(fn: () => unknown): string {
 const input = {
   name: 'Create Milestone Auto generate Text',
   brief: 'Staff tap the AI icon to improve the brief.',
-  glossary: [
-    { term: 'Ask', definition: 'A milestone note that waits on one staff member.' },
-    { term: 'Done when', definition: '' },
+  context: [
+    { key: 'projectBrief', text: 'Goal: Staff run client work from one Portal.' },
+    { key: 'glossary', text: '- Ask: A milestone note that waits on one staff member.\n- Done when: The checks a milestone must pass.' },
+    { key: 'milestone', text: 'Create Milestone Auto generate Text\n\nStaff tap the AI icon to improve the brief.' },
   ],
 };
 
@@ -64,12 +64,18 @@ describe('milestone assist prompts', () => {
     ['improve brief', improveBriefPrompt],
     ['done when', doneWhenPrompt],
   ] as const) {
-    it(`${label}: includes the brief, the name and the glossary terms`, () => {
+    it(`${label}: includes the brief, the name, the project brief and the glossary terms`, () => {
       const prompt = build(input);
       assert.match(prompt.user, /<brief>\nStaff tap the AI icon to improve the brief\.\n<\/brief>/);
       assert.match(prompt.user, /<milestone_name>\nCreate Milestone Auto generate Text\n<\/milestone_name>/);
+      assert.match(prompt.user, /<project_brief>\nGoal: Staff run client work from one Portal\.\n<\/project_brief>/);
       assert.match(prompt.user, /- Ask: A milestone note that waits on one staff member\./);
-      assert.match(prompt.user, /- Done when\n/);
+      assert.match(prompt.user, /- Done when: The checks/);
+    });
+
+    it(`${label}: sends the form once, not the module's form section again`, () => {
+      const prompt = build(input);
+      assert.equal(prompt.user.split('Staff tap the AI icon').length - 1, 1);
     });
 
     it(`${label}: carries no decisions`, () => {
@@ -89,8 +95,10 @@ describe('milestone assist prompts', () => {
     assert.match(system, /No implementation detail/);
   });
 
-  it('an empty glossary still renders the block', () => {
-    assert.match(improveBriefPrompt({ ...input, glossary: [] }).user, /<glossary>\n\(none\)\n<\/glossary>/);
+  it('an empty glossary and brief still render their blocks', () => {
+    const { user } = improveBriefPrompt({ ...input, context: [] });
+    assert.match(user, /<glossary>\n\(none\)\n<\/glossary>/);
+    assert.match(user, /<project_brief>\n\(none\)\n<\/project_brief>/);
   });
 
   it('assistPrompt picks the prompt by kind', () => {
@@ -99,22 +107,6 @@ describe('milestone assist prompts', () => {
   });
 });
 
-describe('glossaryFromRows', () => {
-  it('maps title and body, drops blank terms', () => {
-    assert.deepEqual(
-      glossaryFromRows([
-        { title: ' Ask ', body: ' A note. ' },
-        { title: '  ', body: 'orphan' },
-      ]),
-      [{ term: 'Ask', definition: 'A note.' }],
-    );
-  });
-
-  it('caps at 100 terms', () => {
-    const rows = Array.from({ length: 150 }, (_, i) => ({ title: `t${i}`, body: '' }));
-    assert.equal(glossaryFromRows(rows).length, 100);
-  });
-});
 
 describe('parseDoneWhen', () => {
   it('strips bullets and numbering', () => {
@@ -251,14 +243,12 @@ describe('milestoneAssist source', () => {
   const source = readFileSync(new URL('../milestoneAssist.ts', import.meta.url), 'utf8');
   const lib = readFileSync(new URL('./milestoneAssist.ts', import.meta.url), 'utf8');
 
-  it('authorizes before reading the glossary and reads terms through the index', () => {
+  it('authorizes before reading the Agent context for kind assist', () => {
     const auth = source.indexOf('authorizeMilestoneAssist(identity)');
-    const read = source.indexOf('readGlossaryTerms(ctx, args.projectId, GLOSSARY_TERM_LIMIT)');
+    const read = source.indexOf('readAgentContext(ctx, {');
     assert.ok(auth > 0 && read > auth);
+    assert.match(source.slice(read, read + 200), /kind: 'assist'/);
     assert.doesNotMatch(source, /'projectContextEntries'|'decision'/);
-    const store = readFileSync(new URL('./projectContextStore.ts', import.meta.url), 'utf8');
-    const fn = store.slice(store.indexOf('export async function readGlossaryTerms'));
-    assert.match(fn.slice(0, fn.indexOf('\n}')), /byKind\(ctx, projectId, 'term'\)\.take\(limit\)/);
   });
 
   it('checks a runner is ready before inserting a job', () => {

@@ -1,7 +1,8 @@
 // Cursor cloud agent. The API key stays in this process. It is never sent to
 // Convex, written into a prompt, or printed.
 
-import { sourcesBlock } from '../lib.mjs';
+import { milestoneContextValues } from '../lib.mjs';
+import { contextSection } from '../promptFill.mjs';
 
 export const CURSOR_AGENTS_URL = 'https://api.cursor.com/v0/agents';
 
@@ -34,7 +35,9 @@ export function cursorBuildPrompt(template, work) {
       return `- id ${id}\n  title: ${title}\n  detail: ${detail || '(no extra detail)'}`;
     })
     .join('\n');
-  const sources = sourcesBlock(work.milestone?.sources);
+  const { projectContext, sources, resources } = milestoneContextValues(work);
+  // A visual milestone's Cursor build gets the design-system file (ADR-0016).
+  const designSystem = contextSection(work.context, 'designSystem');
   return [
     template,
     '',
@@ -43,7 +46,10 @@ export function cursorBuildPrompt(template, work) {
     `Branch: ${work.milestone.branch}`,
     `Repository: ${work.repo}`,
     '',
+    ...(projectContext ? ['Project. What it is and the words it uses:', projectContext, ''] : []),
     ...(sources ? ['Sources. Read these before working:', sources, ''] : []),
+    ...(designSystem ? ['Design-system file. Build with its variables and components:', designSystem, ''] : []),
+    ...(resources ? ['Milestone resources. Open one when the work touches it:', resources, ''] : []),
     'Tasks, in order:',
     tasks || '- (none)',
     '',

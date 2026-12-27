@@ -21,7 +21,8 @@ import {
   DESIGN_CHECK_SCREENSHOT_MAX_BYTES,
   designCheckReport,
 } from '../../../packages/runner-protocol/index.mjs';
-import { childEnv, claudeText, cloneRepoName, DEFAULT_EFFORT, DEFAULT_MODEL, DEV_DEPLOYMENT, fenceUntrusted, parseConfigFile, PLAN_OUTPUT_ARGS, PRODUCTION_DEPLOYMENT, sourcesBlock } from './lib.mjs';
+import { childEnv, claudeText, cloneRepoName, DEFAULT_EFFORT, DEFAULT_MODEL, designSystemBlock, DEV_DEPLOYMENT, fenceUntrusted, parseConfigFile, PLAN_OUTPUT_ARGS, PRODUCTION_DEPLOYMENT, sourcesBlock } from './lib.mjs';
+import { fill } from './promptFill.mjs';
 
 /** Why a check could not run. The Portal shows the line after "Design check could not run ·". */
 export const DESIGN_CHECK_REASONS = Object.freeze({
@@ -229,10 +230,6 @@ export function designCheckArgs({ model = DEFAULT_MODEL, effort = DEFAULT_EFFORT
   ];
 }
 
-function fill(template, values) {
-  return template.replace(/\{\{(\w+)\}\}/g, (_, key) => (key in values ? String(values[key]) : ''));
-}
-
 /** The check's prompt. Milestone text is fenced as untrusted data, as in every prompt. */
 export function designCheckPrompt(template, work, { defaultBranch = 'main', signedIn = false } = {}) {
   const goals = work.milestone.goals?.length ? work.milestone.goals.map((goal) => `- ${goal}`).join('\n') : '- (none written)';
@@ -249,8 +246,10 @@ export function designCheckPrompt(template, work, { defaultBranch = 'main', sign
     objective: fenceUntrusted('OBJECTIVE', work.milestone.objective),
     goals: fenceUntrusted('GOALS', goals),
     figmaLinks: fenceUntrusted('FIGMA', links.length ? links.join('\n') : '(none stored on the milestone)'),
-    // The project's source links, then the milestone's Figma link. An older Portal sends them on the milestone only.
-    sources: sourcesBlock(work.check?.sources ?? work.milestone?.sources) || fenceUntrusted('SOURCES', '(none stored on the project)'),
+    // The project's source links, then the milestone's Figma link.
+    sources: sourcesBlock(work.check?.sources) || fenceUntrusted('SOURCES', '(none stored on the project)'),
+    // The Agent context's design-system section (ADR-0016).
+    designSystem: designSystemBlock(work.context),
     tasks: fenceUntrusted('TASKS', tasks.length ? tasks.join('\n') : '(none listed)'),
     iteration: String(work.check?.iteration ?? 1),
     branch: work.milestone.branch,

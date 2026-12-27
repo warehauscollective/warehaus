@@ -25,13 +25,12 @@ type Session = {
   target: string;
   project: { id: string; name: string; repo: string | null };
   milestone: { id: string; name: string; objective: string; goals: string[]; brief: string | null } | null;
-  context: { projectName: string; brief: Array<{ key: string; body: string }>; terms: unknown[]; decisions: unknown[] };
   round: number;
   history: string;
   finish: boolean;
   instructions: string;
 };
-type Claim = { ok: boolean; kind: string; resumed: boolean; runId?: string; driver?: string; session?: Session };
+type Claim = { ok: boolean; kind: string; resumed: boolean; runId?: string; driver?: string; session?: Session; context?: { kind: string } };
 type Outcome = { ok: boolean; duplicate?: boolean; status?: number | string; error?: string; saved?: Record<string, unknown> };
 
 const rowOf = (t: MemoryCtx, id: string) => t.row(id) as Row;
@@ -106,7 +105,9 @@ describe('claiming a grilling turn', () => {
     assert.deepEqual(payload.milestone?.goals, ['Answer questions in a modal']);
     assert.equal(payload.project.id, projectId);
     assert.equal(payload.project.repo, REPO);
-    assert.equal(payload.context.projectName, 'Warehaus Portal');
+    // The project context rides only in the claim's Agent context (ADR-0016).
+    assert.equal('context' in payload, false);
+    assert.equal(work.context?.kind, 'grilling');
     assert.equal(payload.round, 1);
     assert.equal(payload.history, 'No rounds yet.');
     assert.equal(payload.instructions, GRILLING_INSTRUCTIONS);

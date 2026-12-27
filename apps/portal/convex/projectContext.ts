@@ -2,15 +2,16 @@ import { v } from 'convex/values';
 import { adminMutation, adminQuery } from './_lib/wrappers';
 import {
   deleteTerm,
-  readProjectContext,
   reviseDecision,
   writeBrief,
   writeDecision,
   writeTerm,
 } from './_lib/projectContextStore';
+import { readFullAgentContext } from './_lib/agentContextStore';
 
 /**
- * Project context for the Context tab: brief, glossary, decisions.
+ * Project context for the Context tab: brief, glossary, decisions, and the
+ * design-system file, as the Agent context module's full view (ADR-0016).
  * STAFF ONLY. Every export here uses an admin wrapper. Do not add a client
  * wrapper to this file; `projectContextAccess.test.ts` fails if one appears.
  */
@@ -19,7 +20,7 @@ const projectArg = { projectId: v.id('projects') };
 
 export const get = adminQuery({
   args: projectArg,
-  handler: (ctx, { projectId }) => readProjectContext(ctx, projectId),
+  handler: (ctx, { projectId }) => readFullAgentContext(ctx, projectId),
 });
 
 export const saveBrief = adminMutation({

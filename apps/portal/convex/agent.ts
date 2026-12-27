@@ -129,14 +129,15 @@ import { PRODUCTION_DEPLOYMENT } from './_lib/reviewPreview';
 import { uniqueMilestoneBranch } from './_lib/milestoneBranchStore';
 import { planningRunsInWindow, queuePlanning } from './planningQueue';
 import { grillHoldsPlanning, milestoneBrief } from './_lib/milestoneGrill';
-import { designSystemLink, runnerSources } from './_lib/sourceLinks';
+import { runnerSources } from './_lib/sourceLinks';
+import { type AgentContextKind } from './_lib/agentContext';
+import { readAgentContext, type ReadAgentContextArgs } from './_lib/agentContextStore';
 import { pendingBranchCleanups, reportBranchCleanup } from './_lib/branchCleanupStore';
 import { GRILL_DEFAULT_FAILURE, GRILL_NOT_A_GRILL, readGrillReport, savedCounts } from './_lib/grillRun';
 import { openDeployStepsAsk } from './_lib/deployFix';
 import { deployResolvePayload, failResolution, nextDeployResolution, requeueDeployResolution, resolutionRows, runResolution } from './_lib/deployResolutionStore';
 import { failLostTarget, grillSessionPayload, grillTargetRows, requeueGrillSession, writeGrillSaves } from './_lib/grillRunStore';
 import { SESSION_NOT_RUNNING, addRoundDecision, failSessionDecision, finishSessionDecision } from './_lib/grillSession';
-import { DESIGN_SYSTEM_PROTOCOL } from './_lib/designSystemProtocol';
 import { recordRunnerSetup } from './_lib/runnerSetupAskStore';
 import { applyTaskChangeBatch, applyTaskChanges, type TaskChange, type TaskChangeCause } from './_lib/taskChange';
 import { refreshBuildJob, sweepBuildingMilestones } from './_lib/milestoneReconciler';
@@ -281,19 +282,21 @@ async function milestoneContext(ctx: QueryCtx, milestone: Doc<'milestones'>, bra
     designSystemApprovedAt: milestone.designSystemApprovedAt ?? null,
     /** The settled answers from milestone grilling, or null. The planner and task prompts carry it. */
     brief: milestoneBrief(milestone),
-    /**
-     * What to read before working: the project's source links in order (the
-     * first has main: true), then the milestone's Figma link when it has one.
-     */
-    sources: runnerSources(project?.sourceLinks, milestone.figmaUrl),
-    /**
-     * The project's Figma design-system file: the source link marked on Project
-     * Details, or null. Design tasks, the planner and the design check are told it.
-     */
-    designSystemUrl: designSystemLink(project?.sourceLinks)?.url ?? null,
-    /** The design-system protocol (ADR-0012). The runner puts it in every design task. */
-    designSystemProtocol: DESIGN_SYSTEM_PROTOCOL,
   };
+}
+
+/**
+ * The claim payload's `context` field: the Agent context module's sections
+ * for this job kind (ADR-0016). The project, sources, design-system file,
+ * protocol and resources come only from here; the milestone fields carry the
+ * milestone itself.
+ */
+async function claimContext(
+  ctx: QueryCtx,
+  kind: AgentContextKind,
+  args: Omit<ReadAgentContextArgs, 'kind'>,
+) {
+  return readAgentContext(ctx, { kind, ...args });
 }
 
 /** The milestone's stored branch. An older milestone gets one the first time a runner works it. */
@@ -507,6 +510,11 @@ async function grillRunPayload(ctx: MutationCtx, run: Doc<'agentRuns'>) {
     driver: 'claude_code' as const,
     runId: run._id,
     session: await grillSessionPayload(ctx, session, rows),
+    context: await claimContext(
+      ctx,
+      'grilling',
+      rows.milestone ? { milestoneId: rows.milestone._id } : { projectId: rows.project._id },
+    ),
   };
 }
 
@@ -522,22 +530,30 @@ async function runPayload(ctx: MutationCtx, run: Doc<'agentRuns'>) {
       driver: 'claude_code' as const,
       runId: run._id,
       milestone: await milestoneContext(ctx, milestone, branch),
+      context: await claimContext(ctx, 'planning', { milestoneId: milestone._id }),
     };
   }
   if (run.kind === 'design_check') {
     // The milestone left Ready to Ship, or the check got its result another way. Nothing to resume.
     if (!designCheckPending(milestone)) return null;
-    const context = await milestoneContext(ctx, milestone, branch);
+    const project = await ctx.db.get(milestone.projectId);
     return {
       kind: 'design_check' as const,
       driver: 'claude_code' as const,
       runId: run._id,
-      milestone: context,
-      check: designCheckPayload(milestone, await designCheckTasks(ctx, milestone), context.sources),
+      milestone: await milestoneContext(ctx, milestone, branch),
+      check: designCheckPayload(
+        milestone,
+        await designCheckTasks(ctx, milestone),
+        runnerSources(project?.sourceLinks, milestone.figmaUrl),
+      ),
+      context: await claimContext(ctx, 'designCheck', { milestoneId: milestone._id }),
     };
   }
   if (run.kind === 'build') {
     const claim = await loadClaimableTasks(ctx, milestone);
+    const linked = await loadLinkedTasks(ctx, milestone);
+    const visual = linked.ok && isVisualMilestone(linked.rows.map(loadedTask));
     return {
       kind: 'build' as const,
       driver: 'cursor' as const,
@@ -546,10 +562,12 @@ async function runPayload(ctx: MutationCtx, run: Doc<'agentRuns'>) {
       externalUrl: run.externalUrl ?? null,
       milestone: await milestoneContext(ctx, milestone, branch),
       tasks: claim.ok ? claim.openBuild.map(buildTaskPayload) : [],
+      context: await claimContext(ctx, 'cursorBuild', { milestoneId: milestone._id, visual }),
     };
   }
   const task = run.taskId ? await ctx.db.get(run.taskId) : null;
   if (!task) return null;
+  const designTask = taskKind(task) === 'design';
   return {
     kind: 'task' as const,
     runId: run._id,
@@ -566,6 +584,11 @@ async function runPayload(ctx: MutationCtx, run: Doc<'agentRuns'>) {
       /** Staff's answer to what the last run asked (Answer and rerun). It goes into the prompt. */
       answer: task.rerunAnswer ? { question: task.rerunAnswer.question, answer: task.rerunAnswer.answer } : null,
     },
+    /** The protocol rides here only on a design task (ADR-0016). */
+    context: await claimContext(ctx, designTask ? 'designTask' : 'buildTask', {
+      milestoneId: milestone._id,
+      task: { title: task.name, detail: task.description ?? null },
+    }),
     driver: 'claude_code' as const,
   };
 }
@@ -893,6 +916,7 @@ async function startPlanning(ctx: MutationCtx, runner: ClaimRunner, planning: Do
     driver: 'claude_code' as const,
     runId,
     milestone: await milestoneContext(ctx, planning, await branchFor(ctx, planning)),
+    context: await claimContext(ctx, 'planning', { milestoneId: planning._id }),
   };
 }
 

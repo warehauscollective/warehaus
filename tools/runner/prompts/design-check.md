@@ -19,6 +19,9 @@ Figma frames stored on the milestone:
 The project's source files, the reference files beside those frames (the main source first). Use them to find the Figma screens a frame does not cover:
 {{sources}}
 
+The project's design-system file. Its variables and components are what the build should use: read them before you compare, and name a token or component in a finding when the build misses it:
+{{designSystem}}
+
 The milestone's tasks, by number, with the commit each one left:
 {{tasks}}
 

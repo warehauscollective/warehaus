@@ -15,7 +15,7 @@ import type { GrillSaves } from './grillRun';
 import { GRILLING_INSTRUCTIONS, GRILLING_INSTRUCTIONS_VERSION } from './grillingInstructions';
 import { milestoneBrief } from './milestoneGrill';
 import { saveMilestoneBrief } from './milestoneGrillStore';
-import { readProjectContext, writeBrief, writeDecision, writeTerm } from './projectContextStore';
+import { writeBrief, writeDecision, writeTerm } from './projectContextStore';
 import { syncGrillJobOf } from './runQueue';
 
 /** The milestone and project behind a session, or null when either is gone. */
@@ -65,7 +65,6 @@ export async function grillSessionPayload(
           brief: milestoneBrief(milestone),
         }
       : null,
-    context: await readProjectContext(ctx, project._id),
     /** The round this turn writes, from 1. */
     round: session.rounds.length + 1,
     maxRounds: GRILL_MAX_ROUNDS,

@@ -140,13 +140,6 @@ export default defineSchema({
         }),
       ),
     ),
-    /**
-     * Legacy: the old Context tab design-system link. Nothing reads or sets it
-     * now; the design system file is the marked Figma source link. The one-off
-     * `projectSourceLinks:migrateDesignSystemUrls` moves a value onto the
-     * source links and clears it. Drop the field once every deployment ran it.
-     */
-    designSystemUrl: v.optional(v.string()),
     /** Set once the Notion Figma Link and Docs URL were copied into sourceLinks. A pull never seeds again. */
     sourceLinksSeededAt: v.optional(v.number()),
     stack: v.optional(v.array(v.string())),
