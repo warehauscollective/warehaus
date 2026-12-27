@@ -12,7 +12,7 @@ import type { Doc } from '../_generated/dataModel';
 import { memoryCtx } from './memoryCtx.testkit';
 import { seedContact, seedMilestoneWorld } from './seedRows.testkit';
 import { applyPulledTaskChange, applyTaskChangeBatch, applyTaskChanges, type TaskChange, type TaskChangeOptions } from './taskChange';
-import { TOO_MANY_TASKS_NOTE, readyLine } from './milestoneReconciler';
+import { BACK_TO_BUILDING_NONE_OPEN, BACK_TO_BUILDING_NOT_READY, TOO_MANY_TASKS_NOTE, backToBuilding, readyLine } from './milestoneReconciler';
 import { MILESTONE_TASK_SET_CAP } from './milestoneTaskSet';
 
 const AT = 1_800_000_000_000;
@@ -46,6 +46,15 @@ const pull = internalMutation({
     const task = await ctx.db.get(args.taskId);
     if (!task) throw new Error('Task not found');
     await applyPulledTaskChange(ctx, task, args.patch as Partial<Doc<'tasks'>>, AT);
+  },
+});
+
+const back = internalMutation({
+  args: { milestoneId: v.id('milestones') },
+  handler: async (ctx, args) => {
+    const milestone = await ctx.db.get(args.milestoneId);
+    if (!milestone) throw new Error('Milestone not found');
+    return backToBuilding(ctx, milestone, { actorName: 'Staff', at: AT });
   },
 });
 
@@ -166,3 +175,31 @@ describe('milestone reconciler', () => {
   });
 });
 
+describe('Back to Building', () => {
+  it('moves a Ready to Ship milestone with an open task back to Building, with no Ask on Peter', async () => {
+    const w = world({ status: 'Ready to Ship' });
+    w.task({ status: 'Done', isDone: true });
+    w.task();
+    const moved = await w.t.call(back, { milestoneId: w.milestoneId });
+    assert.equal((moved as { ok: boolean }).ok, true);
+    assert.equal(w.milestone().status, 'Building');
+    const asks = (w.t.rows('milestoneNotes') as unknown as { open?: boolean }[]).filter((ask) => ask.open === true);
+    assert.equal(asks.length, 0);
+  });
+
+  it('refuses when every task is done', async () => {
+    const w = world({ status: 'Ready to Ship' });
+    w.task({ status: 'Done', isDone: true });
+    const moved = await w.t.call(back, { milestoneId: w.milestoneId });
+    assert.deepEqual(moved, { ok: false, reason: BACK_TO_BUILDING_NONE_OPEN });
+    assert.equal(w.milestone().status, 'Ready to Ship');
+  });
+
+  it('refuses a milestone that is not Ready to Ship', async () => {
+    const w = world();
+    w.task();
+    const moved = await w.t.call(back, { milestoneId: w.milestoneId });
+    assert.deepEqual(moved, { ok: false, reason: BACK_TO_BUILDING_NOT_READY });
+    assert.equal(w.milestone().status, 'Building');
+  });
+});

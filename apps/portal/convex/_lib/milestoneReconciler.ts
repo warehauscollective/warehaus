@@ -146,3 +146,36 @@ export async function affectedMilestones(ctx: MutationCtx, task: Doc<'tasks'>): 
   }
   return [...ids];
 }
+
+/** Back to Building refused: the milestone is not Ready to Ship. */
+export const BACK_TO_BUILDING_NOT_READY = 'Back to Building needs a Ready to Ship milestone.';
+/** Back to Building refused: nothing is open, so the milestone belongs in Ready to Ship. */
+export const BACK_TO_BUILDING_NONE_OPEN = 'Every task is done. Nothing to build.';
+
+/**
+ * Staff's Back to Building on the Ready to Ship tile (ADR-0013). The
+ * reconciler only moves forward, so a Ready to Ship milestone that gains an
+ * open task waits for staff. This moves it back to Building through the
+ * Status change gate (cause `request_changes`), which closes the approval
+ * Ask. No review is recorded and no Ask opens on Peter. Refused when the
+ * milestone is not Ready to Ship or has no open task.
+ */
+export async function backToBuilding(
+  ctx: MutationCtx,
+  milestone: Doc<'milestones'>,
+  input: { actorName: string; at: number },
+): Promise<{ ok: true; from: MilestoneStatus; status: MilestoneStatus; wrote: boolean } | { ok: false; reason: string }> {
+  if (milestone.status !== 'Ready to Ship') return { ok: false, reason: BACK_TO_BUILDING_NOT_READY };
+  const loaded = await loadMilestoneTaskSet(ctx, milestone);
+  if (!loaded.ok) return { ok: false, reason: loaded.reason };
+  if (loaded.set.open.length === 0) return { ok: false, reason: BACK_TO_BUILDING_NONE_OPEN };
+  const moved = await changeMilestoneStatus(ctx, milestone, {
+    cause: 'request_changes',
+    to: 'Building',
+    expected: 'Ready to Ship',
+    actorName: input.actorName,
+    at: input.at,
+  });
+  if (!moved.ok) return { ok: false, reason: moved.reason };
+  return moved;
+}
