@@ -867,6 +867,12 @@ export function ProjectRoadmap({
               hostSlug={hostSlug}
               context={projectContext}
               resources={<ProjectResources project={project} extra={resourcesExtra} />}
+              onOpenDetails={() => {
+                setProjectTab('details');
+                window.setTimeout(() => {
+                  document.querySelector('[data-testid="project-source-links"]')?.scrollIntoView({ block: 'center' });
+                }, 50);
+              }}
             />
           ) : null}
           {projectTab === 'activity' && page ? (

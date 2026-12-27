@@ -12,7 +12,12 @@ import {
 } from '@convex/_lib/sourceLinks';
 import {
   ADD_SOURCE_LINK,
+  DESIGN_SYSTEM,
   MAIN_SOURCE,
+  MARK_DESIGN_SYSTEM,
+  PICK_DESIGN_SYSTEM_TITLE,
+  UNMARK_DESIGN_SYSTEM,
+  needsDesignSystemPick,
   ProjectSourceLinksView,
   SOURCE_LINKS_EMPTY,
   SOURCE_LINKS_EMPTY_STAFF,
@@ -21,6 +26,15 @@ import {
   type SourceLinkHandlers,
 } from './ProjectSourceLinks';
 import { ProjectResources } from './roadmapParts';
+import {
+  CHANGE_ON_DETAILS,
+  DESIGN_SYSTEM_MARKED_NOTE,
+  DESIGN_SYSTEM_NONE_NOTE,
+  DESIGN_SYSTEM_PICK_NOTE,
+  DesignSystemSection,
+  PICK_ON_DETAILS,
+} from './ProjectContext';
+import { FIXTURE_PROJECT_CONTEXT } from '@/lib/data/projectContextView';
 
 // The test runner compiles JSX to React.createElement, so React has to be in scope.
 Object.assign(globalThis, { React });
@@ -37,7 +51,10 @@ const handlers: SourceLinkHandlers = {
   onUpdate: async () => undefined,
   onRemove: async () => undefined,
   onReorder: async () => undefined,
+  onSetDesignSystem: async () => undefined,
 };
+
+const MARKED: SourceLink[] = [{ ...LINKS[0], designSystem: true }, LINKS[1]];
 
 const count = (html: string, needle: string) => html.split(needle).length - 1;
 
@@ -129,5 +146,75 @@ describe('project source links', () => {
     const block = page.slice(page.indexOf('<ProjectSourceLinks'), page.indexOf('/>', page.indexOf('<ProjectSourceLinks')));
     assert.match(block, /readOnly=\{!isStaff\}/);
     assert.match(block, /links=\{openProject\.sourceLinks \?\? \[\]\}/);
+  });
+
+  it('offers staff Mark as design system on Figma links only, and prompts a pick while none is marked', () => {
+    const html = renderToStaticMarkup(createElement(ProjectSourceLinksView, { links: LINKS, handlers, narrow: false }));
+    assert.equal(count(html, 'data-testid="source-link-mark"'), 1);
+    assert.match(html, new RegExp(MARK_DESIGN_SYSTEM));
+    assert.equal(html.includes('data-testid="source-link-design-system"'), false);
+    assert.match(html, /data-testid="source-links-pick-design-system"/);
+    assert.match(html, new RegExp(PICK_DESIGN_SYSTEM_TITLE));
+  });
+
+  it('badges the marked link, offers Unmark and drops the pick prompt', () => {
+    const html = renderToStaticMarkup(createElement(ProjectSourceLinksView, { links: MARKED, handlers, narrow: false }));
+    assert.equal(count(html, 'data-testid="source-link-design-system"'), 1);
+    assert.match(html, new RegExp(`>${DESIGN_SYSTEM}<`));
+    assert.match(html, new RegExp(`>${UNMARK_DESIGN_SYSTEM}<`));
+    assert.match(html, /aria-pressed="true"/);
+    assert.equal(html.includes('source-links-pick-design-system'), false);
+  });
+
+  it('shows clients the badge but no mark control or pick prompt', () => {
+    const marked = renderToStaticMarkup(createElement(ProjectSourceLinksView, { links: MARKED, readOnly: true }));
+    assert.equal(count(marked, 'data-testid="source-link-design-system"'), 1);
+    assert.equal(marked.includes('source-link-mark'), false);
+    const unmarked = renderToStaticMarkup(createElement(ProjectSourceLinksView, { links: LINKS, readOnly: true }));
+    assert.equal(unmarked.includes('source-links-pick-design-system'), false);
+  });
+
+  it('needs a pick only when Figma links exist and none is marked', () => {
+    assert.equal(needsDesignSystemPick(LINKS), true);
+    assert.equal(needsDesignSystemPick(MARKED), false);
+    assert.equal(needsDesignSystemPick([LINKS[1]]), false);
+    assert.equal(needsDesignSystemPick([]), false);
+  });
+});
+
+describe('Context design system row', () => {
+  const view = { ...FIXTURE_PROJECT_CONTEXT, designSystemUrl: null };
+  const onOpenDetails = () => undefined;
+
+  it('shows the marked link read-only with a way to Project details, and no editor', () => {
+    const html = renderToStaticMarkup(
+      createElement(DesignSystemSection, { view: { ...view, designSystemUrl: MARKED[0].url }, sourceLinks: MARKED, onOpenDetails }),
+    );
+    assert.match(html, /data-testid="context-design-system-link"/);
+    assert.match(html, /Studio file/);
+    assert.match(html, /figma\.com/);
+    assert.match(html, new RegExp(DESIGN_SYSTEM_MARKED_NOTE));
+    assert.match(html, new RegExp(CHANGE_ON_DETAILS));
+    assert.equal(html.includes('<input'), false);
+    assert.equal(html.includes('context-design-system-input'), false);
+    assert.equal(html.includes('context-edit-design-system'), false);
+  });
+
+  it('asks staff to pick when Figma links exist but none is marked', () => {
+    const html = renderToStaticMarkup(createElement(DesignSystemSection, { view, sourceLinks: LINKS, onOpenDetails }));
+    assert.equal(html.includes('context-design-system-link'), false);
+    assert.match(html, new RegExp(DESIGN_SYSTEM_PICK_NOTE));
+    assert.match(html, new RegExp(PICK_ON_DETAILS));
+  });
+
+  it('says there is no Figma link when the project has none', () => {
+    const html = renderToStaticMarkup(createElement(DesignSystemSection, { view, sourceLinks: [LINKS[1]], onOpenDetails }));
+    assert.match(html, new RegExp(DESIGN_SYSTEM_NONE_NOTE));
+  });
+
+  it('has no Design system editor left in the Context tab', () => {
+    const source = read('./ProjectContext.tsx');
+    assert.equal(source.includes('setProjectDesignSystemUrl'), false);
+    assert.equal(source.includes('context-design-system-input'), false);
   });
 });
