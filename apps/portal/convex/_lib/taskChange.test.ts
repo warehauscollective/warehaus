@@ -629,4 +629,12 @@ describe('task change: a Notion pull', () => {
     assert.deepEqual([w.task().name, w.task().claimedBy], ['Renamed', 'r1']);
     assert.equal(w.open(), true);
   });
+
+  it('a Done status pulled without isDone is written with isDone, and counts as Done', async () => {
+    const w = pullWorld();
+    await w.t.call(pull, { taskId: w.taskId, patch: { status: 'Done' } });
+    const task = w.task();
+    assert.deepEqual([task.status, task.isDone, task.claimedBy ?? null], ['Done', true, null]);
+    assert.equal(w.open(), false);
+  });
 });

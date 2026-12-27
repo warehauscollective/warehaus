@@ -6,7 +6,7 @@
  * be completed. The Status menu keeps its gate and points here.
  */
 
-import { classifyMilestoneTasks, type TaskSetRow } from './milestoneTaskSet';
+import { classifyMilestoneTasks, isTaskDone, type TaskSetRow } from './milestoneTaskSet';
 
 /** A roadmap row or subtask, as far as the counts below need. */
 type CountedTask = Pick<TaskSetRow, 'stage' | 'status' | 'isDone' | 'archived'>;
@@ -166,5 +166,5 @@ export function milestoneCloseoutState(milestone: { status: string; archived?: b
 
 export function taskCloseoutState(task: { status: string; isDone: boolean; archived?: boolean }): 'open' | 'complete' | 'archived' {
   if (task.archived) return 'archived';
-  return task.isDone || task.status === 'Done' ? 'complete' : 'open';
+  return isTaskDone(task) ? 'complete' : 'open';
 }

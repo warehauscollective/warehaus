@@ -65,6 +65,7 @@ import { writebackAllowed } from '../sync/notion';
 import { closeAsksOnMilestone } from './askStore';
 import { syncDesignAsk } from './designGateStore';
 import { isBlockedTask, isPortalOwnedTask } from './milestoneTasks';
+import { isTaskDone } from './milestoneTaskSet';
 
 export type TaskChange =
   | { field: 'status'; status: string }
@@ -145,7 +146,7 @@ type StatusState = { status: string; isDone: boolean };
  */
 export function taskChangeEffects(cause: TaskChangeCause, from: StatusState, to: StatusState): TaskChangeEffects {
   const writeBack = cause !== 'notion_pull';
-  const toDone = to.isDone === true;
+  const toDone = isTaskDone(to);
   const fromBlocked = isBlockedTask(from);
   const toBlocked = isBlockedTask(to);
   const closeBlockedAsks = toDone || (fromBlocked && !toBlocked);
@@ -701,13 +702,15 @@ export async function applyPulledTaskChange(
   at: number,
 ): Promise<void> {
   const status = patch.status ?? task.status;
-  const isDone = patch.isDone ?? task.isDone;
+  // Status and isDone are written together, and a Done status always carries isDone.
+  const isDone = isTaskDone({ status, isDone: patch.isDone ?? task.isDone });
   const moved = status !== task.status || isDone !== task.isDone;
   const effects = moved ? taskChangeEffects('notion_pull', task, { status, isDone }) : null;
   const release: Partial<Doc<'tasks'>> = effects?.releaseClaim
     ? { claimedBy: undefined, claimedAt: undefined, blockedReason: undefined, blockedCause: undefined }
     : {};
-  await ctx.db.patch(task._id, { ...patch, ...release });
+  const statusPair: Partial<Doc<'tasks'>> = moved ? { status, isDone } : {};
+  await ctx.db.patch(task._id, { ...patch, ...statusPair, ...release });
   if (!moved || !task.milestoneId) return;
   if (effects?.closeBlockedAsks) {
     await closeAsksOnMilestone(ctx, task.milestoneId, (ask) => ask.reason === 'blocked' && ask.taskId === task._id);
