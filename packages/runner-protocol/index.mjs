@@ -707,7 +707,7 @@ export function runnerClient({ url, token, runnerId, fetch: fetchImpl = globalTh
     assistResult: ({ jobId, text, error }) =>
       post(RUNNER_PATHS.assistResult, { jobId, ...(typeof text === 'string' ? { text } : { error: String(error ?? 'No answer') }) }),
     appRelease: () => post(RUNNER_APP_RELEASE_PATH, {}),
-    // Protocol 8: one milestone's local preview state (starting, live, stopped, failed), sent only when it changes.
+    // Protocol 8: one milestone's local preview state (starting, live, stopped, failed, none), sent only when it changes.
     // `port` goes with Live; `reason` with Stopped or Failed.
     localPreview: ({ milestoneId, state, port, reason }) =>
       post(RUNNER_PATHS.localPreview, {

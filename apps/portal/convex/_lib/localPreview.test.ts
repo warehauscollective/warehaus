@@ -2,11 +2,13 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   LOCAL_PREVIEW_NOT_RUNNING_STATUS,
+  LOCAL_PREVIEW_RECIPE_OFF_REASON,
   LOCAL_PREVIEW_NOT_YOURS,
   LOCAL_PREVIEW_START_AGAIN_REFUSED,
   hostedPreview,
   localPreviewClaimPatch,
   localPreviewReportDecision,
+  localPreviewSetupNeeded,
   localPreviewStaffLinkPatch,
   localPreviewStartAgainDecision,
   localPreviewStopPatch,
@@ -168,5 +170,63 @@ describe('local preview staff actions', () => {
   it('a typed link is the staff link; clearing it hands it back', () => {
     assert.deepEqual(localPreviewStaffLinkPatch('http://localhost:3200/'), { localPreviewUrl: 'http://localhost:3200/', localPreviewSource: 'staff' });
     assert.deepEqual(localPreviewStaffLinkPatch(null), { localPreviewUrl: undefined, localPreviewSource: undefined });
+  });
+});
+
+describe('local preview None (no local preview for this project)', () => {
+  const none: LocalPreviewRow = {
+    status: 'Building',
+    localPreviewRunnerId: 'studio-mini',
+    localPreviewState: 'none',
+    localPreviewReason: 'The Runner setup is missing',
+  };
+
+  it('reads a None report and writes the state and reason, never a port or link', () => {
+    const row: LocalPreviewRow = { status: 'Building', localPreviewRunnerId: 'studio-mini', localPreviewState: 'starting' };
+    assert.deepEqual(localPreviewReportDecision(row, 'studio-mini', report('none', undefined, 'The Runner setup is missing')), {
+      ok: true,
+      patch: { localPreviewState: 'none', localPreviewReason: 'The Runner setup is missing' },
+    });
+    const stale: LocalPreviewRow = { ...row, localPreviewPort: 3101 };
+    const decision = localPreviewReportDecision(stale, 'studio-mini', report('none', undefined, LOCAL_PREVIEW_RECIPE_OFF_REASON));
+    assert.ok(decision.ok);
+    assert.equal(decision.patch?.localPreviewUrl, undefined);
+    assert.deepEqual(localPreviewReportDecision(none, 'studio-mini', report('none', undefined, 'The Runner setup is missing')), { ok: true, patch: null });
+  });
+
+  it('takes no None once the milestone left Building and Ready to Ship', () => {
+    assert.deepEqual(localPreviewReportDecision({ ...none, status: 'Shipped', localPreviewState: 'stopped' }, 'studio-mini', report('none')), {
+      ok: false,
+      status: 409,
+      error: LOCAL_PREVIEW_NOT_RUNNING_STATUS,
+    });
+  });
+
+  it('stays in the runner list so the runner checks its setup again', () => {
+    const row = { ...none, _id: 'm1', branch: 'milestone/a' };
+    assert.deepEqual(hostedPreview(row), { milestoneId: 'm1', branch: 'milestone/a', state: 'none', port: null, restartAt: null });
+    assert.equal(hostedPreview({ ...row, status: 'Shipped' }), null);
+  });
+
+  it('a claim by the same runner writes nothing; another runner takes it over', () => {
+    assert.equal(localPreviewClaimPatch(none, { runnerId: 'studio-mini', automatic: true, defaultUrl: DEFAULT }), null);
+    assert.equal(localPreviewClaimPatch(none, { runnerId: 'other', automatic: true, defaultUrl: DEFAULT })?.localPreviewState, 'starting');
+  });
+
+  it('stops with the milestone or the runner, so it leaves the runner scan', () => {
+    assert.deepEqual(localPreviewStopPatch(none, 'Milestone moved to Shipped'), {
+      localPreviewState: 'stopped',
+      localPreviewReason: 'Milestone moved to Shipped',
+    });
+  });
+
+  it('Start again writes nothing: the runner checks the setup by itself', () => {
+    assert.deepEqual(localPreviewStartAgainDecision(none, 5), { ok: true, patch: null });
+  });
+
+  it('tells a missing setup from a recipe that turns the preview off', () => {
+    assert.equal(localPreviewSetupNeeded(LOCAL_PREVIEW_RECIPE_OFF_REASON), false);
+    assert.equal(localPreviewSetupNeeded('The Runner setup is missing'), true);
+    assert.equal(localPreviewSetupNeeded(null), true);
   });
 });

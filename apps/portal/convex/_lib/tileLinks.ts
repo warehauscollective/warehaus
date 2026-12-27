@@ -86,7 +86,7 @@ export function localPreviewHint(url: string | null | undefined): string {
   }
 }
 
-export type LocalPreviewMode = 'dimmed' | 'starting' | 'live' | 'stopped' | 'failed' | 'legacy' | 'manual';
+export type LocalPreviewMode = 'dimmed' | 'starting' | 'live' | 'stopped' | 'failed' | 'none' | 'legacy' | 'manual';
 
 export type LocalPreviewView = {
   mode: LocalPreviewMode;
@@ -96,7 +96,7 @@ export type LocalPreviewView = {
   hostNote: string | null;
   /** The command to copy, for an older runner or a preview that is not running. */
   command: string | null;
-  /** Why it Stopped or Failed, or the note that the runner needs updating. */
+  /** Why it Stopped or Failed, why there is None, or the note that the runner needs updating. */
   reason: string | null;
 };
 
@@ -104,7 +104,9 @@ export type LocalPreviewView = {
  * What the Local preview button on the tile shows, staff only. It belongs to
  * Building and Ready to Ship and is dimmed at every other status. A link staff
  * typed by hand opens as it is. A runner on protocol 8 reports Starting, Live,
- * Stopped or Failed; the button is clickable only at Live. With no state, or
+ * Stopped, Failed or None; the button is clickable only at Live. None is a
+ * project with no local preview: its Setup recipe turns it off, or its Runner
+ * setup is missing (the reason says which), never Failed. With no state, or
  * an older runner, it falls back to the default link and the command.
  */
 export function localPreviewView(input: {
@@ -137,6 +139,8 @@ export function localPreviewView(input: {
       return { mode: 'stopped', href: null, hostNote, command, reason };
     case 'failed':
       return { mode: 'failed', href: null, hostNote, command, reason };
+    case 'none':
+      return { mode: 'none', href: null, hostNote, command: null, reason };
     default:
       return {
         mode: 'legacy',

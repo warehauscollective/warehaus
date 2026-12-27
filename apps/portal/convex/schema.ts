@@ -500,9 +500,9 @@ export default defineSchema({
      * the runner, or Start again. Never timed writes.
      */
     localPreviewState: v.optional(
-      v.union(v.literal('starting'), v.literal('live'), v.literal('stopped'), v.literal('failed')),
+      v.union(v.literal('starting'), v.literal('live'), v.literal('stopped'), v.literal('failed'), v.literal('none')),
     ),
-    /** Why the preview Stopped or Failed. */
+    /** Why the preview Stopped or Failed, or why there is none (no preview in the Setup recipe, or the Runner setup is missing). */
     localPreviewReason: v.optional(v.string()),
     /** The runner that builds the milestone and hosts its preview. */
     localPreviewRunnerId: v.optional(v.string()),
