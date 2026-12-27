@@ -192,6 +192,10 @@ _Avoid_: runner token, runner allowlist
 One piece of work queued for a runner: a planning run, a task run, a Cursor build, a design check, a grilling turn, a deploy fix diagnosis or an assist job. Runners take jobs from one queue, interactive kinds first and then oldest first. Each try at a job is an attempt.
 _Avoid_: task (that is a milestone's work item), ticket, work item
 
+**Agent context**:
+What a runner job's prompt is told about its project and milestone: the project brief, glossary, decisions, milestone brief, sources, design-system file and resources, chosen per job kind within a budget. The Context tab and the MCP read the full view.
+_Avoid_: prompt context, project context dump, payload
+
 **Planning run**:
 The read-only runner job that reads a milestone and its repository and drafts 3 to 10 tasks for staff to review. It never changes code and always uses Claude Code.
 _Avoid_: planner job, auto-plan
