@@ -449,7 +449,8 @@ describe('cursor build hold and agent lock', () => {
     const { t, milestoneId } = buildingCursor();
     const build = await claim(t);
     assert.equal(build.kind, 'build');
-    await t.db.patch(build.runId, { startedAt: 1 });
+    // A second stall: the build already went back to the queue once.
+    await t.db.patch(build.runId, { startedAt: 1, attempt: 2 });
     const sweep = await t.call<{ released: number }>(releaseStuckRuns, {});
     assert.equal(sweep.released, 1);
     const run = () => rowOf(t, build.runId);
@@ -492,7 +493,7 @@ describe('cursor build hold and agent lock', () => {
       agentId: 'bc_abc12345',
       agentUrl: 'https://cursor.com/agents/bc_abc12345',
     });
-    await t.db.patch(build.runId, { startedAt: 1 });
+    await t.db.patch(build.runId, { startedAt: 1, attempt: 2 });
     await t.call(releaseStuckRuns, {});
     const old = rowOf(t, build.runId);
     assert.equal(old.status, 'failed');
@@ -1038,8 +1039,8 @@ describe('retry does not overlap the run it replaces', () => {
     const first = await claim(t);
     assert.equal(first.kind, 'task');
     assert.equal(first.task?.id, taskIds[0]);
-    // A long Claude session: the runner makes no call for 30 minutes and the sweep releases the run.
-    await t.db.patch(first.runId, { startedAt: 1 });
+    // A long Claude session: the runner makes no call for 30 minutes, a second time, and the sweep releases the run.
+    await t.db.patch(first.runId, { startedAt: 1, attempt: 2 });
     await t.call(releaseStuckRuns, {});
     const run = () => rowOf(t, first.runId);
     assert.equal(run().status, 'cancelled');
@@ -1071,7 +1072,7 @@ describe('retry does not overlap the run it replaces', () => {
   it('frees the lease when the runner is seen idle, or when the grace window passes', async () => {
     const { t, milestoneId, taskIds } = buildingClaude();
     const first = await claim(t);
-    await t.db.patch(first.runId, { startedAt: 1 });
+    await t.db.patch(first.runId, { startedAt: 1, attempt: 2 });
     await t.call(releaseStuckRuns, {});
     await assert.rejects(() => retry(t, milestoneId, taskIds[0]), refusedWith(RETRY_RUN_WINDING_DOWN));
     // The runner asks for work again, so it is not working on the old run.
@@ -1087,7 +1088,7 @@ describe('retry does not overlap the run it replaces', () => {
     // A runner that never comes back: the lease ends on its own after the grace window.
     const dead = buildingClaude();
     const lost = await claim(dead.t);
-    await dead.t.db.patch(lost.runId, { startedAt: 1 });
+    await dead.t.db.patch(lost.runId, { startedAt: 1, attempt: 2 });
     await dead.t.call(releaseStuckRuns, {});
     await assert.rejects(() => retry(dead.t, dead.milestoneId, dead.taskIds[0]), refusedWith(RETRY_RUN_WINDING_DOWN));
     await dead.t.db.patch(lost.runId, { endedAt: Date.now() - RUN_LEASE_GRACE_MS - 1 });

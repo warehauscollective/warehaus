@@ -7,10 +7,8 @@ import { describe, it, mock } from 'node:test';
 import {
   ASSIST_EFFORT,
   ASSIST_MODEL,
-  ASSIST_POLL_MS,
   ASSIST_TIMEOUT_MS,
   assistArgs,
-  assistLoop,
   assistOutcome,
   runAssist,
 } from './assist.mjs';
@@ -147,134 +145,12 @@ describe('runAssist', () => {
     assert.match(outcome.error, /within 110 seconds/);
     assert.deepEqual(dirs.removed, dirs.made);
     t.mock.timers.reset();
-
-    // The loop posts that error back for the job.
-    const reports = [];
-    let claims = 0;
-    await assistLoop({
-      claim: async () => ({ job: claims++ === 0 ? JOB : null }),
-      run: async () => outcome,
-      report: async (body) => reports.push(body),
-      sleep: async () => {},
-      stopped: () => claims >= 2,
-    });
-    assert.deepEqual(reports, [{ jobId: 'j1', error: outcome.error }]);
   });
 });
 
 describe('assistOutcome', () => {
   it('reads the text from the JSON result', () => {
     assert.deepEqual(assistOutcome({ code: 0, out: result('  Done when: x  '), err: '' }), { text: 'Done when: x' });
-  });
-});
-
-describe('assistLoop', () => {
-  it('polls every 4 seconds when there is nothing to do', async () => {
-    assert.equal(ASSIST_POLL_MS, 4_000);
-    const sleeps = [];
-    let claims = 0;
-    await assistLoop({
-      claim: async () => {
-        claims += 1;
-        return { job: null };
-      },
-      run: async () => assert.fail('nothing to run'),
-      report: async () => assert.fail('nothing to report'),
-      sleep: async (ms) => sleeps.push(ms),
-      stopped: () => claims >= 3,
-    });
-    assert.deepEqual(sleeps, [4_000, 4_000, 4_000]);
-  });
-
-  it('keeps polling and running assist jobs while every run slot is busy', async () => {
-    // The run slots are full: a build holds the only one. The assist loop knows nothing of them.
-    const slots = { size: 1, running: 1, free: () => false };
-    const reports = [];
-    let claims = 0;
-    await assistLoop({
-      claim: async () => {
-        claims += 1;
-        return { job: claims % 2 === 1 ? { ...JOB, jobId: `j${claims}` } : null };
-      },
-      run: async () => ({ text: 'Done when lines' }),
-      report: async (body) => reports.push(body),
-      sleep: async () => {},
-      stopped: () => claims >= 6,
-    });
-    assert.equal(slots.free(), false);
-    assert.equal(claims, 6);
-    assert.deepEqual(reports.map((body) => body.jobId), ['j1', 'j3', 'j5']);
-  });
-
-  it('runs one job at a time', async () => {
-    let running = 0;
-    let most = 0;
-    let claims = 0;
-    await assistLoop({
-      claim: async () => ({ job: { ...JOB, jobId: `j${++claims}` } }),
-      run: async () => {
-        running += 1;
-        most = Math.max(most, running);
-        await new Promise((done) => setImmediate(done));
-        running -= 1;
-        return { text: 'ok' };
-      },
-      report: async () => {},
-      sleep: async () => {},
-      stopped: () => claims >= 4,
-    });
-    assert.equal(most, 1);
-  });
-
-  it('does not poll while the runner is paused', async () => {
-    let paused = true;
-    let claims = 0;
-    let sleeps = 0;
-    let claimsWhilePaused = null;
-    await assistLoop({
-      claim: async () => {
-        claims += 1;
-        return { job: null };
-      },
-      run: async () => ({ text: '' }),
-      report: async () => {},
-      sleep: async () => {
-        sleeps += 1;
-        if (sleeps === 5) {
-          claimsWhilePaused = claims;
-          paused = false;
-        }
-      },
-      paused: () => paused,
-      stopped: () => claims >= 1,
-    });
-    assert.equal(claimsWhilePaused, 0);
-    assert.equal(claims, 1);
-  });
-
-  it('posts an error when the run throws, and keeps going after a failed claim or report', async () => {
-    const errors = [];
-    const reports = [];
-    let claims = 0;
-    await assistLoop({
-      claim: async () => {
-        claims += 1;
-        if (claims === 1) throw Object.assign(new Error('offline'), { status: 503 });
-        return { job: claims === 2 ? JOB : null };
-      },
-      run: async () => {
-        throw new Error('boom');
-      },
-      report: async (body) => {
-        reports.push(body);
-        throw new Error('report failed');
-      },
-      sleep: async () => {},
-      onError: (error) => errors.push(error.message),
-      stopped: () => claims >= 3,
-    });
-    assert.deepEqual(reports, [{ jobId: 'j1', error: 'boom' }]);
-    assert.deepEqual(errors, ['offline', 'report failed']);
   });
 });
 

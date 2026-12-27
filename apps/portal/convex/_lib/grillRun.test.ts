@@ -122,7 +122,11 @@ describe('claiming a grilling turn', () => {
     const work = await claim(t, { grilling: undefined });
     assert.equal(work.kind, 'none');
     assert.equal(rowOf(t, sessionId).status, 'queued');
-    assert.deepEqual(t.rows('agentRuns'), []);
+    // Only the queued job (ADR-0015) is there: no run started.
+    assert.deepEqual(
+      t.rows('agentRuns').map((row) => [row.kind, row.status, row.grillSessionId]),
+      [['grilling', 'queued', sessionId]],
+    );
   });
 
   it('hands nothing to a runner that does not serve the project', async () => {
@@ -365,10 +369,10 @@ describe('a grilling turn that does not finish', () => {
     assert.equal(released.ok, true);
     assert.equal(rowOf(t, sessionId).status, 'queued');
     assert.equal(rowOf(t, sessionId).runId, undefined);
-    assert.equal(rowOf(t, work.runId!).status, 'cancelled');
+    assert.deepEqual([rowOf(t, work.runId!).status, rowOf(t, work.runId!).attempt], ['queued', 1]);
     const next = await claim(t);
     assert.equal(next.kind, 'grilling');
-    assert.notEqual(next.runId, work.runId);
+    assert.equal(next.runId, work.runId);
   });
 
   it('puts the session back in the queue when the stuck sweep closes its run, with no Ask', async () => {
@@ -377,12 +381,19 @@ describe('a grilling turn that does not finish', () => {
     const work = await claim(t);
     await t.db.patch(work.runId as never, { aliveAt: Date.now() - RUN_SILENT_BLOCK_AFTER_MS - 1_000 });
     await t.call(releaseStuckRuns, {});
-    assert.equal(rowOf(t, work.runId!).status, 'cancelled');
+    assert.deepEqual([rowOf(t, work.runId!).status, rowOf(t, work.runId!).attempt], ['queued', 2]);
     assert.equal(rowOf(t, sessionId).status, 'queued');
     assert.deepEqual(
       t.rows('milestoneNotes').filter((note) => note.open === true),
       [],
     );
+    // A second stall fails the session, so no claim takes it again.
+    const again = await claim(t);
+    assert.equal(again.runId, work.runId);
+    await t.db.patch(again.runId as never, { aliveAt: Date.now() - RUN_SILENT_BLOCK_AFTER_MS - 1_000 });
+    await t.call(releaseStuckRuns, {});
+    assert.equal(rowOf(t, work.runId!).status, 'cancelled');
+    assert.equal(rowOf(t, sessionId).status, 'failed');
   });
 });
 

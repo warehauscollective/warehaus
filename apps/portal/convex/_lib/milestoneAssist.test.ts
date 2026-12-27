@@ -13,6 +13,7 @@ import {
   NO_RUNNER_READY,
   RUNNER_NEEDS_UPDATE,
   assistPrompt,
+  assistJobStatus,
   assistReadiness,
   assistReadinessMessage,
   authorizeMilestoneAssist,
@@ -177,10 +178,26 @@ describe('assistReadiness', () => {
     assert.equal(assistReadiness([fresh, { ...fresh, assist: false }], now), 'needs_update');
   });
 
-  it('ready when any ready runner takes assist jobs', () => {
-    assert.equal(assistReadiness([fresh, { ...fresh, assist: true }], now), 'ready');
+  it('ready when any ready runner takes assist jobs from the queue', () => {
+    assert.equal(assistReadiness([fresh, { ...fresh, assist: true, protocolVersion: 11 }], now), 'ready');
     // A paused runner that takes assist does not make an unpaused old one ready.
-    assert.equal(assistReadiness([fresh, { ...fresh, assist: true, pausedAt: 1 }], now), 'needs_update');
+    assert.equal(assistReadiness([fresh, { ...fresh, assist: true, protocolVersion: 11, pausedAt: 1 }], now), 'needs_update');
+  });
+
+  it('needs update when the runner takes assist but still claims by scanning (protocol 10)', () => {
+    assert.equal(assistReadiness([{ ...fresh, assist: true, protocolVersion: 10 }], now), 'needs_update');
+    assert.equal(assistReadiness([{ ...fresh, assist: true }], now), 'needs_update');
+  });
+});
+
+describe('assistJobStatus', () => {
+  it('maps the queue row to the form status', () => {
+    assert.equal(assistJobStatus({ status: 'queued' }), 'queued');
+    assert.equal(assistJobStatus({ status: 'running' }), 'running');
+    assert.equal(assistJobStatus({ status: 'succeeded' }), 'done');
+    assert.equal(assistJobStatus({ status: 'failed' }), 'failed');
+    assert.equal(assistJobStatus({ status: 'cancelled' }), 'cancelled');
+    assert.equal(assistJobStatus({ status: 'cancelled', assist: { expired: true } }), 'expired');
   });
 });
 
@@ -236,7 +253,7 @@ describe('milestoneAssist source', () => {
 
   it('checks a runner is ready before inserting a job', () => {
     const check = source.indexOf('if (notReady) throw new ConvexError(notReady)');
-    const insert = source.indexOf("ctx.db.insert('assistJobs'");
+    const insert = source.indexOf("ctx.db.insert('agentRuns'");
     assert.ok(check > 0 && insert > check);
     assert.match(source, /runAfter\(ASSIST_TIMEOUT_MS, internal\.milestoneAssist\.expire/);
   });

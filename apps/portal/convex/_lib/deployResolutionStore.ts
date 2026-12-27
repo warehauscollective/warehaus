@@ -8,6 +8,7 @@
 import type { Doc, Id } from '../_generated/dataModel';
 import type { MutationCtx, QueryCtx } from '../_generated/server';
 import { agentRepo } from './agentRun';
+import { syncDeployResolveJob } from './runQueue';
 import { pullNumberFromUrl, type DeployResolutionView } from './deployClaude';
 import { deployFailureLine, deployTargetFor, deployedCommitOf, runTargets, stepsDoneOf, storedFailureReason } from './deploy';
 
@@ -35,7 +36,7 @@ export async function deployResolutionView(ctx: QueryCtx, deploy: Doc<'deployRun
   return {
     status: last.status,
     requestedAt: last.requestedAt,
-    runner: run ? { id: run.runnerId, startedAt: run.startedAt } : null,
+    runner: run?.runnerId ? { id: run.runnerId, startedAt: run.startedAt } : null,
     tookMs: run?.endedAt != null ? run.endedAt - run.startedAt : null,
     category: last.category ?? null,
     summary: last.summary ?? null,
@@ -55,10 +56,12 @@ export async function deployResolutionView(ctx: QueryCtx, deploy: Doc<'deployRun
 /** Closes a resolution with no diagnosis, so no claim takes it again. Staff can ask again. */
 export async function failResolution(ctx: MutationCtx, resolution: Doc<'deployResolutions'>, reason: string, now: number): Promise<void> {
   await ctx.db.patch(resolution._id, { status: 'failed', failure: reason, updatedAt: now });
+  // A queued diagnosis that fails here leaves no job behind.
+  if (resolution.status === 'queued') await syncDeployResolveJob(ctx, { ...resolution, status: 'failed' }, now);
 }
 
 /** The deploy run and project behind a resolution. One that can no longer be diagnosed is failed here and null comes back. */
-async function resolutionRows(ctx: MutationCtx, resolution: Doc<'deployResolutions'>, now: number) {
+export async function resolutionRows(ctx: MutationCtx, resolution: Doc<'deployResolutions'>, now: number) {
   const deploy = await ctx.db.get(resolution.runId);
   const project = await ctx.db.get(resolution.projectId);
   const target = project ? deployTargetFor(project.agentRepo) : null;
@@ -152,5 +155,6 @@ export async function requeueDeployResolution(ctx: MutationCtx, run: Doc<'agentR
   const resolution = await runResolution(ctx, run);
   if (!resolution) return false;
   await ctx.db.patch(resolution._id, { status: 'queued', agentRunId: undefined, updatedAt: now });
+  await syncDeployResolveJob(ctx, { ...resolution, status: 'queued' }, now);
   return true;
 }

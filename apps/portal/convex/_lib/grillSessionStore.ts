@@ -16,6 +16,7 @@ import {
   type GrillAnswer,
 } from './grillSession';
 import { startGrilling } from './milestoneGrillStore';
+import { syncGrillJobOf } from './runQueue';
 
 export type GrillTarget = { kind: 'milestone'; milestoneId: Id<'milestones'> } | { kind: 'project'; projectId: Id<'projects'> };
 
@@ -105,6 +106,8 @@ export async function startSession(
     createdAt: now,
     updatedAt: now,
   });
+  // The runner job for the first round (ADR-0015).
+  await syncGrillJobOf(ctx, sessionId, now);
   return { ok: true, sessionId, created: true };
 }
 
@@ -134,6 +137,7 @@ export async function nextRound(
   const decision = nextRoundDecision(session);
   if (!decision.ok) return decision;
   await ctx.db.patch(session._id, { status: decision.status, updatedAt: now });
+  await syncGrillJobOf(ctx, session._id, now);
   return { ok: true, wrote: true };
 }
 
@@ -152,6 +156,7 @@ export async function requestFinish(
   const decision = requestFinishDecision(session);
   if (!decision.ok) return decision;
   await ctx.db.patch(session._id, { status: decision.status, finishRequested: decision.finishRequested, updatedAt: now });
+  await syncGrillJobOf(ctx, session._id, now);
   return { ok: true, wrote: true };
 }
 
@@ -174,5 +179,6 @@ export async function cancelSession(
     runId: undefined,
     updatedAt: now,
   });
+  await syncGrillJobOf(ctx, session._id, now);
   return { ok: true, wrote: true };
 }

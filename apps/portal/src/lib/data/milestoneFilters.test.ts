@@ -305,7 +305,7 @@ describe('milestoneFilterResult on the project page fixtures', () => {
   const clientList = load('client');
   /** The tiles the page draws: list groups and board columns come from the same groups. */
   const drawn = <T extends MilestoneFilterRow>(matches: T[], staff: boolean) =>
-    groupMilestones(matches, staff).flatMap((group) => group.milestones);
+    groupMilestones(matches).flatMap((group) => group.milestones);
 
   it('has fixtures with more than one status and type, for staff and a client', () => {
     for (const list of [staffList, clientList]) {
@@ -331,7 +331,7 @@ describe('milestoneFilterResult on the project page fixtures', () => {
       assert.ok(tiles.every((milestone) => milestone.status === 'Building'));
       assert.equal(tiles.length, list.filter((milestone) => milestone.status === 'Building').length);
       // No Done group or column when nothing Shipped matches.
-      assert.ok(!groupMilestones(result.matches, staff).some((group) => group.id === 'shipped'));
+      assert.ok(!groupMilestones(result.matches).some((group) => group.id === 'shipped'));
     }
   });
 
@@ -404,4 +404,27 @@ describe('milestoneFilterResult on the project page fixtures', () => {
     assert.ok(hidden && !result.matches.some((milestone) => milestone.id === hidden.id));
     assert.equal(staffList.find((milestone) => milestone.id === hidden.id), hidden);
   });
+});
+
+describe('milestoneFilterResult keeps creation order', () => {
+  const open = (rows: Row[], staff: boolean) =>
+    groupMilestones(milestoneFilterResult(rows, emptyMilestoneListView(), staff).matches).map((group) => [
+      group.id,
+      group.milestones.map((row) => row.id),
+    ]);
+  const created: Row[] = [
+    { id: 'A', status: 'Building', workType: 'build', approval: 'unreviewed' },
+    { id: 'B', status: 'Ready to Ship', workType: 'build', approval: 'unreviewed' },
+    { id: 'C', status: 'Idea', workType: 'build', approval: 'unreviewed' },
+  ];
+  const approved = created.map((row): Row => (row.id === 'B' ? { ...row, approval: 'approved' } : row));
+  const aReady = approved.map((row): Row => (row.id === 'A' ? { ...row, status: 'Ready to Ship' } : row));
+
+  for (const staff of [true, false]) {
+    it(`groups A, B, C in creation order before and after approval and a Status move (${staff ? 'staff' : 'client'})`, () => {
+      for (const rows of [created, approved, aReady]) {
+        assert.deepEqual(open(rows, staff), [['progress', ['A', 'B', 'C']]]);
+      }
+    });
+  }
 });

@@ -60,6 +60,7 @@ import {
   stopRunDecision,
   stoppedReason,
   type BlockedCause,
+  type RunMode,
   runAgentPatch,
   USAGE_RUN_SCAN,
   addUsage,
@@ -68,6 +69,7 @@ import {
   type UsageTotals,
   FEED_RUNS,
   LOCAL_PREVIEW_DEFAULT,
+  runnerOf,
 } from './_lib/agentRun';
 import { runRows } from './_lib/runRows';
 import {
@@ -121,7 +123,7 @@ import {
 import { recordRunnerGrilling, registeredRunners, runnerAssistPatch, sweepExpiredPairings } from './_lib/runnerRegistryStore';
 import { runnerAppUpdatePatch, runnerAppUpdateValidator } from './_lib/runnerAppUpdate';
 import { runnerUsageLimitsValidator } from './_lib/runnerUsageLimits';
-import { RUNNER_PROTOCOL_MIN, STOP_RUN_PROTOCOL, deployDiagnosis, designCheckReport, isCursorKeyBlock } from '@warehaus/runner-protocol';
+import { JOB_QUEUE_PROTOCOL, RUNNER_PROTOCOL_MIN, STOP_RUN_PROTOCOL, deployDiagnosis, designCheckReport, isCursorKeyBlock } from '@warehaus/runner-protocol';
 import { aliveWriteDue } from './_lib/buildRun';
 import { PRODUCTION_DEPLOYMENT } from './_lib/reviewPreview';
 import { uniqueMilestoneBranch } from './_lib/milestoneBranchStore';
@@ -133,12 +135,34 @@ import { readAgentContext, type ReadAgentContextArgs } from './_lib/agentContext
 import { pendingBranchCleanups, reportBranchCleanup } from './_lib/branchCleanupStore';
 import { GRILL_DEFAULT_FAILURE, GRILL_NOT_A_GRILL, readGrillReport, savedCounts } from './_lib/grillRun';
 import { openDeployStepsAsk } from './_lib/deployFix';
-import { deployResolvePayload, failResolution, nextDeployResolution, requeueDeployResolution, runResolution } from './_lib/deployResolutionStore';
+import { deployResolvePayload, failResolution, nextDeployResolution, requeueDeployResolution, resolutionRows, runResolution } from './_lib/deployResolutionStore';
 import { failLostTarget, grillSessionPayload, grillTargetRows, requeueGrillSession, writeGrillSaves } from './_lib/grillRunStore';
 import { SESSION_NOT_RUNNING, addRoundDecision, failSessionDecision, finishSessionDecision } from './_lib/grillSession';
 import { recordRunnerSetup } from './_lib/runnerSetupAskStore';
 import { applyTaskChangeBatch, applyTaskChanges, type TaskChange, type TaskChangeCause } from './_lib/taskChange';
-import { sweepBuildingMilestones } from './_lib/milestoneReconciler';
+import { refreshBuildJob, sweepBuildingMilestones } from './_lib/milestoneReconciler';
+import { REPORT_OLD_ATTEMPT } from './_lib/jobReport';
+import {
+  dropQueuedJobs,
+  startQueuedRun,
+  syncDeployResolveJob,
+  requeueRun,
+  stallRequeues,
+  syncGrillJob,
+  syncGrillJobOf,
+  syncPlanningJob,
+  type JobKind,
+} from './_lib/runQueue';
+import {
+  QUEUE_CLAIM_PER_KIND,
+  claimableKinds,
+  jobReady,
+  jobRunnable,
+  kindRunnable,
+  runnerTools,
+  usageHeldTools,
+  type JobTool,
+} from './_lib/queueClaim';
 
 /** Building milestones looked at for one claim. Oldest first. */
 const CLAIM_MILESTONE_SCAN = 25;
@@ -403,8 +427,9 @@ export const touchRunner = internalMutation({
  * Signs of life (protocol 4). Each run id the runner says it holds, that is
  * its own and still running, gets `aliveAt`, at most once a minute. A point
  * read per id, capped at the runner's slots, so this stays a few reads.
- * Returns the held runs staff stopped (Stop run), from the same reads: the
- * runner still works them and has to be told.
+ * Returns the held runs staff stopped (Stop run), and held runs the stuck
+ * sweep sent back to the queue, from the same reads: the runner still works
+ * them and has to be told.
  */
 async function markRunsAlive(ctx: MutationCtx, runnerId: string, runIds: readonly string[], now: number): Promise<string[]> {
   const stopped: string[] = [];
@@ -412,7 +437,12 @@ async function markRunsAlive(ctx: MutationCtx, runnerId: string, runIds: readonl
     const id = ctx.db.normalizeId('agentRuns', raw);
     if (!id) continue;
     const run = await ctx.db.get(id);
-    if (!run || run.runnerId !== runnerId) continue;
+    if (!run) continue;
+    if (run.runnerId !== runnerId) {
+      // The stuck sweep sent the run back to the queue (ADR-0015): it is no longer this runner's to work.
+      if (run.status === 'queued' || run.status === 'running') stopped.push(run._id);
+      continue;
+    }
     if (run.status !== 'running') {
       if (run.stoppedAt != null) stopped.push(run._id);
       continue;
@@ -612,6 +642,10 @@ export const claimNext = internalMutation({
     assist: v.optional(v.boolean()),
     /** Protocol 8: the runner hosts the local preview of a Building milestone it works. */
     localPreviews: v.optional(v.boolean()),
+    /** The runner's protocol. From 11 (ADR-0015) the claim reads the runner job queue; below it, the scanning claim. */
+    protocolVersion: v.optional(v.number()),
+    /** Protocol 11: the agents the runner drives (`claude_code`, `cursor`). Absent means both. */
+    agents: v.optional(v.array(v.string())),
   },
   handler: async (ctx, args) => {
     // The grilling modal reads this to tell staff when no online runner can grill.
@@ -627,21 +661,52 @@ export const claimNext = internalMutation({
       const project = await ctx.db.get(projectId);
       return anyRepo ? agentRepo(project?.agentRepo) != null : projectServedBy(project, repos);
     };
-    const open = await runningRunsFor(ctx, args.runnerId);
+    // Assist runs outside the run slots (ADR-0015 decision 8): it neither fills a slot nor comes back to the runner.
+    const open = (await runningRunsFor(ctx, args.runnerId)).filter((run) => run.kind !== 'assist');
     const decision = openRunDecision({ open: open.map((run) => run._id), held, slots });
     const lost = decision.resume ? open.find((run) => run._id === decision.resume) : undefined;
     if (lost) {
       const payload = await runPayload(ctx, lost);
-      if (payload) return { ok: true as const, resumed: true, ...payload };
+      if (payload) return { ok: true as const, resumed: true, ...payload, ...jobOf(lost) };
       // The task or milestone behind the run is gone. Close it and look again.
       const closedAt = Date.now();
       await ctx.db.patch(lost._id, { status: 'cancelled', endedAt: closedAt, settledAt: closedAt });
     }
     const now = Date.now();
     await settleIdleRunner(ctx, args.runnerId, new Set(held), now);
-    if (decision.full) return { ok: true as const, resumed: false, kind: 'none' as const, reason: RUNNER_BUSY };
     const mode = runMode(args.mode);
+    const runner: ClaimRunner = {
+      runnerId: args.runnerId,
+      mode,
+      signsOfLife: args.signsOfLife === true,
+      localPreviews: args.localPreviews === true,
+      now,
+    };
 
+    if ((args.protocolVersion ?? 0) >= JOB_QUEUE_PROTOCOL) {
+      // Protocol 11 (ADR-0015): the claim reads the queue. Assist runs outside the run slots.
+      const row = await ctx.db
+        .query('agentRunners')
+        .withIndex('by_runnerId', (q) => q.eq('runnerId', args.runnerId))
+        .unique();
+      const tools = runnerTools(args.agents ?? null, usageHeldTools(row?.usageLimits, now));
+      const kinds = claimableKinds({
+        assist: args.assist === true,
+        deployResolve: args.deployResolve === true,
+        grilling: args.grilling === true,
+        designChecks: args.designChecks === true,
+      }).filter((kind) => !decision.full || kind === 'assist');
+      const payload = await claimFromQueue(ctx, runner, { kinds, tools, served });
+      if (payload) {
+        const job = await ctx.db.get(payload.runId);
+        return { ok: true as const, resumed: false, ...payload, ...(job ? jobOf(job) : {}) };
+      }
+      if (decision.full) return { ok: true as const, resumed: false, kind: 'none' as const, reason: RUNNER_BUSY };
+      return { ok: true as const, resumed: false, kind: 'none' as const };
+    }
+
+    // Protocol 10 and older: the scanning claim, kept for one release (ADR-0015 decision 10).
+    if (decision.full) return { ok: true as const, resumed: false, kind: 'none' as const, reason: RUNNER_BUSY };
     const inspected = new Map<string, number>();
     const roomFor = (projectId: string) => (inspected.get(projectId) ?? 0) < CLAIM_PER_PROJECT;
     const noteProject = (projectId: string) => inspected.set(projectId, (inspected.get(projectId) ?? 0) + 1);
@@ -650,19 +715,7 @@ export const claimNext = internalMutation({
       // Production is waiting on a failed deploy, and the diagnosis is short, so it goes first.
       const resolution = await nextDeployResolution(ctx, served, now);
       if (resolution) {
-        const runId = await ctx.db.insert('agentRuns', {
-          orgId: resolution.orgId,
-          deployResolutionId: resolution._id,
-          kind: 'deploy_resolve',
-          runnerId: args.runnerId,
-          tool: 'claude_code',
-          mode,
-          status: 'running',
-          startedAt: now,
-          ...(args.signsOfLife ? { aliveAt: now } : {}),
-        });
-        await ctx.db.patch(resolution._id, { status: 'running', agentRunId: runId, updatedAt: now });
-        const payload = await runPayload(ctx, (await ctx.db.get(runId)) as Doc<'agentRuns'>);
+        const payload = await startDeployResolve(ctx, runner, resolution);
         if (payload) return { ok: true as const, resumed: false, ...payload };
       }
     }
@@ -683,28 +736,7 @@ export const claimNext = internalMutation({
         if (!roomFor(projectId)) continue;
         if (!(await served(projectId))) continue;
         noteProject(projectId);
-        const runId = await ctx.db.insert('agentRuns', {
-          orgId: session.orgId,
-          ...(rows.milestone ? { milestoneId: rows.milestone._id } : {}),
-          grillSessionId: session._id,
-          kind: 'grilling',
-          runnerId: args.runnerId,
-          tool: 'claude_code',
-          mode,
-          status: 'running',
-          startedAt: now,
-          ...(args.signsOfLife ? { aliveAt: now } : {}),
-        });
-        await ctx.db.patch(session._id, { status: 'running', runId, updatedAt: now });
-        await writeEvent(ctx, {
-          orgId: session.orgId,
-          milestoneId: rows.milestone?._id,
-          runId,
-          type: 'run',
-          summary: `Grilling turn started · round ${session.rounds.length + 1} · ${args.runnerId} · ${runToolLabel('claude_code')}`,
-          at: now,
-        });
-        const payload = await runPayload(ctx, (await ctx.db.get(runId)) as Doc<'agentRuns'>);
+        const payload = await startGrilling(ctx, runner, session, rows.milestone);
         if (payload) return { ok: true as const, resumed: false, ...payload };
       }
     }
@@ -718,53 +750,8 @@ export const claimNext = internalMutation({
       if (!roomFor(planning.projectId)) continue;
       if (!(await served(planning.projectId))) continue;
       noteProject(planning.projectId);
-      if (planning.status !== 'Planning') {
-        await ctx.db.patch(planning._id, { planning: undefined, planningReplace: undefined });
-        continue;
-      }
-      if (grillHoldsPlanning(planning)) {
-        // Grilling is open. Finishing it queues the plan again.
-        await ctx.db.patch(planning._id, { planning: undefined });
-        continue;
-      }
-      const existing = await ctx.db
-        .query('tasks')
-        .withIndex('by_orgId_milestoneId', (q) => q.eq('orgId', planning.orgId).eq('milestoneId', planning._id))
-        .first();
-      if (existing && !planning.planningReplace) {
-        // Someone already wrote tasks. Nothing to plan.
-        await ctx.db.patch(planning._id, { planning: undefined });
-        continue;
-      }
-      await ctx.db.patch(planning._id, { planning: 'running', loopChangedAt: now });
-      const runId = await ctx.db.insert('agentRuns', {
-        orgId: planning.orgId,
-        milestoneId: planning._id,
-        kind: 'planning',
-        runnerId: args.runnerId,
-        tool: 'claude_code',
-        mode,
-        status: 'running',
-        startedAt: now,
-        ...(args.signsOfLife ? { aliveAt: now } : {}),
-      });
-      await writeEvent(ctx, {
-        orgId: planning.orgId,
-        milestoneId: planning._id,
-        runId,
-        type: 'planning',
-        summary: `Planning run started · ${args.runnerId} · ${runToolLabel('claude_code')}`,
-        at: now,
-      });
-      return {
-        ok: true as const,
-        resumed: false,
-        kind: 'planning' as const,
-        driver: 'claude_code' as const,
-        runId,
-        milestone: await milestoneContext(ctx, planning, await branchFor(ctx, planning)),
-        context: await claimContext(ctx, 'planning', { milestoneId: planning._id }),
-      };
+      const payload = await startPlanning(ctx, runner, planning);
+      if (payload) return { ok: true as const, resumed: false, ...payload };
     }
 
     if (args.designChecks === true) {
@@ -780,36 +767,8 @@ export const claimNext = internalMutation({
         if ((checked.get(milestone.projectId) ?? 0) >= CLAIM_PER_PROJECT) continue;
         if (!(await served(milestone.projectId))) continue;
         checked.set(milestone.projectId, (checked.get(milestone.projectId) ?? 0) + 1);
-        const runs = await ctx.db
-          .query('agentRuns')
-          .withIndex('by_milestone', (q) => q.eq('milestoneId', milestone._id))
-          .order('desc')
-          .take(DESIGN_CHECK_RUN_SCAN);
-        // Decide from the runs first: a milestone with a run going, or a check that could not run, reads no tasks.
-        if (!designCheckClaim({ milestone, visual: true, runs }).claim) continue;
-        const linked = await loadLinkedTasks(ctx, milestone);
-        if (!linked.ok || !isVisualMilestone(linked.rows.map(loadedTask))) continue;
-        const runId = await ctx.db.insert('agentRuns', {
-          orgId: milestone.orgId,
-          milestoneId: milestone._id,
-          kind: 'design_check',
-          runnerId: args.runnerId,
-          tool: 'claude_code',
-          mode,
-          status: 'running',
-          startedAt: now,
-          ...(args.signsOfLife ? { aliveAt: now } : {}),
-        });
-        await writeEvent(ctx, {
-          orgId: milestone.orgId,
-          milestoneId: milestone._id,
-          runId,
-          type: 'run',
-          summary: designCheckStartedLine(args.runnerId),
-          at: now,
-        });
-        const payload = await runPayload(ctx, (await ctx.db.get(runId)) as Doc<'agentRuns'>);
-        if (payload) return { ok: true as const, resumed: false, ...payload };
+        const started = await startDesignCheck(ctx, runner, milestone);
+        if ('payload' in started && started.payload) return { ok: true as const, resumed: false, ...started.payload };
       }
     }
 
@@ -823,96 +782,426 @@ export const claimNext = internalMutation({
       if (!roomFor(milestone.projectId)) continue;
       if (!(await served(milestone.projectId))) continue;
       noteProject(milestone.projectId);
-      const project = await ctx.db.get(milestone.projectId);
-      const driver = buildAgent(project?.agentDriver);
-      // One task run per milestone at a time. Two runners never push to the same branch.
-      const busy = await ctx.db
-        .query('agentRuns')
-        .withIndex('by_milestone_status', (q) => q.eq('milestoneId', milestone._id).eq('status', 'running'))
-        .first();
-      if (busy) continue;
-      const claim = await loadClaimableTasks(ctx, milestone);
-      if (!claim.ok) continue;
-      if (driver === 'cursor') {
-        const open = claim.openBuild;
-        if (open.length === 0) continue;
-        const recent = await ctx.db
-          .query('agentRuns')
-          .withIndex('by_milestone', (q) => q.eq('milestoneId', milestone._id))
-          .order('desc')
-          .take(10);
-        if (recent.some((run) => run.kind === 'build' && run.status === 'failed')) continue;
-        // The stuck sweep closed the last build but nobody saw its cloud agent
-        // stop. Follow that agent. A second one would push to the same branch.
-        const resume = cursorAgentToResume(recent);
-        const followed = resume ? recent.find((run) => run.kind === 'build' && run.externalId === resume.externalId) : undefined;
-        const runId = await ctx.db.insert('agentRuns', {
-          orgId: milestone.orgId,
-          milestoneId: milestone._id,
-          kind: 'build',
-          runnerId: args.runnerId,
-          tool: 'cursor',
-          mode,
-          status: 'running',
-          startedAt: now,
-          ...(args.signsOfLife ? { aliveAt: now } : {}),
-          ...(resume ? { externalId: resume.externalId } : {}),
-          ...(resume?.externalUrl ? { externalUrl: resume.externalUrl } : {}),
-          agentStartedAt: followed ? (followed.agentStartedAt ?? followed.startedAt) : now,
-        });
-        await writeEvent(ctx, {
-          orgId: milestone.orgId,
-          milestoneId: milestone._id,
-          runId,
-          type: 'run',
-          summary: resume
-            ? `Cursor agent picked up again · ${args.runnerId} · ${open.length} tasks`
-            : `Cursor agent started · ${args.runnerId} · ${open.length} tasks`,
-          at: now,
-        });
-        await claimLocalPreview(ctx, milestone, args.runnerId, args.localPreviews === true);
-        // The Cursor agent takes every open build task in one change.
-        const claimed = await applyTaskChangeBatch(
-          ctx,
-          open.map(({ doc: task }) => ({ task, changes: claimChanges(args.runnerId, now) })),
-          { actor: 'runner', cause: 'runner', actorId: `runner:${args.runnerId}`, at: now },
-        );
-        if (!claimed.ok) throw new Error(`Cursor build claim refused: ${claimed.error}`);
-        const payload = await runPayload(ctx, (await ctx.db.get(runId)) as Doc<'agentRuns'>);
-        if (payload) return { ok: true as const, resumed: false, ...payload };
-        continue;
-      }
-      if (!claim.nextClaimable) continue;
-      const task = claim.nextClaimable.doc;
-      if (!(await changeRunTask(ctx, task, claimChanges(args.runnerId, now), 'runner', `runner:${args.runnerId}`, now))) continue;
-      await claimLocalPreview(ctx, milestone, args.runnerId, args.localPreviews === true);
-      const runId = await ctx.db.insert('agentRuns', {
-        orgId: milestone.orgId,
-        milestoneId: milestone._id,
-        taskId: task._id,
-        kind: 'task',
-        runnerId: args.runnerId,
-        tool: 'claude_code',
-        mode,
-        status: 'running',
-        startedAt: now,
-        ...(args.signsOfLife ? { aliveAt: now } : {}),
-      });
-      const order = String((task.milestoneOrder ?? 0) + 1).padStart(2, '0');
-      await writeEvent(ctx, {
-        orgId: milestone.orgId,
-        milestoneId: milestone._id,
-        runId,
-        type: 'run',
-        summary: `Run started · task ${order} ${task.name} · ${args.runnerId} · ${runToolLabel('claude_code')}`,
-        at: now,
-      });
-      const payload = await runPayload(ctx, (await ctx.db.get(runId)) as Doc<'agentRuns'>);
+      const payload = await startBuild(ctx, runner, milestone);
       if (payload) return { ok: true as const, resumed: false, ...payload };
     }
     return { ok: true as const, resumed: false, kind: 'none' as const };
   },
 });
+
+/**
+ * What a protocol 11 runner sends back on `/agent/report` (ADR-0015 decision
+ * 9): the job, and which try of it this run is. A run that was never queued
+ * counts as attempt 1.
+ */
+function jobOf(run: Doc<'agentRuns'>) {
+  return { jobId: run._id, attempt: run.attempt ?? 1 };
+}
+
+/** The runner a claim starts work for. */
+type ClaimRunner = {
+  runnerId: string;
+  mode: RunMode;
+  signsOfLife: boolean;
+  localPreviews: boolean;
+  now: number;
+};
+
+/** The fields every run a claim starts has. */
+function runningFields(runner: ClaimRunner) {
+  return {
+    runnerId: runner.runnerId,
+    mode: runner.mode,
+    status: 'running' as const,
+    startedAt: runner.now,
+    ...(runner.signsOfLife ? { aliveAt: runner.now } : {}),
+  };
+}
+
+/** Whether a run is going on the milestone. One running job per milestone: two runners never push to the same branch. */
+async function milestoneBusy(ctx: MutationCtx, milestoneId: Id<'milestones'>): Promise<boolean> {
+  const busy = await ctx.db
+    .query('agentRuns')
+    .withIndex('by_milestone_status', (q) => q.eq('milestoneId', milestoneId).eq('status', 'running'))
+    .first();
+  return busy != null;
+}
+
+/** Start the diagnosis of a failed deploy. The caller checked it is queued and served. */
+async function startDeployResolve(ctx: MutationCtx, runner: ClaimRunner, resolution: Doc<'deployResolutions'>) {
+  const runId = await startQueuedRun(ctx, { kind: 'deploy_resolve', deployResolutionId: resolution._id }, {
+    orgId: resolution.orgId,
+    deployResolutionId: resolution._id,
+    kind: 'deploy_resolve',
+    tool: 'claude_code',
+    ...runningFields(runner),
+  });
+  await ctx.db.patch(resolution._id, { status: 'running', agentRunId: runId, updatedAt: runner.now });
+  return runPayload(ctx, (await ctx.db.get(runId)) as Doc<'agentRuns'>);
+}
+
+/** Start a grilling turn on a queued session. The caller checked its target and repository. */
+async function startGrilling(
+  ctx: MutationCtx,
+  runner: ClaimRunner,
+  session: Doc<'grillSessions'>,
+  milestone: Doc<'milestones'> | null | undefined,
+) {
+  const runId = await startQueuedRun(ctx, { kind: 'grilling', grillSessionId: session._id, ...(milestone ? { milestoneId: milestone._id } : {}) }, {
+    orgId: session.orgId,
+    ...(milestone ? { milestoneId: milestone._id } : {}),
+    grillSessionId: session._id,
+    kind: 'grilling',
+    tool: 'claude_code',
+    ...runningFields(runner),
+  });
+  await ctx.db.patch(session._id, { status: 'running', runId, updatedAt: runner.now });
+  await writeEvent(ctx, {
+    orgId: session.orgId,
+    milestoneId: milestone?._id,
+    runId,
+    type: 'run',
+    summary: `Grilling turn started · round ${session.rounds.length + 1} · ${runner.runnerId} · ${runToolLabel('claude_code')}`,
+    at: runner.now,
+  });
+  return runPayload(ctx, (await ctx.db.get(runId)) as Doc<'agentRuns'>);
+}
+
+/**
+ * Start the planning run of a milestone with a plan queued. Null, with the
+ * queue put right, when there is nothing to plan any more: it left Planning,
+ * grilling is open, or tasks were written meanwhile.
+ */
+async function startPlanning(ctx: MutationCtx, runner: ClaimRunner, planning: Doc<'milestones'>) {
+  const now = runner.now;
+  if (planning.status !== 'Planning') {
+    await ctx.db.patch(planning._id, { planning: undefined, planningReplace: undefined });
+    await syncPlanningJob(ctx, { ...planning, planning: undefined }, now);
+    return null;
+  }
+  if (grillHoldsPlanning(planning)) {
+    // Grilling is open. Finishing it queues the plan again.
+    await ctx.db.patch(planning._id, { planning: undefined });
+    await syncPlanningJob(ctx, { ...planning, planning: undefined }, now);
+    return null;
+  }
+  const existing = await ctx.db
+    .query('tasks')
+    .withIndex('by_orgId_milestoneId', (q) => q.eq('orgId', planning.orgId).eq('milestoneId', planning._id))
+    .first();
+  if (existing && !planning.planningReplace) {
+    // Someone already wrote tasks. Nothing to plan.
+    await ctx.db.patch(planning._id, { planning: undefined });
+    await syncPlanningJob(ctx, { ...planning, planning: undefined }, now);
+    return null;
+  }
+  await ctx.db.patch(planning._id, { planning: 'running', loopChangedAt: now });
+  const runId = await startQueuedRun(ctx, { kind: 'planning', milestoneId: planning._id }, {
+    orgId: planning.orgId,
+    milestoneId: planning._id,
+    kind: 'planning',
+    tool: 'claude_code',
+    ...runningFields(runner),
+  });
+  await writeEvent(ctx, {
+    orgId: planning.orgId,
+    milestoneId: planning._id,
+    runId,
+    type: 'planning',
+    summary: `Planning run started · ${runner.runnerId} · ${runToolLabel('claude_code')}`,
+    at: now,
+  });
+  return {
+    kind: 'planning' as const,
+    driver: 'claude_code' as const,
+    runId,
+    milestone: await milestoneContext(ctx, planning, await branchFor(ctx, planning)),
+    context: await claimContext(ctx, 'planning', { milestoneId: planning._id }),
+  };
+}
+
+/**
+ * Start the design check of a milestone waiting at Ready to Ship, or say why
+ * not: `busy` while a run goes on it, else a reason it will not run at all.
+ */
+async function startDesignCheck(
+  ctx: MutationCtx,
+  runner: ClaimRunner,
+  milestone: Doc<'milestones'>,
+): Promise<{ payload: Awaited<ReturnType<typeof runPayload>> } | { why: 'not_pending' | 'busy' | 'could_not_run' | 'not_visual' }> {
+  const runs = await ctx.db
+    .query('agentRuns')
+    .withIndex('by_milestone', (q) => q.eq('milestoneId', milestone._id))
+    .order('desc')
+    .take(DESIGN_CHECK_RUN_SCAN);
+  // Decide from the runs first: a milestone with a run going, or a check that could not run, reads no tasks.
+  const decided = designCheckClaim({ milestone, visual: true, runs });
+  if (!decided.claim) return { why: decided.why === 'not_visual' ? 'not_visual' : decided.why };
+  const linked = await loadLinkedTasks(ctx, milestone);
+  if (!linked.ok || !isVisualMilestone(linked.rows.map(loadedTask))) return { why: 'not_visual' };
+  const runId = await startQueuedRun(ctx, { kind: 'design_check', milestoneId: milestone._id }, {
+    orgId: milestone.orgId,
+    milestoneId: milestone._id,
+    kind: 'design_check',
+    tool: 'claude_code',
+    ...runningFields(runner),
+  });
+  await writeEvent(ctx, {
+    orgId: milestone.orgId,
+    milestoneId: milestone._id,
+    runId,
+    type: 'run',
+    summary: designCheckStartedLine(runner.runnerId),
+    at: runner.now,
+  });
+  return { payload: await runPayload(ctx, (await ctx.db.get(runId)) as Doc<'agentRuns'>) };
+}
+
+/**
+ * Start a Building milestone's build: the next task from the Milestone task
+ * set (run order and design gate) for Claude Code, or every open build task
+ * for a Cursor agent. Null when nothing can start now.
+ */
+async function startBuild(ctx: MutationCtx, runner: ClaimRunner, milestone: Doc<'milestones'>) {
+  const now = runner.now;
+  const project = await ctx.db.get(milestone.projectId);
+  const driver = buildAgent(project?.agentDriver);
+  // One task run per milestone at a time. Two runners never push to the same branch.
+  if (await milestoneBusy(ctx, milestone._id)) return null;
+  const claim = await loadClaimableTasks(ctx, milestone);
+  if (!claim.ok) return null;
+  if (driver === 'cursor') {
+    const open = claim.openBuild;
+    if (open.length === 0) return null;
+    const recent = await ctx.db
+      .query('agentRuns')
+      .withIndex('by_milestone', (q) => q.eq('milestoneId', milestone._id))
+      .order('desc')
+      .take(10);
+    if (recent.some((run) => run.kind === 'build' && run.status === 'failed')) return null;
+    // The stuck sweep closed or requeued the last build but nobody saw its
+    // cloud agent stop. Follow that agent. A second one would push to the same branch.
+    const requeued = recent.find((run) => run.kind === 'build' && run.status === 'queued' && run.externalId);
+    const resume = requeued?.externalId
+      ? { externalId: requeued.externalId, externalUrl: requeued.externalUrl ?? null }
+      : cursorAgentToResume(recent);
+    const followed = requeued ?? (resume ? recent.find((run) => run.kind === 'build' && run.externalId === resume.externalId) : undefined);
+    const runId = await startQueuedRun(ctx, { kind: 'build', milestoneId: milestone._id }, {
+      orgId: milestone.orgId,
+      milestoneId: milestone._id,
+      kind: 'build',
+      tool: 'cursor',
+      ...runningFields(runner),
+      ...(resume ? { externalId: resume.externalId } : {}),
+      ...(resume?.externalUrl ? { externalUrl: resume.externalUrl } : {}),
+      agentStartedAt: followed ? (followed.agentStartedAt ?? followed.startedAt) : now,
+    });
+    await writeEvent(ctx, {
+      orgId: milestone.orgId,
+      milestoneId: milestone._id,
+      runId,
+      type: 'run',
+      summary: resume
+        ? `Cursor agent picked up again · ${runner.runnerId} · ${open.length} tasks`
+        : `Cursor agent started · ${runner.runnerId} · ${open.length} tasks`,
+      at: now,
+    });
+    await claimLocalPreview(ctx, milestone, runner.runnerId, runner.localPreviews);
+    // The Cursor agent takes every open build task in one change.
+    const claimed = await applyTaskChangeBatch(
+      ctx,
+      open.map(({ doc: task }) => ({ task, changes: claimChanges(runner.runnerId, now) })),
+      { actor: 'runner', cause: 'runner', actorId: `runner:${runner.runnerId}`, at: now },
+    );
+    if (!claimed.ok) throw new Error(`Cursor build claim refused: ${claimed.error}`);
+    return runPayload(ctx, (await ctx.db.get(runId)) as Doc<'agentRuns'>);
+  }
+  if (!claim.nextClaimable) return null;
+  const task = claim.nextClaimable.doc;
+  // The milestone's build job becomes this task run, before the task change:
+  // the reconciler would otherwise drop the queued job, and its attempt with it.
+  const runId = await startQueuedRun(ctx, { kind: 'build', milestoneId: milestone._id }, {
+    orgId: milestone.orgId,
+    milestoneId: milestone._id,
+    taskId: task._id,
+    kind: 'task',
+    tool: 'claude_code',
+    ...runningFields(runner),
+  });
+  if (!(await changeRunTask(ctx, task, claimChanges(runner.runnerId, now), 'runner', `runner:${runner.runnerId}`, now))) {
+    // The task refused the claim: the job goes back as it was, and the reconciler decides whether it stays.
+    const started = await ctx.db.get(runId);
+    if (started) await requeueRun(ctx, started, { attempt: started.attempt ?? 1, at: now });
+    await refreshBuildJob(ctx, milestone._id, now);
+    return null;
+  }
+  await claimLocalPreview(ctx, milestone, runner.runnerId, runner.localPreviews);
+  const order = String((task.milestoneOrder ?? 0) + 1).padStart(2, '0');
+  await writeEvent(ctx, {
+    orgId: milestone.orgId,
+    milestoneId: milestone._id,
+    runId,
+    type: 'run',
+    summary: `Run started · task ${order} ${task.name} · ${runner.runnerId} · ${runToolLabel('claude_code')}`,
+    at: now,
+  });
+  return runPayload(ctx, (await ctx.db.get(runId)) as Doc<'agentRuns'>);
+}
+
+/**
+ * Start an assist job: outside the run slots, no checkout (ADR-0015 decision
+ * 8). The queue row holds the request, and becomes the running run.
+ */
+async function startAssist(
+  ctx: MutationCtx,
+  runner: ClaimRunner,
+  job: Doc<'agentRuns'>,
+  assist: NonNullable<Doc<'agentRuns'>['assist']>,
+) {
+  await ctx.db.patch(job._id, runningFields(runner));
+  return {
+    kind: 'assist' as const,
+    driver: 'claude_code' as const,
+    runId: job._id,
+    job: { jobId: job._id, kind: assist.kind, prompt: assist.prompt },
+  };
+}
+
+type QueuePayload = NonNullable<Awaited<ReturnType<typeof runPayload>>> | NonNullable<Awaited<ReturnType<typeof startPlanning>>> | Awaited<ReturnType<typeof startAssist>>;
+
+/**
+ * The claim from the queue (ADR-0015 decisions 4 and 5). Kinds in claim
+ * order, the runner's own only; per kind the oldest ready jobs, at most
+ * `QUEUE_CLAIM_PER_KIND`. A job on an agent this runner does not drive or is
+ * held off by its usage, on a repository it does not serve, or on a milestone
+ * with a run going is skipped and stays queued. A job whose work is gone is
+ * put right through its kind's queue sync. Milestones are never scanned.
+ */
+async function claimFromQueue(
+  ctx: MutationCtx,
+  runner: ClaimRunner,
+  input: {
+    kinds: readonly JobKind[];
+    tools: ReadonlySet<JobTool>;
+    served: (projectId: Id<'projects'>) => Promise<boolean>;
+  },
+): Promise<QueuePayload | null> {
+  for (const kind of input.kinds) {
+    if (!kindRunnable(kind, input.tools)) continue;
+    const jobs = await ctx.db
+      .query('agentRuns')
+      .withIndex('by_status_kind_readyAt', (q) => q.eq('status', 'queued').eq('kind', kind).lte('readyAt', runner.now))
+      .take(QUEUE_CLAIM_PER_KIND);
+    for (const job of jobs) {
+      if (!jobReady(job, runner.now) || !jobRunnable(job, input.tools)) continue;
+      const payload = await takeQueuedJob(ctx, runner, job, input.served);
+      if (payload) return payload;
+    }
+  }
+  return null;
+}
+
+/** Try one queued job. Null when it is skipped or its work is gone. */
+async function takeQueuedJob(
+  ctx: MutationCtx,
+  runner: ClaimRunner,
+  job: Doc<'agentRuns'>,
+  served: (projectId: Id<'projects'>) => Promise<boolean>,
+): Promise<QueuePayload | null> {
+  const now = runner.now;
+  switch (job.kind) {
+    case 'assist': {
+      // A job with no request (queued before assist moved into the queue) can never run.
+      if (!job.assist) {
+        await ctx.db.delete(job._id);
+        return null;
+      }
+      if (!(await served(job.assist.projectId))) return null;
+      return startAssist(ctx, runner, job, job.assist);
+    }
+    case 'deploy_resolve': {
+      const resolution = job.deployResolutionId ? await ctx.db.get(job.deployResolutionId) : null;
+      if (!resolution || resolution.status !== 'queued') {
+        if (resolution) await syncDeployResolveJob(ctx, resolution, now);
+        else await ctx.db.delete(job._id);
+        return null;
+      }
+      if (!(await served(resolution.projectId))) return null;
+      // A run that moved on or is gone fails the resolution, which drops its job.
+      if (!(await resolutionRows(ctx, resolution, now))) return null;
+      return startDeployResolve(ctx, runner, resolution);
+    }
+    case 'grilling': {
+      const session = job.grillSessionId ? await ctx.db.get(job.grillSessionId) : null;
+      if (!session || session.status !== 'queued') {
+        if (session) await syncGrillJob(ctx, session, now);
+        else await ctx.db.delete(job._id);
+        return null;
+      }
+      const rows = await grillTargetRows(ctx, session);
+      if (!rows) {
+        // Fails the session, which drops its job.
+        await failLostTarget(ctx, session, now);
+        return null;
+      }
+      if (!(await served(rows.project._id))) return null;
+      if (rows.milestone && (await milestoneBusy(ctx, rows.milestone._id))) return null;
+      return startGrilling(ctx, runner, session, rows.milestone);
+    }
+    case 'planning': {
+      const milestone = job.milestoneId ? await ctx.db.get(job.milestoneId) : null;
+      if (!milestone) {
+        await ctx.db.delete(job._id);
+        return null;
+      }
+      if (milestone.archivedAt != null || milestone.planning !== 'queued') {
+        await syncPlanningJob(ctx, milestone, now);
+        return null;
+      }
+      if (!(await served(milestone.projectId))) return null;
+      if (await milestoneBusy(ctx, milestone._id)) return null;
+      return startPlanning(ctx, runner, milestone);
+    }
+    case 'design_check': {
+      const milestone = job.milestoneId ? await ctx.db.get(job.milestoneId) : null;
+      if (!milestone) {
+        await ctx.db.delete(job._id);
+        return null;
+      }
+      if (milestone.archivedAt != null) {
+        await dropQueuedJobs(ctx, { kind: 'design_check', milestoneId: milestone._id });
+        return null;
+      }
+      if (!(await served(milestone.projectId))) return null;
+      const started = await startDesignCheck(ctx, runner, milestone);
+      if ('payload' in started) return started.payload;
+      // Busy waits its turn. Anything else will not run from this job: it leaves the queue.
+      if (started.why !== 'busy') await dropQueuedJobs(ctx, { kind: 'design_check', milestoneId: milestone._id });
+      return null;
+    }
+    case 'build': {
+      const milestone = job.milestoneId ? await ctx.db.get(job.milestoneId) : null;
+      if (!milestone) {
+        await ctx.db.delete(job._id);
+        return null;
+      }
+      if (milestone.status !== 'Building' || milestone.archivedAt != null) {
+        await refreshBuildJob(ctx, milestone._id, now);
+        return null;
+      }
+      if (!(await served(milestone.projectId))) return null;
+      if (await milestoneBusy(ctx, milestone._id)) return null;
+      const payload = await startBuild(ctx, runner, milestone);
+      if (payload) return payload;
+      // Nothing to start: the reconciler's rule decides whether the job stays.
+      await refreshBuildJob(ctx, milestone._id, now);
+      return null;
+    }
+    default:
+      // A running kind (task) is never queued. Leave it for the sweep.
+      return null;
+  }
+}
 
 /**
  * A claim on a Building milestone. A protocol 8 runner becomes the host of
@@ -995,10 +1284,30 @@ export const branchCleanup = internalMutation({
     }),
 });
 
-async function ownedRun(ctx: MutationCtx, runnerId: string, runId: string) {
+/**
+ * The kind of the job a `/agent/report` names, so the route picks its
+ * handler. One read by id. The handler checks the runner and the attempt.
+ */
+export const reportJobKind = internalQuery({
+  args: { jobId: v.string() },
+  handler: async (ctx, args) => {
+    const id = ctx.db.normalizeId('agentRuns', args.jobId);
+    const run = id ? await ctx.db.get(id) : null;
+    return run ? { ok: true as const, kind: run.kind } : failure(404, RUN_NOT_FOUND);
+  },
+});
+
+/**
+ * The run a runner reports on. With `attempt` (the one report route, ADR-0015
+ * decision 9) a report for any other attempt of the job is refused with
+ * `REPORT_OLD_ATTEMPT` before anything is read or written: the job went back
+ * to the queue and another try owns it. The route answers that as ignored.
+ */
+async function ownedRun(ctx: MutationCtx, runnerId: string, runId: string, attempt?: number) {
   const id = ctx.db.normalizeId('agentRuns', runId);
   const run = id ? await ctx.db.get(id) : null;
   if (!run) return failure(404, RUN_NOT_FOUND);
+  if (attempt !== undefined && attempt !== (run.attempt ?? 1)) return failure(409, REPORT_OLD_ATTEMPT);
   if (run.runnerId !== runnerId) return failure(403, RUN_NOT_YOURS);
   return { ok: true as const, run };
 }
@@ -1061,6 +1370,8 @@ export const completeTask = internalMutation({
   args: {
     runnerId: v.string(),
     runId: v.string(),
+    /** Protocol 11 (ADR-0015): the job attempt the report is for. A report for an older attempt is ignored. */
+    attempt: v.optional(v.number()),
     status: v.any(),
     commitSha: v.optional(v.any()),
     reason: v.optional(v.any()),
@@ -1076,7 +1387,7 @@ export const completeTask = internalMutation({
     agent: v.optional(v.any()),
   },
   handler: async (ctx, args) => {
-    const owned = await ownedRun(ctx, args.runnerId, args.runId);
+    const owned = await ownedRun(ctx, args.runnerId, args.runId, args.attempt);
     if (!owned.ok) return owned;
     const { run } = owned;
     if (run.kind !== 'task' || !run.taskId) return failure(400, 'That run is not a task run');
@@ -1179,9 +1490,9 @@ export const completeTask = internalMutation({
  * edit the draft. A repeat for a run that already ended writes nothing.
  */
 export const writePlannedTasks = internalMutation({
-  args: { runnerId: v.string(), runId: v.string(), tasks: v.any(), agent: v.optional(v.any()) },
+  args: { runnerId: v.string(), runId: v.string(), attempt: v.optional(v.number()), tasks: v.any(), agent: v.optional(v.any()) },
   handler: async (ctx, args) => {
-    const owned = await ownedRun(ctx, args.runnerId, args.runId);
+    const owned = await ownedRun(ctx, args.runnerId, args.runId, args.attempt);
     if (!owned.ok) return owned;
     const { run } = owned;
     if (run.kind !== 'planning') return failure(400, PLAN_NOT_PLANNING);
@@ -1262,9 +1573,9 @@ export const writePlannedTasks = internalMutation({
  * It is not put straight back in the queue (ADR-0001, amendment 2026-11-22).
  */
 export const failPlanning = internalMutation({
-  args: { runnerId: v.string(), runId: v.string(), reason: v.optional(v.any()), agent: v.optional(v.any()) },
+  args: { runnerId: v.string(), runId: v.string(), attempt: v.optional(v.number()), reason: v.optional(v.any()), agent: v.optional(v.any()) },
   handler: async (ctx, args) => {
-    const owned = await ownedRun(ctx, args.runnerId, args.runId);
+    const owned = await ownedRun(ctx, args.runnerId, args.runId, args.attempt);
     if (!owned.ok) return owned;
     const { run } = owned;
     if (run.kind !== 'planning') return failure(400, PLAN_NOT_PLANNING);
@@ -1310,9 +1621,9 @@ export const failPlanning = internalMutation({
  * run that already ended writes nothing.
  */
 export const failDesignCheck = internalMutation({
-  args: { runnerId: v.string(), runId: v.string(), reason: v.optional(v.any()), agent: v.optional(v.any()) },
+  args: { runnerId: v.string(), runId: v.string(), attempt: v.optional(v.number()), reason: v.optional(v.any()), agent: v.optional(v.any()) },
   handler: async (ctx, args) => {
-    const owned = await ownedRun(ctx, args.runnerId, args.runId);
+    const owned = await ownedRun(ctx, args.runnerId, args.runId, args.attempt);
     if (!owned.ok) return owned;
     const { run } = owned;
     if (run.kind !== 'design_check') return failure(400, DESIGN_CHECK_NOT_A_CHECK);
@@ -1379,9 +1690,9 @@ export const saveDesignCheckScreenshot = internalMutation({
  * ended writes nothing.
  */
 export const reportDesignCheck = internalMutation({
-  args: { runnerId: v.string(), runId: v.string(), report: v.any(), agent: v.optional(v.any()) },
+  args: { runnerId: v.string(), runId: v.string(), attempt: v.optional(v.number()), report: v.any(), agent: v.optional(v.any()) },
   handler: async (ctx, args) => {
-    const owned = await ownedRun(ctx, args.runnerId, args.runId);
+    const owned = await ownedRun(ctx, args.runnerId, args.runId, args.attempt);
     if (!owned.ok) return owned;
     const { run } = owned;
     if (run.kind !== 'design_check') return failure(400, DESIGN_CHECK_NOT_A_CHECK);
@@ -1458,6 +1769,8 @@ export const reportGrillRound = internalMutation({
   args: {
     runnerId: v.string(),
     runId: v.string(),
+    /** Protocol 11 (ADR-0015): the job attempt the report is for. A report for an older attempt is ignored. */
+    attempt: v.optional(v.number()),
     questions: v.optional(v.any()),
     done: v.optional(v.any()),
     summary: v.optional(v.any()),
@@ -1465,7 +1778,7 @@ export const reportGrillRound = internalMutation({
     agent: v.optional(v.any()),
   },
   handler: async (ctx, args) => {
-    const owned = await ownedRun(ctx, args.runnerId, args.runId);
+    const owned = await ownedRun(ctx, args.runnerId, args.runId, args.attempt);
     if (!owned.ok) return owned;
     const { run } = owned;
     if (run.kind !== 'grilling') return failure(400, GRILL_NOT_A_GRILL);
@@ -1523,9 +1836,9 @@ export const reportGrillRound = internalMutation({
  * run that already ended writes nothing.
  */
 export const failGrilling = internalMutation({
-  args: { runnerId: v.string(), runId: v.string(), reason: v.optional(v.any()), agent: v.optional(v.any()) },
+  args: { runnerId: v.string(), runId: v.string(), attempt: v.optional(v.number()), reason: v.optional(v.any()), agent: v.optional(v.any()) },
   handler: async (ctx, args) => {
-    const owned = await ownedRun(ctx, args.runnerId, args.runId);
+    const owned = await ownedRun(ctx, args.runnerId, args.runId, args.attempt);
     if (!owned.ok) return owned;
     const { run } = owned;
     if (run.kind !== 'grilling') return failure(400, GRILL_NOT_A_GRILL);
@@ -1575,12 +1888,14 @@ export const reportDeployResolve = internalMutation({
   args: {
     runnerId: v.string(),
     runId: v.string(),
+    /** Protocol 11 (ADR-0015): the job attempt the report is for. A report for an older attempt is ignored. */
+    attempt: v.optional(v.number()),
     diagnosis: v.optional(v.any()),
     reason: v.optional(v.any()),
     agent: v.optional(v.any()),
   },
   handler: async (ctx, args) => {
-    const owned = await ownedRun(ctx, args.runnerId, args.runId);
+    const owned = await ownedRun(ctx, args.runnerId, args.runId, args.attempt);
     if (!owned.ok) return owned;
     const { run } = owned;
     if (run.kind !== 'deploy_resolve') return failure(400, RESOLVE_NOT_A_RESOLVE);
@@ -1628,16 +1943,79 @@ export const reportDeployResolve = internalMutation({
 });
 
 /**
+ * A running run goes back to the queue as the same job (ADR-0015 decision 6),
+ * and its work with it: a task back to To do, a plan, grilling session or
+ * deploy diagnosis back to queued, an assist job back in the queue, a design
+ * check's draft dropped. No Ask: the next claim by any runner takes it. Work
+ * that moved on meanwhile drops the job through its kind's queue sync.
+ * Returns the feed line, without the reason.
+ */
+async function returnRunToQueue(
+  ctx: MutationCtx,
+  run: Doc<'agentRuns'>,
+  milestone: Doc<'milestones'> | null,
+  input: { attempt: number; at: number; cause: 'runner' | 'sweep' },
+): Promise<string> {
+  const now = input.at;
+  await requeueRun(ctx, run, { attempt: input.attempt, at: now });
+  switch (run.kind) {
+    case 'task': {
+      const task = run.taskId ? await ctx.db.get(run.taskId) : null;
+      let handedBack = false;
+      if (task && !task.isDone && run.runnerId != null && task.claimedBy === run.runnerId) {
+        handedBack = await changeRunTask(ctx, task, handBackChanges(), input.cause, `runner:${run.runnerId}`, now);
+      }
+      // A task change already asked the reconciler whether the build job stays.
+      if (!handedBack && milestone) await refreshBuildJob(ctx, milestone._id, now);
+      return task ? `Task ${String((task.milestoneOrder ?? 0) + 1).padStart(2, '0')} went back to To do` : 'Build went back to the queue';
+    }
+    case 'build':
+      // The Cursor agent keeps its tasks: the next claim follows the same agent.
+      if (milestone) await refreshBuildJob(ctx, milestone._id, now);
+      return 'Cursor build went back to the queue';
+    case 'planning':
+      if (milestone?.planning === 'running') {
+        await ctx.db.patch(milestone._id, { planning: 'queued', loopChangedAt: now });
+        await syncPlanningJob(ctx, { ...milestone, planning: 'queued' }, now);
+      } else if (milestone) {
+        await syncPlanningJob(ctx, milestone, now);
+      }
+      return 'Planning went back to the queue';
+    case 'design_check':
+      await dropDesignCheckDraft(ctx, run._id);
+      return 'Design check went back to the queue';
+    case 'grilling':
+      if (!(await requeueGrillSession(ctx, run, now)) && run.grillSessionId) await syncGrillJobOf(ctx, run.grillSessionId, now);
+      return 'Grilling went back to the queue';
+    case 'deploy_resolve':
+      if (!(await requeueDeployResolution(ctx, run, now)) && run.deployResolutionId) {
+        const resolution = await ctx.db.get(run.deployResolutionId);
+        if (resolution) await syncDeployResolveJob(ctx, resolution, now);
+      }
+      return 'Deploy diagnosis went back to the queue';
+    case 'assist':
+      // The row is the request: requeueRun put it back as it was asked. Its 2-minute expiry still stands.
+      return 'Assist went back to the queue';
+  }
+}
+
+/**
  * The runner hands a run back untouched, because Claude hit the account usage
- * limit. The run is cancelled and settled, so it holds nothing. A task goes
- * back to To do and a plan back to the queue, with no Ask: the
- * runner takes new work again once the limit resets. A design check is taken
- * again on the next claim. Idempotent on the run.
+ * limit. The job goes back to the queue with the same attempt: a usage-limit
+ * release does not count as a stall (ADR-0015 decision 6). A task goes back
+ * to To do and a plan back to the queue, with no Ask: another runner can take
+ * it now, and this one once the limit resets. Idempotent on the run.
  */
 export const releaseRun = internalMutation({
-  args: { runnerId: v.string(), runId: v.string(), reason: v.optional(v.any()), agent: v.optional(v.any()) },
+  args: { runnerId: v.string(), runId: v.string(), attempt: v.optional(v.number()), reason: v.optional(v.any()), agent: v.optional(v.any()) },
   handler: async (ctx, args) => {
-    const owned = await ownedRun(ctx, args.runnerId, args.runId);
+    // A repeat of a release that went through: the job is back in the queue, at the same attempt.
+    const id = ctx.db.normalizeId('agentRuns', args.runId);
+    const queued = id ? await ctx.db.get(id) : null;
+    if (queued?.status === 'queued' && (args.attempt === undefined || args.attempt === (queued.attempt ?? 1))) {
+      return { ok: true as const, duplicate: true };
+    }
+    const owned = await ownedRun(ctx, args.runnerId, args.runId, args.attempt);
     if (!owned.ok) return owned;
     const { run } = owned;
     // Every kind but a Cursor build, whose agent keeps going in the cloud.
@@ -1652,28 +2030,11 @@ export const releaseRun = internalMutation({
     if (!agent.ok) return failure(400, agent.reason);
     const now = Date.now();
     const why = releaseReason(args.reason);
-    await ctx.db.patch(run._id, { status: 'cancelled', endedAt: now, settledAt: now, blockedReason: why, ...agent.patch });
     const milestone = await runMilestone(ctx, run);
-    let summary = `Run handed back · ${why}`;
-    if (run.kind === 'task' && run.taskId) {
-      const task = await ctx.db.get(run.taskId);
-      if (task && !task.isDone && task.claimedBy === args.runnerId) {
-        await changeRunTask(ctx, task, handBackChanges(), 'runner', `runner:${args.runnerId}`, now);
-      }
-      if (task) summary = `Task ${String((task.milestoneOrder ?? 0) + 1).padStart(2, '0')} went back to To do · ${why}`;
-    } else if (run.kind === 'planning') {
-      if (milestone?.planning === 'running') await ctx.db.patch(milestone._id, { planning: 'queued', loopChangedAt: now });
-      summary = `Planning went back to the queue · ${why}`;
-    } else if (run.kind === 'design_check') {
-      await dropDesignCheckDraft(ctx, run._id);
-      summary = `Design check handed back · ${why}`;
-    } else if (run.kind === 'grilling') {
-      await requeueGrillSession(ctx, run, now);
-      summary = `Grilling went back to the queue · ${why}`;
-    } else if (run.kind === 'deploy_resolve') {
-      await requeueDeployResolution(ctx, run, now);
-      summary = `Deploy diagnosis went back to the queue · ${why}`;
-    }
+    const line = await returnRunToQueue(ctx, run, milestone, { attempt: run.attempt ?? 1, at: now, cause: 'runner' });
+    // The queued job keeps why and what the handed-back try reported, until its next try starts.
+    if (await ctx.db.get(run._id)) await ctx.db.patch(run._id, { blockedReason: why, ...agent.patch });
+    const summary = `${line} · ${why}`;
     await writeEvent(ctx, {
       orgId: run.orgId,
       milestoneId: run.milestoneId,
@@ -1686,13 +2047,29 @@ export const releaseRun = internalMutation({
   },
 });
 
+/** A grilling turn that stalled twice fails its session, so no claim takes it again. Staff start a new round. */
+async function failStalledGrill(ctx: MutationCtx, run: Doc<'agentRuns'>, why: string, now: number) {
+  const session = run.grillSessionId ? await ctx.db.get(run.grillSessionId) : null;
+  if (!session || session.runId !== run._id) return;
+  const decision = failSessionDecision(session, why);
+  if (!decision.ok || !decision.wrote) return;
+  await ctx.db.patch(session._id, { status: decision.status, reason: decision.reason, runId: undefined, updatedAt: now });
+  await syncGrillJobOf(ctx, session._id, now);
+}
+
 /**
- * Releases stuck runs: a protocol 4 run with no sign of life for 15 minutes
- * (Stalled), or an older run whose runner went quiet for 30. A task run is
- * cancelled and its task is Blocked. A planning job is blocked for Retry.
- * A Cursor build uses the same failed hold as a stopped agent, so the next
- * claim does not start another cloud agent and Retry can clear it. Reads
- * only running runs, through an index, a few at a time. Called by a cron.
+ * Releases stuck runs: a protocol 4 run with no sign of life for 15 minutes,
+ * or an older run whose runner went quiet for 30 (ADR-0015 decision 6). The
+ * first stall sends any kind back to the queue as the same job with attempt
+ * + 1, for any runner, with no Ask: the branch on GitHub is the truth, since
+ * the runner pushes after every task. A second stall is Blocked (cause
+ * Stalled): a task run is cancelled and its task Blocked, a plan blocked for
+ * Retry, a grilling session or deploy diagnosis failed, a design check failed
+ * for staff to mark by hand. A Cursor build uses the same failed hold as a
+ * stopped agent, so the next claim does not start another cloud agent and
+ * Retry can clear it. An assist job is only ended: its 2-minute expiry has
+ * long passed. Reads only running runs, through an index, a few at a time.
+ * Called by a cron.
  */
 export const releaseStuckRuns = internalMutation({
   args: {},
@@ -1706,13 +2083,13 @@ export const releaseStuckRuns = internalMutation({
     for (const run of running) {
       const runner = await ctx.db
         .query('agentRunners')
-        .withIndex('by_runnerId', (q) => q.eq('runnerId', run.runnerId))
+        .withIndex('by_runnerId', (q) => q.eq('runnerId', runnerOf(run)))
         .unique();
       if (run.kind === 'build' && cursorBuildTooLong({ agentStartedAt: run.agentStartedAt, startedAt: run.startedAt, now })) {
         // One Cursor agent per milestone, and none past 2 hours: blocked with an Ask waiting on Peter.
         const long = await runMilestone(ctx, run);
         if (long) {
-          await blockCursorBuild(ctx, run, long, run.runnerId, CURSOR_BUILD_TOO_LONG, now, false, 'failed');
+          await blockCursorBuild(ctx, run, long, runnerOf(run), CURSOR_BUILD_TOO_LONG, now, false, 'failed');
           released += 1;
           continue;
         }
@@ -1720,21 +2097,41 @@ export const releaseStuckRuns = internalMutation({
       if (!runIsStuck({ lastSeenAt: runner?.lastSeenAt, startedAt: run.startedAt, now, aliveAt: run.aliveAt })) continue;
       const why = stuckRunReason(run.aliveAt);
       const milestone = await runMilestone(ctx, run);
-      if (run.kind === 'build' && milestone) {
-        await blockCursorBuild(ctx, run, milestone, run.runnerId, why, now, false, 'stalled');
+      if (run.kind === 'assist') {
+        await ctx.db.patch(run._id, { status: 'cancelled', endedAt: now, blockedReason: why });
         released += 1;
         continue;
       }
-      await ctx.db.patch(run._id, { status: 'cancelled', endedAt: now, blockedReason: why });
+      if (stallRequeues(run.attempt)) {
+        const line = await returnRunToQueue(ctx, run, milestone, { attempt: (run.attempt ?? 1) + 1, at: now, cause: 'sweep' });
+        await writeEvent(ctx, {
+          orgId: run.orgId,
+          milestoneId: run.milestoneId,
+          runId: run._id,
+          type: 'note',
+          summary: `${line} · ${why}`,
+          at: now,
+        });
+        released += 1;
+        continue;
+      }
+      if (run.kind === 'build' && milestone) {
+        await blockCursorBuild(ctx, run, milestone, runnerOf(run), why, now, false, 'stalled');
+        released += 1;
+        continue;
+      }
+      // A design check that stalled twice could not run: staff mark it passed or failed by hand.
+      const ended = run.kind === 'design_check' ? 'failed' : 'cancelled';
+      await ctx.db.patch(run._id, { status: ended, endedAt: now, blockedReason: why });
       if (run.kind === 'design_check') await dropDesignCheckDraft(ctx, run._id);
       if (run.kind === 'grilling') {
-        // Staff are waiting on the round: the next claim takes the session again. No Ask.
-        await requeueGrillSession(ctx, run, now);
+        await failStalledGrill(ctx, run, why, now);
       } else if (run.kind === 'deploy_resolve') {
-        await requeueDeployResolution(ctx, run, now);
+        const resolution = await runResolution(ctx, run);
+        if (resolution) await failResolution(ctx, resolution, why, now);
       } else if (run.kind === 'task' && run.taskId) {
         const task = await ctx.db.get(run.taskId);
-        if (task && !task.isDone && task.claimedBy === run.runnerId) {
+        if (task && !task.isDone && run.runnerId != null && task.claimedBy === run.runnerId) {
           await changeRunTask(
             ctx,
             task,
@@ -1763,7 +2160,7 @@ export const releaseStuckRuns = internalMutation({
             });
           }
         }
-      } else if (milestone?.planning === 'running') {
+      } else if (run.kind === 'planning' && milestone?.planning === 'running') {
         await ctx.db.patch(milestone._id, { planning: 'blocked', planningBlockedReason: why, loopChangedAt: now });
         await openAsk(ctx, milestone, {
           reason: 'blocked',
@@ -1944,6 +2341,8 @@ export const reportBuild = internalMutation({
   args: {
     runnerId: v.string(),
     runId: v.string(),
+    /** Protocol 11 (ADR-0015): the job attempt the report is for. A report for an older attempt is ignored. */
+    attempt: v.optional(v.number()),
     status: v.string(),
     agentId: v.optional(v.string()),
     agentUrl: v.optional(v.string()),
@@ -1952,7 +2351,7 @@ export const reportBuild = internalMutation({
     reason: v.optional(v.any()),
   },
   handler: async (ctx, args) => {
-    const owned = await ownedRun(ctx, args.runnerId, args.runId);
+    const owned = await ownedRun(ctx, args.runnerId, args.runId, args.attempt);
     if (!owned.ok) return owned;
     const { run } = owned;
     if (run.kind !== 'build') return failure(400, 'That run is not a build');
@@ -2028,7 +2427,8 @@ export const reportBuild = internalMutation({
       return { ok: true as const, duplicate: false, milestoneStatus: milestone.status };
     }
     await ctx.db.patch(run._id, { status: 'succeeded', endedAt: now, settledAt: now });
-    // The task changes ran the Milestone reconciler.
+    // The task changes ran the Milestone reconciler while the build still held the milestone: queue what is left.
+    await refreshBuildJob(ctx, milestone._id, now);
     const milestoneStatus: MilestoneStatus = (await ctx.db.get(milestone._id))?.status ?? milestone.status;
     return { ok: true as const, duplicate: false, milestoneStatus };
   },
@@ -2087,6 +2487,8 @@ export async function retryBlockedWork(
       await changeRunTask(ctx, task, handBackChanges(), 'person', 'retry', now);
     }
     await closeAsksOnMilestone(ctx, milestone._id, (ask) => ask.reason === 'blocked' && !ask.taskId);
+    // The failed build no longer holds the milestone: its build job goes back in the queue.
+    await refreshBuildJob(ctx, milestone._id, now);
     return { ok: true };
   }
   if (args.taskId) return { ok: true };
@@ -2097,6 +2499,7 @@ export async function retryBlockedWork(
   });
   if (!decision.ok) return failure(400, decision.reason);
   await ctx.db.patch(milestone._id, { planning: 'queued', planningBlockedReason: undefined, loopChangedAt: now });
+  await syncPlanningJob(ctx, { ...milestone, planning: 'queued' }, now);
   await closeAsksOnMilestone(ctx, milestone._id, (ask) => ask.reason === 'blocked' && !ask.taskId);
   return { ok: true };
 }
@@ -2186,14 +2589,14 @@ export async function stopRunWork(
   if (!run) return failure(409, STOP_NO_RUN);
   const runner = await ctx.db
     .query('agentRunners')
-    .withIndex('by_runnerId', (q) => q.eq('runnerId', run.runnerId))
+    .withIndex('by_runnerId', (q) => q.eq('runnerId', runnerOf(run)))
     .unique();
   const decision = stopRunDecision({ run, runnerProtocol: runner?.protocolVersion });
   if (!decision.ok) return failure(409, decision.reason);
   const now = Date.now();
   const why = stoppedReason(args.by);
   await ctx.db.patch(run._id, { status: 'cancelled', endedAt: now, stoppedAt: now, blockedReason: why });
-  if (!task.isDone && task.claimedBy === run.runnerId) {
+  if (!task.isDone && run.runnerId != null && task.claimedBy === run.runnerId) {
     await changeRunTask(
       ctx,
       task,
@@ -2285,7 +2688,7 @@ export const buildingProgress = adminQuery({
     const runner = latest
       ? await ctx.db
           .query('agentRunners')
-          .withIndex('by_runnerId', (q) => q.eq('runnerId', latest.runnerId))
+          .withIndex('by_runnerId', (q) => q.eq('runnerId', runnerOf(latest)))
           .unique()
       : null;
     return {
@@ -2353,7 +2756,7 @@ export const taskTroubleshoot = adminQuery({
       run?.status === 'running'
         ? await ctx.db
             .query('agentRunners')
-            .withIndex('by_runnerId', (q) => q.eq('runnerId', run.runnerId))
+            .withIndex('by_runnerId', (q) => q.eq('runnerId', runnerOf(run)))
             .unique()
         : null;
     const milestone = await ctx.db.get(task.milestoneId);
@@ -2391,7 +2794,7 @@ export const feedForMilestone = adminQuery({
     const runner = latest
       ? await ctx.db
           .query('agentRunners')
-          .withIndex('by_runnerId', (q) => q.eq('runnerId', latest.runnerId))
+          .withIndex('by_runnerId', (q) => q.eq('runnerId', runnerOf(latest)))
           .unique()
       : null;
     return {

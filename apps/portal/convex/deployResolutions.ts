@@ -9,10 +9,12 @@
 import { v } from 'convex/values';
 import type { Doc, Id } from './_generated/dataModel';
 import type { QueryCtx } from './_generated/server';
-import { STOP_RUNNER_TOO_OLD, stopRunDecision, stoppedReason } from './_lib/agentRun';
+import { STOP_RUNNER_TOO_OLD, runnerOf, stopRunDecision, stoppedReason } from './_lib/agentRun';
 import { DEPLOY_NO_TARGET, deployTargetFor } from './_lib/deploy';
 import { openDeployFix } from './_lib/deployFix';
 import { failResolution } from './_lib/deployResolutionStore';
+import { refreshBuildJob } from './_lib/milestoneReconciler';
+import { syncDeployResolveJob } from './_lib/runQueue';
 import { adminMutation } from './_lib/wrappers';
 
 export const RESOLVE_NO_RUN = 'This deploy run was not found';
@@ -72,6 +74,9 @@ export const request = adminMutation({
       requestedAt: now,
       updatedAt: now,
     });
+    // The runner job for the diagnosis (ADR-0015).
+    const resolution = await ctx.db.get(resolutionId);
+    if (resolution) await syncDeployResolveJob(ctx, resolution, now);
     return { ok: true, resolutionId, created: true };
   },
 });
@@ -105,7 +110,7 @@ export const stop = adminMutation({
     if (run && run.status === 'running') {
       const runner = await ctx.db
         .query('agentRunners')
-        .withIndex('by_runnerId', (q) => q.eq('runnerId', run.runnerId))
+        .withIndex('by_runnerId', (q) => q.eq('runnerId', runnerOf(run)))
         .unique();
       const decision = stopRunDecision({ run, runnerProtocol: runner?.protocolVersion, kind: 'deploy_resolve' });
       // The diagnosis is read only, so an older runner finishing it is harmless, but its result would be lost.
@@ -151,6 +156,8 @@ export const approveFix = adminMutation({
     const fix = await openDeployFix(ctx, approved, { summary: last.summary, plan: last.plan, expectedFiles: last.expectedFiles ?? [] }, now);
     if (!fix) return { ok: false, error: FIX_NOT_OPENED };
     await ctx.db.patch(last._id, { approvedBy: approved.approvedBy, approvedAt: now, fixMilestoneId: fix.milestoneId, updatedAt: now });
+    // The Deploy fix opens at Building: its build job goes in the queue (ADR-0015).
+    await refreshBuildJob(ctx, fix.milestoneId, now);
     return { ok: true, milestoneId: fix.milestoneId, created: fix.created };
   },
 });

@@ -900,8 +900,8 @@ function FieldError({ id, children }: { id: string; children: string }) {
 type FieldAssistOptions = {
   fixtures: boolean;
   /** Queues the runner assist job. Throws the no-runner or needs-update message when no runner can take it. */
-  request: () => Promise<Id<'assistJobs'>>;
-  cancelJob: (jobId: Id<'assistJobs'>) => Promise<unknown>;
+  request: () => Promise<Id<'agentRuns'>>;
+  cancelJob: (jobId: Id<'agentRuns'>) => Promise<unknown>;
 };
 
 /**
@@ -913,9 +913,9 @@ type FieldAssistOptions = {
  */
 function useFieldAssist(kind: AssistKind, value: string, onChange: (value: string) => void, options: FieldAssistOptions) {
   const [state, setState] = useState<AssistState>(idleAssist);
-  const [jobId, setJobId] = useState<Id<'assistJobs'> | null>(null);
+  const [jobId, setJobId] = useState<Id<'agentRuns'> | null>(null);
   const runRef = useRef<AssistRun | null>(null);
-  const jobIdRef = useRef<Id<'assistJobs'> | null>(null);
+  const jobIdRef = useRef<Id<'agentRuns'> | null>(null);
   const previousRef = useRef('');
   const latest = useRef({ onChange, cancelJob: options.cancelJob });
   latest.current = { onChange, cancelJob: options.cancelJob };

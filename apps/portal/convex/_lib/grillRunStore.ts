@@ -16,6 +16,7 @@ import { GRILLING_INSTRUCTIONS, GRILLING_INSTRUCTIONS_VERSION } from './grilling
 import { milestoneBrief } from './milestoneGrill';
 import { saveMilestoneBrief } from './milestoneGrillStore';
 import { writeBrief, writeDecision, writeTerm } from './projectContextStore';
+import { syncGrillJobOf } from './runQueue';
 
 /** The milestone and project behind a session, or null when either is gone. */
 export async function grillTargetRows(
@@ -37,6 +38,7 @@ export async function failLostTarget(ctx: MutationCtx, session: Doc<'grillSessio
   const decision = failSessionDecision(session, TARGET_NOT_FOUND);
   if (!decision.ok || !decision.wrote) return;
   await ctx.db.patch(session._id, { status: decision.status, reason: decision.reason, runId: undefined, updatedAt: now });
+  await syncGrillJobOf(ctx, session._id, now);
 }
 
 /**
@@ -85,6 +87,7 @@ export async function requeueGrillSession(ctx: MutationCtx, run: Doc<'agentRuns'
   const session = await ctx.db.get(run.grillSessionId);
   if (!session || session.status !== 'running' || session.runId !== run._id) return false;
   await ctx.db.patch(session._id, { status: 'queued', runId: undefined, updatedAt: now });
+  await syncGrillJobOf(ctx, session._id, now);
   return true;
 }
 

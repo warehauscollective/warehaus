@@ -20,13 +20,12 @@ export const RUNNER_PATHS = Object.freeze({
   branchCleanup: '/agent/branch-cleanup',
   // A grilling turn's result: the next round of questions, or done with its summary. Saves can ride on either.
   grillRound: '/agent/grill-round',
-  // Milestone form AI assist: claim the oldest queued job, then post its text or why it failed.
-  assistClaim: '/agent/assist-claim',
-  assistResult: '/agent/assist-result',
   // Protocol 8: the state of a milestone's automatic local preview, sent only when it changes.
   localPreview: '/agent/local-preview',
   // Protocol 10: the Runner setup check for one claimed milestone's repository. Missing setup opens the setup Ask.
   runnerSetup: '/agent/runner-setup',
+  // Protocol 11 (ADR-0015 decision 9): one report for every job kind, with its job id, attempt and outcome.
+  report: '/agent/report',
 });
 
 /** The latest runner app build. The app asks between runs, with its runner secret. */
@@ -76,9 +75,13 @@ export const RUNNER_PAIR_PATHS = Object.freeze({
  * reads the repository's Runner setup (files only) and sends the result on
  * `/agent/runner-setup`, cleaned by `runnerSetupReport`. Missing setup opens
  * the setup Ask; a later report that passes closes it.
+ * Version 11 claims from the runner job queue (ADR-0015): the claim answer
+ * names its `jobId` and `attempt`, and every result, Cursor build step, usage
+ * release and assist answer goes to `/agent/report` with them (see jobRef).
+ * Milestone form assist jobs come from the claim too, outside the run slots.
  * Version 2 still works, one run at a time.
  */
-export const RUNNER_PROTOCOL_VERSION = 10;
+export const RUNNER_PROTOCOL_VERSION = 11;
 /** The first version that honours `stop`. The Portal offers Stop run only on a run from such a runner. */
 export const STOP_RUN_PROTOCOL = 5;
 /** The first version that takes a design check. An older runner is never handed one. */
@@ -97,6 +100,12 @@ export const RUNNER_SETUP_PROTOCOL = 10;
  * version, so a runner below this is never handed one.
  */
 export const GRILLING_PROTOCOL = 7;
+/**
+ * The first version that claims from the runner job queue (ADR-0015): the
+ * claim reads queued jobs by kind, and assist jobs come through it. A runner
+ * below it keeps the scanning claim for one release.
+ */
+export const JOB_QUEUE_PROTOCOL = 11;
 export const RUNNER_PROTOCOL_MIN = 2;
 export const RUNNER_PROTOCOL_HEADER = 'x-runner-protocol';
 
@@ -165,6 +174,33 @@ export const GRILLING_KIND = 'grilling';
  * runner that sends `deployResolve: true` with its claim is handed one.
  */
 export const DEPLOY_RESOLVE_KIND = 'deploy_resolve';
+/**
+ * Milestone form AI assist (ADR-0015 decision 8). A protocol 11 claim can
+ * answer with one, outside the run slots: it is not a run kind, takes no slot
+ * and no checkout, and its answer goes to `/agent/report` (see assistOutcome).
+ */
+export const ASSIST_KIND = 'assist';
+
+/**
+ * Where a run's result goes. A protocol 11 claim names the run's queue job and
+ * attempt: the result goes to the one report route with them. Without both (a
+ * Portal that predates the queue) it goes to the run's old per-kind route.
+ * Returns `{ runId, jobId?, attempt? }` for the client's report methods.
+ */
+export function jobRef(work) {
+  const runId = work?.runId;
+  const jobId = typeof work?.jobId === 'string' && work.jobId ? work.jobId : '';
+  const attempt = work?.attempt;
+  return jobId && Number.isInteger(attempt) && attempt >= 1 ? { runId, jobId, attempt } : { runId };
+}
+
+/** The outcome of an assist job for `/agent/report`: `answered` with its text, else `failed` with why. */
+export function assistOutcome(result) {
+  const text = typeof result?.text === 'string' ? result.text.trim() : '';
+  if (text) return { status: 'answered', text };
+  const error = typeof result?.error === 'string' && result.error.trim() ? result.error.trim() : 'No answer';
+  return { status: 'failed', error };
+}
 
 /**
  * What a diagnosis says went wrong: `transient` (press Retry as it is),
@@ -665,11 +701,28 @@ export function runnerClient({ url, token, runnerId, fetch: fetchImpl = globalTh
 
   const post = (path, body) => send(path, body);
 
+  /**
+   * One result. With the job and attempt a protocol 11 claim named (see
+   * jobRef) it goes to `/agent/report` as that job's `outcome`; otherwise to
+   * the run's old route as `body` with its `runId`.
+   */
+  const queued = (ref) => typeof ref.jobId === 'string' && ref.jobId !== '' && Number.isInteger(ref.attempt);
+  const result = ({ runId, jobId, attempt }, path, outcome, agent) =>
+    queued({ jobId, attempt })
+      ? post(RUNNER_PATHS.report, withAgent({ jobId, attempt, outcome }, agent))
+      : post(path, withAgent({ runId, ...outcome }, agent));
+  /** The same, for an old route that took a `kind` and not a status. */
+  const kindResult = (ref, kind, status, fields, agent) =>
+    queued(ref)
+      ? result(ref, RUNNER_PATHS.complete, { status, ...fields }, agent)
+      : result(ref, RUNNER_PATHS.complete, { kind, ...fields }, agent);
+
   return {
     post,
     // `grilling: true` says this runner can work a grilling turn. Without it the Portal never hands one out.
     // `deployResolve: true` says the same for the diagnosis of a failed deploy.
-    // `assist: true` says this runner takes milestone form assist jobs, on its own loop (assistClaim).
+    // `assist: true` says this runner takes milestone form assist jobs. From protocol 11 they come from this claim,
+    // outside the run slots, and their answer goes to report (ADR-0015 decision 8).
     claim: ({ mode, repos, paused, slots, held, grilling, deployResolve, assist }) =>
       post(RUNNER_PATHS.claim, {
         mode,
@@ -699,13 +752,6 @@ export function runnerClient({ url, token, runnerId, fetch: fetchImpl = globalTh
         ...(limits ? { usage: limits } : {}),
       });
     },
-    // Milestone form assist: the oldest queued job for a project this runner serves (`{ job }`, or `{ job: null }`).
-    // Polled apart from claim, so assist never waits behind a build. A Portal that predates it answers 404.
-    assistClaim: ({ repos, paused } = {}) =>
-      post(RUNNER_PATHS.assistClaim, { ...(repos?.length ? { repos } : {}), ...(paused != null ? { paused } : {}) }),
-    // The job's answer: `text` from Claude Code, or `error` when it could not answer.
-    assistResult: ({ jobId, text, error }) =>
-      post(RUNNER_PATHS.assistResult, { jobId, ...(typeof text === 'string' ? { text } : { error: String(error ?? 'No answer') }) }),
     appRelease: () => post(RUNNER_APP_RELEASE_PATH, {}),
     // Protocol 8: one milestone's local preview state (starting, live, stopped, failed, none), sent only when it changes.
     // `port` goes with Live; `reason` with Stopped or Failed.
@@ -726,13 +772,17 @@ export function runnerClient({ url, token, runnerId, fetch: fetchImpl = globalTh
     // The runner revoking its own registration, for Remove this runner in the app.
     unpair: () => post(RUNNER_PATHS.unpair, {}),
     event: ({ runId, type, summary }) => post(RUNNER_PATHS.events, { runId, type, summary }),
+    // Protocol 11: one result for any job, as `outcome` with the job's id and attempt from the claim.
+    // The methods below build it for each kind; an assist answer uses this directly (see assistOutcome).
+    report: ({ jobId, attempt, outcome, agent }) => post(RUNNER_PATHS.report, withAgent({ jobId, attempt, outcome }, agent)),
+    // Every result method takes `...jobRef(work)`: the run id, and the job and attempt when the claim named them.
     // `agent` on every result: the model and effort the run used, and its usage (protocol 7).
-    writeTasks: ({ runId, tasks, agent }) => post(RUNNER_PATHS.tasks, withAgent({ runId, tasks }, agent)),
+    writeTasks: ({ tasks, agent, ...ref }) =>
+      queued(ref) ? result(ref, RUNNER_PATHS.tasks, { status: 'planned', tasks }, agent) : result(ref, RUNNER_PATHS.tasks, { tasks }, agent),
     // `cause` says why a run that is not done stopped. `output` is the end of the
     // agent's output and leaves this machine on a failed run only.
-    completeTask: ({ runId, status, commitSha, reason, prUrl, figmaFrameUrls, cause, output, agent }) =>
-      post(RUNNER_PATHS.complete, withAgent({
-        runId,
+    completeTask: ({ status, commitSha, reason, prUrl, figmaFrameUrls, cause, output, agent, ...ref }) =>
+      result(ref, RUNNER_PATHS.complete, {
         status,
         ...(commitSha ? { commitSha } : {}),
         ...(reason ? { reason } : {}),
@@ -740,43 +790,45 @@ export function runnerClient({ url, token, runnerId, fetch: fetchImpl = globalTh
         ...(figmaFrameUrls?.length ? { figmaFrameUrls } : {}),
         ...(cause && status !== 'done' ? { cause } : {}),
         ...(output && status === 'failed' ? { output: outputTail(output) } : {}),
-      }, agent)),
-    failPlanning: ({ runId, reason, agent }) => post(RUNNER_PATHS.complete, withAgent({ runId, kind: 'planning', reason }, agent)),
+      }, agent),
+    failPlanning: ({ reason, agent, ...ref }) => kindResult(ref, 'planning', 'failed', { reason }, agent),
     // The design check could not run (protocol 6). It records no result: the check stays pending.
-    failDesignCheck: ({ runId, reason, agent }) => post(RUNNER_PATHS.complete, withAgent({ runId, kind: DESIGN_CHECK_KIND, reason }, agent)),
+    failDesignCheck: ({ reason, agent, ...ref }) => kindResult(ref, DESIGN_CHECK_KIND, 'failed', { reason }, agent),
     // One screenshot of a design check, as the raw PNG. The answer carries its `storageId`.
     uploadDesignCheckScreenshot: ({ runId, screen, frame, bytes }) =>
       send(`${DESIGN_CHECK_SCREENSHOT_PATH}?${new URLSearchParams({ runId, screen, frame })}`, bytes, 'image/png'),
     // The design check ran: pass or fail, with the screens, findings and screenshots.
     // Throws when the report is not well formed: see designCheckReport.
-    reportDesignCheck: ({ runId, agent, ...input }) => {
+    reportDesignCheck: ({ runId, jobId, attempt, agent, ...input }) => {
       const checked = designCheckReport(input);
       if (!checked.ok) throw new Error(checked.error);
-      return post(RUNNER_PATHS.complete, withAgent({ runId, kind: DESIGN_CHECK_KIND, ...checked.report }, agent));
+      return kindResult({ runId, jobId, attempt }, DESIGN_CHECK_KIND, 'checked', checked.report, agent);
     },
     // A grilling turn's result: `questions` for the next round, or `done: true` with the `summary`.
     // `saves` can come with either: `{ brief }` on a milestone, `{ brief: { goal, ... }, terms, decisions }` on a project.
-    reportGrillRound: ({ runId, questions, done, summary, saves, agent }) =>
-      post(RUNNER_PATHS.grillRound, withAgent({
-        runId,
-        ...(done === true ? { done: true, summary } : { questions }),
-        ...(saves ? { saves } : {}),
-      }, agent)),
+    reportGrillRound: ({ questions, done, summary, saves, agent, ...ref }) => {
+      const round = { ...(done === true ? { done: true, summary } : { questions }), ...(saves ? { saves } : {}) };
+      return queued(ref) ? result(ref, RUNNER_PATHS.grillRound, { status: 'round', ...round }, agent) : result(ref, RUNNER_PATHS.grillRound, round, agent);
+    },
     // The grilling turn could not finish. The session is failed with the reason.
-    failGrilling: ({ runId, reason, agent }) => post(RUNNER_PATHS.complete, withAgent({ runId, kind: GRILLING_KIND, reason }, agent)),
+    failGrilling: ({ reason, agent, ...ref }) => kindResult(ref, GRILLING_KIND, 'failed', { reason }, agent),
     // The diagnosis of a failed deploy. Throws when it is not well formed: see deployDiagnosis.
-    reportDeployDiagnosis: ({ runId, agent, ...input }) => {
+    reportDeployDiagnosis: ({ runId, jobId, attempt, agent, ...input }) => {
       const checked = deployDiagnosis(input);
       if (!checked.ok) throw new Error(checked.error);
-      return post(RUNNER_PATHS.complete, withAgent({ runId, kind: DEPLOY_RESOLVE_KIND, ...checked.diagnosis }, agent));
+      return kindResult({ runId, jobId, attempt }, DEPLOY_RESOLVE_KIND, 'diagnosed', checked.diagnosis, agent);
     },
     // The diagnosis could not be made. Peter can ask again.
-    failDeployResolve: ({ runId, reason, agent }) => post(RUNNER_PATHS.complete, withAgent({ runId, kind: DEPLOY_RESOLVE_KIND, reason }, agent)),
+    failDeployResolve: ({ reason, agent, ...ref }) => kindResult(ref, DEPLOY_RESOLVE_KIND, 'failed', { reason }, agent),
     // The task goes back to To do (a plan or a design check back to the queue) with no Ask.
-    // A Portal that predates it answers 404, and the run stays open until the next claim hands it back.
-    release: ({ runId, reason, until, agent }) =>
-      post(RUNNER_PATHS.release, withAgent({ runId, ...(reason ? { reason } : {}), ...(until != null ? { until } : {}) }, agent)),
-    reportBuild: (body) => post(RUNNER_PATHS.build, body),
+    // On the report route the job keeps its attempt. A Portal that predates /agent/release answers 404,
+    // and the run stays open until the next claim hands it back.
+    release: ({ reason, until, agent, ...ref }) =>
+      queued(ref)
+        ? result(ref, RUNNER_PATHS.release, { status: 'released', ...(reason ? { reason } : {}) }, agent)
+        : result(ref, RUNNER_PATHS.release, { ...(reason ? { reason } : {}), ...(until != null ? { until } : {}) }, agent),
+    // A Cursor build step: `started`, `running`, `finished` or `failed`, with agentId, agentUrl, tasks, prUrl and reason.
+    reportBuild: ({ runId, jobId, attempt, ...step }) => result({ runId, jobId, attempt }, RUNNER_PATHS.build, step),
     // `cleaned`: the runner's copies of the branch are gone (`removed` when it removed any).
     // `kept`: it left them, and `reason` says why. A Portal that predates it answers 404.
     branchCleanup: ({ milestoneId, status, removed, reason }) =>

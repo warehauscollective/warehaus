@@ -9,10 +9,9 @@ export declare const RUNNER_PATHS: Readonly<{
   unpair: '/agent/unpair';
   branchCleanup: '/agent/branch-cleanup';
   grillRound: '/agent/grill-round';
-  assistClaim: '/agent/assist-claim';
-  assistResult: '/agent/assist-result';
   localPreview: '/agent/local-preview';
   runnerSetup: '/agent/runner-setup';
+  report: '/agent/report';
 }>;
 export declare const RUNNER_APP_RELEASE_PATH: '/agent/app-release';
 export declare const RUNNER_PAIR_QUERY: 'runnerPair';
@@ -30,6 +29,7 @@ export declare const GRILLING_PROTOCOL: number;
 export declare const LOCAL_PREVIEW_PROTOCOL: number;
 export declare const USAGE_LIMITS_PROTOCOL: number;
 export declare const RUNNER_SETUP_PROTOCOL: number;
+export declare const JOB_QUEUE_PROTOCOL: number;
 export declare const RUNNER_SETUP_STATUSES: readonly ['ready', 'missing', 'refused'];
 export declare const RUNNER_SETUP_PROBLEMS: readonly ['recipe', 'secrets', 'refused'];
 export declare const RUNNER_SETUP_DESIGN_CHECKS: readonly ['local', 'url', 'branch-preview', 'none'];
@@ -93,6 +93,17 @@ export type RunKind = (typeof RUN_KINDS)[number];
 export declare const DESIGN_CHECK_KIND: 'design_check';
 export declare const GRILLING_KIND: 'grilling';
 export declare const DEPLOY_RESOLVE_KIND: 'deploy_resolve';
+/** Milestone form AI assist from a protocol 11 claim. Not a run kind: no slot, no checkout. */
+export declare const ASSIST_KIND: 'assist';
+/**
+ * Where a run's result goes: the run id, and the queue job and attempt when a
+ * protocol 11 claim named them. Spread it into a client result method.
+ */
+export type JobRef = { runId: string; jobId?: string; attempt?: number };
+export declare function jobRef(work: { runId: string; jobId?: unknown; attempt?: unknown }): JobRef;
+/** A report outcome for an assist job from runAssist's `{ text }` or `{ error }`. */
+export type AssistOutcome = { status: 'answered'; text: string } | { status: 'failed'; error: string };
+export declare function assistOutcome(result: { text?: unknown; error?: unknown } | null | undefined): AssistOutcome;
 export declare const DEPLOY_DIAGNOSIS_CATEGORIES: readonly ['transient', 'operator', 'code_fix'];
 export type DeployDiagnosisCategory = (typeof DEPLOY_DIAGNOSIS_CATEGORIES)[number];
 export declare const DEPLOY_DIAGNOSIS_SUMMARY_MAX: number;
@@ -191,18 +202,15 @@ export type RunnerClient = {
     assist?: boolean;
   }): Promise<Record<string, unknown>>;
   ping(input?: { paused?: boolean; held?: string[]; appVersion?: string; appUpdate?: AppUpdatePhase | null; assist?: boolean; usage?: unknown }): Promise<Record<string, unknown>>;
-  /** The oldest queued milestone form assist job for a project this runner serves, or `{ job: null }`. */
-  assistClaim(input?: { repos?: string[]; paused?: boolean }): Promise<Record<string, unknown>>;
-  /** An assist job's answer: `text`, or `error` when Claude could not answer. */
-  assistResult(input: { jobId: string; text?: string; error?: string }): Promise<Record<string, unknown>>;
   appRelease(): Promise<Record<string, unknown>>;
   unpair(): Promise<Record<string, unknown>>;
   /** Protocol 10: the setup check for a claimed run's repository. Throws when it is not well formed. */
   runnerSetup(input: unknown): Promise<Record<string, unknown>>;
   event(input: { runId: string; type: string; summary: string }): Promise<Record<string, unknown>>;
-  writeTasks(input: { runId: string; tasks: Array<{ title: string; detail?: string }>; agent?: RunAgent }): Promise<Record<string, unknown>>;
-  completeTask(input: {
-    runId: string;
+  /** Protocol 11: one result for any job, with the job id and attempt the claim named. */
+  report(input: { jobId: string; attempt: number; outcome: { status: string } & Record<string, unknown>; agent?: RunAgent }): Promise<Record<string, unknown>>;
+  writeTasks(input: JobRef & { tasks: Array<{ title: string; detail?: string }>; agent?: RunAgent }): Promise<Record<string, unknown>>;
+  completeTask(input: JobRef & {
     status: CompleteStatus;
     commitSha?: string;
     reason?: string;
@@ -213,9 +221,9 @@ export type RunnerClient = {
     output?: string;
     agent?: RunAgent;
   }): Promise<Record<string, unknown>>;
-  failPlanning(input: { runId: string; reason: string; agent?: RunAgent }): Promise<Record<string, unknown>>;
+  failPlanning(input: JobRef & { reason: string; agent?: RunAgent }): Promise<Record<string, unknown>>;
   /** Ends a design check that could not run. No result is recorded. */
-  failDesignCheck(input: { runId: string; reason: string; agent?: RunAgent }): Promise<Record<string, unknown>>;
+  failDesignCheck(input: JobRef & { reason: string; agent?: RunAgent }): Promise<Record<string, unknown>>;
   /** Sends one screenshot of a design check as the raw PNG. The answer carries its `storageId`. */
   uploadDesignCheckScreenshot(input: {
     runId: string;
@@ -224,21 +232,22 @@ export type RunnerClient = {
     bytes: Uint8Array;
   }): Promise<Record<string, unknown>>;
   /** Ends a design check that ran, with its result. Throws when the report is not well formed. */
-  reportDesignCheck(input: { runId: string; agent?: RunAgent } & DesignCheckReport): Promise<Record<string, unknown>>;
+  reportDesignCheck(input: JobRef & { agent?: RunAgent } & DesignCheckReport): Promise<Record<string, unknown>>;
   /** A grilling turn's result: the next round of questions, or done with the summary. Saves can come with either. */
   reportGrillRound(
     input:
-      | { runId: string; questions: GrillQuestion[]; done?: false; saves?: GrillSaves; agent?: RunAgent }
-      | { runId: string; done: true; summary: string; saves?: GrillSaves; agent?: RunAgent },
+      | (JobRef & { questions: GrillQuestion[]; done?: false; saves?: GrillSaves; agent?: RunAgent })
+      | (JobRef & { done: true; summary: string; saves?: GrillSaves; agent?: RunAgent }),
   ): Promise<Record<string, unknown>>;
   /** Ends a grilling turn that could not finish. The session is failed with the reason. */
-  failGrilling(input: { runId: string; reason: string; agent?: RunAgent }): Promise<Record<string, unknown>>;
+  failGrilling(input: JobRef & { reason: string; agent?: RunAgent }): Promise<Record<string, unknown>>;
   /** Ends a deploy diagnosis with its result. Throws when it is not well formed. */
-  reportDeployDiagnosis(input: { runId: string; agent?: RunAgent } & DeployDiagnosis): Promise<Record<string, unknown>>;
+  reportDeployDiagnosis(input: JobRef & { agent?: RunAgent } & DeployDiagnosis): Promise<Record<string, unknown>>;
   /** Ends a deploy diagnosis that could not be made. */
-  failDeployResolve(input: { runId: string; reason: string; agent?: RunAgent }): Promise<Record<string, unknown>>;
-  release(input: { runId: string; reason?: string; until?: number; agent?: RunAgent }): Promise<Record<string, unknown>>;
-  reportBuild(body: Record<string, unknown>): Promise<Record<string, unknown>>;
+  failDeployResolve(input: JobRef & { reason: string; agent?: RunAgent }): Promise<Record<string, unknown>>;
+  release(input: JobRef & { reason?: string; until?: number; agent?: RunAgent }): Promise<Record<string, unknown>>;
+  /** A Cursor build step. On the report route the step's `status` is the outcome's. */
+  reportBuild(body: JobRef & { status: string } & Record<string, unknown>): Promise<Record<string, unknown>>;
   branchCleanup(input: { milestoneId: string; status: 'cleaned' | 'kept'; removed?: boolean; reason?: string }): Promise<Record<string, unknown>>;
 };
 

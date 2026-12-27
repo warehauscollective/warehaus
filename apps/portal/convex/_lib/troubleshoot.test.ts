@@ -223,7 +223,7 @@ describe('taskTroubleshoot', () => {
     assert.equal(asked?.output, null);
 
     const second = await claim(t);
-    await t.db.patch(second.runId, { startedAt: Date.now() - RUN_SILENT_BLOCK_AFTER_MS * 10, aliveAt: Date.now() - RUN_SILENT_BLOCK_AFTER_MS * 2 });
+    await t.db.patch(second.runId, { startedAt: Date.now() - RUN_SILENT_BLOCK_AFTER_MS * 10, aliveAt: Date.now() - RUN_SILENT_BLOCK_AFTER_MS * 2, attempt: 2 });
     await t.call(releaseStuckRuns, {});
     const stalled = await view(t, taskIds[1]!);
     assert.equal(stalled?.state, 'stalled');

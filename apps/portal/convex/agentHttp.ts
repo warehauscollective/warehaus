@@ -22,9 +22,11 @@
  *                         `previews` the runner hosts
  *   POST /agent/app-release  the latest runner app build, for the app to update itself between runs
  *   POST /agent/unpair    a registered runner revoking itself (Remove this runner in the Mac app)
- *   POST /agent/assist-claim   the oldest queued milestone form assist job for a project the runner serves, or none.
- *                              Polled apart from /agent/claim, so assist never waits behind a build. A paused runner gets none
- *   POST /agent/assist-result  an assist job's answer: `text` from Claude Code, or `error` when it could not answer
+ *   POST /agent/report    protocol 11 (ADR-0015 decision 9): any job's result, as its jobId and attempt from the
+ *                         claim and an `outcome` its kind's handler maps (see _lib/jobReport.ts). A report for an
+ *                         older attempt is answered `ignored` and writes nothing. Protocol 10 runners keep the
+ *                         per-kind routes above for one release. Milestone form assist jobs come only from the
+ *                         protocol 11 claim and report here (ADR-0015 decision 8): assist-claim and assist-result are gone.
  *
  * Pairing takes no runner token:
  *
@@ -67,6 +69,7 @@ import { sha256Hex } from './_lib/tokenCrypto';
 import { SIGN_OF_LIFE_PROTOCOL } from './_lib/buildRun';
 import { runnerTakesDesignChecks } from './_lib/designCheckRun';
 import { DESIGN_CHECK_SCREENSHOT_INVALID } from './_lib/designCheckStore';
+import { REPORT_JOB_INVALID, REPORT_OLD_ATTEMPT, REPORT_OUTCOME_INVALID, jobReportRoute, reportJob } from './_lib/jobReport';
 
 export const AGENT_ROUTES = [
   '/agent/claim',
@@ -80,10 +83,9 @@ export const AGENT_ROUTES = [
   DESIGN_CHECK_SCREENSHOT_PATH,
   RUNNER_PATHS.branchCleanup,
   RUNNER_PATHS.grillRound,
-  RUNNER_PATHS.assistClaim,
-  RUNNER_PATHS.assistResult,
   RUNNER_PATHS.localPreview,
   RUNNER_PATHS.runnerSetup,
+  RUNNER_PATHS.report,
   RUNNER_APP_RELEASE_PATH,
 ] as const;
 export const AGENT_PAIR_ROUTES = [RUNNER_PAIR_PATHS.start, RUNNER_PAIR_PATHS.poll] as const;
@@ -171,12 +173,12 @@ export const agentHttp = httpAction(async (ctx, request) => {
   const held = signsOfLife && Array.isArray(body.held) ? heldRunIds(body.held) : [];
   // The Mac app version, on a ping only. An app from before automatic updates sends none.
   const appVersion = path === RUNNER_PATHS.ping ? runnerAppVersion(body.appVersion) : null;
-  // A ping says whether the runner takes assist jobs; asking for one says it does. Stored only when it changes.
   // Where the Mac app's self-update stands, on a ping only, cleaned. Stored only when it changes.
   const appUpdate = path === RUNNER_PATHS.ping ? appUpdatePhase(body.appUpdate) : null;
   // Protocol 9: the plan limits used on the runner's Mac, on a ping only, cleaned. Stored at most once every 5 minutes, only when changed.
   const usage = path === RUNNER_PATHS.ping && protocolVersion >= USAGE_LIMITS_PROTOCOL ? usageLimitsReport(body.usage) : null;
-  const assist = path === RUNNER_PATHS.assistClaim ? true : path === RUNNER_PATHS.ping && typeof body.assist === 'boolean' ? body.assist : undefined;
+  // A ping says whether the runner takes assist jobs (it claims them from the queue). Stored only when it changes.
+  const assist = path === RUNNER_PATHS.ping && typeof body.assist === 'boolean' ? body.assist : undefined;
   // Protocol 8: claim and ping answers list the local previews this runner hosts.
   // A claim reads them after it is made, so a preview the claim starts is in the same answer.
   const localPreviews = protocolVersion >= LOCAL_PREVIEW_PROTOCOL;
@@ -236,24 +238,6 @@ export const agentHttp = httpAction(async (ctx, request) => {
     const release = await ctx.runQuery(internal.runnerApp.latestForRunner, {});
     return json(release ?? { ok: true, release: null }, 200);
   }
-  if (path === RUNNER_PATHS.assistClaim) {
-    if (paused === true) return json({ ok: true, job: null }, 200);
-    const result = await ctx.runMutation(internal.milestoneAssist.claimForRunner, {
-      runnerId,
-      repos: runnerRepos(body.repos),
-      anyRepo: true,
-    });
-    return json(result, 200);
-  }
-  if (path === RUNNER_PATHS.assistResult) {
-    const result = await ctx.runMutation(internal.milestoneAssist.resultFromRunner, {
-      runnerId,
-      jobId: field(body, 'jobId'),
-      ...(body.text !== undefined ? { text: body.text } : {}),
-      ...(body.error !== undefined ? { error: body.error } : {}),
-    });
-    return result.ok ? json(result, 200) : json({ error: result.error }, result.status);
-  }
   if (path === '/agent/claim') {
     // A registered runner below the minimum protocol gets no work until it is updated.
     if (runnerOutOfDate(protocolVersion)) return json({ error: RUNNER_OUT_OF_DATE }, 426);
@@ -277,6 +261,9 @@ export const agentHttp = httpAction(async (ctx, request) => {
       ...(body.grilling === true ? { grilling: true } : {}),
       ...(body.deployResolve === true ? { deployResolve: true } : {}),
       ...(typeof body.assist === 'boolean' ? { assist: body.assist } : {}),
+      // Protocol 11 (ADR-0015): the claim reads the runner job queue, and the runner may name the agents it drives.
+      protocolVersion,
+      ...(Array.isArray(body.agents) ? { agents: body.agents.filter((agent): agent is string => typeof agent === 'string').slice(0, 4) } : {}),
     });
     const hosted = localPreviews ? { previews: await ctx.runQuery(internal.agent.hostedLocalPreviews, { runnerId }) } : {};
     return json({ ...result, ...stop, ...cleanup, ...hosted }, 200);
@@ -414,8 +401,65 @@ export const agentHttp = httpAction(async (ctx, request) => {
     });
     return result.ok ? json(result, 200) : json({ error: result.error }, result.status);
   }
+  if (path === RUNNER_PATHS.report) return jobReport(ctx, runnerId, body);
   return json({ error: 'Not found' }, 404);
 });
+
+/**
+ * The one report route (ADR-0015 decision 9). The job's kind picks the
+ * handler, which checks the runner and the attempt in the same transaction
+ * as its writes. A report for an older attempt is answered `ignored`.
+ */
+async function jobReport(ctx: ActionCtx, runnerId: string, body: Record<string, unknown>): Promise<Response> {
+  const job = reportJob(body);
+  if (!job) return json({ error: REPORT_JOB_INVALID }, 400);
+  const target = await ctx.runQuery(internal.agent.reportJobKind, { jobId: job.jobId });
+  if (!target.ok) return json({ error: target.error }, target.status);
+  const route = jobReportRoute(target.kind, body.outcome, body.agent);
+  if (!route) return json({ error: REPORT_OUTCOME_INVALID }, 400);
+  const base = { runnerId, runId: job.jobId, attempt: job.attempt };
+  // Each handler takes its own fields: they are cut down and checked there, as on the per-kind routes.
+  const f = route.fields as Record<string, never>;
+  let result: { ok: true } | { ok: false; status: number; error: string };
+  switch (route.handler) {
+    case 'completeTask':
+      result = await ctx.runMutation(internal.agent.completeTask, { ...base, status: '', ...f });
+      break;
+    case 'reportBuild':
+      result = await ctx.runMutation(internal.agent.reportBuild, { ...base, status: '', ...f });
+      break;
+    case 'writePlannedTasks':
+      result = await ctx.runMutation(internal.agent.writePlannedTasks, { ...base, tasks: null, ...f });
+      break;
+    case 'failPlanning':
+      result = await ctx.runMutation(internal.agent.failPlanning, { ...base, ...f });
+      break;
+    case 'reportDesignCheck':
+      result = await ctx.runMutation(internal.agent.reportDesignCheck, { ...base, report: null, ...f });
+      break;
+    case 'failDesignCheck':
+      result = await ctx.runMutation(internal.agent.failDesignCheck, { ...base, ...f });
+      break;
+    case 'reportGrillRound':
+      result = await ctx.runMutation(internal.agent.reportGrillRound, { ...base, ...f });
+      break;
+    case 'failGrilling':
+      result = await ctx.runMutation(internal.agent.failGrilling, { ...base, ...f });
+      break;
+    case 'reportDeployResolve':
+      result = await ctx.runMutation(internal.agent.reportDeployResolve, { ...base, ...f });
+      break;
+    case 'releaseRun':
+      result = await ctx.runMutation(internal.agent.releaseRun, { ...base, ...f });
+      break;
+    case 'assistReport':
+      result = await ctx.runMutation(internal.milestoneAssist.assistReport, { ...base, ...f });
+      break;
+  }
+  if (result.ok) return json(result, 200);
+  if (result.error === REPORT_OLD_ATTEMPT) return json({ ok: true, ignored: true }, 200);
+  return json({ error: result.error }, result.status);
+}
 
 /** Random bytes for a pairing code. Mutations have no real randomness, so the code is made here. */
 function newCode(): string {

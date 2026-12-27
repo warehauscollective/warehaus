@@ -461,6 +461,8 @@ describe('roadmap markup', () => {
     });
     assert.match(readyApprove, /data-testid="milestone-stage-action"/);
     assert.match(readyApprove, /data-testid="tile-approve-deploy"/);
+    // Approve saves on the first press: no confirm modal on the tile.
+    assert.doesNotMatch(readyApprove, /milestone-deploy-confirm|milestone-design-confirm/);
     assert.match(readyApprove, /Milestone Details/);
     const unlinked = renderTile({ staff: true, milestone: tileMilestone({}) });
     assert.match(unlinked, /data-testid="milestone-local-preview"/);
@@ -910,6 +912,17 @@ describe('design gate on the tile', () => {
     const none = renderTile({ staff: true, isPeter: true, milestone: { ...waiting, designGate: undefined } });
     assert.doesNotMatch(none, /tile-approve-designs/);
     assert.match(renderTile({ staff: true, isPeter: true, milestone: waiting }), /data-testid="tile-approve-designs"/);
+  });
+
+  it('saves Approve and Approve designs on the first press, with no confirm modal on the tile', () => {
+    const waiting = renderTile({ staff: true, isPeter: true, milestone: gateTile('waiting') });
+    assert.match(waiting, /data-testid="tile-approve-designs"/);
+    assert.doesNotMatch(waiting, /milestone-deploy-confirm|milestone-design-confirm/);
+    const card = readFileSync(new URL('../../components/projects/MilestoneListCard.tsx', import.meta.url), 'utf8');
+    assert.doesNotMatch(card, /milestone-deploy-confirm|milestone-design-confirm/);
+    assert.match(card, /data-testid="tile-approve-error"/);
+    assert.match(card, /data-testid="tile-approve-designs-error"/);
+    assert.match(card, /'Approving…'/);
   });
 
   it('never shows a client the phase', () => {

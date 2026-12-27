@@ -22,7 +22,7 @@
 import { DESIGN_CHECK_FRAMES, DESIGN_CHECK_MAX_SCREENS, DESIGN_CHECK_SCREEN, type DesignCheckReport } from '@warehaus/runner-protocol';
 import type { Doc, Id } from '../_generated/dataModel';
 import type { MutationCtx, QueryCtx } from '../_generated/server';
-import { LOCAL_PREVIEW_DEFAULT, approvalNote, milestoneBranch } from './agentRun';
+import { LOCAL_PREVIEW_DEFAULT, approvalNote, milestoneBranch, runnerOf } from './agentRun';
 import { closeAsksOnMilestone, openAsk } from './askStore';
 import { findingTaskDraft, revisedTask } from './designCheckRun';
 import { isVisualMilestone } from './designGate';
@@ -159,7 +159,7 @@ export async function saveDesignCheckScreenshot(
       orgId: run.orgId,
       milestoneId: milestone._id,
       runId: run._id,
-      runnerId: run.runnerId,
+      runnerId: runnerOf(run),
       iteration: currentIteration(milestone.iteration),
       screenshots: [{ screen, frame, storageId }],
     });
@@ -219,7 +219,7 @@ export async function recordDesignCheck(
       orgId: run.orgId,
       milestoneId: milestone._id,
       runId: run._id,
-      runnerId: run.runnerId,
+      runnerId: runnerOf(run),
       iteration: currentIteration(milestone.iteration),
       ...fields,
     });

@@ -178,6 +178,8 @@ import {
   startGrilling as startGrillingWork,
 } from './_lib/milestoneGrillStore';
 import { milestoneBuildRun, milestoneRunActive } from './_lib/buildRunRead';
+import { refreshBuildJob } from './_lib/milestoneReconciler';
+import { syncDesignCheckJob, syncPlanningJob } from './_lib/runQueue';
 import { mogbotConnected } from './integrationPrefs';
 
 const statusArg = v.union(
@@ -785,6 +787,8 @@ async function insertMilestone(
   });
   const milestone = await ctx.db.get(milestoneId);
   if (!milestone) fail('Milestone not found');
+  // A milestone created at Planning with its plan queued gets its runner job (ADR-0015).
+  await syncPlanningJob(ctx, milestone, Date.now());
   if (args.resourceIds) {
     if (actor === 'ai' && milestone.approval === 'approved') fail('AI cannot edit an approved milestone or change its tasks');
     await writeResourceLinks(ctx, milestone, args.resourceIds);
@@ -1695,12 +1699,15 @@ export const approveDesign = adminMutation({
       await ctx.db.patch(milestone._id, { designSystemApprovedAt: at });
       await logMilestone(ctx, milestone, 'milestone.design_approved', at, 'Design system approved by Peter');
       await syncDesignAsk(ctx, { ...milestone, designSystemApprovedAt: at }, { addedBy: ctx.identity.email, at });
+      await refreshBuildJob(ctx, milestone._id, at);
       return { ok: true as const, designApprovedAt: null, designSystemApprovedAt: at, already: false };
     }
     await ctx.db.patch(milestone._id, { designApprovedAt: at, designApproverContactId: contactId });
     await logMilestone(ctx, milestone, 'milestone.design_approved', at, 'Designs approved by Peter');
     // Build tasks unlock; the Approve designs Ask is answered.
     await syncDesignAsk(ctx, { ...milestone, designApprovedAt: at }, { addedBy: ctx.identity.email, at });
+    // Build tasks are claimable now: the reconciler's build job follows (ADR-0015).
+    await refreshBuildJob(ctx, milestone._id, at);
     return { ok: true as const, designApprovedAt: at, already: false };
   },
 });
@@ -2990,6 +2997,11 @@ export const archive = adminMutation({
       // A queued plan is not handed to the runner once the milestone is archived.
       ...(milestone.planning === 'queued' ? { planning: undefined, planningReplace: undefined } : {}),
     });
+    // An archived milestone keeps no runner job (ADR-0015).
+    const archived = (await ctx.db.get(milestone._id)) ?? milestone;
+    await syncPlanningJob(ctx, archived, at);
+    await syncDesignCheckJob(ctx, archived, { visual: false, at });
+    await refreshBuildJob(ctx, milestone._id, at);
     return { ok: true as const, wrote: true, archivedAt: at, tasks: log.list() };
   },
 });
@@ -3013,6 +3025,8 @@ export const restore = adminMutation({
         await ctx.db.patch(task._id, { archivedAt: undefined });
       }
       await ctx.db.patch(milestone._id, { archivedAt: undefined });
+      // A restored Building milestone with work gets its build job back (ADR-0015).
+      await refreshBuildJob(ctx, milestone._id, Date.now());
       return {
         ok: true as const,
         wrote: true,

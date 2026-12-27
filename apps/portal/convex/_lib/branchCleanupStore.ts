@@ -58,7 +58,8 @@ export async function queueBranchCleanup(ctx: MutationCtx, milestone: Doc<'miles
     .take(CLEANUP_RUN_SCAN);
   const runners: string[] = [];
   for (const run of runs) {
-    if (!runners.includes(run.runnerId)) runners.push(run.runnerId);
+    // A queued job has no runner and no worktree to clean.
+    if (run.runnerId && !runners.includes(run.runnerId)) runners.push(run.runnerId);
     if (runners.length >= CLEANUP_RUNNERS) break;
   }
   for (const runnerId of runners) {

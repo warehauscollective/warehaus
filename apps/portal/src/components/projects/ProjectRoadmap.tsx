@@ -498,8 +498,9 @@ export function ProjectRoadmap({
     setOpenedFiltered(false);
     setDoneExpanded(!doneOpen);
   };
+  // Open milestones stay in creation order (the server sorts by _creationTime); only Shipped splits off.
   // Only the groups, their counts and the board read the matches. The rest of the page reads `milestones`.
-  const milestoneGroups = groupMilestones(filters.matches, staff);
+  const milestoneGroups = groupMilestones(filters.matches);
   const openGroups = milestoneGroups.filter((group) => group.id !== 'shipped');
   const shippedGroup = milestoneGroups.find((group) => group.id === 'shipped');
   const boardLayout = milestoneLayout === 'board';

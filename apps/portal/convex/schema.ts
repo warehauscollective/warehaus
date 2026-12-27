@@ -877,16 +877,72 @@ export default defineSchema({
     /** Absent on a planning run and on a design check. */
     taskId: v.optional(v.id('tasks')),
     /**
+     * Set on an assist job (ADR-0015 decision 8): the milestone form request
+     * itself, Improve brief or Generate from Brief. The queue row is the whole
+     * job: no checkout, outside the run slots, expired after 2 minutes. The
+     * owner reads it through `milestoneAssist.job`; their finished rows are
+     * deleted on their next request. Nothing is written to the milestone.
+     */
+    assist: v.optional(
+      v.object({
+        projectId: v.id('projects'),
+        kind: v.union(v.literal('improve_brief'), v.literal('done_when')),
+        /** The built system and user text. Name, brief and glossary terms only; never decisions. */
+        prompt: v.object({ system: v.string(), user: v.string() }),
+        /** The staff member who pressed the button (auth user id). */
+        createdBy: v.string(),
+        /** The parsed improved brief, or the Done when lines joined by newlines. */
+        result: v.optional(v.string()),
+        /** The short line the form shows when the job failed or expired. */
+        error: v.optional(v.string()),
+        /** Set when the 2-minute expiry ended the job (status `cancelled`). */
+        expired: v.optional(v.boolean()),
+      }),
+    ),
+    /**
+     * Retired: an assist job queued while requests still lived in the removed
+     * `assistJobs` table. Never written; kept so such rows still validate. The
+     * claim drops a queued job with no `assist` request.
+     */
+    assistJobId: v.optional(v.string()),
+    /**
      * `design_check` is the Product Design Lead check on a visual milestone at Ready to Ship (decision 0021).
      * `grilling` is a runner turn that writes the next round of a grilling session.
      * `deploy_resolve` diagnoses a failed Deploy to main run. It deploys nothing.
+     * `assist` is a milestone form assist job (ADR-0015): its `assist` field holds the request.
+     * A queued `build` job is one per Building milestone; its claim picks the task.
      */
-    kind: v.union(v.literal('planning'), v.literal('task'), v.literal('build'), v.literal('design_check'), v.literal('grilling'), v.literal('deploy_resolve')),
-    runnerId: v.string(),
+    kind: v.union(
+      v.literal('planning'),
+      v.literal('task'),
+      v.literal('build'),
+      v.literal('design_check'),
+      v.literal('grilling'),
+      v.literal('deploy_resolve'),
+      v.literal('assist'),
+    ),
+    /** The runner that claimed the run. Absent while the run is queued: a queued row has no runner. */
+    runnerId: v.optional(v.string()),
     tool: v.union(v.literal('claude_code'), v.literal('cursor')),
     mode: v.union(v.literal('interactive'), v.literal('headless')),
-    status: v.union(v.literal('running'), v.literal('succeeded'), v.literal('failed'), v.literal('cancelled')),
+    /**
+     * `queued` is a runner job waiting in the queue (ADR-0015): no runner holds
+     * it yet. A claim sets the runner and moves it to `running`.
+     */
+    status: v.union(v.literal('queued'), v.literal('running'), v.literal('succeeded'), v.literal('failed'), v.literal('cancelled')),
     startedAt: v.number(),
+    /**
+     * Queue only (ADR-0015): the earliest time a runner may claim the job.
+     * Claims read the oldest ready job of each kind through
+     * `by_status_kind_readyAt`. Absent on a run that was never queued.
+     */
+    readyAt: v.optional(v.number()),
+    /**
+     * Queue only (ADR-0015): which try this is, counting from 1. A stalled run
+     * is requeued once with attempt 2 before it goes to Blocked. Absent on a
+     * run that was never queued, which counts as attempt 1.
+     */
+    attempt: v.optional(v.number()),
     endedAt: v.optional(v.number()),
     /** Why a run failed or stuck. Staff only. Never a credential. */
     blockedReason: v.optional(v.string()),
@@ -944,7 +1000,9 @@ export default defineSchema({
     .index('by_task', ['taskId'])
     .index('by_runner_status', ['runnerId', 'status'])
     .index('by_milestone_status', ['milestoneId', 'status'])
-    .index('by_status', ['status', 'startedAt']),
+    .index('by_status', ['status', 'startedAt'])
+    .index('by_status_kind_readyAt', ['status', 'kind', 'readyAt'])
+    .index('by_assist_createdBy', ['assist.createdBy']),
 
   /**
    * Short lines for a milestone's run feed. Summaries and payloads are
@@ -1761,39 +1819,6 @@ export default defineSchema({
    * Shared-dev inbox for password reset and verification mail when Resend
    * is not configured. Empty unless DEV_MAILBOX_ENABLED is exactly "true".
    */
-  /**
-   * Milestone form AI assist (Improve brief, Generate from Brief). Staff queue
-   * one; a ready runner that serves the project claims it, runs Claude Code
-   * under its own sign-in with no checkout and no tools, and posts the text
-   * back. Nothing is written to the milestone. Expired after 2 minutes. The
-   * owner's finished rows are deleted on their next request.
-   */
-  assistJobs: defineTable({
-    orgId: v.id('clients'),
-    projectId: v.id('projects'),
-    kind: v.union(v.literal('improve_brief'), v.literal('done_when')),
-    status: v.union(
-      v.literal('queued'),
-      v.literal('running'),
-      v.literal('done'),
-      v.literal('failed'),
-      v.literal('cancelled'),
-      v.literal('expired'),
-    ),
-    /** The built system and user text. Name, brief and glossary terms only; never decisions. */
-    prompt: v.object({ system: v.string(), user: v.string() }),
-    /** The parsed improved brief, or the Done when lines joined by newlines. */
-    result: v.optional(v.string()),
-    error: v.optional(v.string()),
-    /** The runner that claimed it. Absent while queued. */
-    runnerId: v.optional(v.string()),
-    createdBy: v.string(),
-    createdAt: v.number(),
-    updatedAt: v.number(),
-  })
-    .index('by_status', ['status', 'createdAt'])
-    .index('by_createdBy', ['createdBy']),
-
   devMailbox: defineTable({
     to: v.string(),
     subject: v.string(),
