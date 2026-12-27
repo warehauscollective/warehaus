@@ -21,7 +21,6 @@ import {
   MERGE_NO_MAC_MACHINE,
   MERGE_NO_REPORT,
   MERGE_RUN_PATH,
-  MERGE_RUN_TIMEOUT_MS,
   MERGE_WORKFLOW,
   MERGE_WORKFLOW_FAILED,
   SHIP_ANOTHER_WAITING,
@@ -30,7 +29,7 @@ import {
   SHIP_ON_MAIN,
   SHIP_ONLY_PETER,
 } from './shipMerge';
-import { dispatch, expire, failDispatch, mergeRunHttp, report, retryShip } from '../merges';
+import { dispatch, expire, failDispatch, mergeRunHttp, report, retryShip, workflowRunEnded } from '../merges';
 import { ship } from '../milestones';
 import { applyInbound } from '../sync/inbound';
 
@@ -111,16 +110,11 @@ describe('The merge run after Ship', () => {
     }
   });
 
-  it('Ship schedules the dispatch and the timeout for the attempt', async () => {
+  it('Ship schedules the dispatch for the attempt, and no fixed timer: the Workflow run sweep ends a run', async () => {
     const world = seed();
     await world.pressShip();
     assert.deepEqual(world.named('merges:dispatch').map((call) => call.args), [{ milestoneId: world.milestoneId, attempt: 1 }]);
-    assert.deepEqual(world.named('merges:expire').map((call) => call.args), [{ milestoneId: world.milestoneId, attempt: 1 }]);
-    const [timeout] = world.named('merges:expire');
-    const [start] = world.named('merges:dispatch');
-    // Each call is stamped when it is scheduled, a moment apart.
-    const gap = timeout!.at - start!.at;
-    assert.ok(gap >= MERGE_RUN_TIMEOUT_MS && gap < MERGE_RUN_TIMEOUT_MS + 1000, `timeout after ${gap}ms`);
+    assert.deepEqual(world.named('merges:expire'), []);
     world.bounded();
   });
 
@@ -232,7 +226,7 @@ describe('The merge run after Ship', () => {
     assert.equal(world.openAsks().length, 0);
     assert.equal(world.asks().length, 1);
     assert.deepEqual(world.named('merges:dispatch').map((call) => (call.args as { attempt: number }).attempt), [1, 2]);
-    assert.deepEqual(world.named('merges:expire').map((call) => (call.args as { attempt: number }).attempt), [1, 2]);
+    assert.deepEqual(world.named('merges:expire'), []);
 
     // A second press while it runs writes nothing.
     const again = await world.t.call<{ wrote: boolean }>(retryShip, { milestoneId: world.milestoneId }, { as: 'peter' });
@@ -246,13 +240,20 @@ describe('The merge run after Ship', () => {
     assert.deepEqual(world.t.scheduled, []);
   });
 
-  it('no report before the timeout: failed as no report, Ask on Peter, still Ready to Ship', async () => {
+  it('the sweep ends the run with no report: failed as no report, Ask on Peter, still Ready to Ship', async () => {
     const world = seed();
     await world.pressShip();
     await world.send({ event: 'started', url: LOG });
-    // The timeout of an older attempt changes nothing.
-    assert.deepEqual(await world.t.call(expire, { milestoneId: world.milestoneId, attempt: 0 }), { wrote: false });
-    assert.deepEqual(await world.t.call(expire, { milestoneId: world.milestoneId, attempt: 1 }), { wrote: true });
+    const ended = (attempt: number) =>
+      world.t.call(workflowRunEnded, {
+        subject: world.milestoneId,
+        attempt,
+        outcome: 'no_report',
+        reason: "GitHub says the run is over, but its report never reached the Portal. GitHub's result: failure.",
+      });
+    // The end of an older attempt changes nothing.
+    assert.deepEqual(await ended(0), { wrote: false });
+    assert.deepEqual(await ended(1), { wrote: true });
     assert.equal(world.row().status, 'Ready to Ship');
     assert.equal(world.row().mergeRunStatus, 'failed');
     assert.equal(world.row().mergeRunFailureKind, 'no_report');
@@ -260,21 +261,45 @@ describe('The merge run after Ship', () => {
     assert.equal(world.openAsks().length, 1);
     assert.match(String(world.openAsks()[0]!.body), new RegExp(`Workflow log: ${LOG}`));
 
+    assert.match(String(world.openAsks()[0]!.body), /GitHub's result: failure\./);
+
     const before = world.snapshot();
-    assert.deepEqual(await world.t.call(expire, { milestoneId: world.milestoneId, attempt: 1 }), { wrote: false });
+    assert.deepEqual(await ended(1), { wrote: false });
     // A late failure report for the run that already timed out writes nothing either.
     assert.deepEqual(await world.send({ event: 'failed', kind: 'conflict' }), { ok: true, wrote: false });
     assert.equal(world.snapshot(), before);
     world.bounded();
   });
 
-  it('the timeout of a run that finished writes nothing', async () => {
+  it('the end of a run that finished writes nothing', async () => {
     const world = seed();
     await world.pressShip();
     await world.send({ event: 'merged', sha: SHA });
     const before = world.snapshot();
-    assert.deepEqual(await world.t.call(expire, { milestoneId: world.milestoneId, attempt: 1 }), { wrote: false });
+    assert.deepEqual(
+      await world.t.call(workflowRunEnded, { subject: world.milestoneId, attempt: 1, outcome: 'no_report' }),
+      { wrote: false },
+    );
     assert.equal(world.snapshot(), before);
+  });
+
+  it('a workflow that never started is failed as did not start', async () => {
+    const world = seed();
+    await world.pressShip();
+    assert.deepEqual(
+      await world.t.call(workflowRunEnded, { subject: world.milestoneId, attempt: 1, outcome: 'did_not_start' }),
+      { wrote: true },
+    );
+    assert.equal(world.row().mergeRunFailureKind, 'dispatch');
+    assert.equal(world.row().status, 'Ready to Ship');
+  });
+
+  it('a timer scheduled before the sweep still fails its own attempt', async () => {
+    const world = seed();
+    await world.pressShip();
+    assert.deepEqual(await world.t.call(expire, { milestoneId: world.milestoneId, attempt: 0 }), { wrote: false });
+    assert.deepEqual(await world.t.call(expire, { milestoneId: world.milestoneId, attempt: 1 }), { wrote: true });
+    assert.equal(world.row().mergeRunFailureKind, 'no_report');
   });
 
   it('started: the run is running with its log link, and a repeat writes nothing', async () => {
@@ -344,7 +369,7 @@ describe('The merge run after Ship', () => {
   it('merged lands on a run that already timed out, and closes its Ask', async () => {
     const world = seed();
     await world.pressShip();
-    await world.t.call(expire, { milestoneId: world.milestoneId, attempt: 1 });
+    await world.t.call(workflowRunEnded, { subject: world.milestoneId, attempt: 1, outcome: 'no_report' });
     assert.equal(world.openAsks().length, 1);
     assert.deepEqual(await world.send({ event: 'merged', sha: SHA }), { ok: true, wrote: true });
     assert.equal(world.row().status, 'Shipped');

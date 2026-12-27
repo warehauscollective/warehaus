@@ -13,17 +13,20 @@ import { realWorkflowGithub, useWorkflowGithub } from './workflowGithub';
 import { fakeWorkflowGithub } from './workflowGithub.testkit';
 import {
   CHECK_GRACE_MS,
-  MAX_UNANSWERED_CHECKS,
+  DUE_BATCH,
+  MAX_RUN_WINDOWS,
+  START_WITHIN_MS,
   WORKFLOW_DID_NOT_START,
   WORKFLOW_NEVER_STARTED,
   WORKFLOW_NO_REPORT,
   WORKFLOW_POLICIES,
+  WORKFLOW_TOO_LONG,
   reportWorkflowRun,
   startWorkflowRun,
   type StartInput,
   type WorkflowReport,
 } from './workflowRun';
-import { applyCheck, checkDeadlines, checkRun, dispatch, failDispatch } from '../workflowRuns';
+import { applyCheck, checkDeadlines, checkRun, dispatch, failDispatch, runForCheck } from '../workflowRuns';
 
 type Row = Record<string, unknown>;
 type Ctx = Parameters<typeof startWorkflowRun>[0];
@@ -86,8 +89,12 @@ describe('start', () => {
     assert.equal(run?.status, 'dispatched');
     assert.equal(run?.attempt, 1);
     assert.deepEqual(run?.inputs, { pr_number: '231', attempt: '1' });
-    assert.ok(Number(run?.startDeadline) >= before + WORKFLOW_POLICIES.merge.startWithinMs);
+    assert.equal(WORKFLOW_POLICIES.merge.startWithinMs, 10 * MINUTE);
+    assert.equal(START_WITHIN_MS, 10 * MINUTE);
+    assert.ok(Number(run?.startDeadline) >= before + START_WITHIN_MS);
+    assert.ok(Number(run?.startDeadline) < before + START_WITHIN_MS + 1000);
     assert.equal(run?.runDeadline, undefined);
+    assert.equal(run?.tokenEnv, 'DEPLOY_GITHUB_TOKEN');
     assert.deepEqual(
       t.scheduled.map((call) => call.name),
       ['workflowRuns:dispatch'],
@@ -117,7 +124,11 @@ describe('dispatch', () => {
     const started = await start();
     assert.ok(started.ok);
     const request = { repo: REPO, workflow: 'portal-merge.yml', ref: 'main', inputs: { pr_number: '231', attempt: '1' } };
-    const result = await t.call<{ ok: boolean }>(dispatch, { runId: started.runId }, { respond: () => request });
+    const result = await t.call<{ ok: boolean }>(
+      dispatch,
+      { runId: started.runId },
+      { respond: () => ({ ...request, tokenEnv: 'DEPLOY_GITHUB_TOKEN' }) },
+    );
     assert.deepEqual(result, { ok: true });
     assert.deepEqual(github.dispatched, [request]);
     assert.equal(t.runs.filter((call) => call.kind === 'mutation').length, 0);
@@ -137,6 +148,13 @@ describe('dispatch', () => {
     assert.equal(runs()[0]?.status, 'finished');
     assert.equal(runs()[0]?.outcome, 'did_not_start');
     assert.equal(runs()[0]?.reason, `${WORKFLOW_DID_NOT_START} GitHub answered 422`);
+    const handed = t.scheduled.find((call) => call.name === 'merges:workflowRunEnded');
+    assert.deepEqual(handed?.args, {
+      subject: 'milestones:1',
+      attempt: 1,
+      outcome: 'did_not_start',
+      reason: `${WORKFLOW_DID_NOT_START} GitHub answered 422`,
+    });
   });
 });
 
@@ -204,10 +222,33 @@ describe('deadlines', () => {
   it('a run that never reported started is settled as did not start without asking GitHub', async () => {
     const { t, start, runs } = setup();
     await start({ at: Date.now() - 30 * MINUTE });
+    t.scheduled.length = 0;
     const result = await t.call(checkDeadlines, {});
     assert.deepEqual(result, { settled: 1, asking: 0 });
     assert.equal(runs()[0]?.outcome, 'did_not_start');
     assert.match(String(runs()[0]?.reason), new RegExp(`^${WORKFLOW_NEVER_STARTED} Waited 30 min\\.$`));
+    // The caller hears of it: this replaces the merge's old expire timer.
+    assert.deepEqual(t.scheduled.map((call) => call.name), ['merges:workflowRunEnded']);
+  });
+
+  it('the start deadline is ten minutes from dispatch', async () => {
+    const { t, start, runs } = setup();
+    await start({ at: Date.now() - 9 * MINUTE });
+    assert.deepEqual(await t.call(checkDeadlines, {}), { settled: 0, asking: 0 });
+    assert.equal(runs()[0]?.status, 'dispatched');
+    await t.db.patch(runs()[0]!._id as never, { startDeadline: Date.now() - 1 });
+    assert.deepEqual(await t.call(checkDeadlines, {}), { settled: 1, asking: 0 });
+  });
+
+  it('one sweep takes at most 25 runs, both deadlines together', async () => {
+    const { t, start } = setup();
+    const at = Date.now() - 30 * MINUTE;
+    for (let n = 0; n < DUE_BATCH + 5; n += 1) {
+      await start({ subject: `milestones:${n}`, concurrencyKey: `key:${n}`, at });
+    }
+    const result = await t.call<{ settled: number; asking: number }>(checkDeadlines, {});
+    assert.equal(result.settled + result.asking, DUE_BATCH);
+    assert.deepEqual(t.reads.unbounded(), []);
   });
 
   it('a started run past its deadline is checked with GitHub, not failed', async () => {
@@ -227,7 +268,9 @@ describe('deadlines', () => {
     restore = useWorkflowGithub(github);
     const started = await start();
     assert.ok(started.ok);
-    await t.call(checkRun, { runId: started.runId }, { respond: (call) => (call.kind === 'query' ? { repo: REPO, githubRunId: 77 } : null) });
+    await t.call(checkRun, { runId: started.runId }, {
+      respond: (call) => (call.kind === 'query' ? { repo: REPO, githubRunId: 77, tokenEnv: 'DEPLOY_GITHUB_TOKEN' } : null),
+    });
     assert.deepEqual(github.reads, [{ repo: REPO, runId: 77 }]);
     const apply = t.runs.find((call) => call.name === 'workflowRuns:applyCheck');
     assert.deepEqual(apply?.args, {
@@ -248,31 +291,48 @@ describe('deadlines', () => {
     assert.ok(Number(runs()[0]?.runDeadline) >= before + CHECK_GRACE_MS);
   });
 
-  it('GitHub says over: the run fails with GitHub\'s conclusion', async () => {
+  it('a preview run is dispatched and read with the preview token', async () => {
+    const { t, start, report, runs } = setup();
+    const started = await start({ kind: 'preview_build', subject: 'milestones:9', concurrencyKey: 'preview' });
+    assert.ok(started.ok);
+    assert.equal(runs()[0]?.tokenEnv, 'REVIEW_PREVIEW_GITHUB_TOKEN');
+    await report({ kind: 'preview_build', subject: 'milestones:9', event: 'started', githubRunId: 5 });
+    const target = await t.call(runForCheck, { runId: started.runId });
+    assert.deepEqual(target, { repo: REPO, githubRunId: 5, tokenEnv: 'REVIEW_PREVIEW_GITHUB_TOKEN' });
+  });
+
+  it('GitHub says over: the run ends as no report with GitHub\'s result', async () => {
     const { t, start, report, runs } = setup();
     const started = await start({ at: Date.now() - 200 * MINUTE });
     assert.ok(started.ok);
     await report({ event: 'started', at: Date.now() - 100 * MINUTE });
     const url = `https://github.com/${REPO}/actions/runs/77`;
     await t.call(applyCheck, { runId: started.runId, view: { asked: true, ok: true, run: { over: true, status: 'completed', conclusion: 'failure', url } } });
-    assert.equal(runs()[0]?.outcome, 'failed');
-    assert.equal(runs()[0]?.reason, `${WORKFLOW_NO_REPORT} GitHub's conclusion: failure.`);
+    assert.equal(runs()[0]?.outcome, 'no_report');
+    assert.equal(runs()[0]?.reason, `${WORKFLOW_NO_REPORT} GitHub's result: failure.`);
     assert.equal(runs()[0]?.workflowUrl, url);
+    assert.deepEqual(t.scheduled.at(-1)?.name, 'merges:workflowRunEnded');
   });
 
-  it('GitHub cannot be asked: the deadline moves on, then the run times out', async () => {
+  it('still running or unanswered: the deadline moves on up to twice the run window, then the run times out', async () => {
     const { t, start, report, runs } = setup();
-    const started = await start({ at: Date.now() - 200 * MINUTE });
+    const window = WORKFLOW_POLICIES.merge.runWithinMs;
+    const startedAt = Date.now() - (MAX_RUN_WINDOWS * window - 5 * MINUTE);
+    const started = await start({ at: startedAt - MINUTE });
     assert.ok(started.ok);
-    await report({ event: 'started', at: Date.now() - 100 * MINUTE });
-    const view = { asked: true, ok: false, reason: 'GitHub answered 502' } as const;
-    for (let check = 1; check < MAX_UNANSWERED_CHECKS; check += 1) {
-      assert.deepEqual(await t.call(applyCheck, { runId: started.runId, view }), { finished: false, why: 'extended' });
-      // Due again for the next check.
-      await t.db.patch(started.runId as never, { runDeadline: Date.now() - 1 });
-    }
-    assert.deepEqual(await t.call(applyCheck, { runId: started.runId, view }), { finished: true });
+    await report({ event: 'started', at: startedAt });
+    const cap = startedAt + MAX_RUN_WINDOWS * window;
+    const unanswered = { asked: true, ok: false, reason: 'GitHub answered 502' } as const;
+    await t.db.patch(started.runId as never, { runDeadline: Date.now() - 1 });
+    assert.deepEqual(await t.call(applyCheck, { runId: started.runId, view: unanswered }), { finished: false, why: 'extended' });
+    // Five minutes short of the cap: the deadline stops at the cap, not ten minutes on.
+    assert.equal(runs()[0]?.runDeadline, cap);
+    assert.equal(runs()[0]?.status, 'running');
+    await t.db.patch(started.runId as never, { startedAt: startedAt - 10 * MINUTE, runDeadline: Date.now() - 1 });
+    const running = { asked: true, ok: true, run: { over: false, status: 'in_progress' } } as const;
+    assert.deepEqual(await t.call(applyCheck, { runId: started.runId, view: running }), { finished: true });
     assert.equal(runs()[0]?.outcome, 'timed_out');
+    assert.match(String(runs()[0]?.reason), new RegExp(`^${WORKFLOW_TOO_LONG.replace('.', '\\.')} Ran \\d+ min\\. GitHub still says in_progress\\.$`));
   });
 
   it('a run that finished or moved its deadline since the sweep is left alone', async () => {

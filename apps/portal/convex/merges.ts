@@ -47,6 +47,7 @@ import {
   type MergeFailureKind,
 } from './_lib/shipMerge';
 import { closeMergeAsks, openMergeAsk, postMergedNote, startMergeRun } from './_lib/shipMergeStore';
+import { workflowRunEndedArgs } from './_lib/workflowRun';
 import { adminMutation } from './_lib/wrappers';
 
 /** Longest failure reason kept from a report. The report script cuts at the same length. */
@@ -211,7 +212,37 @@ export const failDispatch = internalMutation({
   },
 });
 
-/** A run with no end inside the limit is failed as "did not report back". Scheduled when the run starts. */
+/**
+ * The Workflow run module finished this merge's run itself (ADR-0014): the
+ * dispatch was refused, the workflow never reported that it started, or
+ * GitHub says the run is over (or past twice its limit) with no report. Only
+ * the milestone's current, active attempt is failed, as did not start or no
+ * report, with the module's reason. Peter gets the Ask with Retry (A5).
+ */
+export const workflowRunEnded = internalMutation({
+  args: workflowRunEndedArgs,
+  handler: async (ctx, args) => {
+    const milestoneId = ctx.db.normalizeId('milestones', args.subject);
+    const milestone = milestoneId ? await ctx.db.get(milestoneId) : null;
+    if (!milestone || milestone.mergeRunAttempt !== args.attempt || !mergeRunActive(milestone.mergeRunStatus)) {
+      return { wrote: false };
+    }
+    const kind: MergeFailureKind = args.outcome === 'did_not_start' ? 'dispatch' : 'no_report';
+    await failRun(ctx, milestone, {
+      kind,
+      detail: cleanReason(args.reason),
+      workflowUrl: cleanWorkflowUrl(args.workflowUrl),
+      at: Date.now(),
+    });
+    return { wrote: true };
+  },
+});
+
+/**
+ * The old fixed timer. Nothing schedules it any more: the Workflow run
+ * module's deadline sweep ends a run (`workflowRunEnded`). It stays so timers
+ * scheduled before the change still find a function, and does what it did.
+ */
 export const expire = internalMutation({
   args: { milestoneId: v.id('milestones'), attempt: v.number() },
   handler: async (ctx, args) => {

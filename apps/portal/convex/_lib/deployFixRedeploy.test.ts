@@ -164,7 +164,7 @@ describe('Redeploy after a Deploy fix merges', () => {
     assert.equal(run.startedVia, 'deploy_fix');
     assert.deepEqual(new Set(run.milestoneIds as string[]), new Set([w.released, w.milestoneId]));
     assert.deepEqual(w.named('deploys:dispatch').map((call) => call.args), [{ runId: run._id }]);
-    assert.equal(w.named('deploys:expire').length, 1);
+    assert.equal(w.named('deploys:expire').length, 0);
     // The failed run's Ask closes; the redeploy line is on the fix milestone.
     assert.equal(w.ask().open, undefined);
     assert.ok(w.notes().includes(deployFixRedeployLine(FIX)));

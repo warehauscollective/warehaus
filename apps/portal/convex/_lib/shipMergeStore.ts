@@ -16,7 +16,6 @@ import { loadMilestoneTaskSet } from './milestoneTaskSet';
 import {
   MERGE_ASK_AUTHOR,
   MERGE_NOTE_AUTHOR,
-  MERGE_RUN_TIMEOUT_MS,
   SHIP_NEEDS_PULL,
   SHIP_NOT_READY,
   SHIP_NOT_SET_UP,
@@ -124,6 +123,5 @@ export async function startMergeRun(
   });
   await closeMergeAsks(ctx, milestone);
   await ctx.scheduler.runAfter(0, internal.merges.dispatch, { milestoneId: milestone._id, attempt });
-  await ctx.scheduler.runAfter(MERGE_RUN_TIMEOUT_MS, internal.merges.expire, { milestoneId: milestone._id, attempt });
   return { ok: true, wrote: true, attempt };
 }

@@ -159,8 +159,8 @@ describe('Shipped on a milestone with an open pull request', () => {
       world.dispatches().map((call) => call.args),
       [{ milestoneId: world.milestoneId, attempt: 1 }],
     );
-    // The dispatch, and the timeout that fails a run with no report.
-    assert.deepEqual(world.t.scheduled.map((call) => call.name).sort(), ['merges:dispatch', 'merges:expire']);
+    // The dispatch only: the Workflow run sweep, not a fixed timer, ends a run with no report.
+    assert.deepEqual(world.t.scheduled.map((call) => call.name), ['merges:dispatch']);
     // No status was written, so there is no status activity row.
     assert.deepEqual(world.statusRows(), []);
     assert.deepEqual(world.t.reads.unbounded(), []);

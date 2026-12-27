@@ -4,20 +4,43 @@
  *
  * - `dispatch` starts the workflow for one attempt. A refusal finishes the
  *   attempt as did not start.
- * - `checkDeadlines` (cron) looks at runs past a deadline. A run that never
- *   sent its started report has no GitHub run id to ask about and is settled
- *   at once; a started run gets `checkRun`, which asks GitHub before anything
- *   is failed.
+ * - `checkDeadlines` (cron, every five minutes) looks at up to 25 runs past a
+ *   deadline. A run that never sent its started report has no GitHub run id
+ *   to ask about and is settled at once; a started run gets `checkRun`, which
+ *   asks GitHub, with the token that started it, before anything is failed.
+ *   With nothing due it writes nothing.
  *
  * Callers start runs and pass reports through the `_lib` functions inside
- * their own mutations, and act on the finished row they get back.
+ * their own mutations, and act on the finished row they get back. A run this
+ * file finishes (a refused dispatch or a deadline) is handed to its caller by
+ * `handOff`: merge to `merges.workflowRunEnded`, deploy to
+ * `deploys.workflowRunEnded`. They replace the old fixed expire timers.
  */
 
 import { v } from 'convex/values';
+import type { MutationCtx } from './_generated/server';
 import { internalAction, internalMutation, internalQuery } from './_generated/server';
 import { internal } from './_generated/api';
-import { workflowGithub } from './_lib/workflowGithub';
-import { applyDeadlineCheck, dueWorkflowRuns, failWorkflowDispatch } from './_lib/workflowRun';
+import { workflowGithub, type WorkflowTokenEnv } from './_lib/workflowGithub';
+import { applyDeadlineCheck, dueWorkflowRuns, failWorkflowDispatch, tokenEnvOf, type WorkflowRun } from './_lib/workflowRun';
+
+/**
+ * Tells the caller that this file finished one of its runs. Merge and deploy
+ * act on it; preview kinds are handed off once previews start through the
+ * module. The caller checks the attempt is still its current one.
+ */
+async function handOff(ctx: MutationCtx, run: WorkflowRun): Promise<void> {
+  if (run.status !== 'finished' || !run.outcome) return;
+  const ended = {
+    subject: run.subject,
+    attempt: run.attempt,
+    outcome: run.outcome,
+    ...(run.reason ? { reason: run.reason } : {}),
+    ...(run.workflowUrl ? { workflowUrl: run.workflowUrl } : {}),
+  };
+  if (run.kind === 'merge') await ctx.scheduler.runAfter(0, internal.merges.workflowRunEnded, ended);
+  if (run.kind === 'deploy') await ctx.scheduler.runAfter(0, internal.deploys.workflowRunEnded, ended);
+}
 
 const githubView = v.union(
   v.object({ asked: v.literal(false) }),
@@ -40,17 +63,23 @@ export const runForDispatch = internalQuery({
   handler: async (ctx, args) => {
     const run = await ctx.db.get(args.runId);
     if (!run || run.status !== 'dispatched' || run.githubRunId !== undefined) return null;
-    return { repo: run.repo, workflow: run.workflow, ref: run.ref, inputs: run.inputs };
+    return { repo: run.repo, workflow: run.workflow, ref: run.ref, inputs: run.inputs, tokenEnv: tokenEnvOf(run) };
   },
 });
 
 export const dispatch = internalAction({
   args: { runId: v.id('workflowRuns') },
   handler: async (ctx, args): Promise<{ ok: boolean }> => {
-    const request: { repo: string; workflow: string; ref: string; inputs: Record<string, string> } | null =
-      await ctx.runQuery(internal.workflowRuns.runForDispatch, args);
+    const request: {
+      repo: string;
+      workflow: string;
+      ref: string;
+      inputs: Record<string, string>;
+      tokenEnv: WorkflowTokenEnv;
+    } | null = await ctx.runQuery(internal.workflowRuns.runForDispatch, args);
     if (!request) return { ok: false };
-    const result = await workflowGithub().dispatch(request);
+    const { tokenEnv, ...dispatchRequest } = request;
+    const result = await workflowGithub(tokenEnv).dispatch(dispatchRequest);
     if (result.ok) return { ok: true };
     await ctx.runMutation(internal.workflowRuns.failDispatch, { runId: args.runId, reason: result.reason });
     return { ok: false };
@@ -61,6 +90,7 @@ export const failDispatch = internalMutation({
   args: { runId: v.id('workflowRuns'), reason: v.optional(v.string()) },
   handler: async (ctx, args) => {
     const run = await failWorkflowDispatch(ctx, { ...args, at: Date.now() });
+    if (run) await handOff(ctx, run);
     return { finished: run !== null };
   },
 });
@@ -76,7 +106,10 @@ export const checkDeadlines = internalMutation({
     for (const run of due) {
       if (run.githubRunId === undefined) {
         const result = await applyDeadlineCheck(ctx, { runId: run._id, view: { asked: false }, at: now });
-        if (result.finished) settled += 1;
+        if (result.finished) {
+          settled += 1;
+          await handOff(ctx, result.run);
+        }
       } else {
         await ctx.scheduler.runAfter(0, internal.workflowRuns.checkRun, { runId: run._id });
         asking += 1;
@@ -91,7 +124,7 @@ export const runForCheck = internalQuery({
   handler: async (ctx, args) => {
     const run = await ctx.db.get(args.runId);
     if (!run || run.status === 'finished' || run.githubRunId === undefined) return null;
-    return { repo: run.repo, githubRunId: run.githubRunId };
+    return { repo: run.repo, githubRunId: run.githubRunId, tokenEnv: tokenEnvOf(run) };
   },
 });
 
@@ -99,9 +132,12 @@ export const runForCheck = internalQuery({
 export const checkRun = internalAction({
   args: { runId: v.id('workflowRuns') },
   handler: async (ctx, args): Promise<{ checked: boolean }> => {
-    const target: { repo: string; githubRunId: number } | null = await ctx.runQuery(internal.workflowRuns.runForCheck, args);
+    const target: { repo: string; githubRunId: number; tokenEnv: WorkflowTokenEnv } | null = await ctx.runQuery(
+      internal.workflowRuns.runForCheck,
+      args,
+    );
     if (!target) return { checked: false };
-    const result = await workflowGithub().readRun({ repo: target.repo, runId: target.githubRunId });
+    const result = await workflowGithub(target.tokenEnv).readRun({ repo: target.repo, runId: target.githubRunId });
     const view = result.ok
       ? { asked: true as const, ok: true as const, run: result.run }
       : { asked: true as const, ok: false as const, reason: result.reason };
@@ -114,6 +150,7 @@ export const applyCheck = internalMutation({
   args: { runId: v.id('workflowRuns'), view: githubView },
   handler: async (ctx, args) => {
     const result = await applyDeadlineCheck(ctx, { runId: args.runId, view: args.view, at: Date.now() });
+    if (result.finished) await handOff(ctx, result.run);
     return result.finished ? { finished: true } : { finished: false, why: result.why };
   },
 });

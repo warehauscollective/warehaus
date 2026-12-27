@@ -24,7 +24,6 @@ import {
   DEPLOY_NOTHING,
   DEPLOY_ONLY_PETER,
   DEPLOY_REPORT_SECRET_ENV,
-  DEPLOY_RUN_TIMEOUT_MS,
   DEPLOY_SETTLE_MS,
   DEPLOY_RUNNING,
   DEPLOY_STALE,
@@ -77,6 +76,7 @@ import {
   staleReportLine,
   workflowReportGate,
 } from './_lib/workflowReport';
+import { workflowRunEndedArgs } from './_lib/workflowRun';
 import { adminMutation, adminQuery } from './_lib/wrappers';
 import { latestMacRelease, latestVersion } from './runnerApp';
 
@@ -604,7 +604,6 @@ export const settleFixMerge = internalMutation({
       if (run.askId) await ctx.db.patch(run._id, { askId: undefined });
       await postFixNote(ctx, milestone, deployFixRedeployLine(sha), now);
       await ctx.scheduler.runAfter(0, internal.deploys.dispatch, { runId });
-      await ctx.scheduler.runAfter(DEPLOY_RUN_TIMEOUT_MS, internal.deploys.expire, { runId, attempt: 1 });
       return { outcome: 'started' };
     }
     await postFixNote(ctx, milestone, DEPLOY_FIX_WAITS, now);
@@ -666,7 +665,6 @@ export const start = adminMutation({
       ...(mac ? { macVersion: nextMacVersion(await latestVersion(ctx)) } : {}),
     });
     await ctx.scheduler.runAfter(0, internal.deploys.dispatch, { runId });
-    await ctx.scheduler.runAfter(DEPLOY_RUN_TIMEOUT_MS, internal.deploys.expire, { runId, attempt: 1 });
     return { ok: true, runId };
   },
 });
@@ -731,7 +729,6 @@ export const retry = adminMutation({
       attempt,
     });
     await ctx.scheduler.runAfter(0, internal.deploys.dispatch, { runId: run._id });
-    await ctx.scheduler.runAfter(DEPLOY_RUN_TIMEOUT_MS, internal.deploys.expire, { runId: run._id, attempt });
     return { ok: true };
   },
 });
@@ -775,7 +772,6 @@ export const retryMac = adminMutation({
       attempt,
     });
     await ctx.scheduler.runAfter(0, internal.deploys.dispatch, { runId: run._id });
-    await ctx.scheduler.runAfter(DEPLOY_RUN_TIMEOUT_MS, internal.deploys.expire, { runId: run._id, attempt });
     return { ok: true };
   },
 });
@@ -960,7 +956,30 @@ export const failRun = internalMutation({
   },
 });
 
-/** A run with no report inside the limit is failed at the step it had reached. */
+/**
+ * The Workflow run module finished this deploy's run itself (ADR-0014): the
+ * dispatch was refused, the workflow never reported that it started, or
+ * GitHub says the run is over (or past twice its limit) with no report. Only
+ * the run's current, active attempt is failed, at the step it had reached,
+ * with the module's reason.
+ */
+export const workflowRunEnded = internalMutation({
+  args: workflowRunEndedArgs,
+  handler: async (ctx, args) => {
+    const runId = ctx.db.normalizeId('deployRuns', args.subject);
+    const run = runId ? await ctx.db.get(runId) : null;
+    if (!run || run.attempt !== args.attempt || !deployRunActive(run.status)) return { wrote: false };
+    const note = args.outcome === 'did_not_start' ? DEPLOY_DID_NOT_START : DEPLOY_NO_REPORT;
+    await failRunNow(ctx, run, run.step ?? 'dispatch', Date.now(), note, args.reason ?? null);
+    return { wrote: true };
+  },
+});
+
+/**
+ * The old fixed timer. Nothing schedules it any more: the Workflow run
+ * module's deadline sweep ends a run (`workflowRunEnded`). It stays so timers
+ * scheduled before the change still find a function, and does what it did.
+ */
 export const expire = internalMutation({
   args: { runId: v.id('deployRuns'), attempt: v.number() },
   handler: async (ctx, args) => {

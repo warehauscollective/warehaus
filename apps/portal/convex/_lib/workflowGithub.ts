@@ -1,8 +1,9 @@
 /**
  * The GitHub seam of the Workflow run module (ADR-0014). Two calls, nothing
  * else: start a workflow, and read one run by id. The real adapter talks to
- * the GitHub REST API with `DEPLOY_GITHUB_TOKEN`, which can start workflows
- * and read runs, never write to the repository. Tests use the in-memory fake
+ * the GitHub REST API with the token that started the run (`DEPLOY_GITHUB_TOKEN`
+ * for merge and deploy, `REVIEW_PREVIEW_GITHUB_TOKEN` for previews), which can
+ * start workflows and read runs, never write to the repository. Tests use the in-memory fake
  * in `workflowGithub.testkit.ts` through `useWorkflowGithub`.
  *
  * Neither call throws. A network error, a missing token or an unexpected
@@ -10,6 +11,10 @@
  */
 
 import { DEPLOY_GITHUB_TOKEN_ENV } from './deploy';
+
+/** The env vars a workflow token may come from. The row stores which one started the run. */
+export type WorkflowTokenEnv = 'DEPLOY_GITHUB_TOKEN' | 'REVIEW_PREVIEW_GITHUB_TOKEN';
+export const REVIEW_PREVIEW_GITHUB_TOKEN_ENV = 'REVIEW_PREVIEW_GITHUB_TOKEN' satisfies WorkflowTokenEnv;
 
 export type DispatchRequest = {
   repo: string;
@@ -52,11 +57,15 @@ function cleanUrl(url: unknown): string | undefined {
 }
 
 /** The real adapter. `fetchImpl` is for tests of the adapter itself. */
-export function realWorkflowGithub(token: string | undefined, fetchImpl: typeof fetch = fetch): WorkflowGithub {
+export function realWorkflowGithub(
+  token: string | undefined,
+  fetchImpl: typeof fetch = fetch,
+  tokenEnv: WorkflowTokenEnv = DEPLOY_GITHUB_TOKEN_ENV,
+): WorkflowGithub {
   const key = token?.trim();
   return {
     async dispatch(request) {
-      if (!key) return { ok: false, reason: `${DEPLOY_GITHUB_TOKEN_ENV} is not set` };
+      if (!key) return { ok: false, reason: `${tokenEnv} is not set` };
       try {
         const response = await fetchImpl(`${API}/repos/${request.repo}/actions/workflows/${request.workflow}/dispatches`, {
           method: 'POST',
@@ -70,7 +79,7 @@ export function realWorkflowGithub(token: string | undefined, fetchImpl: typeof 
       }
     },
     async readRun(request) {
-      if (!key) return { ok: false, reason: `${DEPLOY_GITHUB_TOKEN_ENV} is not set` };
+      if (!key) return { ok: false, reason: `${tokenEnv} is not set` };
       try {
         const response = await fetchImpl(`${API}/repos/${request.repo}/actions/runs/${request.runId}`, {
           method: 'GET',
@@ -91,9 +100,9 @@ export function realWorkflowGithub(token: string | undefined, fetchImpl: typeof 
 
 let override: WorkflowGithub | null = null;
 
-/** The adapter Convex functions use: the real one, unless a test swapped it. */
-export function workflowGithub(): WorkflowGithub {
-  return override ?? realWorkflowGithub(process.env[DEPLOY_GITHUB_TOKEN_ENV]);
+/** The adapter Convex functions use, with the named token: the real one, unless a test swapped it. */
+export function workflowGithub(tokenEnv: WorkflowTokenEnv = DEPLOY_GITHUB_TOKEN_ENV): WorkflowGithub {
+  return override ?? realWorkflowGithub(process.env[tokenEnv], fetch, tokenEnv);
 }
 
 /** Swaps the adapter for a test. Returns the function that puts the real one back. */

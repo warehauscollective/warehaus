@@ -6,7 +6,7 @@
 
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { DEPLOY_NO_MAC_FAILURE, check, deployRunHttp, expire, history, report, retry, retryMac, runForDispatch, start, storePending, summary } from '../deploys';
+import { DEPLOY_NO_MAC_FAILURE, check, deployRunHttp, expire, history, report, retry, retryMac, runForDispatch, start, storePending, summary, workflowRunEnded } from '../deploys';
 import { recordRelease } from '../runnerApp';
 import {
   DEPLOY_GITHUB_TOKEN_ENV,
@@ -585,7 +585,8 @@ describe('deploy to main', () => {
     assert.equal(run.sha, HEAD);
     assert.deepEqual(run.milestoneIds, [milestoneId]);
     assert.equal(run.looseCount, 1);
-    assert.deepEqual(t.scheduled.map((call) => call.name), ['deploys:dispatch', 'deploys:expire']);
+    // No fixed timer: the Workflow run sweep ends a run with no report.
+    assert.deepEqual(t.scheduled.map((call) => call.name), ['deploys:dispatch']);
     assert.deepEqual(await t.call(start, { projectId, sha: HEAD }, { as: 'peter' }), { ok: false, error: DEPLOY_RUNNING });
     assert.equal(t.rows('deployRuns').length, 1);
   });
@@ -721,13 +722,24 @@ describe('deploy to main', () => {
     assert.equal((t.row(runId) as Row).askId, asks[0]?._id);
   });
 
-  it('a run with no report is failed, but only for the attempt that timed out', async () => {
+  it('a run the sweep ends is failed, but only for its own attempt', async () => {
+    const { t, projectId } = world();
+    const runId = await startRun(t, projectId);
+    const reason = "GitHub says the run is over, but its report never reached the Portal. GitHub's result: failure.";
+    assert.deepEqual(await t.call(workflowRunEnded, { subject: runId, attempt: 2, outcome: 'no_report', reason }), { wrote: false });
+    assert.deepEqual(await t.call(workflowRunEnded, { subject: runId, attempt: 1, outcome: 'no_report', reason }), { wrote: true });
+    assert.equal(runOf(t)?.status, 'failed');
+    assert.equal(runOf(t)?.step, 'dispatch');
+    assert.equal(runOf(t)?.failureReason, reason);
+    assert.deepEqual(await t.call(workflowRunEnded, { subject: runId, attempt: 1, outcome: 'no_report' }), { wrote: false });
+  });
+
+  it('a timer scheduled before the sweep still fails its own attempt', async () => {
     const { t, projectId } = world();
     const runId = await startRun(t, projectId);
     assert.deepEqual(await t.call(expire, { runId, attempt: 2 }), { wrote: false });
     assert.deepEqual(await t.call(expire, { runId, attempt: 1 }), { wrote: true });
     assert.equal(runOf(t)?.status, 'failed');
-    assert.equal(runOf(t)?.step, 'dispatch');
   });
 
   it('a compare made against an older deployed commit is dropped', async () => {

@@ -11,21 +11,25 @@
  * - `reportWorkflowRun` takes a `started` report (with the GitHub run id) or a
  *   `finished` one. A report for an attempt that is not the latest, or for a
  *   run already finished, changes nothing.
- * - Deadlines: `startDeadline` counts from dispatch, `runDeadline` from the
- *   started report, so queue time never eats the run's limit.
- *   `dueWorkflowRuns` lists runs past a deadline, and `applyDeadlineCheck`
- *   takes what GitHub says about one. A run with a GitHub run id is failed
- *   only when GitHub says it is over. While GitHub says it is not, the
- *   deadline moves on by `CHECK_GRACE_MS`.
+ * - Deadlines: `startDeadline` is ten minutes from dispatch, `runDeadline`
+ *   counts from the started report, so queue time never eats the run's limit.
+ *   `dueWorkflowRuns` lists up to 25 runs past a deadline, and
+ *   `applyDeadlineCheck` takes what GitHub says about one, read with the token
+ *   that started it. A run with a GitHub run id ends only when GitHub says it
+ *   is over (`no_report`, with GitHub's conclusion). While GitHub says it is
+ *   still queued or running, or cannot be asked, the deadline moves on by
+ *   `CHECK_GRACE_MS`, up to twice the run window; then it is `timed_out`.
  *
  * GitHub sits behind `workflowGithub.ts`. The Convex functions that call it are
  * in `convex/workflowRuns.ts`.
  */
 
+import { v } from 'convex/values';
 import type { Doc, Id } from '../_generated/dataModel';
 import type { MutationCtx, QueryCtx } from '../_generated/server';
 import { internal } from '../_generated/api';
-import type { GithubResult, GithubRunView } from './workflowGithub';
+import { DEPLOY_GITHUB_TOKEN_ENV } from './deploy';
+import { REVIEW_PREVIEW_GITHUB_TOKEN_ENV, type GithubResult, type GithubRunView, type WorkflowTokenEnv } from './workflowGithub';
 
 export type WorkflowKind = Doc<'workflowRuns'>['kind'];
 export type WorkflowOutcome = NonNullable<Doc<'workflowRuns'>['outcome']>;
@@ -40,6 +44,9 @@ export type WorkflowPolicy = {
 
 const MINUTE = 60_000;
 
+/** The workflow has this long after dispatch to send its started report. */
+export const START_WITHIN_MS = 10 * MINUTE;
+
 /**
  * Defaults per kind. Each run window is the workflow's own job limits added
  * up, plus ten minutes for the report to arrive, so the Portal never gives up
@@ -48,17 +55,30 @@ const MINUTE = 60_000;
  * plus ten.
  */
 export const WORKFLOW_POLICIES: Record<WorkflowKind, WorkflowPolicy> = {
-  merge: { startWithinMs: 20 * MINUTE, runWithinMs: 75 * MINUTE },
-  deploy: { startWithinMs: 20 * MINUTE, runWithinMs: 105 * MINUTE },
-  preview_build: { startWithinMs: 20 * MINUTE, runWithinMs: 30 * MINUTE },
-  preview_backend: { startWithinMs: 20 * MINUTE, runWithinMs: 25 * MINUTE },
+  merge: { startWithinMs: START_WITHIN_MS, runWithinMs: 75 * MINUTE },
+  deploy: { startWithinMs: START_WITHIN_MS, runWithinMs: 105 * MINUTE },
+  preview_build: { startWithinMs: START_WITHIN_MS, runWithinMs: 30 * MINUTE },
+  preview_backend: { startWithinMs: START_WITHIN_MS, runWithinMs: 25 * MINUTE },
 };
+
+/** The token each kind dispatches with, unless the caller names another. */
+export const WORKFLOW_TOKENS: Record<WorkflowKind, WorkflowTokenEnv> = {
+  merge: DEPLOY_GITHUB_TOKEN_ENV,
+  deploy: DEPLOY_GITHUB_TOKEN_ENV,
+  preview_build: REVIEW_PREVIEW_GITHUB_TOKEN_ENV,
+  preview_backend: REVIEW_PREVIEW_GITHUB_TOKEN_ENV,
+};
+
+/** The token a run was dispatched with. Rows from before the field used the deploy token. */
+export function tokenEnvOf(run: Pick<WorkflowRun, 'tokenEnv'>): WorkflowTokenEnv {
+  return run.tokenEnv ?? DEPLOY_GITHUB_TOKEN_ENV;
+}
 
 /** How far a deadline moves when GitHub says the run is not over, or cannot be asked. */
 export const CHECK_GRACE_MS = 10 * MINUTE;
-/** Deadline checks in a row where GitHub could not be asked before the run is failed anyway. */
-export const MAX_UNANSWERED_CHECKS = 6;
-/** Runs one deadline sweep looks at, per deadline. */
+/** A started run's deadline moves on at most until this many run windows after started. */
+export const MAX_RUN_WINDOWS = 2;
+/** Runs one deadline sweep looks at, both deadlines together. */
 export const DUE_BATCH = 25;
 /** Longest reason kept. */
 export const REASON_MAX = 300;
@@ -66,7 +86,7 @@ export const REASON_MAX = 300;
 export const WORKFLOW_DID_NOT_START = 'GitHub did not start the workflow.';
 export const WORKFLOW_NEVER_STARTED = 'The workflow never reported that it started.';
 export const WORKFLOW_NO_REPORT = 'GitHub says the run is over, but its report never reached the Portal.';
-export const WORKFLOW_GITHUB_UNANSWERED = 'GitHub could not be asked whether the run is over.';
+export const WORKFLOW_TOO_LONG = 'The run went past twice its time limit.';
 
 export function cleanWorkflowReason(reason: string | undefined): string | undefined {
   const text = reason?.replace(/\s+/g, ' ').trim();
@@ -76,6 +96,22 @@ export function cleanWorkflowReason(reason: string | undefined): string | undefi
 function cleanUrl(url: string | undefined): string | undefined {
   return url && /^https:\/\/github\.com\//.test(url) ? url.slice(0, 300) : undefined;
 }
+
+/** What a caller gets when the module finishes one of its runs (a refused dispatch or a deadline). */
+export const workflowRunEndedArgs = {
+  subject: v.string(),
+  attempt: v.number(),
+  outcome: v.union(
+    v.literal('succeeded'),
+    v.literal('failed'),
+    v.literal('cancelled'),
+    v.literal('did_not_start'),
+    v.literal('no_report'),
+    v.literal('timed_out'),
+  ),
+  reason: v.optional(v.string()),
+  workflowUrl: v.optional(v.string()),
+};
 
 function active(run: WorkflowRun): boolean {
   return run.status !== 'finished';
@@ -123,16 +159,21 @@ export async function activeRunFor(ctx: QueryCtx, concurrencyKey: string): Promi
   return null;
 }
 
-/** Runs past their current deadline, oldest deadline first. Two bounded indexed reads. */
+/**
+ * Runs past their current deadline, oldest deadline first, at most `limit`
+ * in all. Bounded indexed reads over active runs only; the running read is
+ * skipped when the starting one filled the batch.
+ */
 export async function dueWorkflowRuns(ctx: QueryCtx, now: number, limit = DUE_BATCH): Promise<WorkflowRun[]> {
   const starting = await ctx.db
     .query('workflowRuns')
     .withIndex('by_status_and_start_deadline', (q) => q.eq('status', 'dispatched').lte('startDeadline', now))
     .take(limit);
+  if (starting.length >= limit) return starting;
   const running = await ctx.db
     .query('workflowRuns')
     .withIndex('by_status_and_run_deadline', (q) => q.eq('status', 'running').lte('runDeadline', now))
-    .take(limit);
+    .take(limit - starting.length);
   return [...starting, ...running];
 }
 
@@ -150,6 +191,8 @@ export type StartInput = {
   ref: string;
   inputs: Record<string, string>;
   policy?: Partial<WorkflowPolicy>;
+  /** The token to dispatch with. Defaults per kind (`WORKFLOW_TOKENS`); the deadline check reads with the same one. */
+  tokenEnv?: WorkflowTokenEnv;
   at: number;
 };
 
@@ -178,6 +221,7 @@ export async function startWorkflowRun(ctx: MutationCtx, input: StartInput): Pro
     workflow: input.workflow,
     ref: input.ref,
     inputs: { ...input.inputs, attempt: String(attempt) },
+    tokenEnv: input.tokenEnv ?? WORKFLOW_TOKENS[input.kind],
     runWithinMs: policy.runWithinMs,
     status: 'dispatched',
     dispatchedAt: input.at,
@@ -314,11 +358,10 @@ function minutes(ms: number): number {
  * alone.
  *
  * - No GitHub run id (the started report never came): did not start.
- * - GitHub says over: failed (cancelled when GitHub says cancelled), with
- *   GitHub's conclusion in the reason.
- * - GitHub says not over: the deadline moves on by `CHECK_GRACE_MS`.
- * - GitHub could not be asked: the deadline moves on, up to
- *   `MAX_UNANSWERED_CHECKS` times in a row, then the run times out.
+ * - GitHub says over: `no_report`, with GitHub's conclusion in the reason.
+ * - GitHub says still queued or running, or could not be asked: the deadline
+ *   moves on by `CHECK_GRACE_MS`, but never past `MAX_RUN_WINDOWS` run
+ *   windows after started. At that cap the run is `timed_out`.
  */
 export async function applyDeadlineCheck(
   ctx: MutationCtx,
@@ -342,33 +385,42 @@ export async function applyDeadlineCheck(
   }
 
   const view = input.view;
-  if (view.asked && view.ok && view.run.over) {
-    const conclusion = view.run.conclusion ?? 'unknown';
+  const answered = view.asked && view.ok ? view.run : null;
+  if (answered?.over) {
     return {
       finished: true,
       run: await finish(ctx, run, {
-        outcome: conclusion === 'cancelled' ? 'cancelled' : 'failed',
-        reason: `${WORKFLOW_NO_REPORT} GitHub's conclusion: ${conclusion}.`,
-        workflowUrl: view.run.url,
+        outcome: 'no_report',
+        reason: `${WORKFLOW_NO_REPORT} GitHub's result: ${answered.conclusion ?? 'unknown'}.`,
+        workflowUrl: answered.url,
         at: input.at,
       }),
     };
   }
 
-  const answered = view.asked && view.ok;
-  const unanswered = answered ? 0 : (run.checks ?? 0) + 1;
-  if (!answered && unanswered >= MAX_UNANSWERED_CHECKS) {
-    const why = view.asked && !view.ok ? ` ${view.reason}.` : '';
+  const from = run.startedAt ?? run.dispatchedAt;
+  const cap = from + MAX_RUN_WINDOWS * run.runWithinMs;
+  if (input.at >= cap) {
+    const seen = answered
+      ? ` GitHub still says ${answered.status}.`
+      : view.asked && !view.ok
+        ? ` GitHub could not be asked: ${view.reason}.`
+        : '';
     return {
       finished: true,
-      run: await finish(ctx, run, { outcome: 'timed_out', reason: `${WORKFLOW_GITHUB_UNANSWERED}${why}`, at: input.at }),
+      run: await finish(ctx, run, {
+        outcome: 'timed_out',
+        reason: `${WORKFLOW_TOO_LONG} Ran ${minutes(input.at - from)} min.${seen}`,
+        workflowUrl: answered?.url,
+        at: input.at,
+      }),
     };
   }
-  const next = input.at + CHECK_GRACE_MS;
+  const next = Math.min(input.at + CHECK_GRACE_MS, cap);
+  const workflowUrl = answered?.url && !run.workflowUrl ? cleanUrl(answered.url) : undefined;
   await ctx.db.patch(run._id, {
     ...(run.status === 'running' ? { runDeadline: next } : { startDeadline: next }),
-    checks: unanswered,
-    ...(answered && view.run.url && !run.workflowUrl ? { workflowUrl: cleanUrl(view.run.url) } : {}),
+    ...(workflowUrl ? { workflowUrl } : {}),
   });
   return { finished: false, why: 'extended' };
 }

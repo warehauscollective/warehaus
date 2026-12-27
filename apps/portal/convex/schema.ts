@@ -1806,6 +1806,8 @@ export default defineSchema({
     workflow: v.string(),
     ref: v.string(),
     inputs: v.record(v.string(), v.string()),
+    /** Env var of the GitHub token that dispatched the run; the deadline check reads the run with the same one. */
+    tokenEnv: v.optional(v.union(v.literal('DEPLOY_GITHUB_TOKEN'), v.literal('REVIEW_PREVIEW_GITHUB_TOKEN'))),
     runWithinMs: v.number(),
     githubRunId: v.optional(v.number()),
     workflowUrl: v.optional(v.string()),
@@ -1814,7 +1816,7 @@ export default defineSchema({
     startedAt: v.optional(v.number()),
     startDeadline: v.number(),
     runDeadline: v.optional(v.number()),
-    /** Deadline checks in a row where GitHub could not be asked. */
+    /** No longer written: the deadline check is capped at twice the run window instead. */
     checks: v.optional(v.number()),
     finishedAt: v.optional(v.number()),
     outcome: v.optional(
@@ -1823,6 +1825,7 @@ export default defineSchema({
         v.literal('failed'),
         v.literal('cancelled'),
         v.literal('did_not_start'),
+        v.literal('no_report'),
         v.literal('timed_out'),
       ),
     ),

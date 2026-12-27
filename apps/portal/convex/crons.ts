@@ -41,8 +41,9 @@ crons.interval(
 
 /**
  * Workflow runs past a deadline (ADR-0014). A run that never reported it
- * started is settled here; a started one is checked with GitHub first. Two
- * indexed reads of at most 25 rows; with nothing due it writes nothing.
+ * started is settled here; a started one is checked with GitHub first, with
+ * the token that started it. Indexed reads of at most 25 rows in all; with
+ * nothing due it writes nothing.
  */
 crons.interval(
   'workflow-run-deadlines',
