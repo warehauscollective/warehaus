@@ -23,6 +23,7 @@ import {
   fieldStyle,
 } from './milestoneChrome';
 import { statusGrillAction } from './milestoneGrillView';
+import { BACK_TO_BUILDING_ERROR, BACK_TO_BUILDING_LABEL, backToBuildingOffer } from './backToBuilding';
 import { OpenInMogbotButton } from './OpenInMogbotButton';
 import { LocalPreviewLink, LocalPreviewPanel, type LocalPreviewFacts } from './LocalPreview';
 import { AWAITING_MERGE_LINE, milestoneTileHeadline, milestoneTileStatus, ProgressCopy, tileMetaLine, StaffOnlyChip, taskTotal, boardTaskCounts } from './milestoneTile';
@@ -160,6 +161,7 @@ export function MilestoneListCard({
   onApprove,
   onApproveDesign,
   onRequestDesignChanges,
+  onBackToBuilding,
   onGrill,
   grillError = null,
   onSetLink,
@@ -191,6 +193,8 @@ export function MilestoneListCard({
   onApproveDesign?: () => Promise<unknown>;
   /** Peter's Request design changes, beside Approve designs. */
   onRequestDesignChanges?: (input: DesignChangesInput) => Promise<unknown>;
+  /** Staff Back to Building on a Ready to Ship milestone with open tasks. */
+  onBackToBuilding?: () => Promise<unknown>;
   /** Staff grill button under the status on Idea and Planning. `start` begins a session, `open` reopens it. */
   onGrill?: (mode: 'start' | 'open') => void;
   /** Why the grill button's start was refused. */
@@ -240,6 +244,8 @@ export function MilestoneListCard({
   const [designConfirm, setDesignConfirm] = useState(false);
   const [designChangesOpen, setDesignChangesOpen] = useState(false);
   const [approvingDesign, setApprovingDesign] = useState(false);
+  const [backBusy, setBackBusy] = useState(false);
+  const [backError, setBackError] = useState<string | null>(null);
   const [designError, setDesignError] = useState<string | null>(null);
   useEffect(() => {
     if (!staff || stagePreview !== 'menu') return;
@@ -445,7 +451,21 @@ export function MilestoneListCard({
   const showDeploy = confirm && !stageMenuOpen;
   // The per-phase action under the status: grill on Idea and Planning.
   const grillAction = staff && onGrill ? statusGrillAction(milestone) : null;
-  const stageAction = canDeploy || canApproveDesign || designApproved || grillAction !== null;
+  // Ready to Ship with open tasks: the reconciler only moves forward, so staff move it back.
+  const backOffer = onBackToBuilding
+    ? backToBuildingOffer({ staff, status: moves.shown, openCount, locked: ship.locked })
+    : null;
+  const goBackToBuilding = () => {
+    if (!onBackToBuilding || backBusy) return;
+    setStageMenuOpen(false);
+    setConfirm(false);
+    setBackBusy(true);
+    setBackError(null);
+    void onBackToBuilding()
+      .catch((err) => setBackError(userFacingErrorMessage(err, BACK_TO_BUILDING_ERROR)))
+      .finally(() => setBackBusy(false));
+  };
+  const stageAction = canDeploy || canApproveDesign || designApproved || grillAction !== null || backOffer !== null;
   const stageTrigger = staff ? (
     <TileStatusControl
       status={stage.label}
@@ -539,6 +559,26 @@ export function MilestoneListCard({
     >
       {grillAction.label}
     </button>
+  ) : null;
+  const backToBuildingBlock = backOffer ? (
+    <>
+      <p
+        data-testid="tile-open-tasks"
+        className="ds-mono"
+        style={{ margin: 0, padding: `8px ${12 - STATUS_BOX_INSET}px`, fontSize: 12, lineHeight: '18px', color: 'var(--muted)', border: '1px solid var(--border-2)', borderRadius: STATUS_BUTTON_RADIUS }}
+      >
+        {backOffer.line}
+      </p>
+      <button
+        type="button"
+        data-testid="tile-back-to-building"
+        disabled={backBusy}
+        onClick={goBackToBuilding}
+        style={{ boxSizing: 'border-box', width: '100%', height: 36, border: '1px solid var(--border-2)', borderRadius: STATUS_BUTTON_RADIUS, background: 'transparent', color: 'var(--fg)', fontSize: 13, cursor: backBusy ? 'default' : 'pointer', opacity: backBusy ? 0.6 : 1 }}
+      >
+        {backBusy ? 'Moving…' : BACK_TO_BUILDING_LABEL}
+      </button>
+    </>
   ) : null;
   const designTasks = milestone.rows
     .filter((row) => row.kind === 'design')
@@ -665,6 +705,7 @@ export function MilestoneListCard({
               {requestDesignChangesButton}
               {designApprovedStrip}
               {grillButton}
+              {backToBuildingBlock}
             </div>
           ) : stageTrigger}
           {staff && stageMenuOpen && !ship.locked && !phoneSheet ? (
@@ -676,6 +717,11 @@ export function MilestoneListCard({
         {grillAction && grillError ? (
           <p role="alert" data-testid="tile-grill-error" className={narrow ? 'w-full' : 'w-full lg:w-[174px]'} style={{ margin: 0, fontSize: 12, lineHeight: '18px', color: 'var(--danger-text)' }}>
             {grillError}
+          </p>
+        ) : null}
+        {backOffer && backError ? (
+          <p role="alert" data-testid="tile-back-to-building-error" className={narrow ? 'w-full' : 'w-full lg:w-[174px]'} style={{ margin: 0, fontSize: 12, lineHeight: '18px', color: 'var(--danger-text)' }}>
+            {backError}
           </p>
         ) : null}
         {ship.run && ship.run.state !== 'merging' ? (

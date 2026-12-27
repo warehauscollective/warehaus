@@ -27,7 +27,7 @@ import type { Id } from '../_generated/dataModel';
 import { matchingQuarantineId } from '../_lib/quarantineRow';
 import { linkTaskToCreateMilestone, milestoneIdFromPayload } from '../_lib/taskMilestoneLink';
 import { ensureSourceLinks } from '../_lib/taskSourceLinks';
-import { deleteUnsentStageRows } from '../_lib/taskChange';
+import { applyPulledTaskChange, deleteUnsentStageRows } from '../_lib/taskChange';
 
 const hiddenReasonArg = v.optional(
   v.union(v.literal('gate'), v.literal('ancestor'), v.literal('trashed')),
@@ -304,8 +304,9 @@ export const upsertTask = internalMutation({
           ? { syncNotice: undefined }
           : {}),
     };
+    // An existing task's pulled status goes through the Task change module (cause notion_pull).
     const taskId = existing
-      ? (await ctx.db.patch(existing._id, patch), existing._id)
+      ? (await applyPulledTaskChange(ctx, existing, patch, now), existing._id)
       : await ctx.db.insert('tasks', patch);
     if (!existing) {
       await ensureSourceLinks(ctx, {

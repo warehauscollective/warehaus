@@ -42,16 +42,16 @@ import { staffRowsFor, staffVisibleClients } from './_lib/staffRead';
 import { userFacingErrorMessage } from './_lib/userFacingError';
 import { adminMutation, adminQuery, clientQuery } from './_lib/wrappers';
 
-/** Load the task and apply a staff task change (ADR-0003). */
+/** Load the task and apply a staff task change (ADR-0003). A staff change's cause is a person. */
 async function changeTask(
   ctx: MutationCtx,
   taskId: Id<'tasks'>,
   changes: TaskChange[],
-  options: TaskChangeOptions,
+  options: Omit<TaskChangeOptions, 'cause'>,
 ): Promise<TaskChangeResult> {
   const task = await ctx.db.get(taskId);
   if (!task) return { ok: false, code: 'refused', error: 'Task not found' };
-  return applyTaskChanges(ctx, task, changes, options);
+  return applyTaskChanges(ctx, task, changes, { ...options, cause: 'person' });
 }
 
 /** CLIENT serializer — never emit Priority, Estimate, Owner, parent, resources, or a SERVER description. */

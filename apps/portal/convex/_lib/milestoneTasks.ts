@@ -5,6 +5,7 @@
  */
 
 import type { MilestoneStatus } from './milestoneStatus';
+import { isTaskDone } from './milestoneTaskSet';
 
 export const TASK_ORIGINS = ['brief', 'review', 'manual', 'planner'] as const;
 export type TaskOrigin = (typeof TASK_ORIGINS)[number];
@@ -157,7 +158,7 @@ export function plannerDraftToArchive(task: {
 
 /** To do means not done and not started. Notion spells it "To Do" or "Not started". */
 export function isToDoTask(task: { status: string; isDone: boolean }): boolean {
-  if (task.isDone) return false;
+  if (isTaskDone(task)) return false;
   return /^(to[\s_-]*do|not[\s_-]*started|backlog)$/i.test(task.status.trim());
 }
 
@@ -249,11 +250,12 @@ export function reviewTaskLines(
 export type MilestoneTaskState = 'done' | 'progress' | 'todo' | 'blocked';
 
 export function isBlockedTask(task: { status: string; isDone: boolean }): boolean {
-  return !task.isDone && /^blocked$/i.test(task.status.trim());
+  return !isTaskDone(task) && /^blocked$/i.test(task.status.trim());
 }
 
+/** The board's view of `taskState`: done, or open split into blocked, to do and in progress. */
 export function milestoneTaskState(task: { status: string; isDone: boolean }): MilestoneTaskState {
-  if (task.isDone) return 'done';
+  if (isTaskDone(task)) return 'done';
   if (isBlockedTask(task)) return 'blocked';
   return isToDoTask(task) ? 'todo' : 'progress';
 }

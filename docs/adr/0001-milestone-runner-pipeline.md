@@ -29,7 +29,7 @@ The wire rules both sides share (routes, plan size, task outcomes, branch shape,
 
 ## The Ready to Ship hand-off
 
-When the last task is done and the milestone moves to Ready to Ship:
+When the last task is done and the milestone moves to Ready to Ship (whoever finished it, since ADR-0013; see the 2026-12-27 amendment):
 
 - the runner has already opened the milestone's pull request after its first push, and reported the link
 - the Portal stores the local preview link on the milestone, so Approve unlocks without anyone attaching it by hand
@@ -73,7 +73,7 @@ Not built:
 
 - A milestone in Building makes progress only while a runner that serves its repository is online.
 - A project with no repository setting gets no runner work at all, including planning. Its milestones wait.
-- A task that syncs from Notion is never claimed. It still counts toward "all tasks done", so it holds the milestone in Building until a person closes it. The run feed names it.
+- A task that syncs from Notion is never claimed. It still counts toward "all tasks done", so it holds the milestone in Building until a person closes it, in the Portal or in Notion. The run feed names it. Since ADR-0013, closing it moves the milestone to Ready to Ship by itself.
 - A merge ships a milestone only when every task that is not Parked is Done, subtasks included. Peter decided this on 2026-11-22 at 3:20 PM ET. Staff set Shipped through the same gate (#128). The play button and the runner never move a milestone to Shipped.
 - Merging does not deploy. Production still needs Peter's explicit "deploy main".
 
@@ -104,3 +104,14 @@ Portal decisions 0011 to 0014. These replace decision 6's first bullet where the
 - A Building milestone shows the Building indicator: it pulses while a run goes, and otherwise reads Building · Queued (no run, nothing blocked) or Building · Blocked (a task is Blocked). Staff also see Building · Stalled: a run with no sign of life for 5 minutes. Clients see only the pulse or plain Building.
 - A run from a protocol 4 runner is blocked by the stuck sweep after 15 minutes with no sign of life, not 30, and stays Blocked with its reason for staff to retry. An older runner's run keeps the 30-minute rule. ADR-0005's 2026-11-26 signs-of-life amendment has the protocol.
 - The roadmap view reads the running run through one helper (`convex/_lib/buildRunRead.ts`): one indexed read, only while Building, cut down for a client before it leaves the server.
+
+## Amendment, 2026-12-27: the Milestone reconciler (ADR-0013)
+
+Settled with Peter in the Milestone workflow architecture review on 2026-12-27 (candidate 1). It replaces the matching lines above where they differ.
+
+- **A milestone whose tasks are all done reaches Ready to Ship, whoever finished the last task.** Before, only the runner's task report and the Cursor build report moved it (`markReady` in `agent.ts`, now deleted), so a task closed by staff, the staff API or MCP, a merged pull request or a Notion pull left the milestone in Building.
+- **Every task write goes through the Task change module** (`convex/_lib/taskChange.ts`) with a task change cause: `person`, `runner`, `sweep`, `notion_pull` or `closeout`. The cause decides the effects (Notion write-back, the runner's claim, blocked Asks). One rule, `taskState()` in `convex/_lib/milestoneTaskSet.ts`, decides done, open and Parked.
+- **After each write the Milestone reconciler** (`convex/_lib/milestoneReconciler.ts`) runs once for the task's milestone and the one its parent task is linked to. A Building milestone with every task done moves through the Status change gate with cause `tasks_done`, and the hand-off above runs as for any entry into Ready to Ship. The feed line credits the writer: a person by name, `Runner <id>`, Notion or Sweep. Closeout moves nothing (Mark complete decides), and nothing moves while a merge runs.
+- **It only moves forward.** A Ready to Ship milestone that gains an open task stays there. Staff see how many tasks are open and Back to Building on the tile, which moves it back with cause `request_changes` and opens no Ask on Peter.
+- **A bounded sweep is the backstop.** The 10-minute stuck-runs cron reconciles 25 Building milestones per tick, by cursor, credited to Sweep. It writes nothing when no milestone moves.
+- Task stage is out of scope.

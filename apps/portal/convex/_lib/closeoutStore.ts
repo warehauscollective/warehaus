@@ -119,7 +119,7 @@ async function closeoutChange(
   changes: TaskChange[],
   actorId: string | undefined,
 ): Promise<{ wrote: boolean; notion: NotionMirror }> {
-  const result = await applyTaskChanges(ctx, task, changes, { actor: 'closeout', actorId });
+  const result = await applyTaskChanges(ctx, task, changes, { actor: 'closeout', cause: 'closeout', actorId });
   if (!result.ok) throw new Error(`Closeout task change refused: ${result.error}`);
   return { wrote: result.wrote, notion: result.notion };
 }
@@ -201,12 +201,11 @@ export async function restoreTaskSnapshots(
     if (task.status !== snapshot.status || task.isDone !== snapshot.isDone) {
       changes.push({ field: 'status', status: snapshot.status });
     }
-    if ((task.stage ?? null) !== snapshot.stage && snapshot.stage) {
-      changes.push({ field: 'stage', stage: snapshot.stage });
+    // A stage the snapshot did not have is cleared in the portal only: Notion has no empty stage to write.
+    if ((task.stage ?? null) !== snapshot.stage) {
+      changes.push({ field: 'stage', stage: snapshot.stage ?? '' });
     }
     const patch: Partial<Doc<'tasks'>> & Record<string, unknown> = {};
-    // A stage the snapshot did not have is cleared in the portal only: Notion has no empty stage to write.
-    if ((task.stage ?? null) !== snapshot.stage && !snapshot.stage) patch.stage = undefined;
     if ((task.archivedAt ?? null) !== snapshot.archivedAt) patch.archivedAt = snapshot.archivedAt ?? undefined;
     if ((task.milestoneId ?? null) !== snapshot.milestoneId) {
       let allowed = snapshot.milestoneId == null;

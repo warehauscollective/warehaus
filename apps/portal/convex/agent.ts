@@ -104,7 +104,6 @@ import {
   saveDesignCheckScreenshot as keepDesignCheckScreenshot,
 } from './_lib/designCheckStore';
 import { figmaFrameUrlsAfter } from './_lib/tileLinks';
-import { syncDesignAsk } from './_lib/designGateStore';
 import { loadClaimableTasks, loadLinkedTasks, loadMilestoneTaskSet, loadedTask, type LoadedTask } from './_lib/milestoneTaskSet';
 import { PortalAuthError } from './_lib/identity';
 import { adminMutation, adminQuery } from './_lib/wrappers';
@@ -137,6 +136,8 @@ import { failLostTarget, grillSessionPayload, grillTargetRows, requeueGrillSessi
 import { SESSION_NOT_RUNNING, addRoundDecision, failSessionDecision, finishSessionDecision } from './_lib/grillSession';
 import { DESIGN_SYSTEM_PROTOCOL } from './_lib/designSystemProtocol';
 import { recordRunnerSetup } from './_lib/runnerSetupAskStore';
+import { applyTaskChangeBatch, applyTaskChanges, type TaskChange, type TaskChangeCause } from './_lib/taskChange';
+import { sweepBuildingMilestones } from './_lib/milestoneReconciler';
 
 /** Building milestones looked at for one claim. Oldest first. */
 const CLAIM_MILESTONE_SCAN = 25;
@@ -147,6 +148,50 @@ const CLAIM_TASK_SCAN = 100;
 const DEDUPE_SCAN = 30;
 
 type Failure = { ok: false; status: number; error: string };
+
+/**
+ * A task change from a run (ADR-0013): the runner, the stuck sweep, or a staff
+ * action on a run (Retry, Stop run, revoke). Goes through the Task change
+ * module, so the claim and the status that goes with it are one write. A
+ * refusal (an archived task, a Notion write refused earlier) writes nothing
+ * and returns false: the run still ends, and the task is left as it is.
+ */
+export async function changeRunTask(
+  ctx: MutationCtx,
+  task: Doc<'tasks'>,
+  changes: TaskChange[],
+  cause: TaskChangeCause,
+  actorId: string,
+  at: number,
+): Promise<boolean> {
+  const actor = cause === 'person' ? 'staff' : 'runner';
+  const result = await applyTaskChanges(ctx, task, changes, { actor, cause, actorId, at });
+  return result.ok;
+}
+
+/** A run takes the task: In Progress, held by the runner, nothing blocking it. */
+function claimChanges(runnerId: string, at: number): TaskChange[] {
+  return [
+    { field: 'status', status: 'In Progress' },
+    { field: 'run', claimedBy: runnerId, claimedAt: at, blockedReason: null, blockedCause: null },
+  ];
+}
+
+/** A run hands the task back to the queue. */
+function handBackChanges(): TaskChange[] {
+  return [
+    { field: 'status', status: 'To Do' },
+    { field: 'run', claimedBy: null, blockedReason: null, blockedCause: null },
+  ];
+}
+
+/** A run finished the task with a commit. */
+function doneChanges(commitSha: string): TaskChange[] {
+  return [
+    { field: 'status', status: 'Done' },
+    { field: 'run', claimedBy: null, blockedReason: null, blockedCause: null, lastCommitSha: commitSha },
+  ];
+}
 
 function failure(status: number, error: string): Failure {
   return { ok: false, status, error };
@@ -185,40 +230,6 @@ export async function writeEvent(
     ...(input.key ? { key: input.key } : {}),
     at: input.at,
   });
-}
-
-/** Closes open Asks on a milestone. With a task, only that task's blocked Ask. */
-async function answerNotes(
-  ctx: MutationCtx,
-  milestoneId: Id<'milestones'>,
-  match: { reason: AskReason; taskId?: Id<'tasks'> },
-) {
-  await closeAsksOnMilestone(
-    ctx,
-    milestoneId,
-    (ask) => ask.reason === match.reason && (!match.taskId || ask.taskId === match.taskId),
-  );
-}
-
-export const TOO_MANY_TASKS_NOTE = 'This milestone has too many tasks to check. Close or split some.';
-
-/**
- * The note wrap-up leaves when the task set is over the cap. Open: one note,
- * never a second. Closed: the note goes once the set can be read again.
- */
-async function tooManyTasksNote(
-  ctx: MutationCtx,
-  milestone: Doc<'milestones'>,
-  input: { open: true; addedBy: string; at: number } | { open: false },
-) {
-  const notes = await openAsksOnMilestone(ctx, milestone._id);
-  const existing = notes.filter((note) => note.reason === 'blocked' && note.body === TOO_MANY_TASKS_NOTE);
-  if (!input.open) {
-    for (const note of existing) await closeAsk(ctx, note);
-    return;
-  }
-  if (existing.length > 0) return;
-  await openAsk(ctx, milestone, { reason: 'blocked', body: TOO_MANY_TASKS_NOTE, addedBy: input.addedBy, at: input.at });
 }
 
 /** The first open tasks a person has to close, from the whole task set. */
@@ -836,31 +847,21 @@ export const claimNext = internalMutation({
           at: now,
         });
         await claimLocalPreview(ctx, milestone, args.runnerId, args.localPreviews === true);
-        for (const { doc: task } of open) {
-          await ctx.db.patch(task._id, {
-            status: 'In Progress',
-            claimedBy: args.runnerId,
-            claimedAt: now,
-            blockedReason: undefined,
-            blockedCause: undefined,
-            updatedAt: now,
-          });
-        }
+        // The Cursor agent takes every open build task in one change.
+        const claimed = await applyTaskChangeBatch(
+          ctx,
+          open.map(({ doc: task }) => ({ task, changes: claimChanges(args.runnerId, now) })),
+          { actor: 'runner', cause: 'runner', actorId: `runner:${args.runnerId}`, at: now },
+        );
+        if (!claimed.ok) throw new Error(`Cursor build claim refused: ${claimed.error}`);
         const payload = await runPayload(ctx, (await ctx.db.get(runId)) as Doc<'agentRuns'>);
         if (payload) return { ok: true as const, resumed: false, ...payload };
         continue;
       }
       if (!claim.nextClaimable) continue;
       const task = claim.nextClaimable.doc;
+      if (!(await changeRunTask(ctx, task, claimChanges(args.runnerId, now), 'runner', `runner:${args.runnerId}`, now))) continue;
       await claimLocalPreview(ctx, milestone, args.runnerId, args.localPreviews === true);
-      await ctx.db.patch(task._id, {
-        status: 'In Progress',
-        claimedBy: args.runnerId,
-        claimedAt: now,
-        blockedReason: undefined,
-        blockedCause: undefined,
-        updatedAt: now,
-      });
       const runId = await ctx.db.insert('agentRuns', {
         orgId: milestone.orgId,
         milestoneId: milestone._id,
@@ -1081,24 +1082,36 @@ export const completeTask = internalMutation({
     });
     if (!task || !milestone) return { ok: true as const, duplicate: false, run: decision.run, milestoneStatus: null };
 
-    await ctx.db.patch(task._id, {
-      status: decision.task.status,
-      isDone: decision.task.isDone,
-      claimedBy: decision.status === 'blocked' ? task.claimedBy : undefined,
-      claimedAt: decision.status === 'blocked' ? task.claimedAt : undefined,
-      blockedReason: decision.status === 'done' ? undefined : (decision.reason ?? undefined),
-      blockedCause: decision.cause ?? undefined,
-      // The answer is spent once the task is done, or once the run asks something new.
-      ...(task.rerunAnswer && (decision.status === 'done' || decision.cause === 'needs_input') ? { rerunAnswer: undefined } : {}),
-      ...(decision.commitSha ? { lastCommitSha: decision.commitSha } : {}),
-      updatedAt: now,
-    });
+    // The pull request and design frames go on the milestone first: the task change may move it to Ready to Ship.
     const prUrl = pullRequestUrl(args.prUrl);
     if (prUrl && milestone.prUrl !== prUrl) await ctx.db.patch(milestone._id, { prUrl });
     if (decision.status === 'done' && taskKind(task) === 'design') {
       const figmaFrameUrls = figmaFrameUrlsAfter(milestone.figmaFrameUrls, args.figmaFrameUrls);
       if (figmaFrameUrls) await ctx.db.patch(milestone._id, { figmaFrameUrls });
     }
+
+    // A done task's blocked Asks close in the same change, and the Milestone reconciler runs after it.
+    await changeRunTask(
+      ctx,
+      task,
+      [
+        { field: 'status', status: decision.task.status },
+        {
+          field: 'run',
+          // A blocked task keeps its claim for Rerun.
+          claimedBy: decision.status === 'blocked' ? (task.claimedBy ?? null) : null,
+          claimedAt: decision.status === 'blocked' ? (task.claimedAt ?? null) : null,
+          blockedReason: decision.status === 'done' ? null : decision.reason,
+          blockedCause: decision.cause,
+          // The answer is spent once the task is done, or once the run asks something new.
+          clearRerunAnswer: decision.status === 'done' || decision.cause === 'needs_input',
+          ...(decision.commitSha ? { lastCommitSha: decision.commitSha } : {}),
+        },
+      ],
+      'runner',
+      `runner:${args.runnerId}`,
+      now,
+    );
     const order = String((task.milestoneOrder ?? 0) + 1).padStart(2, '0');
     const sha = shortSha(decision.commitSha);
     await writeEvent(ctx, {
@@ -1129,53 +1142,12 @@ export const completeTask = internalMutation({
           runnerId: args.runnerId,
         }),
       });
-    } else if (decision.status === 'done') {
-      await answerNotes(ctx, milestone._id, { reason: 'blocked', taskId: task._id });
     }
 
-    let milestoneStatus: MilestoneStatus = milestone.status;
-    if (decision.status === 'done' && milestone.status === 'Building') {
-      milestoneStatus = await markReady(ctx, milestone, args.runnerId, now, prUrl ?? milestone.prUrl ?? null);
-    }
+    const milestoneStatus: MilestoneStatus = (await ctx.db.get(milestone._id))?.status ?? milestone.status;
     return { ok: true as const, duplicate: false, run: decision.run, milestoneStatus };
   },
 });
-
-/**
- * When every task that is not Parked is done, move to Ready to Ship, store the local preview,
- * and leave Peter's note. The Vercel preview is labeled later, at review
- * time, and only against shared dev. Both agents use this.
- */
-async function markReady(
-  ctx: MutationCtx,
-  milestone: Doc<'milestones'>,
-  runnerId: string,
-  now: number,
-  prUrl: string | null,
-): Promise<MilestoneStatus> {
-  if (milestone.status !== 'Building') return milestone.status;
-  const loaded = await loadMilestoneTaskSet(ctx, milestone);
-  if (!loaded.ok) {
-    // Too many tasks to check. It stays in Building and says so, once.
-    await tooManyTasksNote(ctx, milestone, { open: true, addedBy: `runner:${runnerId}`, at: now });
-    return milestone.status;
-  }
-  await tooManyTasksNote(ctx, milestone, { open: false });
-  // The last design task done on a visual milestone asks Peter to approve the designs.
-  await syncDesignAsk(ctx, milestone, { addedBy: `runner:${runnerId}`, at: now, rows: loaded.set.tasks });
-  if (!loaded.set.allDone) return milestone.status;
-  const moved = await changeMilestoneStatus(ctx, milestone, {
-    cause: 'set',
-    to: 'Ready to Ship',
-    actorName: `Runner ${runnerId}`,
-    noteAuthor: `runner:${runnerId}`,
-    at: now,
-    readyLine: 'All tasks done · milestone is Ready to Ship',
-    prUrl,
-  });
-  if (!moved.ok || !moved.wrote) return milestone.status;
-  return 'Ready to Ship';
-}
 
 /**
  * The task list a planning run wrote. 3 to 10 tasks, stored in the portal
@@ -1662,15 +1634,7 @@ export const releaseRun = internalMutation({
     if (run.kind === 'task' && run.taskId) {
       const task = await ctx.db.get(run.taskId);
       if (task && !task.isDone && task.claimedBy === args.runnerId) {
-        await ctx.db.patch(task._id, {
-          status: 'To Do',
-          isDone: false,
-          claimedBy: undefined,
-          claimedAt: undefined,
-          blockedReason: undefined,
-          blockedCause: undefined,
-          updatedAt: now,
-        });
+        await changeRunTask(ctx, task, handBackChanges(), 'runner', `runner:${args.runnerId}`, now);
       }
       if (task) summary = `Task ${String((task.milestoneOrder ?? 0) + 1).padStart(2, '0')} went back to To do · ${why}`;
     } else if (run.kind === 'planning') {
@@ -1747,14 +1711,17 @@ export const releaseStuckRuns = internalMutation({
       } else if (run.kind === 'task' && run.taskId) {
         const task = await ctx.db.get(run.taskId);
         if (task && !task.isDone && task.claimedBy === run.runnerId) {
-          await ctx.db.patch(task._id, {
-            status: 'Blocked',
-            claimedBy: undefined,
-            claimedAt: undefined,
-            blockedReason: why,
-            blockedCause: 'stalled',
-            updatedAt: now,
-          });
+          await changeRunTask(
+            ctx,
+            task,
+            [
+              { field: 'status', status: 'Blocked' },
+              { field: 'run', claimedBy: null, blockedReason: why, blockedCause: 'stalled' },
+            ],
+            'sweep',
+            `runner:${run.runnerId}`,
+            now,
+          );
           if (milestone) {
             const order = String((task.milestoneOrder ?? 0) + 1).padStart(2, '0');
             await openAsk(ctx, milestone, {
@@ -1797,7 +1764,9 @@ export const releaseStuckRuns = internalMutation({
     // Expired runner pairings ride on the same cron: one indexed read, at most 50 deletes.
     const pairingsSwept = await sweepExpiredPairings(ctx, now);
     const noRunner = await noteMissingRunner(ctx, now);
-    return { scanned: running.length, released, pairingsSwept, ...noRunner };
+    // The Milestone reconciler's backstop rides on the same cron: 25 Building milestones by cursor.
+    const reconciled = await sweepBuildingMilestones(ctx, now);
+    return { scanned: running.length, released, pairingsSwept, ...noRunner, reconciled };
   },
 });
 
@@ -1908,13 +1877,18 @@ async function blockCursorBuild(
   for (const task of tasks) {
     if (task.claimedBy !== run.runnerId || task.isDone) continue;
     if (task.claimedAt == null || task.claimedAt < run.startedAt) continue;
-    await ctx.db.patch(task._id, {
-      status: 'Blocked',
-      isDone: false,
-      blockedReason: why,
-      blockedCause: cause,
-      updatedAt: now,
-    });
+    // The claim stays, so Retry can find the tasks this build held.
+    await changeRunTask(
+      ctx,
+      task,
+      [
+        { field: 'status', status: 'Blocked' },
+        { field: 'run', blockedReason: why, blockedCause: cause },
+      ],
+      settled ? 'runner' : 'sweep',
+      `runner:${runnerId}`,
+      now,
+    );
   }
   // Only the Mac's owner can fix its Cursor key, so that Ask waits on whoever paired the runner (else Peter).
   const owner = isCursorKeyBlock(why) ? await runnerOwnerContactId(ctx, runnerId) : null;
@@ -1985,33 +1959,34 @@ export const reportBuild = internalMutation({
     const reported = Array.isArray(args.tasks) ? args.tasks : [];
     const prUrl = pullRequestUrl(args.prUrl);
     if (prUrl && milestone.prUrl !== prUrl) await ctx.db.patch(milestone._id, { prUrl });
-    let closed = 0;
+    const done: { task: Doc<'tasks'>; commitSha: string }[] = [];
     for (const item of reported.slice(0, CLAIM_TASK_SCAN)) {
       const row = item != null && typeof item === 'object' ? (item as { taskId?: unknown; commitSha?: unknown }) : {};
       const taskId = typeof row.taskId === 'string' ? ctx.db.normalizeId('tasks', row.taskId) : null;
       const task = taskId ? await ctx.db.get(taskId) : null;
       if (!task || task.milestoneId !== milestone._id || task.isDone || !runClaimedTask(task, run)) continue;
+      if (done.some((item) => item.task._id === task._id)) continue;
       const decision = completeDecision({ status: 'done', commitSha: row.commitSha });
       if (!decision.ok || !decision.commitSha) continue;
+      done.push({ task, commitSha: decision.commitSha });
+    }
+    // Every task the build finished is one change; its blocked Asks close with it.
+    const actorId = `runner:${args.runnerId}`;
+    const batch = done.map(({ task, commitSha }) => ({ task, changes: doneChanges(commitSha) }));
+    const finished =
+      batch.length > 0 ? await applyTaskChangeBatch(ctx, batch, { actor: 'runner', cause: 'runner', actorId, at: now }) : null;
+    let closed = 0;
+    for (const { task, commitSha } of done) {
+      // A refused batch falls back to one change per task, so one refusal does not hold the rest.
+      if (finished && !finished.ok && !(await changeRunTask(ctx, task, doneChanges(commitSha), 'runner', actorId, now))) continue;
       closed += 1;
-      await ctx.db.patch(task._id, {
-        status: 'Done',
-        isDone: true,
-        claimedBy: undefined,
-        claimedAt: undefined,
-        blockedReason: undefined,
-        blockedCause: undefined,
-        lastCommitSha: decision.commitSha,
-        updatedAt: now,
-      });
       if (agentUrl) await rememberAgentLink(ctx, task, agentUrl, args.runnerId, now);
-      await answerNotes(ctx, milestone._id, { reason: 'blocked', taskId: task._id });
       await writeEvent(ctx, {
         orgId: run.orgId,
         milestoneId: run.milestoneId,
         runId: run._id,
         type: 'commit',
-        summary: `Commit ${shortSha(decision.commitSha)} · ${task.name} · pushed to ${milestone.branch ?? milestoneBranch(milestone.name)}`,
+        summary: `Commit ${shortSha(commitSha)} · ${task.name} · pushed to ${milestone.branch ?? milestoneBranch(milestone.name)}`,
         at: now,
       });
     }
@@ -2029,7 +2004,8 @@ export const reportBuild = internalMutation({
       return { ok: true as const, duplicate: false, milestoneStatus: milestone.status };
     }
     await ctx.db.patch(run._id, { status: 'succeeded', endedAt: now, settledAt: now });
-    const milestoneStatus = await markReady(ctx, milestone, args.runnerId, now, prUrl ?? milestone.prUrl ?? null);
+    // The task changes ran the Milestone reconciler.
+    const milestoneStatus: MilestoneStatus = (await ctx.db.get(milestone._id))?.status ?? milestone.status;
     return { ok: true as const, duplicate: false, milestoneStatus };
   },
 });
@@ -2069,16 +2045,9 @@ export async function retryBlockedWork(
     const decision = taskRetryDecision(task && task.milestoneId === milestone._id ? task : null);
     if (!decision.ok && !(await failedBuildRun(ctx, milestone._id))) return failure(400, decision.reason);
     if (decision.ok && task) {
-      await ctx.db.patch(task._id, {
-        status: 'To Do',
-        isDone: false,
-        claimedBy: undefined,
-        claimedAt: undefined,
-        blockedReason: undefined,
-        blockedCause: undefined,
-        updatedAt: now,
-      });
-      await answerNotes(ctx, milestone._id, { reason: 'blocked', taskId: task._id });
+      // Leaving Blocked closes the task's blocked Asks in the same change.
+      const retried = await changeRunTask(ctx, task, handBackChanges(), 'person', 'retry', now);
+      if (!retried) return failure(409, 'This task cannot be retried. Restore it or check it in Notion.');
     }
   }
   const held = await failedBuildRun(ctx, milestone._id);
@@ -2091,15 +2060,7 @@ export async function retryBlockedWork(
     for (const task of tasks) {
       if (task.claimedBy !== held.runnerId || task.isDone) continue;
       if (task.status !== 'Blocked' && task.status !== 'In Progress') continue;
-      await ctx.db.patch(task._id, {
-        status: 'To Do',
-        isDone: false,
-        claimedBy: undefined,
-        claimedAt: undefined,
-        blockedReason: undefined,
-        blockedCause: undefined,
-        updatedAt: now,
-      });
+      await changeRunTask(ctx, task, handBackChanges(), 'person', 'retry', now);
     }
     await closeAsksOnMilestone(ctx, milestone._id, (ask) => ask.reason === 'blocked' && !ask.taskId);
     return { ok: true };
@@ -2209,14 +2170,17 @@ export async function stopRunWork(
   const why = stoppedReason(args.by);
   await ctx.db.patch(run._id, { status: 'cancelled', endedAt: now, stoppedAt: now, blockedReason: why });
   if (!task.isDone && task.claimedBy === run.runnerId) {
-    await ctx.db.patch(task._id, {
-      status: 'Blocked',
-      claimedBy: undefined,
-      claimedAt: undefined,
-      blockedReason: why,
-      blockedCause: 'failed',
-      updatedAt: now,
-    });
+    await changeRunTask(
+      ctx,
+      task,
+      [
+        { field: 'status', status: 'Blocked' },
+        { field: 'run', claimedBy: null, blockedReason: why, blockedCause: 'failed' },
+      ],
+      'person',
+      args.by,
+      now,
+    );
   }
   await writeEvent(ctx, {
     orgId: run.orgId,

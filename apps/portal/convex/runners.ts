@@ -10,7 +10,8 @@
 import { v } from 'convex/values';
 import type { MutationCtx, QueryCtx } from './_generated/server';
 import { internalMutation, internalQuery } from './_generated/server';
-import { writeEvent } from './agent';
+import { changeRunTask, writeEvent } from './agent';
+import type { TaskChangeCause } from './_lib/taskChange';
 import { PRODUCTION_DEPLOYMENT } from './_lib/reviewPreview';
 import { LOCAL_PREVIEW_REMOVED_REASON } from './_lib/localPreview';
 import { stopRunnerPreviews } from './_lib/localPreviewStore';
@@ -156,7 +157,13 @@ export const confirmPairing = adminMutation({
  * run it holds goes back to the queue. A Cursor build keeps running in the
  * cloud and the stuck-run cron handles it like any quiet runner.
  */
-async function revokeRegistration(ctx: MutationCtx, runnerId: string | null, summaryVerb: string) {
+async function revokeRegistration(
+  ctx: MutationCtx,
+  runnerId: string | null,
+  summaryVerb: string,
+  /** `person`: staff revoked it. `runner`: the runner was removed from its Mac. */
+  cause: TaskChangeCause,
+) {
   const now = Date.now();
   const row = runnerId ? await runnerRow(ctx, runnerId) : null;
   if (!row || row.registeredAt == null || !runnerId) return { ok: false as const, error: RUNNER_NOT_REGISTERED };
@@ -179,7 +186,17 @@ async function revokeRegistration(ctx: MutationCtx, runnerId: string | null, sum
     } else if (run.kind === 'task' && run.taskId) {
       const task = await ctx.db.get(run.taskId);
       if (task && !task.isDone && task.claimedBy === runnerId) {
-        await ctx.db.patch(task._id, { status: 'To Do', claimedBy: undefined, claimedAt: undefined, updatedAt: now });
+        await changeRunTask(
+          ctx,
+          task,
+          [
+            { field: 'status', status: 'To Do' },
+            { field: 'run', claimedBy: null },
+          ],
+          cause,
+          `runner:${runnerId}`,
+          now,
+        );
       }
     } else if (milestone?.planning === 'running') {
       await ctx.db.patch(milestone._id, { planning: 'queued', loopChangedAt: now });
@@ -200,7 +217,7 @@ async function revokeRegistration(ctx: MutationCtx, runnerId: string | null, sum
 /** Staff revoke a runner from the Runner status modal. Asks for confirmation in the UI first. */
 export const revokeRunner = adminMutation({
   args: { runnerId: v.string() },
-  handler: async (ctx, args) => revokeRegistration(ctx, normalizeRunnerId(args.runnerId), 'revoked'),
+  handler: async (ctx, args) => revokeRegistration(ctx, normalizeRunnerId(args.runnerId), 'revoked', 'person'),
 });
 
 /**
@@ -210,7 +227,7 @@ export const revokeRunner = adminMutation({
  */
 export const unpairRunner = internalMutation({
   args: { runnerId: v.string() },
-  handler: async (ctx, args) => revokeRegistration(ctx, normalizeRunnerId(args.runnerId), 'removed from its Mac'),
+  handler: async (ctx, args) => revokeRegistration(ctx, normalizeRunnerId(args.runnerId), 'removed from its Mac', 'runner'),
 });
 
 /** Queued planning flags cleared per call. Run again until `cleared` is 0. */

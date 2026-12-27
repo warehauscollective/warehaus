@@ -11,12 +11,16 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
+import { v } from 'convex/values';
+import { internalMutation } from '../_generated/server';
 import { claimNext, completeTask, recordEvent, releaseStuckRuns, reportBuild, retryBlocked, writePlannedTasks } from '../agent';
 import { AGENT_DRIVER_LOCKED, setAgentDriver } from '../projects';
 import { PortalAuthError } from './identity';
 import {
   addTask,
   advance,
+  backToBuilding,
+  listForProject,
   finishGrilling,
   listForClientProject,
   reviewForApi,
@@ -28,6 +32,9 @@ import {
 import { BRIEF_TOO_LONG, GRILL_NOT_OPEN, GRILL_WRONG_STATUS, MILESTONE_BRIEF_MAX_BYTES } from './milestoneGrill';
 import { CHAT_CHANGES_NOTE } from './milestoneReview';
 import { createMilestone, updateMilestone } from '../portalApi';
+import { moveStatus } from '../tasks';
+import { upsertTask } from '../sync/upsert';
+import { readyLine } from './milestoneReconciler';
 import { applyInbound } from '../sync/inbound';
 import { buildRoadmap, roadmapViewForAudience } from './milestones';
 import { RETRY_RUN_ACTIVE, RETRY_RUN_WINDING_DOWN, RUN_LEASE_GRACE_MS } from './agentRun';
@@ -1385,5 +1392,123 @@ describe('milestone grilling holds planning and hands its brief on', () => {
     const briefed = await second.t.call<Briefed>(claimNext, { runnerId: RUNNER, repos: [REPO] });
     assert.equal(briefed.kind, 'task');
     assert.equal(briefed.milestone?.brief, 'Use the run feed.');
+  });
+});
+
+/**
+ * The Milestone reconciler (ADR-0013) through the real handlers: whoever
+ * finishes the last task, the milestone reaches Ready to Ship; it only moves
+ * forward; and the cron sweep catches a write that went around the Task
+ * change module.
+ */
+describe('milestone reconciler, whoever finishes the last task', () => {
+  const EDITED = '2026-12-27T10:00:00.000Z';
+
+  function building(status = 'Building') {
+    const t = memoryCtx();
+    const orgId = seedOrg(t, { companyName: 'Warehaus' });
+    const projectId = seedProject(t, orgId, { name: 'Warehaus Portal', agentRepo: REPO });
+    const milestoneId = seedMilestone(t, orgId, projectId, {
+      name: 'Milestone reconciler',
+      status,
+      branch: 'milestone/milestone-reconciler',
+    });
+    let n = 0;
+    const task = (fields: Record<string, unknown> = {}) => {
+      n += 1;
+      return seedTask(t, orgId, projectId, {
+        milestoneId,
+        name: `Task ${n}`,
+        source: 'portal-milestone',
+        notionPageId: `portal-milestone:reconcile:${n}`,
+        status: 'In Progress',
+        lastEditedTime: EDITED,
+        ...fields,
+      });
+    };
+    const milestone = () => rowOf(t, milestoneId);
+    const readyLines = () =>
+      t.rows('agentEvents').map((row) => String(row.summary)).filter((summary) => summary.startsWith('All tasks done'));
+    return { t, orgId, projectId, milestoneId, task, milestone, readyLines };
+  }
+
+  it('staff marking the last task Done moves Building to Ready to Ship, credited by name', async () => {
+    const w = building();
+    w.task({ status: 'Done', isDone: true });
+    w.task({ stage: 'Parked' });
+    const last = w.task();
+    const moved = await w.t.call<{ ok: boolean }>(moveStatus, { taskId: last, status: 'Done', expectedLastEditedTime: EDITED }, { as: 'staff' });
+    assert.equal(moved.ok, true, JSON.stringify(moved));
+    assert.equal(w.milestone().status, 'Ready to Ship');
+    assert.deepEqual(w.readyLines(), [readyLine('Maya Chen')]);
+    assert.equal(w.t.rows('milestoneNotes').filter((note) => note.open === true && note.reason === 'approval').length, 1);
+    assertBounded(w.t);
+  });
+
+  it('a Notion pull that ticks the last subtask moves the milestone its parent is linked to', async () => {
+    const w = building();
+    const parent = w.task({ status: 'Done', isDone: true });
+    const sub = seedTask(w.t, w.orgId, w.projectId, {
+      parentTaskId: parent,
+      name: 'Check the empty state',
+      notionPageId: 'notion-sub-1',
+      status: 'In Progress',
+      lastEditedTime: EDITED,
+    });
+    await w.t.call(upsertTask, {
+      notionPageId: 'notion-sub-1',
+      orgId: w.orgId,
+      projectId: w.projectId,
+      name: 'Check the empty state',
+      status: 'Done',
+      isDone: true,
+      lastEditedTime: '2026-12-27T11:00:00.000Z',
+      publishToWarehaus: false,
+    });
+    assert.equal(rowOf(w.t, sub).isDone, true);
+    assert.equal(w.milestone().status, 'Ready to Ship');
+    assert.deepEqual(w.readyLines(), [readyLine('Notion')]);
+    // A pulled change is never written back to Notion.
+    assert.deepEqual(w.t.rows('notionOutbox'), []);
+  });
+
+  it('a task reopened on Ready to Ship leaves it there with N open, and Back to Building moves it', async () => {
+    const w = building('Ready to Ship');
+    const a = w.task({ status: 'Done', isDone: true });
+    const b = w.task({ status: 'Done', isDone: true });
+    w.task({ status: 'Done', isDone: true });
+    for (const taskId of [a, b]) {
+      const reopened = await w.t.call<{ ok: boolean }>(moveStatus, { taskId, status: 'To Do', expectedLastEditedTime: EDITED }, { as: 'staff' });
+      assert.equal(reopened.ok, true, JSON.stringify(reopened));
+    }
+    assert.equal(w.milestone().status, 'Ready to Ship');
+    const [view] = await w.t.call<Array<{ status: string; openCount: number }>>(listForProject, { projectId: w.projectId }, { as: 'staff' });
+    assert.equal(view.status, 'Ready to Ship');
+    assert.equal(view.openCount, 2);
+
+    const back = await w.t.call<{ ok: boolean; status: string; previous: string }>(backToBuilding, { milestoneId: w.milestoneId }, { as: 'staff' });
+    assert.deepEqual([back.ok, back.status, back.previous], [true, 'Building', 'Ready to Ship']);
+    assert.equal(w.milestone().status, 'Building');
+    // No Ask opens on Peter for staff's own move back.
+    assert.equal(w.t.rows('milestoneNotes').filter((note) => note.open === true).length, 0);
+  });
+
+  it('the cron sweep catches a raw patch that went around the Task change module', async () => {
+    const w = building();
+    const last = w.task();
+    const rawPatch = internalMutation({
+      args: { taskId: v.id('tasks') },
+      handler: async (ctx, args) => {
+        await ctx.db.patch(args.taskId, { status: 'Done', isDone: true });
+      },
+    });
+    await w.t.call(rawPatch, { taskId: last });
+    assert.equal(w.milestone().status, 'Building');
+
+    const swept = await w.t.call<{ reconciled: { checked: number; moved: number } }>(releaseStuckRuns, {});
+    assert.deepEqual(swept.reconciled, { checked: 1, moved: 1 });
+    assert.equal(w.milestone().status, 'Ready to Ship');
+    assert.deepEqual(w.readyLines(), [readyLine('Sweep')]);
+    assertBounded(w.t);
   });
 });

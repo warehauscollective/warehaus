@@ -6,6 +6,7 @@
  */
 
 import type { BlockedCause } from '@warehaus/runner-protocol';
+import { isBlockedTask } from './milestoneTasks';
 
 export type { BlockedCause };
 
@@ -57,7 +58,7 @@ export function cardBlocked(task: {
   nextAction?: string | null;
 }): { cause: BlockedCause; label: string; tone: CauseTone; reason: string | null; fix: CauseFix | null } | null {
   const cause = blockedCause(task.blockedCause);
-  if (!cause || task.isDone || task.status !== 'Blocked') return null;
+  if (!cause || !isBlockedTask(task)) return null;
   return {
     cause,
     label: CAUSE_LABELS[cause],

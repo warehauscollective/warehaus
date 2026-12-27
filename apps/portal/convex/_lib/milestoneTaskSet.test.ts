@@ -327,3 +327,32 @@ describe('loadClaimableTasks', () => {
     assert.equal('allDone' in claim, false);
   });
 });
+
+describe('one task-state rule', () => {
+  // A Done status with isDone unset, and isDone set with another status: both are done everywhere.
+  const doneByStatus = { status: 'Done', isDone: false };
+  const doneByFlag = { status: 'Blocked', isDone: true };
+  const blocked = { status: 'Blocked', isDone: false };
+
+  it('every view agrees with taskState on done', async () => {
+    const { isTaskDone, taskState } = await import('./milestoneTaskSet');
+    const { milestoneTaskState, isBlockedTask, isToDoTask } = await import('./milestoneTasks');
+    const { buildTaskState } = await import('./agentRun');
+    const { taskCloseoutState } = await import('./closeout');
+    const { cardBlocked } = await import('./troubleshoot');
+    for (const task of [doneByStatus, doneByFlag]) {
+      assert.equal(isTaskDone(task), true);
+      assert.equal(taskState(task), 'done');
+      assert.equal(milestoneTaskState(task), 'done');
+      assert.equal(buildTaskState(task), 'done');
+      assert.equal(taskCloseoutState(task), 'complete');
+      assert.equal(isBlockedTask(task), false);
+      assert.equal(isToDoTask({ ...task, status: task.isDone ? 'To Do' : task.status }), false);
+      assert.equal(cardBlocked({ ...task, blockedCause: 'failed' }), null);
+    }
+    assert.equal(taskState({ ...doneByStatus, stage: 'Parked' }), 'parked');
+    assert.equal(milestoneTaskState(blocked), 'blocked');
+    assert.equal(buildTaskState(blocked), 'blocked');
+    assert.notEqual(cardBlocked({ ...blocked, blockedCause: 'failed' }), null);
+  });
+});
