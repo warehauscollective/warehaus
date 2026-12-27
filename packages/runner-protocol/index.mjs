@@ -21,8 +21,6 @@ export const RUNNER_PATHS = Object.freeze({
   // A grilling turn's result: the next round of questions, or done with its summary. Saves can ride on either.
   grillRound: '/agent/grill-round',
   // Milestone form AI assist: claim the oldest queued job, then post its text or why it failed.
-  assistClaim: '/agent/assist-claim',
-  assistResult: '/agent/assist-result',
   // Protocol 8: the state of a milestone's automatic local preview, sent only when it changes.
   localPreview: '/agent/local-preview',
   // Protocol 10: the Runner setup check for one claimed milestone's repository. Missing setup opens the setup Ask.
@@ -677,7 +675,8 @@ export function runnerClient({ url, token, runnerId, fetch: fetchImpl = globalTh
     post,
     // `grilling: true` says this runner can work a grilling turn. Without it the Portal never hands one out.
     // `deployResolve: true` says the same for the diagnosis of a failed deploy.
-    // `assist: true` says this runner takes milestone form assist jobs, on its own loop (assistClaim).
+    // `assist: true` says this runner takes milestone form assist jobs. From protocol 11 they come from this claim,
+    // outside the run slots, and their answer goes to report (ADR-0015 decision 8).
     claim: ({ mode, repos, paused, slots, held, grilling, deployResolve, assist }) =>
       post(RUNNER_PATHS.claim, {
         mode,
@@ -707,13 +706,6 @@ export function runnerClient({ url, token, runnerId, fetch: fetchImpl = globalTh
         ...(limits ? { usage: limits } : {}),
       });
     },
-    // Milestone form assist: the oldest queued job for a project this runner serves (`{ job }`, or `{ job: null }`).
-    // Polled apart from claim, so assist never waits behind a build. A Portal that predates it answers 404.
-    assistClaim: ({ repos, paused } = {}) =>
-      post(RUNNER_PATHS.assistClaim, { ...(repos?.length ? { repos } : {}), ...(paused != null ? { paused } : {}) }),
-    // The job's answer: `text` from Claude Code, or `error` when it could not answer.
-    assistResult: ({ jobId, text, error }) =>
-      post(RUNNER_PATHS.assistResult, { jobId, ...(typeof text === 'string' ? { text } : { error: String(error ?? 'No answer') }) }),
     appRelease: () => post(RUNNER_APP_RELEASE_PATH, {}),
     // Protocol 8: one milestone's local preview state (starting, live, stopped, failed, none), sent only when it changes.
     // `port` goes with Live; `reason` with Stopped or Failed.

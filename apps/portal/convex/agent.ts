@@ -144,7 +144,6 @@ import { REPORT_OLD_ATTEMPT } from './_lib/jobReport';
 import {
   dropQueuedJobs,
   startQueuedRun,
-  syncAssistJob,
   syncDeployResolveJob,
   requeueRun,
   stallRequeues,
@@ -1025,15 +1024,22 @@ async function startBuild(ctx: MutationCtx, runner: ClaimRunner, milestone: Doc<
   return runPayload(ctx, (await ctx.db.get(runId)) as Doc<'agentRuns'>);
 }
 
-/** Start an assist job: outside the run slots, no checkout. The job row itself becomes the running run. */
-async function startAssist(ctx: MutationCtx, runner: ClaimRunner, job: Doc<'agentRuns'>, assist: Doc<'assistJobs'>) {
-  await ctx.db.patch(assist._id, { status: 'running', runnerId: runner.runnerId, updatedAt: runner.now });
+/**
+ * Start an assist job: outside the run slots, no checkout (ADR-0015 decision
+ * 8). The queue row holds the request, and becomes the running run.
+ */
+async function startAssist(
+  ctx: MutationCtx,
+  runner: ClaimRunner,
+  job: Doc<'agentRuns'>,
+  assist: NonNullable<Doc<'agentRuns'>['assist']>,
+) {
   await ctx.db.patch(job._id, runningFields(runner));
   return {
     kind: 'assist' as const,
     driver: 'claude_code' as const,
     runId: job._id,
-    job: { jobId: assist._id, kind: assist.kind, prompt: assist.prompt },
+    job: { jobId: job._id, kind: assist.kind, prompt: assist.prompt },
   };
 }
 
@@ -1081,14 +1087,13 @@ async function takeQueuedJob(
   const now = runner.now;
   switch (job.kind) {
     case 'assist': {
-      const assist = job.assistJobId ? await ctx.db.get(job.assistJobId) : null;
-      if (!assist || assist.status !== 'queued') {
-        if (assist) await syncAssistJob(ctx, assist, now);
-        else await ctx.db.delete(job._id);
+      // A job with no request (queued before assist moved into the queue) can never run.
+      if (!job.assist) {
+        await ctx.db.delete(job._id);
         return null;
       }
-      if (!(await served(assist.projectId))) return null;
-      return startAssist(ctx, runner, job, assist);
+      if (!(await served(job.assist.projectId))) return null;
+      return startAssist(ctx, runner, job, job.assist);
     }
     case 'deploy_resolve': {
       const resolution = job.deployResolutionId ? await ctx.db.get(job.deployResolutionId) : null;
@@ -1916,7 +1921,7 @@ export const reportDeployResolve = internalMutation({
 /**
  * A running run goes back to the queue as the same job (ADR-0015 decision 6),
  * and its work with it: a task back to To do, a plan, grilling session or
- * deploy diagnosis back to queued, an assist job back to queued, a design
+ * deploy diagnosis back to queued, an assist job back in the queue, a design
  * check's draft dropped. No Ask: the next claim by any runner takes it. Work
  * that moved on meanwhile drops the job through its kind's queue sync.
  * Returns the feed line, without the reason.
@@ -1964,16 +1969,9 @@ async function returnRunToQueue(
         if (resolution) await syncDeployResolveJob(ctx, resolution, now);
       }
       return 'Deploy diagnosis went back to the queue';
-    case 'assist': {
-      const assist = run.assistJobId ? await ctx.db.get(run.assistJobId) : null;
-      if (assist?.status === 'running') {
-        await ctx.db.patch(assist._id, { status: 'queued', runnerId: undefined, updatedAt: now });
-        await syncAssistJob(ctx, { ...assist, status: 'queued', runnerId: undefined }, now);
-      } else if (assist) {
-        await syncAssistJob(ctx, assist, now);
-      }
+    case 'assist':
+      // The row is the request: requeueRun put it back as it was asked. Its 2-minute expiry still stands.
       return 'Assist went back to the queue';
-    }
   }
 }
 

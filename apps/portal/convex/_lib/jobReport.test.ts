@@ -8,7 +8,6 @@ import { assistReport } from '../milestoneAssist';
 import { memoryCtx, type MemoryCtx } from './memoryCtx.testkit';
 import { seedMilestoneWorld } from './seedRows.testkit';
 import { refreshBuildJob } from './milestoneReconciler';
-import { syncAssistJob } from './runQueue';
 import { REPORT_OLD_ATTEMPT, jobReportRoute, reportJob } from './jobReport';
 
 const AT = 1_800_000_000_000;
@@ -78,13 +77,20 @@ const refresh = internalMutation({
   handler: async (ctx, args) => refreshBuildJob(ctx, args.milestoneId, AT),
 });
 
-const queueAssist = internalMutation({
-  args: { jobId: v.id('assistJobs') },
-  handler: async (ctx, args) => {
-    const job = await ctx.db.get(args.jobId);
-    if (job) await syncAssistJob(ctx, job, AT);
-  },
-});
+/** A queued assist job as `milestoneAssist.request` inserts it. */
+function assistJob(orgId: string, projectId: string) {
+  return {
+    orgId,
+    kind: 'assist',
+    tool: 'claude_code',
+    mode: 'headless',
+    status: 'queued',
+    startedAt: AT,
+    readyAt: AT,
+    attempt: 1,
+    assist: { projectId, kind: 'improve_brief', prompt: { system: 's', user: 'u' }, createdBy: 'user-1' },
+  };
+}
 
 const rerun = internalMutation({
   args: { taskId: v.id('tasks') },
@@ -150,27 +156,38 @@ describe('reports carry the job attempt (ADR-0015 decisions 7 and 9)', () => {
 
   it('an assist answer names the queue job and its attempt', async () => {
     const w = world();
-    const assistId = w.t.seed('assistJobs', {
-      orgId: w.orgId,
-      projectId: w.projectId,
-      kind: 'improve_brief',
-      status: 'queued',
-      prompt: { system: 's', user: 'u' },
-      createdBy: 'user-1',
-      createdAt: AT,
-      updatedAt: AT,
-    });
-    await w.t.call(queueAssist, { jobId: assistId });
+    const assistId = w.t.seed('agentRuns', assistJob(w.orgId, w.projectId));
     const claimed = await claim(w.t, { assist: true });
     assert.equal(claimed.kind, 'assist');
     assert.equal(claimed.attempt, 1);
     const old = await w.t.call<Result>(assistReport, { runnerId: RUNNER, runId: claimed.jobId!, attempt: 2, error: 'x' });
     assert.equal(old.error, REPORT_OLD_ATTEMPT);
-    assert.equal((w.t.row(assistId) as Doc<'assistJobs'>).status, 'running');
+    assert.equal((w.t.row(assistId) as Doc<'agentRuns'>).status, 'running');
     const ended = await w.t.call<Result>(assistReport, { runnerId: RUNNER, runId: claimed.jobId!, attempt: 1, error: 'x' });
     assert.equal(ended.ok, true);
-    assert.equal((w.t.row(assistId) as Doc<'assistJobs'>).status, 'failed');
-    assert.equal((w.t.row(claimed.jobId!) as Doc<'agentRuns'>).status, 'failed');
+    assert.equal(claimed.jobId, assistId);
+    const row = w.t.row(assistId) as Doc<'agentRuns'>;
+    assert.equal(row.status, 'failed');
+    assert.equal(row.assist?.error, 'The AI could not answer. Try again.');
+  });
+
+  it('an assist answer is parsed onto the queue job; a late one after expiry is ignored', async () => {
+    const w = world();
+    const assistId = w.t.seed('agentRuns', assistJob(w.orgId, w.projectId));
+    const claimed = await claim(w.t, { assist: true });
+    const done = await w.t.call<Result>(assistReport, { runnerId: RUNNER, runId: claimed.jobId!, attempt: 1, text: 'A better brief.' });
+    assert.equal(done.ok, true);
+    const row = w.t.row(assistId) as Doc<'agentRuns'>;
+    assert.equal(row.status, 'succeeded');
+    assert.equal(row.assist?.result, 'A better brief.');
+
+    const late = w.t.seed('agentRuns', assistJob(w.orgId, w.projectId));
+    const again = await claim(w.t, { assist: true });
+    assert.equal(again.jobId, late);
+    await w.t.db.patch(late, { status: 'cancelled', assist: { ...(w.t.row(late) as Doc<'agentRuns'>).assist!, expired: true } });
+    const ignored = await w.t.call<Result>(assistReport, { runnerId: RUNNER, runId: late, attempt: 1, text: 'Too late.' });
+    assert.deepEqual(ignored, { ok: true, ignored: true });
+    assert.equal((w.t.row(late) as Doc<'agentRuns'>).assist?.result, undefined);
   });
 
   it('Rerun moves a Blocked task to To Do and the reconciler queues its build job', async () => {

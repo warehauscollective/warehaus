@@ -1,12 +1,13 @@
 /**
  * Milestone form assist: Improve brief and Generate from Brief.
  * Pure helpers. `convex/milestoneAssist.ts` authorizes, reads the glossary and
- * queues an assist job; a ready runner runs Claude Code under its own sign-in
+ * queues an assist job in the runner job queue; a ready runner runs Claude Code under its own sign-in
  * and posts the text back. Everything the job sends and parses is built here.
  * Input to the model is the brief, the milestone name and the project glossary.
  * Decisions are never part of it.
  */
 
+import { JOB_QUEUE_PROTOCOL } from '@warehaus/runner-protocol';
 import { ConvexError } from 'convex/values';
 import type { PortalIdentity } from './identity';
 import { requireStaff } from './writeAuthz';
@@ -39,7 +40,21 @@ export type AssistKind = (typeof ASSIST_KINDS)[number];
 
 export type AssistJobStatus = 'queued' | 'running' | 'done' | 'failed' | 'cancelled' | 'expired';
 /** Statuses a job never leaves. Rows in them are deleted on the owner's next request. */
-export const ASSIST_FINAL_STATUSES: readonly AssistJobStatus[] = ['done', 'failed', 'cancelled', 'expired'];
+
+/** The form's status for a job row. Pure. */
+export function assistJobStatus(row: { status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled'; assist?: { expired?: boolean } | null }): AssistJobStatus {
+  switch (row.status) {
+    case 'queued':
+    case 'running':
+      return row.status;
+    case 'succeeded':
+      return 'done';
+    case 'failed':
+      return 'failed';
+    case 'cancelled':
+      return row.assist?.expired ? 'expired' : 'cancelled';
+  }
+}
 
 export type AssistReadiness = 'ready' | 'no_runner' | 'needs_update';
 
@@ -48,19 +63,21 @@ export type AssistRunner = {
   pausedAt?: number | null;
   revokedAt?: number | null;
   assist?: boolean | null;
+  protocolVersion?: number | null;
 };
 
 /**
  * Whether an assist job can be queued now. A runner is ready when it was seen
  * within 3 minutes, is not paused and is not revoked. `needs_update` means a
- * runner is ready but none said it takes assist jobs.
+ * runner is ready but none takes assist jobs from the queue: it must say it
+ * takes them and claim from the queue (protocol 11, ADR-0015 decision 8).
  */
 export function assistReadiness(runners: readonly AssistRunner[], now: number): AssistReadiness {
   const ready = runners.filter(
     (r) => r.lastSeenAt != null && now - r.lastSeenAt < ASSIST_RUNNER_FRESH_MS && r.pausedAt == null && r.revokedAt == null,
   );
   if (ready.length === 0) return 'no_runner';
-  return ready.some((r) => r.assist === true) ? 'ready' : 'needs_update';
+  return ready.some((r) => r.assist === true && (r.protocolVersion ?? 0) >= JOB_QUEUE_PROTOCOL) ? 'ready' : 'needs_update';
 }
 
 /** The user-facing error for a readiness that is not ready, else null. */

@@ -9,8 +9,6 @@ export declare const RUNNER_PATHS: Readonly<{
   unpair: '/agent/unpair';
   branchCleanup: '/agent/branch-cleanup';
   grillRound: '/agent/grill-round';
-  assistClaim: '/agent/assist-claim';
-  assistResult: '/agent/assist-result';
   localPreview: '/agent/local-preview';
   runnerSetup: '/agent/runner-setup';
   report: '/agent/report';
@@ -193,10 +191,6 @@ export type RunnerClient = {
     assist?: boolean;
   }): Promise<Record<string, unknown>>;
   ping(input?: { paused?: boolean; held?: string[]; appVersion?: string; appUpdate?: AppUpdatePhase | null; assist?: boolean; usage?: unknown }): Promise<Record<string, unknown>>;
-  /** The oldest queued milestone form assist job for a project this runner serves, or `{ job: null }`. */
-  assistClaim(input?: { repos?: string[]; paused?: boolean }): Promise<Record<string, unknown>>;
-  /** An assist job's answer: `text`, or `error` when Claude could not answer. */
-  assistResult(input: { jobId: string; text?: string; error?: string }): Promise<Record<string, unknown>>;
   appRelease(): Promise<Record<string, unknown>>;
   unpair(): Promise<Record<string, unknown>>;
   /** Protocol 10: the setup check for a claimed run's repository. Throws when it is not well formed. */

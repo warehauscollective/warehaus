@@ -12,7 +12,7 @@ import { applyTaskChanges, type TaskChange } from './taskChange';
 import { refreshBuildJob, sweepBuildingMilestones } from './milestoneReconciler';
 import { changeMilestoneStatus } from './milestoneLifecycle';
 import { cancelSession, startSession } from './grillSessionStore';
-import { syncAssistJob } from './runQueue';
+import { requeueRun } from './runQueue';
 
 type IndexDef = { indexDescriptor: string; fields: string[] };
 type TableDef = { indexes: IndexDef[]; validator: { fields: Record<string, { isOptional: string; kind: string; members?: { value: unknown }[] }> } };
@@ -91,11 +91,11 @@ const grill = internalMutation({
   },
 });
 
-const assist = internalMutation({
-  args: { jobId: v.id('assistJobs') },
+const requeue = internalMutation({
+  args: { runId: v.id('agentRuns') },
   handler: async (ctx, args) => {
-    const job = await ctx.db.get(args.jobId);
-    if (job) await syncAssistJob(ctx, job, AT);
+    const run = await ctx.db.get(args.runId);
+    return run ? requeueRun(ctx, run, { attempt: 2, at: AT }) : false;
   },
 });
 
@@ -277,23 +277,34 @@ describe('jobs queued where other work starts (ADR-0015)', () => {
     assert.equal(queued(plain.t, 'design_check').length, 0);
   });
 
-  it('an assist press queues an assist job, which goes when the job ends', async () => {
+  it('holds an assist request on the queue row, with no separate table', () => {
+    const tables = (schema as unknown as { tables: Record<string, unknown> }).tables;
+    assert.equal(tables.assistJobs, undefined);
+    assert.equal(agentRuns.validator.fields.assist.isOptional, 'optional');
+    assert.ok(agentRuns.indexes.some((index) => index.indexDescriptor === 'by_assist_createdBy'));
+  });
+
+  it('a requeued assist job keeps its request and drops any answer', async () => {
     const w = world();
-    const jobId = w.t.seed('assistJobs', {
+    const projectId = w.projectId;
+    const runId = w.t.seed('agentRuns', {
       orgId: w.orgId,
-      projectId: w.projectId,
-      kind: 'improve_brief',
-      status: 'queued',
-      prompt: { system: 's', user: 'u' },
-      createdBy: 'user-1',
-      createdAt: AT,
-      updatedAt: AT,
+      kind: 'assist',
+      runnerId: 'peter-mbp',
+      tool: 'claude_code',
+      mode: 'headless',
+      status: 'running',
+      startedAt: AT,
+      readyAt: AT,
+      attempt: 1,
+      assist: { projectId, kind: 'done_when', prompt: { system: 's', user: 'u' }, createdBy: 'user-1', error: 'old' },
     });
-    await w.t.call(assist, { jobId });
-    await w.t.call(assist, { jobId });
-    assert.deepEqual(queued(w.t, 'assist').map((row) => row.assistJobId), [jobId]);
-    await w.t.db.patch(jobId, { status: 'cancelled' });
-    await w.t.call(assist, { jobId });
-    assert.equal(queued(w.t, 'assist').length, 0);
+    assert.equal(await w.t.call(requeue, { runId }), true);
+    const row = w.t.row(runId) as Doc<'agentRuns'>;
+    assert.equal(row.status, 'queued');
+    assert.equal(row.runnerId, undefined);
+    assert.equal(row.attempt, 2);
+    assert.deepEqual(row.assist, { projectId, kind: 'done_when', prompt: { system: 's', user: 'u' }, createdBy: 'user-1' });
+    assert.equal(queued(w.t, 'assist').length, 1);
   });
 });

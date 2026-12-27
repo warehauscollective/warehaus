@@ -883,13 +883,40 @@ export default defineSchema({
     deployResolutionId: v.optional(v.id('deployResolutions')),
     /** Absent on a planning run and on a design check. */
     taskId: v.optional(v.id('tasks')),
-    /** Set on an assist job: the milestone form request it answers (ADR-0015). */
-    assistJobId: v.optional(v.id('assistJobs')),
+    /**
+     * Set on an assist job (ADR-0015 decision 8): the milestone form request
+     * itself, Improve brief or Generate from Brief. The queue row is the whole
+     * job: no checkout, outside the run slots, expired after 2 minutes. The
+     * owner reads it through `milestoneAssist.job`; their finished rows are
+     * deleted on their next request. Nothing is written to the milestone.
+     */
+    assist: v.optional(
+      v.object({
+        projectId: v.id('projects'),
+        kind: v.union(v.literal('improve_brief'), v.literal('done_when')),
+        /** The built system and user text. Name, brief and glossary terms only; never decisions. */
+        prompt: v.object({ system: v.string(), user: v.string() }),
+        /** The staff member who pressed the button (auth user id). */
+        createdBy: v.string(),
+        /** The parsed improved brief, or the Done when lines joined by newlines. */
+        result: v.optional(v.string()),
+        /** The short line the form shows when the job failed or expired. */
+        error: v.optional(v.string()),
+        /** Set when the 2-minute expiry ended the job (status `cancelled`). */
+        expired: v.optional(v.boolean()),
+      }),
+    ),
+    /**
+     * Retired: an assist job queued while requests still lived in the removed
+     * `assistJobs` table. Never written; kept so such rows still validate. The
+     * claim drops a queued job with no `assist` request.
+     */
+    assistJobId: v.optional(v.string()),
     /**
      * `design_check` is the Product Design Lead check on a visual milestone at Ready to Ship (decision 0021).
      * `grilling` is a runner turn that writes the next round of a grilling session.
      * `deploy_resolve` diagnoses a failed Deploy to main run. It deploys nothing.
-     * `assist` is a queued milestone form assist job (ADR-0015): it names its `assistJobId`.
+     * `assist` is a milestone form assist job (ADR-0015): its `assist` field holds the request.
      * A queued `build` job is one per Building milestone; its claim picks the task.
      */
     kind: v.union(
@@ -981,7 +1008,8 @@ export default defineSchema({
     .index('by_runner_status', ['runnerId', 'status'])
     .index('by_milestone_status', ['milestoneId', 'status'])
     .index('by_status', ['status', 'startedAt'])
-    .index('by_status_kind_readyAt', ['status', 'kind', 'readyAt']),
+    .index('by_status_kind_readyAt', ['status', 'kind', 'readyAt'])
+    .index('by_assist_createdBy', ['assist.createdBy']),
 
   /**
    * Short lines for a milestone's run feed. Summaries and payloads are
@@ -1798,39 +1826,6 @@ export default defineSchema({
    * Shared-dev inbox for password reset and verification mail when Resend
    * is not configured. Empty unless DEV_MAILBOX_ENABLED is exactly "true".
    */
-  /**
-   * Milestone form AI assist (Improve brief, Generate from Brief). Staff queue
-   * one; a ready runner that serves the project claims it, runs Claude Code
-   * under its own sign-in with no checkout and no tools, and posts the text
-   * back. Nothing is written to the milestone. Expired after 2 minutes. The
-   * owner's finished rows are deleted on their next request.
-   */
-  assistJobs: defineTable({
-    orgId: v.id('clients'),
-    projectId: v.id('projects'),
-    kind: v.union(v.literal('improve_brief'), v.literal('done_when')),
-    status: v.union(
-      v.literal('queued'),
-      v.literal('running'),
-      v.literal('done'),
-      v.literal('failed'),
-      v.literal('cancelled'),
-      v.literal('expired'),
-    ),
-    /** The built system and user text. Name, brief and glossary terms only; never decisions. */
-    prompt: v.object({ system: v.string(), user: v.string() }),
-    /** The parsed improved brief, or the Done when lines joined by newlines. */
-    result: v.optional(v.string()),
-    error: v.optional(v.string()),
-    /** The runner that claimed it. Absent while queued. */
-    runnerId: v.optional(v.string()),
-    createdBy: v.string(),
-    createdAt: v.number(),
-    updatedAt: v.number(),
-  })
-    .index('by_status', ['status', 'createdAt'])
-    .index('by_createdBy', ['createdBy']),
-
   devMailbox: defineTable({
     to: v.string(),
     subject: v.string(),

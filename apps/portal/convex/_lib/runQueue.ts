@@ -15,7 +15,8 @@
  * - deploy_resolve: Troubleshoot & fix on a failed deploy (the diagnosis).
  *   Approve fix opens the Deploy fix milestone at Building, which the
  *   reconciler queues as a build job.
- * - assist: a staff member's assist press on the milestone form.
+ * - assist: a staff member's assist press on the milestone form. The row
+ *   holds the request itself (`assist`), queued by `milestoneAssist.request`.
  *
  * Every sync reads one bounded, indexed page and writes nothing when the
  * queue already matches. A queued job that is no longer due is deleted: it
@@ -37,7 +38,7 @@ export type JobKind = 'build' | 'planning' | 'grilling' | 'design_check' | 'depl
 
 /** Queued jobs read per milestone when syncing one. */
 export const QUEUE_MILESTONE_SCAN = 20;
-/** Queued jobs of one kind read when finding a job by its session, resolution or assist job. */
+/** Queued jobs of one kind read when finding a job by its session or resolution. */
 export const QUEUE_KIND_SCAN = 100;
 /** Recent runs read to see whether a Cursor build failed (the old claim reads the same 10). */
 export const QUEUE_BUILD_RECENT_SCAN = 10;
@@ -47,7 +48,7 @@ export type JobSubject =
   | { kind: 'build' | 'planning' | 'design_check'; milestoneId: Id<'milestones'> }
   | { kind: 'grilling'; grillSessionId: Id<'grillSessions'>; milestoneId?: Id<'milestones'> }
   | { kind: 'deploy_resolve'; deployResolutionId: Id<'deployResolutions'> }
-  | { kind: 'assist'; assistJobId: Id<'assistJobs'> };
+  | { kind: 'assist'; runId: Id<'agentRuns'> };
 
 /** Kinds of running row that hold a milestone's build. */
 const BUILD_RUN_KINDS: ReadonlySet<string> = new Set(['task', 'build']);
@@ -64,7 +65,8 @@ function matches(run: Doc<'agentRuns'>, subject: JobSubject): boolean {
     case 'deploy_resolve':
       return run.deployResolutionId === subject.deployResolutionId;
     case 'assist':
-      return run.assistJobId === subject.assistJobId;
+      // An assist job is its own request: the row is the subject.
+      return run._id === subject.runId;
   }
 }
 
@@ -89,7 +91,7 @@ export async function queuedJobs(ctx: MutationCtx, subject: JobSubject): Promise
  */
 export async function queueJob(
   ctx: MutationCtx,
-  subject: JobSubject,
+  subject: Exclude<JobSubject, { kind: 'assist' }>,
   job: { orgId: Id<'clients'>; tool?: Doc<'agentRuns'>['tool']; at: number },
 ): Promise<{ jobId: Id<'agentRuns'>; queued: boolean }> {
   const [existing] = await queuedJobs(ctx, subject);
@@ -255,31 +257,9 @@ export async function syncDeployResolveJob(
   else await dropQueuedJobs(ctx, subject);
 }
 
-/** A queued assist job has one assist job in the queue; any other has none. */
-export async function syncAssistJob(ctx: MutationCtx, job: Doc<'assistJobs'>, at: number): Promise<void> {
-  const subject = { kind: 'assist' as const, assistJobId: job._id };
-  if (job.status === 'queued') await queueJob(ctx, subject, { orgId: job.orgId, at });
-  else await dropQueuedJobs(ctx, subject);
-}
-
-/**
- * An assist job claimed from the queue (protocol 11) is a running row until
- * its result comes back; this ends it. One bounded, indexed read. Nothing
- * when the old assist loop took the job, which leaves no run row.
- */
-export async function endAssistRun(
-  ctx: MutationCtx,
-  assistJobId: Id<'assistJobs'>,
-  status: 'succeeded' | 'failed',
-  at: number,
-): Promise<void> {
-  const rows = await ctx.db
-    .query('agentRuns')
-    .withIndex('by_status_kind_readyAt', (q) => q.eq('status', 'running').eq('kind', 'assist'))
-    .take(QUEUE_KIND_SCAN);
-  for (const row of rows) {
-    if (row.assistJobId === assistJobId) await ctx.db.patch(row._id, { status, endedAt: at, settledAt: at });
-  }
+/** An assist request with no answer on it. Pure. */
+export function assistRequest(assist: NonNullable<Doc<'agentRuns'>['assist']>): NonNullable<Doc<'agentRuns'>['assist']> {
+  return { projectId: assist.projectId, kind: assist.kind, prompt: assist.prompt, createdBy: assist.createdBy };
 }
 
 /**
@@ -313,7 +293,7 @@ function subjectOf(run: Doc<'agentRuns'>, kind: JobKind): JobSubject | null {
     case 'deploy_resolve':
       return run.deployResolutionId ? { kind, deployResolutionId: run.deployResolutionId } : null;
     case 'assist':
-      return run.assistJobId ? { kind, assistJobId: run.assistJobId } : null;
+      return run.assist ? { kind, runId: run._id } : null;
   }
 }
 
@@ -351,7 +331,8 @@ export async function requeueRun(
     ...(run.milestoneId ? { milestoneId: run.milestoneId } : {}),
     ...(run.grillSessionId ? { grillSessionId: run.grillSessionId } : {}),
     ...(run.deployResolutionId ? { deployResolutionId: run.deployResolutionId } : {}),
-    ...(run.assistJobId ? { assistJobId: run.assistJobId } : {}),
+    // The request goes back without any answer: a new attempt starts clean.
+    ...(run.assist ? { assist: assistRequest(run.assist) } : {}),
     kind,
     tool: run.tool,
     mode: 'headless',

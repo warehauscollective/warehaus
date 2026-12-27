@@ -7,7 +7,7 @@ import { claimNext } from '../agent';
 import { memoryCtx, type MemoryCtx } from './memoryCtx.testkit';
 import { seedMilestoneWorld } from './seedRows.testkit';
 import { refreshBuildJob } from './milestoneReconciler';
-import { syncAssistJob, syncPlanningJob } from './runQueue';
+import { syncPlanningJob } from './runQueue';
 import {
   QUEUE_KIND_ORDER,
   claimableKinds,
@@ -70,13 +70,20 @@ const queuePlanning = internalMutation({
   },
 });
 
-const queueAssist = internalMutation({
-  args: { jobId: v.id('assistJobs') },
-  handler: async (ctx, args) => {
-    const job = await ctx.db.get(args.jobId);
-    if (job) await syncAssistJob(ctx, job, AT);
-  },
-});
+/** A queued assist job as `milestoneAssist.request` inserts it. */
+function assistJob(orgId: string, projectId: string) {
+  return {
+    orgId,
+    kind: 'assist',
+    tool: 'claude_code',
+    mode: 'headless',
+    status: 'queued',
+    startedAt: AT,
+    readyAt: AT,
+    attempt: 1,
+    assist: { projectId, kind: 'improve_brief', prompt: { system: 's', user: 'u' }, createdBy: 'user-1' },
+  };
+}
 
 function world(milestone: Record<string, unknown> = {}, project: Record<string, unknown> = {}, t: MemoryCtx = memoryCtx()) {
   const w = seedMilestoneWorld(t, { branch: 'milestone/queue', ...milestone }, { agentRepo: REPO, ...project });
@@ -88,7 +95,7 @@ function world(milestone: Record<string, unknown> = {}, project: Record<string, 
   return { t, ...w, task };
 }
 
-type Claim = { kind: string; runId?: string; reason?: string; task?: { id: string }; job?: { jobId: string } };
+type Claim = { kind: string; runId?: string; reason?: string; task?: { id: string }; job?: { jobId: string; prompt?: unknown } };
 const claim = (t: MemoryCtx, extra: Record<string, unknown> = {}) =>
   t.call<Claim>(claimNext, { runnerId: RUNNER, repos: [REPO], protocolVersion: 11, signsOfLife: true, ...extra });
 
@@ -145,24 +152,16 @@ describe('claimNext reads the queue on protocol 11 (ADR-0015)', () => {
 
   it('never reads a kind the runner cannot do', async () => {
     const w = world();
-    const jobId = w.t.seed('assistJobs', {
-      orgId: w.orgId,
-      projectId: w.projectId,
-      kind: 'improve_brief',
-      status: 'queued',
-      prompt: { system: 's', user: 'u' },
-      createdBy: 'user-1',
-      createdAt: AT,
-      updatedAt: AT,
-    });
-    await w.t.call(queueAssist, { jobId });
+    const jobId = w.t.seed('agentRuns', assistJob(w.orgId, w.projectId));
     const claimed = await claim(w.t);
     assert.equal(claimed.kind, 'none');
     assert.equal(queued(w.t, 'assist').length, 1);
     const taken = await claim(w.t, { assist: true });
     assert.equal(taken.kind, 'assist');
     assert.equal(taken.job?.jobId, jobId);
-    assert.equal((w.t.row(jobId) as Doc<'assistJobs'>).status, 'running');
+    assert.equal(taken.runId, jobId);
+    assert.deepEqual(taken.job?.prompt, { system: 's', user: 'u' });
+    assert.equal((w.t.row(jobId) as Doc<'agentRuns'>).status, 'running');
   });
 
   it('assist runs outside the run slots', async () => {
@@ -171,17 +170,8 @@ describe('claimNext reads the queue on protocol 11 (ADR-0015)', () => {
     await w.t.call(refresh, { milestoneId: w.milestoneId });
     const first = await claim(w.t, { assist: true });
     assert.equal(first.kind, 'task');
-    const jobId = w.t.seed('assistJobs', {
-      orgId: w.orgId,
-      projectId: w.projectId,
-      kind: 'improve_brief',
-      status: 'queued',
-      prompt: { system: 's', user: 'u' },
-      createdBy: 'user-1',
-      createdAt: AT,
-      updatedAt: AT,
-    });
-    await w.t.call(queueAssist, { jobId });
+    const jobId = w.t.seed('agentRuns', assistJob(w.orgId, w.projectId));
+    assert.ok(jobId);
     const second = await claim(w.t, { assist: true, held: [first.runId] });
     assert.equal(second.kind, 'assist');
     const third = await claim(w.t, { assist: true, held: [first.runId] });

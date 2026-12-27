@@ -22,13 +22,11 @@
  *                         `previews` the runner hosts
  *   POST /agent/app-release  the latest runner app build, for the app to update itself between runs
  *   POST /agent/unpair    a registered runner revoking itself (Remove this runner in the Mac app)
- *   POST /agent/assist-claim   the oldest queued milestone form assist job for a project the runner serves, or none.
- *                              Polled apart from /agent/claim, so assist never waits behind a build. A paused runner gets none
- *   POST /agent/assist-result  an assist job's answer: `text` from Claude Code, or `error` when it could not answer
  *   POST /agent/report    protocol 11 (ADR-0015 decision 9): any job's result, as its jobId and attempt from the
  *                         claim and an `outcome` its kind's handler maps (see _lib/jobReport.ts). A report for an
  *                         older attempt is answered `ignored` and writes nothing. Protocol 10 runners keep the
- *                         per-kind routes above for one release.
+ *                         per-kind routes above for one release. Milestone form assist jobs come only from the
+ *                         protocol 11 claim and report here (ADR-0015 decision 8): assist-claim and assist-result are gone.
  *
  * Pairing takes no runner token:
  *
@@ -85,8 +83,6 @@ export const AGENT_ROUTES = [
   DESIGN_CHECK_SCREENSHOT_PATH,
   RUNNER_PATHS.branchCleanup,
   RUNNER_PATHS.grillRound,
-  RUNNER_PATHS.assistClaim,
-  RUNNER_PATHS.assistResult,
   RUNNER_PATHS.localPreview,
   RUNNER_PATHS.runnerSetup,
   RUNNER_PATHS.report,
@@ -177,12 +173,12 @@ export const agentHttp = httpAction(async (ctx, request) => {
   const held = signsOfLife && Array.isArray(body.held) ? heldRunIds(body.held) : [];
   // The Mac app version, on a ping only. An app from before automatic updates sends none.
   const appVersion = path === RUNNER_PATHS.ping ? runnerAppVersion(body.appVersion) : null;
-  // A ping says whether the runner takes assist jobs; asking for one says it does. Stored only when it changes.
   // Where the Mac app's self-update stands, on a ping only, cleaned. Stored only when it changes.
   const appUpdate = path === RUNNER_PATHS.ping ? appUpdatePhase(body.appUpdate) : null;
   // Protocol 9: the plan limits used on the runner's Mac, on a ping only, cleaned. Stored at most once every 5 minutes, only when changed.
   const usage = path === RUNNER_PATHS.ping && protocolVersion >= USAGE_LIMITS_PROTOCOL ? usageLimitsReport(body.usage) : null;
-  const assist = path === RUNNER_PATHS.assistClaim ? true : path === RUNNER_PATHS.ping && typeof body.assist === 'boolean' ? body.assist : undefined;
+  // A ping says whether the runner takes assist jobs (it claims them from the queue). Stored only when it changes.
+  const assist = path === RUNNER_PATHS.ping && typeof body.assist === 'boolean' ? body.assist : undefined;
   // Protocol 8: claim and ping answers list the local previews this runner hosts.
   // A claim reads them after it is made, so a preview the claim starts is in the same answer.
   const localPreviews = protocolVersion >= LOCAL_PREVIEW_PROTOCOL;
@@ -241,24 +237,6 @@ export const agentHttp = httpAction(async (ctx, request) => {
   if (path === RUNNER_APP_RELEASE_PATH) {
     const release = await ctx.runQuery(internal.runnerApp.latestForRunner, {});
     return json(release ?? { ok: true, release: null }, 200);
-  }
-  if (path === RUNNER_PATHS.assistClaim) {
-    if (paused === true) return json({ ok: true, job: null }, 200);
-    const result = await ctx.runMutation(internal.milestoneAssist.claimForRunner, {
-      runnerId,
-      repos: runnerRepos(body.repos),
-      anyRepo: true,
-    });
-    return json(result, 200);
-  }
-  if (path === RUNNER_PATHS.assistResult) {
-    const result = await ctx.runMutation(internal.milestoneAssist.resultFromRunner, {
-      runnerId,
-      jobId: field(body, 'jobId'),
-      ...(body.text !== undefined ? { text: body.text } : {}),
-      ...(body.error !== undefined ? { error: body.error } : {}),
-    });
-    return result.ok ? json(result, 200) : json({ error: result.error }, result.status);
   }
   if (path === '/agent/claim') {
     // A registered runner below the minimum protocol gets no work until it is updated.
