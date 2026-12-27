@@ -126,7 +126,11 @@ describe('claiming a deploy diagnosis', () => {
     assert.equal((await claim({ deployResolve: undefined })).kind, 'none');
     assert.equal((await claim({ repos: ['someone/else'] })).kind, 'none');
     assert.equal(t.row(resolutionId)?.status, 'queued');
-    assert.equal(t.rows('agentRuns').length, 0);
+    // Only the queued job (ADR-0015) is there: no run started.
+    assert.deepEqual(
+      t.rows('agentRuns').map((row) => [row.kind, row.status, row.deployResolutionId]),
+      [['deploy_resolve', 'queued', resolutionId]],
+    );
   });
 
   it('closes a resolution whose deploy was retried, and follows one that failed again', async () => {

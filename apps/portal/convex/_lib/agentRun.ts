@@ -342,13 +342,14 @@ export function retryLeaseDecision(input: {
 
 /**
  * The Cursor agent a new build should follow instead of starting another:
- * the newest build run, when staff retried it (cancelled), the runner never
+ * the newest build run that ran, when staff retried it (cancelled), the runner never
  * reported its agent finished, and it has an agent id. Otherwise null.
  */
 export function cursorAgentToResume<T extends LeaseRun & { externalUrl?: string | null }>(
   runs: readonly T[],
 ): { externalId: string; externalUrl: string | null } | null {
-  const latest = runs.find((run) => run.kind === 'build');
+  // A queued build job (ADR-0015) has not run, so it has no agent to follow.
+  const latest = runs.find((run) => run.kind === 'build' && run.status !== 'queued');
   if (!latest || latest.status !== 'cancelled' || latest.settledAt != null || !latest.externalId) return null;
   return { externalId: latest.externalId, externalUrl: latest.externalUrl ?? null };
 }
@@ -817,7 +818,7 @@ export function usageAverages(total: UsageTotals): Omit<UsageTotals, 'runs' | 'm
 /** Runs the milestone run feed lists, newest first, each with its model and usage. */
 export const FEED_RUNS = 5;
 
-export type RunKind = 'planning' | 'task' | 'build' | 'design_check' | 'grilling' | 'deploy_resolve';
+export type RunKind = 'planning' | 'task' | 'build' | 'design_check' | 'grilling' | 'deploy_resolve' | 'assist';
 
 /** The kind column of a run row. A task run and a Cursor build are both a build. */
 export const RUN_KIND_LABEL: Record<RunKind, string> = {
@@ -827,6 +828,7 @@ export const RUN_KIND_LABEL: Record<RunKind, string> = {
   design_check: 'DESIGN CHECK',
   grilling: 'GRILL',
   deploy_resolve: 'DIAGNOSE',
+  assist: 'ASSIST',
 };
 
 /**
@@ -843,6 +845,7 @@ export function runTitle(input: {
   if (input.kind === 'planning') return `Plan · ${input.milestoneName ?? 'Milestone'}`;
   if (input.kind === 'grilling') return `Grill · ${input.milestoneName ?? 'Project'}`;
   if (input.kind === 'deploy_resolve') return 'Diagnose · Failed deploy';
+  if (input.kind === 'assist') return 'Assist · Milestone form';
   if (input.task) return `Task ${String((input.task.milestoneOrder ?? 0) + 1).padStart(2, '0')} · ${input.task.name}`;
   return `Build · ${input.milestoneName ?? 'Milestone'}`;
 }

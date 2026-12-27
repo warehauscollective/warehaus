@@ -883,12 +883,24 @@ export default defineSchema({
     deployResolutionId: v.optional(v.id('deployResolutions')),
     /** Absent on a planning run and on a design check. */
     taskId: v.optional(v.id('tasks')),
+    /** Set on an assist job: the milestone form request it answers (ADR-0015). */
+    assistJobId: v.optional(v.id('assistJobs')),
     /**
      * `design_check` is the Product Design Lead check on a visual milestone at Ready to Ship (decision 0021).
      * `grilling` is a runner turn that writes the next round of a grilling session.
      * `deploy_resolve` diagnoses a failed Deploy to main run. It deploys nothing.
+     * `assist` is a queued milestone form assist job (ADR-0015): it names its `assistJobId`.
+     * A queued `build` job is one per Building milestone; its claim picks the task.
      */
-    kind: v.union(v.literal('planning'), v.literal('task'), v.literal('build'), v.literal('design_check'), v.literal('grilling'), v.literal('deploy_resolve')),
+    kind: v.union(
+      v.literal('planning'),
+      v.literal('task'),
+      v.literal('build'),
+      v.literal('design_check'),
+      v.literal('grilling'),
+      v.literal('deploy_resolve'),
+      v.literal('assist'),
+    ),
     /** The runner that claimed the run. Absent while the run is queued: a queued row has no runner. */
     runnerId: v.optional(v.string()),
     tool: v.union(v.literal('claude_code'), v.literal('cursor')),

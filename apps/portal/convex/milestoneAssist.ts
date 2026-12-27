@@ -21,6 +21,7 @@ import {
 } from './_lib/milestoneAssist';
 import { readGlossaryTerms } from './_lib/projectContextStore';
 import { registeredRunners } from './_lib/runnerRegistryStore';
+import { syncAssistJob } from './_lib/runQueue';
 
 /**
  * Milestone form assist (staff only): Improve brief and Generate from Brief.
@@ -120,6 +121,9 @@ export const request = mutation({
       createdAt: now,
       updatedAt: now,
     });
+    // The runner job for the press (ADR-0015). The assist loop still claims from assistJobs until protocol 11.
+    const queuedJob = await ctx.db.get(jobId);
+    if (queuedJob) await syncAssistJob(ctx, queuedJob, now);
     await ctx.scheduler.runAfter(ASSIST_TIMEOUT_MS, internal.milestoneAssist.expire, { jobId });
     return { jobId };
   },
@@ -131,7 +135,9 @@ export const cancel = mutation({
   handler: async (ctx, { jobId }) => {
     const job = await ownJob(ctx, jobId);
     if (job.status !== 'queued' && job.status !== 'running') return null;
-    await ctx.db.patch(jobId, { status: 'cancelled', updatedAt: Date.now() });
+    const at = Date.now();
+    await ctx.db.patch(jobId, { status: 'cancelled', updatedAt: at });
+    await syncAssistJob(ctx, { ...job, status: 'cancelled' }, at);
     return null;
   },
 });
@@ -157,7 +163,9 @@ export const expire = internalMutation({
   handler: async (ctx, { jobId }) => {
     const job = await ctx.db.get(jobId);
     if (!job || (job.status !== 'queued' && job.status !== 'running')) return null;
-    await ctx.db.patch(jobId, { status: 'expired', error: ASSIST_TIMED_OUT_MESSAGE, updatedAt: Date.now() });
+    const at = Date.now();
+    await ctx.db.patch(jobId, { status: 'expired', error: ASSIST_TIMED_OUT_MESSAGE, updatedAt: at });
+    await syncAssistJob(ctx, { ...job, status: 'expired' }, at);
     return null;
   },
 });
@@ -189,6 +197,8 @@ export const claimForRunner = internalMutation({
       const served = anyRepo ? agentRepo(project?.agentRepo) != null : projectServedBy(project, repos);
       if (!served) continue;
       await ctx.db.patch(job._id, { status: 'running', runnerId: args.runnerId, updatedAt: now });
+      // The old assist loop took it: its queued job goes. Assist runs outside the run slots, so no run row stays.
+      await syncAssistJob(ctx, { ...job, status: 'running' }, now);
       return { ok: true as const, job: { jobId: job._id, kind: job.kind, prompt: job.prompt } };
     }
     return { ok: true as const, job: null };

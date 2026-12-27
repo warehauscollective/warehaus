@@ -138,7 +138,8 @@ import { SESSION_NOT_RUNNING, addRoundDecision, failSessionDecision, finishSessi
 import { DESIGN_SYSTEM_PROTOCOL } from './_lib/designSystemProtocol';
 import { recordRunnerSetup } from './_lib/runnerSetupAskStore';
 import { applyTaskChangeBatch, applyTaskChanges, type TaskChange, type TaskChangeCause } from './_lib/taskChange';
-import { sweepBuildingMilestones } from './_lib/milestoneReconciler';
+import { refreshBuildJob, sweepBuildingMilestones } from './_lib/milestoneReconciler';
+import { startQueuedRun, syncPlanningJob } from './_lib/runQueue';
 
 /** Building milestones looked at for one claim. Oldest first. */
 const CLAIM_MILESTONE_SCAN = 25;
@@ -628,7 +629,7 @@ export const claimNext = internalMutation({
       // Production is waiting on a failed deploy, and the diagnosis is short, so it goes first.
       const resolution = await nextDeployResolution(ctx, served, now);
       if (resolution) {
-        const runId = await ctx.db.insert('agentRuns', {
+        const runId = await startQueuedRun(ctx, { kind: 'deploy_resolve', deployResolutionId: resolution._id }, {
           orgId: resolution.orgId,
           deployResolutionId: resolution._id,
           kind: 'deploy_resolve',
@@ -661,7 +662,7 @@ export const claimNext = internalMutation({
         if (!roomFor(projectId)) continue;
         if (!(await served(projectId))) continue;
         noteProject(projectId);
-        const runId = await ctx.db.insert('agentRuns', {
+        const runId = await startQueuedRun(ctx, { kind: 'grilling', grillSessionId: session._id, ...(rows.milestone ? { milestoneId: rows.milestone._id } : {}) }, {
           orgId: session.orgId,
           ...(rows.milestone ? { milestoneId: rows.milestone._id } : {}),
           grillSessionId: session._id,
@@ -698,11 +699,13 @@ export const claimNext = internalMutation({
       noteProject(planning.projectId);
       if (planning.status !== 'Planning') {
         await ctx.db.patch(planning._id, { planning: undefined, planningReplace: undefined });
+        await syncPlanningJob(ctx, { ...planning, planning: undefined }, now);
         continue;
       }
       if (grillHoldsPlanning(planning)) {
         // Grilling is open. Finishing it queues the plan again.
         await ctx.db.patch(planning._id, { planning: undefined });
+        await syncPlanningJob(ctx, { ...planning, planning: undefined }, now);
         continue;
       }
       const existing = await ctx.db
@@ -712,10 +715,11 @@ export const claimNext = internalMutation({
       if (existing && !planning.planningReplace) {
         // Someone already wrote tasks. Nothing to plan.
         await ctx.db.patch(planning._id, { planning: undefined });
+        await syncPlanningJob(ctx, { ...planning, planning: undefined }, now);
         continue;
       }
       await ctx.db.patch(planning._id, { planning: 'running', loopChangedAt: now });
-      const runId = await ctx.db.insert('agentRuns', {
+      const runId = await startQueuedRun(ctx, { kind: 'planning', milestoneId: planning._id }, {
         orgId: planning.orgId,
         milestoneId: planning._id,
         kind: 'planning',
@@ -766,7 +770,7 @@ export const claimNext = internalMutation({
         if (!designCheckClaim({ milestone, visual: true, runs }).claim) continue;
         const linked = await loadLinkedTasks(ctx, milestone);
         if (!linked.ok || !isVisualMilestone(linked.rows.map(loadedTask))) continue;
-        const runId = await ctx.db.insert('agentRuns', {
+        const runId = await startQueuedRun(ctx, { kind: 'design_check', milestoneId: milestone._id }, {
           orgId: milestone.orgId,
           milestoneId: milestone._id,
           kind: 'design_check',
@@ -823,7 +827,7 @@ export const claimNext = internalMutation({
         // stop. Follow that agent. A second one would push to the same branch.
         const resume = cursorAgentToResume(recent);
         const followed = resume ? recent.find((run) => run.kind === 'build' && run.externalId === resume.externalId) : undefined;
-        const runId = await ctx.db.insert('agentRuns', {
+        const runId = await startQueuedRun(ctx, { kind: 'build', milestoneId: milestone._id }, {
           orgId: milestone.orgId,
           milestoneId: milestone._id,
           kind: 'build',
@@ -863,7 +867,8 @@ export const claimNext = internalMutation({
       const task = claim.nextClaimable.doc;
       if (!(await changeRunTask(ctx, task, claimChanges(args.runnerId, now), 'runner', `runner:${args.runnerId}`, now))) continue;
       await claimLocalPreview(ctx, milestone, args.runnerId, args.localPreviews === true);
-      const runId = await ctx.db.insert('agentRuns', {
+      // The milestone's build job becomes this task run.
+      const runId = await startQueuedRun(ctx, { kind: 'build', milestoneId: milestone._id }, {
         orgId: milestone.orgId,
         milestoneId: milestone._id,
         taskId: task._id,
@@ -1639,7 +1644,10 @@ export const releaseRun = internalMutation({
       }
       if (task) summary = `Task ${String((task.milestoneOrder ?? 0) + 1).padStart(2, '0')} went back to To do · ${why}`;
     } else if (run.kind === 'planning') {
-      if (milestone?.planning === 'running') await ctx.db.patch(milestone._id, { planning: 'queued', loopChangedAt: now });
+      if (milestone?.planning === 'running') {
+        await ctx.db.patch(milestone._id, { planning: 'queued', loopChangedAt: now });
+        await syncPlanningJob(ctx, { ...milestone, planning: 'queued' }, now);
+      }
       summary = `Planning went back to the queue · ${why}`;
     } else if (run.kind === 'design_check') {
       await dropDesignCheckDraft(ctx, run._id);
@@ -2005,7 +2013,8 @@ export const reportBuild = internalMutation({
       return { ok: true as const, duplicate: false, milestoneStatus: milestone.status };
     }
     await ctx.db.patch(run._id, { status: 'succeeded', endedAt: now, settledAt: now });
-    // The task changes ran the Milestone reconciler.
+    // The task changes ran the Milestone reconciler while the build still held the milestone: queue what is left.
+    await refreshBuildJob(ctx, milestone._id, now);
     const milestoneStatus: MilestoneStatus = (await ctx.db.get(milestone._id))?.status ?? milestone.status;
     return { ok: true as const, duplicate: false, milestoneStatus };
   },
@@ -2064,6 +2073,8 @@ export async function retryBlockedWork(
       await changeRunTask(ctx, task, handBackChanges(), 'person', 'retry', now);
     }
     await closeAsksOnMilestone(ctx, milestone._id, (ask) => ask.reason === 'blocked' && !ask.taskId);
+    // The failed build no longer holds the milestone: its build job goes back in the queue.
+    await refreshBuildJob(ctx, milestone._id, now);
     return { ok: true };
   }
   if (args.taskId) return { ok: true };
@@ -2074,6 +2085,7 @@ export async function retryBlockedWork(
   });
   if (!decision.ok) return failure(400, decision.reason);
   await ctx.db.patch(milestone._id, { planning: 'queued', planningBlockedReason: undefined, loopChangedAt: now });
+  await syncPlanningJob(ctx, { ...milestone, planning: 'queued' }, now);
   await closeAsksOnMilestone(ctx, milestone._id, (ask) => ask.reason === 'blocked' && !ask.taskId);
   return { ok: true };
 }

@@ -16,6 +16,9 @@
  *   the Approve designs Ask follows the set, and an all-done set moves to
  *   Ready to Ship through the Status change gate (cause `tasks_done`), with a
  *   feed line that credits the writer.
+ * - the runner job queue (ADR-0015): a Building milestone with claimable work
+ *   keeps exactly one queued or running build job, and any other milestone
+ *   has no queued one (`syncBuildJob`).
  */
 
 import type { Doc, Id } from '../_generated/dataModel';
@@ -25,6 +28,7 @@ import { syncDesignAsk } from './designGateStore';
 import { changeMilestoneStatus } from './milestoneLifecycle';
 import type { MilestoneStatus } from './milestoneStatus';
 import { loadMilestoneTaskSet } from './milestoneTaskSet';
+import { syncBuildJob } from './runQueue';
 import { mergeRunActive } from './shipMerge';
 import type { TaskChangeCause } from './taskChange';
 
@@ -109,17 +113,21 @@ export async function reconcileMilestone(
   if (milestone.status !== 'Building') {
     // The design Ask is only due while Building: an empty row list closes it without reading the set.
     await syncDesignAsk(ctx, milestone, { addedBy, at: writer.at, rows: [] });
+    await syncBuildJob(ctx, milestone, null, writer.at);
     return milestone.status;
   }
   const loaded = await loadMilestoneTaskSet(ctx, milestone);
   if (!loaded.ok) {
     // Too many tasks to check. It stays in Building and says so, once.
     await tooManyTasksNote(ctx, milestone, { open: true, addedBy, at: writer.at });
+    await syncBuildJob(ctx, milestone, null, writer.at);
     return milestone.status;
   }
   await tooManyTasksNote(ctx, milestone, { open: false });
   // The last design task done on a visual milestone asks Peter to approve the designs.
   await syncDesignAsk(ctx, milestone, { addedBy, at: writer.at, rows: loaded.set.tasks });
+  // Claimable work keeps one build job queued or running; an all-done set has none, so it drops here.
+  await syncBuildJob(ctx, milestone, loaded.set.tasks, writer.at);
   if (!loaded.set.allDone || writer.cause === 'closeout') return milestone.status;
   const credit = await writerCredit(ctx, writer);
   const moved = await changeMilestoneStatus(ctx, milestone, {
@@ -145,6 +153,22 @@ export async function affectedMilestones(ctx: MutationCtx, task: Doc<'tasks'>): 
     if (parent?.milestoneId && parent.orgId === task.orgId) ids.add(parent.milestoneId);
   }
   return [...ids];
+}
+
+/**
+ * The build job of one milestone, outside a task change: a run ended, the
+ * designs were approved, the milestone was archived or restored, or it
+ * entered or left Building. Reads the task set only while Building.
+ */
+export async function refreshBuildJob(ctx: MutationCtx, milestoneId: Id<'milestones'>, at: number): Promise<void> {
+  const milestone = await ctx.db.get(milestoneId);
+  if (!milestone) return;
+  if (milestone.status !== 'Building' || milestone.archivedAt != null) {
+    await syncBuildJob(ctx, milestone, null, at);
+    return;
+  }
+  const loaded = await loadMilestoneTaskSet(ctx, milestone);
+  await syncBuildJob(ctx, milestone, loaded.ok ? loaded.set.tasks : null, at);
 }
 
 /** Back to Building refused: the milestone is not Ready to Ship. */

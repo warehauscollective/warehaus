@@ -1,6 +1,9 @@
 /**
  * Queues one planning run when a milestone enters Planning with no tasks.
  * Idempotent per milestone and iteration. Indexed, bounded reads only.
+ * The plan is queued twice over until protocol 10 runners are gone: the
+ * milestone's `planning: 'queued'` for the scanning claim, and a planning job
+ * in `agentRuns` for the queue (ADR-0015).
  */
 
 import type { Doc, Id } from './_generated/dataModel';
@@ -12,6 +15,7 @@ import {
 } from './_lib/agentRun';
 import { grillHoldsPlanning } from './_lib/milestoneGrill';
 import { currentIteration } from './_lib/milestoneReview';
+import { syncPlanningJob } from './_lib/runQueue';
 
 const TASK_SCAN = 100;
 
@@ -67,5 +71,7 @@ export async function queuePlanning(
     planningBlockedReason: undefined,
     ...(decision.replace ? { planningReplace: true } : { planningReplace: undefined }),
   });
+  // The runner job for the plan (ADR-0015).
+  await syncPlanningJob(ctx, { ...milestone, planning: 'queued' }, now);
   return { enqueued: true };
 }

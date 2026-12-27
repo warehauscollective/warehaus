@@ -56,6 +56,8 @@ import { queuePlanning } from '../planningQueue';
 import { closeAsksOnMilestone } from './askStore';
 import { queueBranchCleanup } from './branchCleanupStore';
 import { enterDesignCheck } from './designCheckStore';
+import { refreshBuildJob } from './milestoneReconciler';
+import { syncDesignCheckJob, syncPlanningJob } from './runQueue';
 import { LOCAL_PREVIEW_DEFAULT, eventType } from './agentRun';
 import { parsePullRequestRef } from './githubPull';
 import { detailActivitySummary } from './milestoneDetails';
@@ -157,11 +159,14 @@ async function enterReadyToShip(ctx: MutationCtx, milestone: Doc<'milestones'>, 
   if (!milestone.localPreviewUrl) await ctx.db.patch(milestone._id, { localPreviewUrl });
   await closeApprovalNotes(ctx, milestone);
   // A visual milestone waits for its design check: the approval Ask opens on a pass (decision 0021).
-  await enterDesignCheck(
+  const check = await enterDesignCheck(
     ctx,
     { ...milestone, localPreviewUrl },
     { addedBy: input.noteAuthor ?? input.actorName, at: input.at, prUrl: input.prUrl },
   );
+  // The runner job for the check (ADR-0015). Read back: enterDesignCheck set it pending.
+  const pending = (await ctx.db.get(milestone._id)) ?? milestone;
+  await syncDesignCheckJob(ctx, pending, { visual: check.visual, at: input.at });
   await ctx.db.insert('agentEvents', {
     orgId: milestone.orgId,
     milestoneId: milestone._id,
@@ -281,6 +286,13 @@ export async function changeMilestoneStatus(
   else if (current.planning === 'queued') {
     await ctx.db.patch(current._id, { planning: undefined, planningReplace: undefined });
   }
+  // Runner jobs follow the status (ADR-0015): planning leaves with Planning, the design check with Ready to Ship,
+  // and the build job comes and goes with Building.
+  if (from === 'Planning' && to !== 'Planning') await syncPlanningJob(ctx, { ...current, status: to }, input.at);
+  if (from === 'Ready to Ship' && to !== 'Ready to Ship') {
+    await syncDesignCheckJob(ctx, { ...current, status: to }, { visual: false, at: input.at });
+  }
+  if (from === 'Building' || to === 'Building') await refreshBuildJob(ctx, current._id, input.at);
   if (input.event) {
     await ctx.db.insert('agentEvents', {
       orgId: milestone.orgId,

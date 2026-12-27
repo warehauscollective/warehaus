@@ -121,7 +121,11 @@ describe('claiming a grilling turn', () => {
     const work = await claim(t, { grilling: undefined });
     assert.equal(work.kind, 'none');
     assert.equal(rowOf(t, sessionId).status, 'queued');
-    assert.deepEqual(t.rows('agentRuns'), []);
+    // Only the queued job (ADR-0015) is there: no run started.
+    assert.deepEqual(
+      t.rows('agentRuns').map((row) => [row.kind, row.status, row.grillSessionId]),
+      [['grilling', 'queued', sessionId]],
+    );
   });
 
   it('hands nothing to a runner that does not serve the project', async () => {
