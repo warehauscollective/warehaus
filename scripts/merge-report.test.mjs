@@ -120,9 +120,15 @@ test('the jobs that run branch code hold no secret, no token, no environment and
 
 test('the Mac supervisor tests run on the merged code when the Mac app or the runner changes', () => {
   const mac = job('mac-check');
+  const check = job('check');
   assert.match(mac, /runs-on: macos-15/);
-  assert.match(mac, /git diff --name-only "\$CHECK_MAIN"\.\.\.HEAD/);
-  assert.match(mac, /apps\/mac\/\|tools\/runner\/\|packages\/native-bridge\/swift\//);
+  // Linux decides whether the Mac tests are needed, so other merges never wait for a macOS machine.
+  assert.match(check, /git diff --name-only "\$CHECK_MAIN"\.\.\.HEAD/);
+  assert.match(check, /apps\/mac\/\|tools\/runner\/\|packages\/native-bridge\/swift\//);
+  assert.match(check, /mac_needed: \$\{\{ steps\.paths\.outputs\.mac_needed \}\}/);
+  assert.match(check, /CHECK_MAIN: \$\{\{ steps\.merge\.outputs\.main \}\}/);
+  assert.match(mac, /if: needs\.start\.outputs\.merged_sha == '' && needs\.check\.outputs\.mac_needed == 'true'/);
+  assert.doesNotMatch(mac, /git diff --name-only|steps\.paths/);
   assert.match(mac, /cd apps\/mac && swift test/);
   assert.match(mac, /Mac supervisor tests failed on the branch merged with main\./);
   assert.match(mac, /kind: \$\{\{ steps\.test\.outcome == 'failure' && 'checks'/);
@@ -139,6 +145,10 @@ test('the Mac supervisor tests run on the merged code when the Mac app or the ru
   assert.match(merge, /checks\) fail checks "\$\(printf '%s' "\$\{MAC_REASON/);
   // The merge pushes only the tree both check jobs tested.
   assert.match(merge, /"\$MAC_TREE" = "\$CHECK_TREE"/);
+  // A skipped Mac job passes only when check said it was not needed for these commits.
+  assert.match(merge, /MAC_NEEDED: \$\{\{ needs\.check\.outputs\.mac_needed \}\}/);
+  assert.match(merge, /false\)\n[\s\S]*?\[ "\$MAC_RESULT" = "skipped" \] \|\| fail workflow/);
+  assert.match(merge, /\*\) fail workflow "The check job did not say whether the Mac supervisor tests were needed/);
 });
 
 test('the jobs that hold the secret never check out or install branch code', () => {
