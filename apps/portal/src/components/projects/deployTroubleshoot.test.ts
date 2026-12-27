@@ -5,6 +5,7 @@ import { describe, it } from 'node:test';
 import React, { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { deployChipCopy, deployFixture, deployPanelCopy, type DeployFixtureState } from '@convex/_lib/deploy';
+import { resolutionFixture } from '@convex/_lib/deployClaude';
 import { deployFixLinkLine } from '@convex/_lib/milestones';
 import { DeployFixBackLink } from './DeployFixBackLink';
 import { DeployCounter, DeployTroubleshootPanel } from './DeployToMain';
@@ -47,6 +48,27 @@ describe('the Troubleshoot & fix panel', () => {
     assert.match(panel('diagnosed-transient-staff'), /data-testid="deploy-troubleshoot-retry"/);
     assert.doesNotMatch(panel('needs-peter'), /data-testid="deploy-(resolve|approve-fix|stop-run|troubleshoot-retry)"/);
     assert.match(panel('fix-pr'), />Deploy fix: 37c0fcf</);
+  });
+
+  it('gives a failed Mac app release the same card, with Approve fix and then the open Deploy fix', () => {
+    const mac = (state: Parameters<typeof resolutionFixture>[0] | null, narrow = false) =>
+      renderToStaticMarkup(
+        createElement(DeployTroubleshootPanel, {
+          panel: deployPanelCopy({ ...deployFixture('failed-mac-web-done')!, isPeter: false, resolution: state ? resolutionFixture(state) : null }, narrow)!,
+          narrow,
+          busy: false,
+          pending: null,
+          onAction: () => undefined,
+          onOpenMilestone: () => undefined,
+        }),
+      );
+    for (const narrow of [false, true]) {
+      assert.match(mac(null, narrow), /data-testid="deploy-resolve"/);
+      assert.match(mac(null, narrow), /data-testid="deploy-panel-run"[^>]*>37c0fcf · Notarize failed/);
+      assert.match(mac('plan-ready', narrow), /data-testid="deploy-approve-fix"/);
+      assert.match(mac('fix-pr', narrow), />Deploy fix: 37c0fcf</);
+      assert.doesNotMatch(mac('diagnosed-transient', narrow), /data-testid="deploy-troubleshoot-retry"/);
+    }
   });
 
   it('gives the counter its dot or the Building indicator', () => {

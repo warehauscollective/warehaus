@@ -1,10 +1,10 @@
-/** What staff see of Resolve with Claude: the summary through its real handler, and the modal's words. */
+/** What staff see of Troubleshoot & fix: the summary through its real handler, and the modal's words. */
 
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { summary } from '../deploys';
 import { deployChipCopy, deployDialogCopy, deployFixture, deployPanelCopy, type DeploySummary } from './deploy';
-import { deployClaudeCopy, pullNumberFromUrl, resolutionFixture } from './deployClaude';
+import { pullNumberFromUrl, resolutionFixture } from './deployClaude';
 import { memoryCtx } from './memoryCtx.testkit';
 import { seedContact, seedMilestoneWorld } from './seedRows.testkit';
 
@@ -52,43 +52,101 @@ describe('the resolution in deploys.summary', () => {
   });
 });
 
-/** A failed Mac app release, which keeps the CLAUDE card, with a code fix milestone. */
-function macFix(): DeploySummary {
+/** A failed Mac app release (web deployed, the Mac app failed) with a resolution. */
+function mac(state: Parameters<typeof resolutionFixture>[0] | null, isPeter = true): DeploySummary {
   const view = deployFixture('failed-mac-web-done')!;
-  return {
-    ...view,
-    resolution: {
-      ...resolutionFixture('fix-pr'),
-      nextAction: 'Review and ship the pull request, then press Deploy to main.',
-      fix: { id: 'fixture-fix', name: 'Fix the Mac release version lookup', status: 'Building', pr: 268, merged: false },
-    },
-  };
+  return { ...view, isPeter, resolution: state ? resolutionFixture(state) : null };
 }
 
-describe('the CLAUDE card on a failed Mac app release', () => {
-  it('only Peter gets the offer; other staff read a diagnosis with no button', () => {
-    const options = { narrow: false, isPeter: false, took: null };
-    assert.equal(deployClaudeCopy(null, options), null);
-    assert.equal(deployClaudeCopy(resolutionFixture('diagnosed'), options)?.action, null);
-    assert.equal(deployClaudeCopy(null, { ...options, isPeter: true })?.action?.label, 'Resolve with Claude');
-    assert.equal(deployDialogCopy({ ...macFix(), isPeter: false }, false).primary, null);
+describe('Troubleshoot & fix on a failed Mac app release', () => {
+  it('offers Troubleshoot & fix to any staff member, beside Retry Mac release for Peter', () => {
+    const peter = deployDialogCopy(mac(null), false);
+    assert.equal(peter.claude?.heading, 'TROUBLESHOOT & FIX');
+    assert.equal(peter.claude?.state, 'offer');
+    assert.equal(peter.claude?.action?.label, 'Troubleshoot & fix');
+    assert.equal(peter.primary?.label, 'Retry Mac release');
+    assert.equal(peter.footer, 'retry');
+    const staff = deployDialogCopy(mac(null, false), false);
+    assert.equal(staff.claude?.action?.label, 'Troubleshoot & fix');
+    assert.equal(staff.primary, null);
   });
 
-  it('gives the retry back once the fix has shipped', () => {
-    const view = macFix();
+  it('shows the plan and files with Approve fix in the footer, for Peter and other staff', () => {
+    for (const isPeter of [true, false]) {
+      const copy = deployDialogCopy(mac('plan-ready', isPeter), false);
+      assert.equal(copy.claude?.state, 'plan-ready');
+      assert.match(copy.claude?.plan ?? '', /vercel.json/);
+      assert.equal(copy.claude?.files.length, 3);
+      assert.equal(copy.footer, 'approve');
+      assert.equal(copy.primary?.label, 'Approve fix');
+    }
+  });
+
+  it('puts Open Deploy fix in place of Retry Mac release while the fix is open, and gives the retry back once it ships', () => {
+    const open = deployDialogCopy(mac('fix-pr'), false);
+    assert.equal(open.claude?.state, 'fix-open');
+    assert.equal(open.footer, 'open-fix');
+    assert.equal(open.fixMilestoneId, 'fixture-fix');
+    assert.equal(open.primary?.label, 'Open Deploy fix');
+    const view = mac('fix-pr');
     const resolution = view.resolution!;
-    const copy = deployDialogCopy({ ...view, resolution: { ...resolution, fix: { ...resolution.fix!, status: 'Shipped', merged: true } } }, false);
-    assert.equal(copy.fixMilestoneId, null);
-    assert.equal(copy.primary?.label, 'Retry Mac release');
-    assert.equal(copy.claude?.heading, 'CLAUDE');
-    assert.equal(copy.claude?.fix?.line, 'PR #268 merged · Shipped');
+    const shipped = deployDialogCopy({ ...view, resolution: { ...resolution, fix: { ...resolution.fix!, status: 'Shipped', merged: true } } }, false);
+    assert.equal(shipped.fixMilestoneId, null);
+    assert.equal(shipped.primary?.label, 'Retry Mac release');
   });
 
-  it('keeps the retry when a code fix has no milestone', () => {
-    const view = macFix();
-    const copy = deployDialogCopy({ ...view, resolution: { ...view.resolution!, fix: null } }, false);
-    assert.equal(copy.primary?.label, 'Retry Mac release');
-    assert.match(copy.claude?.next?.text ?? '', /ship the pull request/);
+  it('gives the panel on the project page the same card and presses as the modal', () => {
+    const offer = deployPanelCopy(mac(null, false), false)!;
+    assert.equal(offer.card.action?.label, 'Troubleshoot & fix');
+    assert.equal(offer.cause, 'The Mac app release failed. Web deployed, so the site is live. Mac app 1.5 was not released.');
+    assert.equal(offer.runLine, '37c0fcf · Notarize failed');
+    assert.equal(offer.urgent, null);
+    for (const isPeter of [true, false]) {
+      const plan = deployPanelCopy(mac('plan-ready', isPeter), false)!;
+      assert.equal(plan.state, 'plan-ready');
+      assert.equal(plan.card.action?.label, 'Approve fix');
+      assert.deepEqual(plan.card.files, deployDialogCopy(mac('plan-ready', isPeter), false).claude?.files);
+      assert.equal(deployChipCopy(mac('plan-ready', isPeter))?.label, 'Plan ready');
+    }
+    const open = deployPanelCopy(mac('fix-pr'), false)!;
+    assert.equal(open.state, 'fix-open');
+    assert.equal(open.card.fix?.id, 'fixture-fix');
+    assert.equal(deployChipCopy(mac('fix-pr'))?.button, null);
+    assert.equal(deployPanelCopy(mac('diagnosed-transient', false), false)!.card.action, null);
+  });
+
+  it('puts Approve fix and Open Deploy fix in the footer for any staff member, and Retry Mac release only for Peter without a plan', () => {
+    for (const isPeter of [true, false]) {
+      const plan = deployDialogCopy(mac('plan-ready', isPeter), true);
+      assert.equal(plan.footer, 'approve', `plan, isPeter ${isPeter}`);
+      assert.deepEqual(plan.primary, { label: 'Approve fix', disabled: false, loading: false });
+      assert.equal(plan.claude?.action?.kind, 'approve');
+      assert.equal(plan.claude?.next, null);
+      const open = deployDialogCopy(mac('fix-pr', isPeter), true);
+      assert.equal(open.footer, 'open-fix', `fix open, isPeter ${isPeter}`);
+      assert.deepEqual(open.primary, { label: 'Open Deploy fix', disabled: false, loading: false });
+      assert.equal(open.fixMilestoneId, 'fixture-fix');
+      assert.equal(open.claude?.fix?.line, 'PR #275 open · Building');
+      assert.equal(open.note, null);
+    }
+    for (const state of [null, 'resolve-queued', 'resolving', 'resolve-failed', 'needs-peter', 'diagnosed-transient'] as const) {
+      const peter = deployDialogCopy(mac(state), false);
+      assert.equal(peter.primary?.label, 'Retry Mac release', `Peter, ${state}`);
+      assert.equal(peter.footer, 'retry', `Peter, ${state}`);
+      assert.equal(peter.fixMilestoneId, null);
+      const staff = deployDialogCopy(mac(state, false), false);
+      assert.equal(staff.primary, null, `staff, ${state}`);
+      assert.equal(staff.footer, null, `staff, ${state}`);
+    }
+  });
+
+  it('points a transient outage at Retry Mac release, which stays Peter\'s', () => {
+    const peter = deployDialogCopy(mac('diagnosed-transient'), false);
+    assert.equal(peter.claude?.state, 'transient');
+    assert.equal(peter.claude?.action, null);
+    assert.match(peter.claude?.next?.text ?? '', /Retry Mac release/);
+    assert.equal(peter.primary?.label, 'Retry Mac release');
+    assert.equal(deployDialogCopy(mac('diagnosed-transient', false), false).primary, null);
   });
 
   it('reads a pull request number only from a GitHub link', () => {
@@ -127,7 +185,7 @@ describe('Troubleshoot & fix on a failed web deploy', () => {
     assert.equal(deployChipCopy(deployFixture('needs-peter'))?.label, 'Needs Peter');
     assert.equal(deployChipCopy(deployFixture('fix-pr'))?.label, 'Deploy fix open');
     assert.equal(deployChipCopy(deployFixture('resolve-failed'))?.label, 'Deploy failed');
-    assert.equal(deployPanelCopy(deployFixture('failed-mac'), false), null);
+    assert.equal(deployPanelCopy(deployFixture('failed-mac'), false)?.state, 'offer');
   });
 
   it("shows Peter's row Retry only on failed, partly, transient and needs Peter", () => {

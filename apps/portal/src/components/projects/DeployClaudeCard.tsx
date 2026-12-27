@@ -39,11 +39,10 @@ function CategoryPill({ label, tone }: NonNullable<DeployClaudeCopy['category']>
 }
 
 /**
- * The card under a failed deploy. On a failed web deploy it is TROUBLESHOOT &
- * FIX: the first press (Troubleshoot & fix), the diagnosis as a run with Stop
- * run, the plan with Approve fix, Retry on a transient outage, the steps for
- * Peter and the open Deploy fix. A failed Mac app release keeps the CLAUDE
- * card (Resolve with Claude). In the panel on the project page it has no
+ * The TROUBLESHOOT & FIX card under a failed deploy, web or Mac app release:
+ * the first press (Troubleshoot & fix), the diagnosis as a run with Stop run,
+ * the plan with Approve fix, Retry on a web transient outage, the steps for
+ * Peter and the open Deploy fix. In the panel on the project page it has no
  * header and opens with `intro`; in the modal the footer carries Approve fix
  * and Retry, so `hide` leaves them out of the card.
  */
@@ -78,7 +77,7 @@ export function DeployClaudeCard({
     : undefined;
   return (
     <section
-      aria-label={copy.heading === 'CLAUDE' ? 'Claude' : 'Troubleshoot & fix'}
+      aria-label="Troubleshoot & fix"
       data-testid={testId}
       data-claude-state={copy.state}
       className="flex flex-col gap-3"
@@ -135,7 +134,6 @@ export function DeployClaudeCard({
       ) : null}
       {fix ? (
         <div data-testid="deploy-claude-fix" className="flex flex-col items-start gap-1">
-          {copy.heading === 'CLAUDE' ? <span style={mono}>FIX MILESTONE</span> : null}
           <a
             href={`?${MILESTONE_PARAM}=${encodeURIComponent(fix.id)}`}
             className="inline-flex items-center gap-1"
@@ -154,7 +152,7 @@ export function DeployClaudeCard({
       ) : null}
       {action ? (
         <div className="flex">
-          {action.kind === 'stop' || copy.heading === 'CLAUDE' ? (
+          {action.kind === 'stop' ? (
             <OutlineButton
               testId={actionTestId}
               nowrap
