@@ -4,9 +4,9 @@
 // and stand in for `gh`. Nothing here talks to the Portal or to a model.
 
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
-import { hasPortalTask, withPortalTask, cloneFailedReason, clonePath, cloneRepoName, cloneWorktreePath, defaultBranchName, isMilestoneBranch, pullRequestBody, repoFromRemote, worktreeName } from './lib.mjs';
+import { hasPortalTask, withPortalTask, cloneFailedReason, clonePath, cloneRepoName, cloneWorktreePath, defaultBranchName, leftoverLabel, isMilestoneBranch, pullRequestBody, repoFromRemote, worktreeName } from './lib.mjs';
 
 /**
  * @param {{ exec?: typeof spawnSync, say?: (message: string) => void }} [options]
@@ -71,37 +71,115 @@ export function repoTools({ exec = spawnSync, say = () => {} } = {}) {
   }
 
   /**
-   * Brings an existing milestone worktree up to origin before a run, so
-   * commits Peter pushed from Mogbot are kept and the runner's next push is a
-   * plain fast-forward. Only `merge --ff-only`: never force, reset or rebase.
-   * When origin is ahead but the worktree has uncommitted changes, or the two
-   * have diverged, it throws an error carrying `reason` so the run is blocked
-   * for Peter instead of overwriting his edits.
+   * The prepare step (ADR-0017), run before every task, Cursor build, planning
+   * run, design check and grilling turn: the worktree is put back to the
+   * milestone branch as it is on GitHub, so no job inherits another job's
+   * leftover edits and a job runs the same on any Mac.
+   *
+   *   1. Fetch origin. A failed fetch blocks the job: resetting to a stale
+   *      origin would not be "as it is on GitHub".
+   *   2. Local commits not yet on GitHub are pushed (never forced). When the
+   *      push is refused they are saved to `refs/warehaus/leftover/<label>-commits`.
+   *   3. Uncommitted edits, untracked files included and ignored files not,
+   *      are saved as one commit on HEAD to `refs/warehaus/leftover/<label>`.
+   *      The stash stack and the index are not touched.
+   *   4. `reset --hard` to origin/<branch>, or to origin's default branch when
+   *      the milestone branch is not on GitHub yet.
+   *   5. `clean -fd`: untracked files go, ignored ones (node_modules,
+   *      .env.local) stay.
+   *
+   * Nothing is reset before what it would drop is pushed or saved: when a save
+   * fails it throws an error carrying `reason` and leaves the worktree as it
+   * was. Returns `{ target, pushed, leftovers }`, `leftovers` being the refs
+   * written.
+   *
+   * @param {string} dir  the milestone worktree
+   * @param {string} branch  milestone/<slug>
+   * @param {{ leftover?: string }} [options]  `<task>-<attempt>` naming the leftover refs
    */
-  function syncWithOrigin(dir, branch) {
-    const blocked = (detail) =>
-      Object.assign(new Error(`${dir}: ${detail}`), { reason: 'The milestone branch moved on origin and cannot fast-forward' });
-    git(dir, ['fetch', 'origin', branch, '--quiet']);
+  function prepareWorkspace(dir, branch, { leftover } = {}) {
+    const blocked = (reason, detail) => Object.assign(new Error(`${dir}: ${detail || reason}`), { reason });
+    const label = leftoverLabel(leftover);
+    const firstLine = (text) => text.split('\n')[0] ?? '';
+
+    const fetched = git(dir, ['fetch', 'origin', '--quiet']);
+    if (!fetched.ok) throw blocked('The runner could not fetch the milestone branch from GitHub', firstLine(fetched.err));
     const remoteRef = `refs/remotes/origin/${branch}`;
-    if (!git(dir, ['rev-parse', '--verify', '--quiet', remoteRef]).ok) return;
-    const behind = git(dir, ['rev-list', '--count', `HEAD..${remoteRef}`]);
-    if (!behind.ok || Number(behind.out) === 0) return;
-    const ahead = git(dir, ['rev-list', '--count', `${remoteRef}..HEAD`]);
-    if (!ahead.ok || Number(ahead.out) > 0) throw blocked(`${branch} and origin/${branch} have diverged.`);
-    const status = git(dir, ['status', '--porcelain', '--untracked-files=no']);
-    if (!status.ok || status.out) throw blocked('the worktree has uncommitted changes.');
-    const merged = git(dir, ['merge', '--ff-only', '--quiet', `origin/${branch}`]);
-    if (!merged.ok) throw blocked(merged.err.split('\n')[0] || 'git merge --ff-only failed.');
-    say(`Fast-forwarded ${branch} to origin/${branch}.`);
+    const onOrigin = git(dir, ['rev-parse', '--verify', '--quiet', remoteRef]).ok;
+    const base = onOrigin ? remoteRef : `refs/remotes/origin/${defaultBranch(dir)}`;
+    if (!git(dir, ['rev-parse', '--verify', '--quiet', base]).ok) throw blocked('The milestone branch has no base on GitHub', `${base} does not exist.`);
+
+    const leftovers = [];
+    const save = (ref, sha) => {
+      const written = git(dir, ['update-ref', '-m', 'runner: leftover', ref, sha]);
+      if (!written.ok) throw blocked('The runner could not save leftover work before resetting', firstLine(written.err));
+      leftovers.push(ref);
+      say(`Saved leftover work to ${ref}.`);
+    };
+
+    // 2. Local commits not on GitHub.
+    let pushed = false;
+    let target = base;
+    const head = git(dir, ['rev-parse', '--verify', '--quiet', 'HEAD']).out;
+    const ahead = head ? git(dir, ['rev-list', '--count', `${base}..HEAD`]) : { ok: true, out: '0' };
+    if (!ahead.ok) throw blocked('The runner could not compare the worktree with GitHub', firstLine(ahead.err));
+    if (Number(ahead.out) > 0) {
+      const push = git(dir, ['push', '--quiet', 'origin', `HEAD:refs/heads/${branch}`]);
+      if (push.ok && git(dir, ['fetch', 'origin', branch, '--quiet']).ok && git(dir, ['merge-base', '--is-ancestor', 'HEAD', remoteRef]).ok) {
+        pushed = true;
+        target = remoteRef;
+        say(`Pushed ${ahead.out} local commit(s) on ${branch} to GitHub.`);
+      } else {
+        save(`refs/warehaus/leftover/${label}-commits`, head);
+      }
+    }
+
+    // 3. Uncommitted edits, through a throwaway index so the real one and the stash stay as they are.
+    const status = git(dir, ['status', '--porcelain', '--untracked-files=all']);
+    if (!status.ok) throw blocked('The runner could not read the worktree', firstLine(status.err));
+    if (status.out) {
+      const indexPath = resolve(dir, git(dir, ['rev-parse', '--git-path', 'warehaus-leftover-index']).out || '.git/warehaus-leftover-index');
+      const env = { GIT_INDEX_FILE: indexPath };
+      try {
+        rmSync(indexPath, { force: true });
+        const read = head ? git(dir, ['read-tree', 'HEAD'], { env }) : { ok: true };
+        const added = read.ok ? git(dir, ['add', '-A'], { env }) : read;
+        const tree = added.ok ? git(dir, ['write-tree'], { env }) : added;
+        if (!tree.ok || !tree.out) throw blocked('The runner could not save leftover work before resetting', firstLine(tree.err));
+        const message = `Leftover edits before ${label}\n\nSaved by the runner's prepare step on ${branch}.\n`;
+        const made = git(dir, ['commit-tree', tree.out, ...(head ? ['-p', head] : []), '-F', '-'], { input: message });
+        if (!made.ok || !made.out) throw blocked('The runner could not save leftover work before resetting', firstLine(made.err));
+        save(`refs/warehaus/leftover/${label}`, made.out);
+      } finally {
+        rmSync(indexPath, { force: true });
+      }
+    }
+
+    // 4 and 5. GitHub's copy of the branch, ignored files kept.
+    const reset = git(dir, ['reset', '--hard', '--quiet', target]);
+    if (!reset.ok) throw blocked('The runner could not reset the worktree to GitHub', firstLine(reset.err));
+    const cleaned = git(dir, ['clean', '-fd', '--quiet']);
+    if (!cleaned.ok) throw blocked('The runner could not clean the worktree', firstLine(cleaned.err));
+    return { target, pushed, leftovers };
   }
 
-  function ensureWorktree(repo, branch) {
+  /**
+   * A worktree for the milestone branch, ready for a job. An existing one goes
+   * through the prepare step; a new one is made from origin/<branch>, or from
+   * the default branch when the branch is new, and is prepared too when it
+   * starts from a local branch left over from an earlier worktree.
+   *
+   * @param {string} repo
+   * @param {string} branch
+   * @param {{ leftover?: string }} [options]  passed to prepareWorkspace
+   */
+  function ensureWorktree(repo, branch, options = {}) {
     if (!isMilestoneBranch(branch)) throw new Error(`Refusing branch ${branch}. Only milestone/<slug> is used.`);
     const dir = worktreeDir(repo, branch);
     if (existsSync(join(dir, '.git'))) {
       const current = git(dir, ['branch', '--show-current']);
       if (current.out !== branch) throw new Error(`${dir} is on ${current.out || 'no branch'}, not ${branch}.`);
-      syncWithOrigin(dir, branch);
+      prepareWorkspace(dir, branch, options);
       return dir;
     }
     mkdirSync(dirname(dir), { recursive: true });
@@ -114,6 +192,7 @@ export function repoTools({ exec = spawnSync, say = () => {} } = {}) {
         ? git(repo, ['worktree', 'add', '-b', branch, dir, `origin/${branch}`])
         : git(repo, ['worktree', 'add', '-b', branch, dir, `origin/${defaultBranch(repo)}`]);
     if (!added.ok) throw new Error(`Could not create the worktree: ${added.err}`);
+    if (local.ok) prepareWorkspace(dir, branch, options);
     return dir;
   }
 
@@ -313,5 +392,5 @@ export function repoTools({ exec = spawnSync, say = () => {} } = {}) {
     return '';
   }
 
-  return { git, gh, defaultBranch, stampTaskCommits, findTaskCommit, ensureClone, ensureWorktree, worktreeDir, cleanupMilestoneBranch, ensurePullRequest, markReadyForReview, milestoneBranchOnOrigin, publishMilestoneBranch };
+  return { git, gh, defaultBranch, stampTaskCommits, findTaskCommit, ensureClone, ensureWorktree, prepareWorkspace, worktreeDir, cleanupMilestoneBranch, ensurePullRequest, markReadyForReview, milestoneBranchOnOrigin, publishMilestoneBranch };
 }

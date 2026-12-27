@@ -472,6 +472,15 @@ export function worktreeName(branch) {
   return branch.replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-+|-+$/g, '');
 }
 
+/**
+ * The `<task>-<attempt>` part of a leftover ref (refs/warehaus/leftover/<label>),
+ * cut to characters a ref name takes. With no label, the time stands in.
+ */
+export function leftoverLabel(label, now = Date.now()) {
+  const clean = String(label ?? '').replace(/[^a-zA-Z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 120);
+  return clean || `job-${now}`;
+}
+
 /** The runner's own folder: its clones and worktrees live here, never in a person's checkout. */
 export const RUNNER_HOME_DIR = 'warehaus-runner';
 

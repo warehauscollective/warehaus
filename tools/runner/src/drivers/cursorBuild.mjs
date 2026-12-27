@@ -75,7 +75,7 @@ export async function cursorBuild({ config, checkout = config.repo, repoName, wo
   if (done.length === 0) {
     return fail('The Cursor agent finished without a Portal-Task trailer', link ? { agentUrl: link } : {});
   }
-  const dir = tools.ensureWorktree(checkout, branch);
+  const dir = tools.ensureWorktree(checkout, branch, { leftover: `cursor-${work.runId}` });
   const prUrl = looked.agent.prUrl || tools.ensurePullRequest(dir, work);
   const result = await call('/agent/build', {
     runId: work.runId,

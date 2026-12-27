@@ -50,7 +50,7 @@ The runner never sets Shipped and never merges. Peter moving a milestone with an
 
 ### Edits pushed from Mogbot
 
-Peter can push commits to a milestone branch from Mogbot while the milestone is Building or Ready to Ship. Before each run on a branch whose worktree already exists, the runner runs `git fetch origin <branch>` and, when origin is ahead, `git merge --ff-only origin/<branch>` in the worktree, so his commits are kept and the runner's next push is a plain fast-forward. It never forces, resets or rebases. If origin moved and the worktree has uncommitted changes, or the local branch and origin have diverged, the run is blocked with "The milestone branch moved on origin and cannot fast-forward" and waits on Peter instead of overwriting his edits.
+Every job starts from the milestone branch as it is on GitHub (ADR-0017). Before every task, Cursor build, planning run, design check and grilling turn, the prepare step (`prepareWorkspace()` in `src/repo.mjs`) fetches origin, pushes local commits GitHub does not have yet (never forced; when the push is refused they are saved to `refs/warehaus/leftover/<task>-<attempt>-commits`), saves uncommitted edits, untracked files included, to `refs/warehaus/leftover/<task>-<attempt>`, resets to `origin/<branch>` (or the default branch when the branch is not on GitHub yet) and runs `git clean -fd`, so ignored files such as `node_modules` and `.env.local` stay. Commits Peter or another Mac pushed are always taken. A failed fetch or a save that fails blocks the job and leaves the worktree as it was. Non-task jobs name their leftovers `planning-`, `grilling-`, `design-check-` or `cursor-` and the run id.
 
 ### Branch cleanup after the merge
 
