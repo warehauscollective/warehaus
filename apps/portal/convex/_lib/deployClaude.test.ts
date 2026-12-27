@@ -95,6 +95,26 @@ describe('Troubleshoot & fix on a failed Mac app release', () => {
     assert.equal(shipped.primary?.label, 'Retry Mac release');
   });
 
+  it('gives the panel on the project page the same card and presses as the modal', () => {
+    const offer = deployPanelCopy(mac(null, false), false)!;
+    assert.equal(offer.card.action?.label, 'Troubleshoot & fix');
+    assert.equal(offer.cause, 'The Mac app release failed. Web deployed, so the site is live. Mac app 1.5 was not released.');
+    assert.equal(offer.runLine, '37c0fcf · Notarize failed');
+    assert.equal(offer.urgent, null);
+    for (const isPeter of [true, false]) {
+      const plan = deployPanelCopy(mac('plan-ready', isPeter), false)!;
+      assert.equal(plan.state, 'plan-ready');
+      assert.equal(plan.card.action?.label, 'Approve fix');
+      assert.deepEqual(plan.card.files, deployDialogCopy(mac('plan-ready', isPeter), false).claude?.files);
+      assert.equal(deployChipCopy(mac('plan-ready', isPeter))?.label, 'Plan ready');
+    }
+    const open = deployPanelCopy(mac('fix-pr'), false)!;
+    assert.equal(open.state, 'fix-open');
+    assert.equal(open.card.fix?.id, 'fixture-fix');
+    assert.equal(deployChipCopy(mac('fix-pr'))?.button, null);
+    assert.equal(deployPanelCopy(mac('diagnosed-transient', false), false)!.card.action, null);
+  });
+
   it('points a transient outage at Retry Mac release, which stays Peter\'s', () => {
     const peter = deployDialogCopy(mac('diagnosed-transient'), false);
     assert.equal(peter.claude?.state, 'transient');
@@ -140,7 +160,7 @@ describe('Troubleshoot & fix on a failed web deploy', () => {
     assert.equal(deployChipCopy(deployFixture('needs-peter'))?.label, 'Needs Peter');
     assert.equal(deployChipCopy(deployFixture('fix-pr'))?.label, 'Deploy fix open');
     assert.equal(deployChipCopy(deployFixture('resolve-failed'))?.label, 'Deploy failed');
-    assert.equal(deployPanelCopy(deployFixture('failed-mac'), false), null);
+    assert.equal(deployPanelCopy(deployFixture('failed-mac'), false)?.state, 'offer');
   });
 
   it("shows Peter's row Retry only on failed, partly, transient and needs Peter", () => {

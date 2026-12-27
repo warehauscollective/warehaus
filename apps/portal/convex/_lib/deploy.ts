@@ -789,9 +789,6 @@ export function deployChipCopy(view: DeploySummary | null | undefined): DeployCh
   if (view.run && view.run.status !== 'failed') {
     return { state: 'deploying', label: DEPLOY_BUTTON_BUSY, button: peter ? { label: DEPLOY_BUTTON_BUSY, disabled: true } : null };
   }
-  if (view.run && macReleaseFailed(view.run)) {
-    return { state: 'failed', label: 'Deploy failed', tone: 'danger', button: peter ? { label: DEPLOY_RETRY, disabled: false } : null };
-  }
   if (view.run) {
     const trouble = troubleshootState(view.resolution, view.run.partlyDeployed);
     const counter = TROUBLESHOOT_COUNTER[trouble];
@@ -830,9 +827,9 @@ const CHIP_STATE: Record<TroubleshootState, DeployChipState> = {
 
 /**
  * The Troubleshoot & fix panel under the Deploy to main row on the project
- * page (Figma Organism/DeployToMain, the panel). Only on a failed web deploy:
- * a failed Mac app release keeps its modal card. Staff only, like the whole
- * summary; any staff member gets the same panel.
+ * page (Figma Organism/DeployToMain, the panel), on a failed deploy, web or
+ * Mac app release, with the same TROUBLESHOOT & FIX card as the modal. Staff
+ * only, like the whole summary; any staff member gets the same panel.
  */
 export type DeployPanelCopy = {
   state: TroubleshootState;
@@ -856,12 +853,14 @@ function webFailureCause(run: NonNullable<DeploySummary['run']>): string {
 
 export function deployPanelCopy(view: DeploySummary | null | undefined, narrow: boolean): DeployPanelCopy | null {
   const run = view?.run;
-  if (!view || !run || run.status !== 'failed' || macReleaseFailed(run)) return null;
+  if (!view || !run || run.status !== 'failed') return null;
   const card = troubleshootCardCopy(view, run, narrow);
+  const mac = macReleaseFailed(run);
+  const step = run.step ?? 'dispatch';
   return {
     state: card.state as TroubleshootState,
-    cause: webFailureCause(run),
-    runLine: `${run.sha} · ${deployStepName(run.step ?? 'dispatch')} failed`,
+    cause: mac ? failedMacLead(view, run, narrow) : webFailureCause(run),
+    runLine: `${run.sha} · ${mac ? deployFailedStepName(step, view.failureReason) : deployStepName(step)} failed`,
     link: run.workflowUrl ? { label: DEPLOY_VIEW_RUN, href: run.workflowUrl } : null,
     urgent: card.state === 'partly' ? DEPLOY_PANEL_URGENT : null,
     card,
