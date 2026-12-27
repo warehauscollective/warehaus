@@ -124,6 +124,7 @@ export default defineSchema({
     /**
      * The project's source links (Figma files, docs). Portal-owned: staff edit
      * them, nothing writes them to Notion. The first link is the main source.
+     * One Figma link may be marked as the design-system file (`designSystem`).
      * At most 20 (`SOURCE_LINK_LIMIT` in `_lib/sourceLinks.ts`).
      */
     sourceLinks: v.optional(
@@ -134,6 +135,8 @@ export default defineSchema({
           kind: v.union(v.literal('figma'), v.literal('doc'), v.literal('other')),
           name: v.string(),
           note: v.optional(v.string()),
+          /** Set on the one Figma link that is the project's design-system file. At most one per project. */
+          designSystem: v.optional(v.literal(true)),
         }),
       ),
     ),

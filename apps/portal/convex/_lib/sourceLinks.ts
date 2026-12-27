@@ -1,7 +1,8 @@
 /**
  * Project source links: the Figma files and docs a project's work reads from.
  * Pure helpers. The list lives only in the Portal; nothing writes it to Notion.
- * The first link is the main source.
+ * The first link is the main source. At most one Figma link is marked as the
+ * project's design-system file (`designSystem: true`).
  */
 
 export type SourceLinkKind = 'figma' | 'doc' | 'other';
@@ -12,6 +13,8 @@ export type SourceLink = {
   kind: SourceLinkKind;
   name: string;
   note?: string;
+  /** Set on the one Figma link that is the project's design-system file. */
+  designSystem?: true;
 };
 
 export type SourceLinkInput = {
@@ -32,6 +35,7 @@ export const SOURCE_LINK_NAME_REQUIRED = 'A source link needs a name';
 export const SOURCE_LINK_NAME_TOO_LONG = `A source link name is at most ${SOURCE_LINK_NAME_MAX} characters`;
 export const SOURCE_LINK_NOT_FOUND = 'Source link not found';
 export const SOURCE_LINK_ORDER_MISMATCH = 'The new order must list every source link once';
+export const SOURCE_LINK_DESIGN_SYSTEM_NOT_FIGMA = 'Only a Figma link can be the design system file';
 
 const KINDS: readonly SourceLinkKind[] = ['figma', 'doc', 'other'];
 
@@ -142,9 +146,50 @@ export function sameSourceLinks(a: readonly SourceLink[], b: readonly SourceLink
       link.url === other.url &&
       link.kind === other.kind &&
       link.name === other.name &&
-      (link.note ?? undefined) === (other.note ?? undefined)
+      (link.note ?? undefined) === (other.note ?? undefined) &&
+      link.designSystem === other.designSystem
     );
   });
+}
+
+/** The link marked as the project's design-system file, or null. */
+export function designSystemLink(links: readonly SourceLink[] | null | undefined): SourceLink | null {
+  return (links ?? []).find((link) => link.designSystem === true && link.kind === 'figma') ?? null;
+}
+
+/** A link without the design-system flag. */
+function unmarked(link: SourceLink): SourceLink {
+  if (!link.designSystem) return link;
+  const { designSystem: _flag, ...rest } = link;
+  return rest;
+}
+
+export type MarkDesignSystemResult = { ok: true; links: SourceLink[] } | { ok: false; error: string };
+
+/**
+ * The list with `id` marked as the design-system file and every other link
+ * unmarked, so at most one is marked. A null id clears the mark. Only a Figma
+ * link can be marked.
+ */
+export function markDesignSystemLink(links: readonly SourceLink[], id: string | null): MarkDesignSystemResult {
+  if (id !== null) {
+    const target = links.find((link) => link.id === id);
+    if (!target) return { ok: false, error: SOURCE_LINK_NOT_FOUND };
+    if (target.kind !== 'figma') return { ok: false, error: SOURCE_LINK_DESIGN_SYSTEM_NOT_FIGMA };
+  }
+  return {
+    ok: true,
+    links: links.map((link) => (link.id === id ? { ...unmarked(link), designSystem: true as const } : unmarked(link))),
+  };
+}
+
+/**
+ * A link after staff edit it: keeps the design-system mark of the link it
+ * replaces while it stays a Figma link, and drops the mark otherwise.
+ */
+export function keepDesignSystemMark(previous: SourceLink, next: SourceLink): SourceLink {
+  const base = unmarked(next);
+  return previous.designSystem && base.kind === 'figma' ? { ...base, designSystem: true } : base;
 }
 
 /** One source a runner reads before working. `main` is set on the project's first link. */

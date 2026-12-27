@@ -6,6 +6,8 @@ import {
   SOURCE_LINK_LIMIT_REACHED,
   SOURCE_LINK_NOT_FOUND,
   SOURCE_LINK_ORDER_MISMATCH,
+  keepDesignSystemMark,
+  markDesignSystemLink,
   normalizeSourceLink,
   reorderSourceLinks,
   sameSourceLinks,
@@ -16,7 +18,9 @@ import type { MutationCtx } from './_generated/server';
 
 /**
  * Staff edit a project's source links. Each mutation reads the project once,
- * skips the patch when nothing changes, and never writes to Notion.
+ * skips the patch when nothing changes, and never writes to Notion. At most
+ * one Figma link carries the design-system mark; `setDesignSystem` sets,
+ * moves and clears it.
  */
 
 const kindArg = v.union(v.literal('figma'), v.literal('doc'), v.literal('other'));
@@ -66,7 +70,7 @@ export const update = adminMutation({
     const index = current.findIndex((link) => link.id === id);
     if (index < 0) throw new PortalAuthError(SOURCE_LINK_NOT_FOUND, 'FORBIDDEN');
     const next = [...current];
-    next[index] = { id, ...normalized(input) };
+    next[index] = keepDesignSystemMark(current[index], { id, ...normalized(input) });
     return save(ctx, project, next);
   },
 });
@@ -89,5 +93,19 @@ export const reorder = adminMutation({
     const next = reorderSourceLinks(current, ids);
     if (!next) throw new PortalAuthError(SOURCE_LINK_ORDER_MISMATCH, 'FORBIDDEN');
     return save(ctx, project, next);
+  },
+});
+
+/**
+ * Marks one Figma link as the project's design-system file, moving the mark
+ * off any other link. A null id clears it.
+ */
+export const setDesignSystem = adminMutation({
+  args: { projectId: v.id('projects'), id: v.union(v.string(), v.null()) },
+  handler: async (ctx, { projectId, id }) => {
+    const project = await loadProject(ctx, projectId);
+    const result = markDesignSystemLink(project.sourceLinks ?? [], id);
+    if (!result.ok) throw new PortalAuthError(result.error, 'FORBIDDEN');
+    return save(ctx, project, result.links);
   },
 });
