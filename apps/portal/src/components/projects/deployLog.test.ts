@@ -4,6 +4,7 @@ import { describe, it } from 'node:test';
 import React, { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { deployDialogCopy, deployFixture, deployLogFixture, type DeployFixtureState, type DeployLogRow } from '@convex/_lib/deploy';
+import { resolutionFixture } from '@convex/_lib/deployClaude';
 import { DeployLogView, deploySteps, workflowLabel, type DeployLogListState } from './DeployLog';
 import { DeployModalContent } from './DeployModal';
 
@@ -234,6 +235,43 @@ describe('DeployModalContent', () => {
         assert.match(render(`${state}-staff`, narrow), /data-testid="deploy-claude"/);
       }
     }
+  });
+
+  it('a failed Mac app release with a plan shows Approve fix in the footer for any staff, Open Deploy fix while the fix is open, and Retry Mac release otherwise', () => {
+    const renderMac = (state: Parameters<typeof resolutionFixture>[0] | null, isPeter = true, narrow = false) =>
+      renderToStaticMarkup(
+        createElement(DeployModalContent, {
+          copy: deployDialogCopy({ ...deployFixture('failed-mac-web-done')!, isPeter, resolution: state ? resolutionFixture(state) : null }, narrow),
+          narrow,
+          busy: false,
+          error: null,
+          onClose: () => undefined,
+          onPrimary: () => undefined,
+          onToggle: () => undefined,
+          onAction: () => undefined,
+          onOpenMilestone: () => undefined,
+        }),
+      );
+    for (const isPeter of [true, false]) {
+      for (const narrow of [false, true]) {
+        const plan = renderMac('plan-ready', isPeter, narrow);
+        assert.match(plan, />TROUBLESHOOT &amp; FIX</);
+        assert.match(plan, /data-claude-state="plan-ready"/);
+        assert.match(plan, />PLAN</);
+        assert.match(plan, />apps\/portal\/next.config.ts</);
+        assert.match(plan, /data-testid="deploy-confirm"[\s\S]*Approve fix/);
+        assert.doesNotMatch(plan, />Retry Mac release</);
+        const open = renderMac('fix-pr', isPeter, narrow);
+        assert.match(open, /href="\?milestone=fixture-fix"/);
+        assert.match(open, /data-testid="deploy-confirm"[\s\S]*Open Deploy fix/);
+        assert.doesNotMatch(open, />Retry Mac release</);
+      }
+    }
+    const offer = renderMac(null);
+    assert.match(offer, /data-claude-state="offer"/);
+    assert.match(offer, /data-testid="deploy-confirm"[\s\S]*Retry Mac release/);
+    assert.doesNotMatch(offer, /Approve fix/);
+    assert.doesNotMatch(renderMac(null, false), /data-testid="deploy-confirm"/);
   });
 
   it('read-only shows the notice and only Close', () => {

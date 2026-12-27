@@ -115,6 +115,31 @@ describe('Troubleshoot & fix on a failed Mac app release', () => {
     assert.equal(deployPanelCopy(mac('diagnosed-transient', false), false)!.card.action, null);
   });
 
+  it('puts Approve fix and Open Deploy fix in the footer for any staff member, and Retry Mac release only for Peter without a plan', () => {
+    for (const isPeter of [true, false]) {
+      const plan = deployDialogCopy(mac('plan-ready', isPeter), true);
+      assert.equal(plan.footer, 'approve', `plan, isPeter ${isPeter}`);
+      assert.deepEqual(plan.primary, { label: 'Approve fix', disabled: false, loading: false });
+      assert.equal(plan.claude?.action?.kind, 'approve');
+      assert.equal(plan.claude?.next, null);
+      const open = deployDialogCopy(mac('fix-pr', isPeter), true);
+      assert.equal(open.footer, 'open-fix', `fix open, isPeter ${isPeter}`);
+      assert.deepEqual(open.primary, { label: 'Open Deploy fix', disabled: false, loading: false });
+      assert.equal(open.fixMilestoneId, 'fixture-fix');
+      assert.equal(open.claude?.fix?.line, 'PR #275 open · Building');
+      assert.equal(open.note, null);
+    }
+    for (const state of [null, 'resolve-queued', 'resolving', 'resolve-failed', 'needs-peter', 'diagnosed-transient'] as const) {
+      const peter = deployDialogCopy(mac(state), false);
+      assert.equal(peter.primary?.label, 'Retry Mac release', `Peter, ${state}`);
+      assert.equal(peter.footer, 'retry', `Peter, ${state}`);
+      assert.equal(peter.fixMilestoneId, null);
+      const staff = deployDialogCopy(mac(state, false), false);
+      assert.equal(staff.primary, null, `staff, ${state}`);
+      assert.equal(staff.footer, null, `staff, ${state}`);
+    }
+  });
+
   it('points a transient outage at Retry Mac release, which stays Peter\'s', () => {
     const peter = deployDialogCopy(mac('diagnosed-transient'), false);
     assert.equal(peter.claude?.state, 'transient');

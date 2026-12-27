@@ -49,6 +49,7 @@ import {
   deployLogFixtureState,
   deployLogRowCopy,
   deployMark,
+  deployPanelCopy,
   deployReportUrl,
   deployRunActive,
   deployTargetFor,
@@ -59,6 +60,7 @@ import {
   shortSha,
   type DeployLogRow,
 } from './deploy';
+import { resolutionFixture } from './deployClaude';
 
 const A = 'a'.repeat(40);
 const B = 'b'.repeat(40);
@@ -594,6 +596,28 @@ describe('counter and button', () => {
     const failed = deployFixture('failed-mac')!.run!;
     assert.equal(failed.failure, 'Notarize failed. Convex and Vercel deployed, so the site is live. The Mac app was not published.');
     assert.deepEqual(failed.steps.map((row) => row.state), ['done', 'done', 'done', 'done', 'failed', 'not-started']);
+  });
+
+  it('on a failed Mac app release, the counter and the row follow the Troubleshoot & fix state', () => {
+    const mac = (state: Parameters<typeof resolutionFixture>[0] | null, isPeter = true) => ({
+      ...deployFixture('failed-mac-web-done')!,
+      isPeter,
+      resolution: state ? resolutionFixture(state) : null,
+    });
+    const plan = deployChipCopy(mac('plan-ready'))!;
+    assert.deepEqual([plan.state, plan.label, plan.button], ['plan-ready', 'Plan ready', null]);
+    const open = deployChipCopy(mac('fix-pr'))!;
+    assert.deepEqual([open.state, open.label, open.button], ['fix-open', 'Deploy fix open', null]);
+    const offer = deployChipCopy(mac(null))!;
+    assert.deepEqual([offer.state, offer.label, offer.button], ['failed', 'Deploy failed', { label: 'Retry', disabled: false }]);
+    assert.equal(deployChipCopy(mac(null, false))!.button, null);
+    // The panel: Approve fix on a plan for any staff, the open Deploy fix while it is open, and Troubleshoot & fix without a plan.
+    for (const isPeter of [true, false]) {
+      assert.equal(deployPanelCopy(mac('plan-ready', isPeter), false)?.card.action?.label, 'Approve fix');
+      assert.equal(deployPanelCopy(mac('fix-pr', isPeter), true)?.card.fix?.name, 'Deploy fix: 37c0fcf');
+      assert.equal(deployPanelCopy(mac('fix-pr', isPeter), true)?.card.action, null);
+      assert.equal(deployPanelCopy(mac(null, isPeter), false)?.card.action?.label, 'Troubleshoot & fix');
+    }
   });
 
   it('falls back to the ready fixture for an unknown state', () => {
