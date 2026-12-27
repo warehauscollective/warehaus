@@ -5,6 +5,7 @@ import {
   AGENT_CONTEXT_RULES,
   RESOURCE_LIMIT,
   buildAgentContext,
+  buildFullAgentContext,
   type AgentContext,
   type AgentContextInput,
   type AgentContextKind,
@@ -88,4 +89,22 @@ export async function readAgentContext(ctx: QueryCtx, args: ReadAgentContextArgs
     protocol: rule.protocol ? DESIGN_SYSTEM_PROTOCOL : undefined,
   };
   return buildAgentContext(input);
+}
+
+/**
+ * The full view for MCP `get_project_context` (GET /api/v1/context) and the
+ * Context tab (ADR-0016, decision 1): the project context as stored, plus the
+ * module's sources, design-system file and untrimmed sections. One indexed
+ * read of the project's context rows and one point read of the project.
+ */
+export async function readFullAgentContext(ctx: QueryCtx, projectId: Id<'projects'>) {
+  const view = await readProjectContext(ctx, projectId);
+  const project = await ctx.db.get(projectId);
+  if (!project) throw new ConvexError('Project not found');
+  const full = buildFullAgentContext({
+    project: { name: project.name, sourceLinks: project.sourceLinks ?? null },
+    projectContext: view,
+    sources: runnerSources(project.sourceLinks),
+  });
+  return { ...view, designSystemUrl: full.designSystem.marked?.url ?? null, ...full };
 }

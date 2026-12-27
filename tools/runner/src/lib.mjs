@@ -751,7 +751,10 @@ export function selectDriver(work) {
 /**
  * Limits on one grilling report, mirrored from the Portal
  * (apps/portal/convex/_lib/grillSession.ts and grillRun.ts) so a bad round is
- * failed here with a clear reason instead of refused there.
+ * failed here with a clear reason instead of refused there. They check the
+ * report only: the prompt's context is trimmed by the Portal (Agent context,
+ * 40k grilling budget, ADR-0016) and the round's question count comes from
+ * the session.
  */
 export const GRILL_LIMITS = Object.freeze({
   questions: 10,
@@ -833,7 +836,7 @@ export function grillPrompt(template, work) {
     history: fenceUntrusted('HISTORY', session.history || 'No rounds yet.'),
     round: String(session.round ?? 1),
     maxRounds: String(session.maxRounds ?? 12),
-    maxQuestions: String(Math.min(session.maxQuestions ?? GRILL_LIMITS.questions, GRILL_LIMITS.questions)),
+    maxQuestions: String(session.maxQuestions ?? GRILL_LIMITS.questions),
     saveRules: isMilestone ? MILESTONE_SAVE_RULES : PROJECT_SAVE_RULES,
     finish: session.finish === true ? GRILL_FINISH_BLOCK : '',
   });

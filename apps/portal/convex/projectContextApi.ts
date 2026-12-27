@@ -3,6 +3,7 @@ import { v } from 'convex/values';
 import type { Id } from './_generated/dataModel';
 import { internalMutation, internalQuery, type MutationCtx, type QueryCtx } from './_generated/server';
 import { contextSourceForToken } from './_lib/projectContext';
+import { readFullAgentContext } from './_lib/agentContextStore';
 import { readProjectContext, writeBrief, writeDecision, writeTerm } from './_lib/projectContextStore';
 
 /**
@@ -25,7 +26,8 @@ export const read = internalQuery({
   args: { projectId: v.id('projects') },
   handler: async (ctx, { projectId }): Promise<ApiResult> => {
     if (!(await visibleProject(ctx, projectId))) return NOT_FOUND;
-    return { status: 200, body: await readProjectContext(ctx, projectId) };
+    // The Agent context module's full view (ADR-0016), as the Context tab reads it.
+    return { status: 200, body: await readFullAgentContext(ctx, projectId) };
   },
 });
 

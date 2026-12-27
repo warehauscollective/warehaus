@@ -275,22 +275,41 @@ function sourceLine(source: RunnerSource): string {
   return `- ${source.name}${tag}: ${source.url}${note}`;
 }
 
+/** The design-system file as the Context tab, MCP and prompts see it (ADR-0016, decision 5). */
+export type DesignSystemView = {
+  /** The marked Figma source link, or null when none is marked. */
+  marked: { name: string; url: string } | null;
+  /** The Figma sources, listed in its place when none is marked. */
+  figma: Array<{ name: string; url: string }>;
+  /** The prompt text of the design-system section. */
+  text: string;
+};
+
 /**
  * ADR-0016, decision 5: the marked source link is the design-system file. With
- * none marked, the Figma sources are listed instead.
+ * none marked, the Figma sources are listed instead. The one rule: prompts,
+ * MCP and the Context tab all read it from here.
  */
+export function designSystemView(
+  links: readonly SourceLink[] | null | undefined,
+  sources: ReadonlyArray<{ kind: string; name: string; url: string }>,
+): DesignSystemView {
+  const marked = (links ?? []).find((link) => link.designSystem === true && link.kind === 'figma');
+  const figma = sources.filter((source) => source.kind === 'figma').map(({ name, url }) => ({ name, url }));
+  if (marked) return { marked: { name: marked.name, url: marked.url }, figma, text: `${marked.name}: ${marked.url}` };
+  const text =
+    figma.length === 0
+      ? 'No design-system file is marked and the project has no Figma source.'
+      : ['No design-system file is marked. The Figma sources:', ...figma.map((source) => `- ${source.name}: ${source.url}`)].join('\n');
+  return { marked: null, figma, text };
+}
+
+/** The design-system section's prompt text. */
 export function designSystemText(
   links: readonly SourceLink[] | null | undefined,
   sources: readonly RunnerSource[],
 ): string {
-  const marked = (links ?? []).find((link) => link.designSystem === true && link.kind === 'figma');
-  if (marked) return `${marked.name}: ${marked.url}`;
-  const figma = sources.filter((source) => source.kind === 'figma');
-  if (figma.length === 0) return 'No design-system file is marked and the project has no Figma source.';
-  return [
-    'No design-system file is marked. The Figma sources:',
-    ...figma.map((source) => `- ${source.name}: ${source.url}`),
-  ].join('\n');
+  return designSystemView(links, sources).text;
 }
 
 function resourceLine(resource: { title: string; url: string | null }): string {
@@ -401,4 +420,40 @@ export function buildAgentContext(input: AgentContextInput): AgentContext {
 /** The sections as one markdown block, for a template's context slot. */
 export function renderAgentContext(context: Pick<AgentContext, 'sections'>): string {
   return context.sections.map((section) => `## ${section.title}\n\n${section.text}`).join('\n\n');
+}
+
+/**
+ * The full view (ADR-0016, decision 1): every project-level section with no
+ * budget and nothing trimmed, for MCP `get_project_context` and the Context
+ * tab. The glossary is alphabetical and decisions newest first, as in a job's
+ * context; there is no milestone, task or protocol.
+ */
+export type FullAgentContextInput = {
+  project: { name: string; sourceLinks?: readonly SourceLink[] | null };
+  projectContext: NonNullable<AgentContextInput['projectContext']>;
+  sources: readonly RunnerSource[];
+};
+
+export type FullAgentContext = {
+  sources: RunnerSource[];
+  designSystem: DesignSystemView;
+  sections: AgentContextSection[];
+};
+
+export function buildFullAgentContext(input: FullAgentContextInput): FullAgentContext {
+  const { projectContext: ctx, sources } = input;
+  const designSystem = designSystemView(input.project.sourceLinks, sources);
+  const texts = new Map<AgentContextSectionKey, string>();
+  const brief = projectBriefText(ctx.brief, 'yes');
+  if (brief) texts.set('projectBrief', brief);
+  if (ctx.terms.length) texts.set('glossary', orderTerms(ctx.terms, '').map(termLine).join('\n'));
+  if (ctx.decisions.length) texts.set('decisions', orderDecisions(ctx.decisions).map(decisionLine).join('\n'));
+  if (sources.length) texts.set('sources', sources.map(sourceLine).join('\n'));
+  texts.set('designSystem', designSystem.text);
+  const sections: AgentContextSection[] = [];
+  for (const key of SECTION_ORDER) {
+    const text = texts.get(key);
+    if (text !== undefined) sections.push({ key, title: SECTION_TITLES[key], text });
+  }
+  return { sources: [...sources], designSystem, sections };
 }

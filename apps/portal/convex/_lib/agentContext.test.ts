@@ -7,7 +7,9 @@ import {
   SECTION_ORDER,
   SHORT_BRIEF_MAX,
   buildAgentContext,
+  buildFullAgentContext,
   designSystemText,
+  designSystemView,
   fitLines,
   namesTerm,
   orderDecisions,
@@ -199,5 +201,52 @@ describe('helpers', () => {
       renderAgentContext({ sections: [{ key: 'task', title: 'Task', text: 'Do it' }] }),
       '## Task\n\nDo it',
     );
+  });
+});
+
+describe('designSystemView', () => {
+  const sources = [
+    { kind: 'doc', name: 'Spec', url: 'https://docs.example.com/spec' },
+    { kind: 'figma', name: 'DS', url: 'https://www.figma.com/design/KEY1/DS' },
+  ];
+
+  it('gives the marked link and the same text as the prompt section', () => {
+    const view = designSystemView(links, sources);
+    assert.deepEqual(view.marked, { name: 'DS', url: 'https://www.figma.com/design/KEY1/DS' });
+    assert.equal(view.text, designSystemText(links, sources as never));
+  });
+
+  it('lists the Figma sources when none is marked', () => {
+    const view = designSystemView([links[0], { ...links[1], designSystem: undefined }], sources);
+    assert.equal(view.marked, null);
+    assert.deepEqual(view.figma, [{ name: 'DS', url: 'https://www.figma.com/design/KEY1/DS' }]);
+    assert.match(view.text, /No design-system file is marked/);
+  });
+});
+
+describe('buildFullAgentContext', () => {
+  const base = input('planning');
+  const full = buildFullAgentContext({
+    project: base.project!,
+    projectContext: {
+      ...base.projectContext!,
+      terms: Array.from({ length: 400 }, (_, i) => ({ term: `Term ${String(i).padStart(3, '0')}`, definition: 'x'.repeat(80) })),
+    },
+    sources: [{ kind: 'figma', name: 'DS', url: 'https://www.figma.com/design/KEY1/DS', main: true }],
+  });
+
+  it('keeps every project section untrimmed, in the fixed order, with no milestone, task or protocol', () => {
+    const keys = full.sections.map((s) => s.key);
+    assert.deepEqual(keys, SECTION_ORDER.filter((key) => keys.includes(key)));
+    for (const key of ['milestone', 'task', 'protocol', 'resources'] as const) assert.equal(keys.includes(key), false);
+    const glossary = full.sections.find((s) => s.key === 'glossary')!;
+    assert.equal(glossary.text.split('\n').length, 400);
+    assert.equal(glossary.text.includes(MORE_HINT), false);
+    assert.ok(full.sections.every((s) => !s.cut && !s.omitted));
+  });
+
+  it('carries the design-system view', () => {
+    assert.equal(full.designSystem.marked?.url, 'https://www.figma.com/design/KEY1/DS');
+    assert.equal(full.sections.find((s) => s.key === 'designSystem')?.text, full.designSystem.text);
   });
 });

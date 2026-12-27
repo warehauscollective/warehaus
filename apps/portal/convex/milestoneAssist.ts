@@ -9,17 +9,16 @@ import {
   ASSIST_FINAL_STATUSES,
   ASSIST_TIMED_OUT_MESSAGE,
   ASSIST_TIMEOUT_MS,
-  GLOSSARY_TERM_LIMIT,
   MODEL_FAILED_MESSAGE,
   assistPrompt,
   assistReadiness,
   assistReadinessMessage,
+  assistFormText,
   authorizeMilestoneAssist,
-  glossaryFromRows,
   parseAssistResult,
   requireBrief,
 } from './_lib/milestoneAssist';
-import { readGlossaryTerms } from './_lib/projectContextStore';
+import { readAgentContext } from './_lib/agentContextStore';
 import { registeredRunners } from './_lib/runnerRegistryStore';
 
 /**
@@ -53,8 +52,9 @@ async function ownJob(ctx: QueryCtx | MutationCtx, jobId: Id<'assistJobs'>): Pro
 
 /**
  * Queues one assist job. Staff only. Checks a runner is ready first: when none
- * is, it throws the message the form shows and inserts nothing. Reads glossary
- * terms (at most 100) through the index; decisions are never read.
+ * is, it throws the message the form shows and inserts nothing. The prompt's
+ * project brief and glossary come from the Agent context module (kind
+ * `assist`, ADR-0016) within its budget; decisions are never sent.
  */
 export const request = mutation({
   args: {
@@ -98,8 +98,12 @@ export const request = mutation({
     const notReady = assistReadinessMessage(assistReadiness(runners, now));
     if (notReady) throw new ConvexError(notReady);
 
-    const rows = await readGlossaryTerms(ctx, args.projectId, GLOSSARY_TERM_LIMIT);
-    const prompt = assistPrompt(args.kind, { name: args.name, brief, glossary: glossaryFromRows(rows) });
+    const context = await readAgentContext(ctx, {
+      kind: 'assist',
+      projectId: args.projectId,
+      formText: assistFormText(args.name, brief),
+    });
+    const prompt = assistPrompt(args.kind, { name: args.name, brief, context: context.sections });
 
     // Keep the table small: this user's finished rows go before a new one is added.
     const mine = await ctx.db
