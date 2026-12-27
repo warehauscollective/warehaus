@@ -12,8 +12,11 @@ import {
   SOURCE_LINK_ORDER_MISMATCH,
   SOURCE_LINK_URL_INVALID,
   SOURCE_LINK_DESIGN_SYSTEM_NOT_FIGMA,
+  DESIGN_SYSTEM_MIGRATED_NAME,
   designSystemLink,
+  figmaFileKey,
   keepDesignSystemMark,
+  migrateDesignSystemUrl,
   markDesignSystemLink,
   mergeSeed,
   moveSourceLink,
@@ -23,7 +26,7 @@ import {
   seedFromNotion,
   type SourceLink,
 } from './sourceLinks';
-import { add, remove, reorder, setDesignSystem, update } from '../projectSourceLinks';
+import { add, migrateDesignSystemUrls, remove, reorder, setDesignSystem, update } from '../projectSourceLinks';
 import { upsertProject } from '../sync/upsert';
 import { PortalAuthError } from './identity';
 import { memoryCtx, type MemoryCtx } from './memoryCtx.testkit';
@@ -383,5 +386,110 @@ describe('runnerSources', () => {
     assert.deepEqual(runnerSources([], 'https://www.figma.com/design/k/m'), [
       { url: 'https://www.figma.com/design/k/m', kind: 'figma', name: 'Milestone Figma' },
     ]);
+  });
+});
+
+describe('figmaFileKey', () => {
+  it('reads the file key of a Figma link', () => {
+    assert.equal(figmaFileKey('https://www.figma.com/design/E9GF/Name?node-id=0-1'), 'E9GF');
+    assert.equal(figmaFileKey('https://figma.com/file/AbC1/Old'), 'AbC1');
+    assert.equal(figmaFileKey('https://www.figma.com/proto/K2'), 'K2');
+    assert.equal(figmaFileKey('https://www.figma.com/design/Main/branch/Br4/Name'), 'Br4');
+  });
+
+  it('is null for anything else', () => {
+    for (const url of ['', 'not a url', 'https://example.com/design/abc', 'https://www.figma.com/files/team', 'https://evilfigma.com/design/abc']) {
+      assert.equal(figmaFileKey(url), null);
+    }
+  });
+});
+
+describe('migrateDesignSystemUrl', () => {
+  const OLD = 'https://www.figma.com/design/KEY1/Portal-Design-System';
+  const ids = () => {
+    let n = 0;
+    return () => `new-${++n}`;
+  };
+
+  it('does nothing without an old value', () => {
+    assert.deepEqual(migrateDesignSystemUrl([link('a')], undefined, ids()), { action: 'none' });
+    assert.deepEqual(migrateDesignSystemUrl([link('a')], '  ', ids()), { action: 'none' });
+  });
+
+  it('marks the Figma link with the same file key', () => {
+    const links = [
+      link('doc', { url: 'https://www.figma.com/design/KEY1/x', kind: 'doc' }),
+      link('a', { url: 'https://www.figma.com/design/OTHER/x', kind: 'figma' }),
+      link('b', { url: 'https://www.figma.com/design/KEY1/Other-Name?node-id=1-2', kind: 'figma' }),
+    ];
+    const result = migrateDesignSystemUrl(links, OLD, ids());
+    assert.equal(result.action, 'marked');
+    if (result.action !== 'marked') return;
+    assert.equal(result.linkId, 'b');
+    assert.deepEqual(result.links.map((l) => l.designSystem ?? null), [null, null, true]);
+  });
+
+  it('adds a marked Figma link when none matches, unmarking nothing else', () => {
+    const result = migrateDesignSystemUrl([link('a', { url: FIGMA, kind: 'figma' })], OLD, ids());
+    assert.equal(result.action, 'added');
+    if (result.action !== 'added') return;
+    assert.deepEqual(result.links[1], { id: 'new-1', url: OLD, kind: 'figma', name: DESIGN_SYSTEM_MIGRATED_NAME, designSystem: true });
+    assert.equal(designSystemLink(result.links)?.id, 'new-1');
+  });
+
+  it('keeps a mark staff already set', () => {
+    const marked = link('m', { url: FIGMA, kind: 'figma', designSystem: true });
+    const same = migrateDesignSystemUrl([marked], 'https://www.figma.com/design/abc/Renamed', ids());
+    assert.deepEqual(same, { action: 'marked', links: [marked], linkId: 'm' });
+
+    const added = migrateDesignSystemUrl([marked], OLD, ids());
+    assert.equal(added.action, 'kept');
+    if (added.action !== 'kept') return;
+    assert.equal(designSystemLink(added.links)?.id, 'm');
+    assert.deepEqual(added.links[1], { id: 'new-1', url: OLD, kind: 'figma', name: DESIGN_SYSTEM_MIGRATED_NAME });
+
+    const existing = link('k', { url: OLD, kind: 'figma' });
+    assert.deepEqual(migrateDesignSystemUrl([marked, existing], OLD, ids()), { action: 'kept', links: [marked, existing], linkId: 'k' });
+  });
+
+  it('leaves a value with no file key, or a full list, alone', () => {
+    assert.deepEqual(migrateDesignSystemUrl([], 'https://example.com/x', ids()), { action: 'invalid' });
+    const full = Array.from({ length: SOURCE_LINK_LIMIT }, (_, i) => link(`l${i}`));
+    assert.deepEqual(migrateDesignSystemUrl(full, OLD, ids()), { action: 'full' });
+  });
+});
+
+describe('migrateDesignSystemUrls', () => {
+  type Report = { dryRun: boolean; scanned: number; wrote: number; projects: { action: string }[]; cursor: string | null; isDone: boolean };
+  const OLD = 'https://www.figma.com/design/KEY1/Portal-Design-System';
+
+  it('reports on a dry run, then moves the old values and clears the field once', async () => {
+    const t = memoryCtx();
+    const matching = project(t, { designSystemUrl: OLD, sourceLinks: [link('a', { url: `${OLD}?node-id=0-1`, kind: 'figma' })] });
+    const empty = project(t, { designSystemUrl: OLD });
+    const invalid = project(t, { designSystemUrl: 'https://example.com/x' });
+    const untouched = project(t, { sourceLinks: [link('z')] });
+
+    const dry = await t.call<Report>(migrateDesignSystemUrls, {});
+    assert.equal(dry.dryRun, true);
+    assert.equal(dry.wrote, 0);
+    assert.deepEqual(dry.projects.map((p) => p.action), ['marked', 'added', 'invalid']);
+    assert.equal(t.row(matching)?.designSystemUrl, OLD);
+    assert.equal(links(t, matching)[0].designSystem, undefined);
+
+    const run = await t.call<Report>(migrateDesignSystemUrls, { apply: true });
+    assert.equal(run.wrote, 2);
+    assert.equal(run.isDone, true);
+    assert.equal(t.row(matching)?.designSystemUrl, undefined);
+    assert.equal(designSystemLink(links(t, matching))?.id, 'a');
+    assert.equal(t.row(empty)?.designSystemUrl, undefined);
+    assert.equal(designSystemLink(links(t, empty))?.url, OLD);
+    assert.equal(t.row(invalid)?.designSystemUrl, 'https://example.com/x');
+    assert.deepEqual(links(t, untouched).map((l) => l.id), ['z']);
+
+    const again = await t.call<Report>(migrateDesignSystemUrls, { apply: true });
+    assert.equal(again.wrote, 0);
+    assert.deepEqual(again.projects.map((p) => p.action), ['invalid']);
+    assert.deepEqual(t.reads.unbounded(), []);
   });
 });

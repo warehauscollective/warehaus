@@ -8,13 +8,14 @@ import {
   SOURCE_LINK_ORDER_MISMATCH,
   keepDesignSystemMark,
   markDesignSystemLink,
+  migrateDesignSystemUrl,
   normalizeSourceLink,
   reorderSourceLinks,
   sameSourceLinks,
   type SourceLink,
 } from './_lib/sourceLinks';
 import type { Doc, Id } from './_generated/dataModel';
-import type { MutationCtx } from './_generated/server';
+import { internalMutation, type MutationCtx } from './_generated/server';
 
 /**
  * Staff edit a project's source links. Each mutation reads the project once,
@@ -107,5 +108,61 @@ export const setDesignSystem = adminMutation({
     const result = markDesignSystemLink(project.sourceLinks ?? [], id);
     if (!result.ok) throw new PortalAuthError(result.error, 'FORBIDDEN');
     return save(ctx, project, result.links);
+  },
+});
+
+const DESIGN_SYSTEM_MIGRATION_PAGE = 50;
+
+/**
+ * One-off: moves each project's old `designSystemUrl` onto its source links
+ * (ADR-0012). The Figma link with the same file key is marked as the design
+ * system file, or a new marked Figma link is added; a link staff already
+ * marked keeps the mark. Then the old field is cleared. A value with no Figma
+ * file key, or a project already holding 20 links, is left alone and reported.
+ *
+ * One page of projects per call; run again with the returned cursor until
+ * `isDone`. Without `apply` it writes nothing and reports what it would do.
+ *
+ * Shared dev first (graceful-mastiff-960):
+ *   npx convex run projectSourceLinks:migrateDesignSystemUrls '{}'
+ *   npx convex run projectSourceLinks:migrateDesignSystemUrls '{"apply":true}'
+ * Production (unique-turtle-383) only after Peter's Deploy to main, by Peter.
+ */
+export const migrateDesignSystemUrls = internalMutation({
+  args: { cursor: v.optional(v.union(v.string(), v.null())), apply: v.optional(v.boolean()) },
+  handler: async (ctx, args) => {
+    const apply = args.apply === true;
+    const page = await ctx.db
+      .query('projects')
+      .paginate({ cursor: args.cursor ?? null, numItems: DESIGN_SYSTEM_MIGRATION_PAGE });
+    const projects: { projectId: Id<'projects'>; name: string; url: string; action: string; linkId?: string }[] = [];
+    let wrote = 0;
+    for (const project of page.page) {
+      const url = project.designSystemUrl;
+      const plan = migrateDesignSystemUrl(project.sourceLinks, url, () => crypto.randomUUID());
+      if (plan.action === 'none') continue;
+      projects.push({
+        projectId: project._id,
+        name: project.name,
+        url: url ?? '',
+        action: plan.action,
+        ...('linkId' in plan ? { linkId: plan.linkId } : {}),
+      });
+      if (!apply || !('links' in plan)) continue;
+      const linksChanged = !sameSourceLinks(project.sourceLinks ?? [], plan.links);
+      await ctx.db.patch(project._id, {
+        ...(linksChanged ? { sourceLinks: plan.links } : {}),
+        designSystemUrl: undefined,
+      });
+      wrote += 1;
+    }
+    return {
+      dryRun: !apply,
+      scanned: page.page.length,
+      projects,
+      wrote,
+      cursor: page.isDone ? null : page.continueCursor,
+      isDone: page.isDone,
+    };
   },
 });

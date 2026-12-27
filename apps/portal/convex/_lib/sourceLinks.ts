@@ -225,3 +225,74 @@ export function runnerSources(
   }
   return out;
 }
+
+/**
+ * The Figma file key of a figma.com link (`/design/<key>`, `/file/<key>`,
+ * `/proto/<key>`, `/board/<key>`; a branch link gives its branch key), or null.
+ */
+export function figmaFileKey(raw: string | null | undefined): string | null {
+  const url = sourceLinkUrl(raw);
+  if (!url) return null;
+  const parsed = new URL(url);
+  const host = parsed.hostname.toLowerCase();
+  if (host !== 'figma.com' && !host.endsWith('.figma.com')) return null;
+  const match = /^\/(?:design|file|proto|board)\/([A-Za-z0-9]+)(?:\/branch\/([A-Za-z0-9]+))?(?:\/|$)/.exec(parsed.pathname);
+  if (!match) return null;
+  return match[2] ?? match[1];
+}
+
+export const DESIGN_SYSTEM_MIGRATED_NAME = 'Design system';
+
+export type DesignSystemMigration =
+  /** The old field is empty: nothing to do. */
+  | { action: 'none' }
+  /** A matching Figma link is marked (or already was); clear the old field. */
+  | { action: 'marked'; links: SourceLink[]; linkId: string }
+  /** A new Figma link holds the old URL, marked; clear the old field. */
+  | { action: 'added'; links: SourceLink[]; linkId: string }
+  /**
+   * Another link is already marked. The old URL is kept as an unmarked Figma
+   * link (added when no link has its file key) and the mark stays; clear the
+   * old field.
+   */
+  | { action: 'kept'; links: SourceLink[]; linkId: string }
+  /** The old URL has no Figma file key: leave everything for staff. */
+  | { action: 'invalid' }
+  /** The list is full, so the old URL cannot be added: leave everything for staff. */
+  | { action: 'full' };
+
+/**
+ * Where a project's old `designSystemUrl` goes in its source links, once.
+ * The first Figma link with the same file key is marked; otherwise a new
+ * Figma link is added and marked. A link staff already marked keeps the mark.
+ */
+export function migrateDesignSystemUrl(
+  links: readonly SourceLink[] | null | undefined,
+  designSystemUrl: string | null | undefined,
+  makeId: () => string,
+): DesignSystemMigration {
+  const url = (designSystemUrl ?? '').trim();
+  if (!url) return { action: 'none' };
+  const key = figmaFileKey(url);
+  const cleanUrl = sourceLinkUrl(url);
+  if (!key || !cleanUrl) return { action: 'invalid' };
+  const current = [...(links ?? [])];
+  const marked = designSystemLink(current);
+  const match = current.find((link) => link.kind === 'figma' && figmaFileKey(link.url) === key) ?? null;
+
+  if (marked && (!match || match.id !== marked.id)) {
+    if (figmaFileKey(marked.url) === key) return { action: 'marked', links: current, linkId: marked.id };
+    if (match) return { action: 'kept', links: current, linkId: match.id };
+    if (current.length >= SOURCE_LINK_LIMIT) return { action: 'full' };
+    const id = makeId();
+    return { action: 'kept', links: [...current, { id, url: cleanUrl, kind: 'figma', name: DESIGN_SYSTEM_MIGRATED_NAME }], linkId: id };
+  }
+  if (match) {
+    const result = markDesignSystemLink(current, match.id);
+    return { action: 'marked', links: result.ok ? result.links : current, linkId: match.id };
+  }
+  if (current.length >= SOURCE_LINK_LIMIT) return { action: 'full' };
+  const id = makeId();
+  const added: SourceLink = { id, url: cleanUrl, kind: 'figma', name: DESIGN_SYSTEM_MIGRATED_NAME, designSystem: true };
+  return { action: 'added', links: [...current.map(unmarked), added], linkId: id };
+}
