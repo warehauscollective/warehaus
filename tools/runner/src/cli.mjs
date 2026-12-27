@@ -9,7 +9,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { findChrome, launchChrome, signIn } from './browser.mjs';
 import {
@@ -19,7 +19,7 @@ import {
   designCheckArgs,
   designCheckPrompt,
   designCheckShots,
-  loadDesignCheckSetup,
+  designCheckSetupPath,
   parseDesignCheckOutput,
   portInUse,
   resultLine,
@@ -34,8 +34,7 @@ import { runInstall, runUninstall } from './install.mjs';
 import { repoTools } from './repo.mjs';
 import { hostedPreviews, previewManager, removePreviewWorktrees } from './preview.mjs';
 import { collectUsageLimits } from './usageLimits.mjs';
-import { BRANCH_PREVIEW, loadRunnerSetup, pickPort, resolveSetup, setupPort } from './runnerSetup.mjs';
-import { parseEnv } from '../../../scripts/preflight-portal-dev.mjs';
+import { BRANCH_PREVIEW, loadRunnerSetup, pickPort, readRunnerSetup, RECIPE_PATH, resolveSetup, runnerSecretsPath, setupPort } from './runnerSetup.mjs';
 import {
   deleteCursorKey,
   deleteKeychainSecret,
@@ -198,15 +197,18 @@ function cloneWithBranch(branch) {
 }
 
 /**
- * The shared dev settings for a preview server: the clone's apps/portal/.env.local,
- * else the environment of this runner's design check setup. Checked by
- * preview:pr's guard before any server starts; never printed.
+ * The Runner setup for a preview: the Setup recipe as committed at `ref` (the
+ * commit the preview runs), the Runner secrets and the old design check file
+ * from this Mac. Reads files only; checked again by the preview manager's
+ * guards before any server starts; never printed.
  */
-function previewSettings(clone) {
-  const envFile = join(clone, 'apps', 'portal', '.env.local');
-  if (existsSync(envFile)) return parseEnv(readFileSync(envFile, 'utf8'));
-  const loaded = loadDesignCheckSetup(runnerHome, `${basename(dirname(clone))}/${basename(clone)}`);
-  return loaded.ok ? loaded.setup.env : null;
+function previewSetup(clone, ref) {
+  const repo = `${basename(dirname(clone))}/${basename(clone)}`;
+  const shown = git(clone, ['show', `${ref}:${RECIPE_PATH.split(sep).join('/')}`]);
+  const secretsPath = runnerSecretsPath(runnerHome, repo);
+  const legacyPath = designCheckSetupPath(runnerHome, repo);
+  const read = (path) => (path && existsSync(path) ? readFileSync(path, 'utf8') : null);
+  return readRunnerSetup({ repo, recipeText: shown.ok ? shown.out : null, secretsText: read(secretsPath), secretsPath, legacyText: read(legacyPath) });
 }
 
 function startPreviews(config) {
@@ -217,7 +219,7 @@ function startPreviews(config) {
     report: (body) => client(config).localPreview(body),
     findRepo: cloneWithBranch,
     buildDirFor: (clone, branch) => tools.worktreeDir(clone, branch),
-    readEnv: previewSettings,
+    readSetup: previewSetup,
     baseEnv: childEnv(process.env, {}),
     processEnv: process.env,
     say,
