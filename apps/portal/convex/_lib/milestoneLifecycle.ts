@@ -59,11 +59,12 @@ import { detailActivitySummary } from './milestoneDetails';
 import { currentIteration } from './milestoneReview';
 import { writeMilestoneActivity } from './milestones';
 import { startPreviewRun } from './previewRun';
+import { mergeInHand } from './shipMergeStore';
 import { assertReviewConvexUrl, previewCleanupAtShipped } from './reviewPreview';
 import { SHIPPED_NEEDS_DONE, STATUS_ACTIVITY, transitionMilestone, type MilestoneStatus, type TransitionFailure } from './milestoneStatus';
 import { loadMilestoneTaskSet } from './milestoneTaskSet';
 import { localPreviewStopPatch, localPreviewStopReason } from './localPreview';
-import { SHIP_MERGED_LOCKED, SHIP_ONLY_PETER, SHIP_RUNNING, hasOpenPull, mergeRunActive } from './shipMerge';
+import { SHIP_MERGED_LOCKED, SHIP_ONLY_PETER, SHIP_RUNNING, hasOpenPull } from './shipMerge';
 
 export type StatusChangeCause = 'set' | 'advance' | 'complete' | 'merge' | 'request_changes' | 'design_check_fail';
 
@@ -212,7 +213,7 @@ export async function changeMilestoneStatus(
   }
   if (!moved.ok) return moved;
   if (!moved.wrote) return moved;
-  if (input.cause !== 'merge' && mergeRunActive(milestone.mergeRunStatus)) {
+  if (input.cause !== 'merge' && (await mergeInHand(ctx, milestone))) {
     return { ok: false, code: 'locked', reason: SHIP_RUNNING };
   }
   if (moved.from === 'Shipped' && milestone.mergedAt != null) {

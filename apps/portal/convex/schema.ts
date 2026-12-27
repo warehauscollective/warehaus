@@ -420,9 +420,15 @@ export default defineSchema({
         was: v.union(v.literal('pass'), v.literal('fixes'), v.literal('pending')),
       }),
     ),
-    /** Preview build for this iteration. Absent once a preview URL is stored. */
+    /**
+     * Preview build phase for this iteration, as the review card shows it.
+     * Absent once a preview URL is stored. The build's attempt and time live
+     * on its `preview_build` Workflow run row (ADR-0014).
+     */
     previewBuild: v.optional(v.union(v.literal('building'), v.literal('failed'))),
+    /** Old (ADR-0014 decision 13): no longer written. Read only for a build from before the Workflow run module; `workflowRuns.clearOldRunFields` clears it, and a later release drops it. */
     previewBuildAttempt: v.optional(v.number()),
+    /** Old, as `previewBuildAttempt`. */
     previewBuildAt: v.optional(v.number()),
     /**
      * Iteration whose Vercel preview the Portal already started on entering
@@ -456,10 +462,14 @@ export default defineSchema({
     /** The squash commit on the default branch, as the merge workflow reported it. Staff only. */
     mergeCommit: v.optional(v.string()),
     /**
+     * Old (ADR-0014 decision 13). A merge run now lives on its `merge`
+     * Workflow run row, and the Portal reads it with `loadMergeRun`. These
+     * fields are written only to finish a merge run dispatched before the
+     * Workflow run module; `workflowRuns.clearOldRunFields` clears them once
+     * that run is over, and a later release drops them and `by_mergeRunStatus`.
+     *
      * Staff only. The merge run Peter started by moving the milestone to Shipped
-     * (ADR-0009, decisions 9 and 10, amendment A4 and A5). The Portal starts the
-     * GitHub merge workflow and the workflow reports back. Absent when no merge
-     * is in hand: cleared when the pull request merges and `mergedAt` is set.
+     * (ADR-0009, decisions 9 and 10, amendment A4 and A5).
      */
     mergeRunStatus: v.optional(v.union(v.literal('dispatching'), v.literal('running'), v.literal('failed'))),
     /** Starts at 1. Retry adds one. A report for an older attempt is ignored. */
@@ -649,7 +659,11 @@ export default defineSchema({
     workflowUrl: v.optional(v.string()),
     /** The version this run's Mac app release takes (`nextMacVersion`). Passed to the workflow. */
     macVersion: v.optional(v.string()),
-    /** Why the Mac app release failed, on runs from before `failureReason`. No longer written. */
+    /**
+     * Old: why the Mac app release failed, on runs from before `failureReason`.
+     * No longer written. `workflowRuns.clearOldRunFields` moves it into
+     * `failureReason` (ADR-0014 decision 13), and a later release drops it.
+     */
     macFailure: v.optional(v.string()),
     /**
      * Why the run failed, one line from the workflow (the first failing test
@@ -1830,6 +1844,11 @@ export default defineSchema({
       ),
     ),
     reason: v.optional(v.string()),
+    /**
+     * The caller's own name for a failure the workflow reported, such as a
+     * merge's `conflict` or `checks`. The module stores it and never reads it.
+     */
+    failureKind: v.optional(v.string()),
   })
     .index('by_status_and_start_deadline', ['status', 'startDeadline'])
     .index('by_status_and_run_deadline', ['status', 'runDeadline'])

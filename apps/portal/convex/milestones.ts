@@ -107,6 +107,7 @@ import {
   planReview,
   requestChangesTarget,
   CHAT_CHANGES_NOTE,
+  previewBuildStamp,
   previewStatusPatch,
   RETRY_WAITS_ON_TOKENS,
   roadmapReviewForAudience,
@@ -127,7 +128,7 @@ import {
 } from './_lib/designApproval';
 import { deployMark, deployPartlyDeployed, deployTargetFor } from './_lib/deploy';
 import { SHIP_ONLY_PETER, shipActorError } from './_lib/shipMerge';
-import { startMergeRun } from './_lib/shipMergeStore';
+import { loadMergeRun, startMergeRun } from './_lib/shipMergeStore';
 import { designGate, milestoneWorkType, taskKind, TASK_KIND_NEEDS_MILESTONE } from './_lib/designGate';
 import { stageForNewMilestoneTask } from './_lib/milestoneTasks';
 import { setTaskKind as writeTaskKind, syncDesignAsk } from './_lib/designGateStore';
@@ -472,7 +473,9 @@ async function toRoadmap(
   /** The project's repository, for the staff Mogbot link. */
   agentRepo: string | null = null,
 ): Promise<MilestoneRoadmapView> {
-  const mergeRun = audience === 'staff' ? mergeRunView(milestone, deployable) : null;
+  // A merge runs only from Ready to Ship, so other statuses read no run.
+  const run = audience === 'staff' && milestone.status === 'Ready to Ship' ? await loadMergeRun(ctx, milestone) : null;
+  const mergeRun = audience === 'staff' ? mergeRunView(milestone, run, deployable) : null;
   // One get, only on a Deploy fix milestone.
   const fixedRun = audience === 'staff' && milestone.deployRunId ? await ctx.db.get(milestone.deployRunId) : null;
   const deployFix = fixedRun
@@ -1332,6 +1335,11 @@ async function staffReview(
   audience: 'staff' | 'client',
 ): Promise<import('./_lib/milestones').MilestoneReviewView | null> {
   if (audience !== 'staff') return null;
+  // Only a preview that is building or failed shows its attempt: one indexed read then.
+  const buildStamp = previewBuildStamp(
+    milestone,
+    milestone.previewBuild ? await latestWorkflowRun(ctx, 'preview_build', milestone._id) : null,
+  );
   const history = await ctx.db
     .query('milestoneReviews')
     .withIndex('by_org_milestone_iteration', (q) => q.eq('orgId', milestone.orgId).eq('milestoneId', milestone._id))
@@ -1375,8 +1383,8 @@ async function staffReview(
         }
       : null,
     previewBuild: milestone.previewBuild ?? null,
-    previewBuildAttempt: milestone.previewBuildAttempt ?? null,
-    previewBuildAt: milestone.previewBuildAt ?? null,
+    previewBuildAttempt: buildStamp.attempt,
+    previewBuildAt: buildStamp.at,
     previewDelete: milestone.previewDelete ?? null,
     previewDeleteAttempt: milestone.previewDeleteAttempt ?? null,
     previewDeleteAt: milestone.previewDeleteAt ?? null,

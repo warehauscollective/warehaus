@@ -259,15 +259,24 @@ export async function startWorkflowRun(ctx: MutationCtx, input: StartInput): Pro
 async function finish(
   ctx: MutationCtx,
   run: WorkflowRun,
-  input: { outcome: WorkflowOutcome; reason?: string; workflowUrl?: string; githubRunId?: number; at: number },
+  input: {
+    outcome: WorkflowOutcome;
+    reason?: string;
+    failureKind?: string;
+    workflowUrl?: string;
+    githubRunId?: number;
+    at: number;
+  },
 ): Promise<WorkflowRun> {
   const reason = cleanWorkflowReason(input.reason);
+  const failureKind = input.outcome === 'failed' ? input.failureKind?.trim().slice(0, 40) || undefined : undefined;
   const workflowUrl = cleanUrl(input.workflowUrl);
   await ctx.db.patch(run._id, {
     status: 'finished',
     outcome: input.outcome,
     finishedAt: input.at,
     ...(reason ? { reason } : {}),
+    ...(failureKind ? { failureKind } : {}),
     ...(workflowUrl && workflowUrl !== run.workflowUrl ? { workflowUrl } : {}),
     ...(input.githubRunId !== undefined && run.githubRunId === undefined ? { githubRunId: input.githubRunId } : {}),
   });
@@ -314,6 +323,8 @@ export type WorkflowReport =
       event: 'finished';
       outcome: 'succeeded' | 'failed' | 'cancelled';
       reason?: string;
+      /** The caller's own name for the failure, stored as given. */
+      failureKind?: string;
       githubRunId?: number;
       workflowUrl?: string;
       at: number;
@@ -359,6 +370,7 @@ export async function reportWorkflowRun(ctx: MutationCtx, report: WorkflowReport
   const finished = await finish(ctx, run, {
     outcome: report.outcome,
     reason: report.reason,
+    ...(report.failureKind ? { failureKind: report.failureKind } : {}),
     workflowUrl: report.workflowUrl,
     githubRunId: report.githubRunId,
     at: report.at,

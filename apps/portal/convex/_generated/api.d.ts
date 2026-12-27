@@ -84,6 +84,7 @@ import type * as _lib_wrappers from "../_lib/wrappers.js";
 import type * as _lib_workflowGithub from "../_lib/workflowGithub.js";
 import type * as _lib_workflowReport from "../_lib/workflowReport.js";
 import type * as _lib_workflowRun from "../_lib/workflowRun.js";
+import type * as _lib_workflowSwitchOver from "../_lib/workflowSwitchOver.js";
 import type * as _lib_writeAuthz from "../_lib/writeAuthz.js";
 import type * as agent from "../agent.js";
 import type * as agentHttp from "../agentHttp.js";
@@ -243,6 +244,7 @@ declare const fullApi: ApiFromModules<{
   "_lib/workflowGithub": typeof _lib_workflowGithub;
   "_lib/workflowReport": typeof _lib_workflowReport;
   "_lib/workflowRun": typeof _lib_workflowRun;
+  "_lib/workflowSwitchOver": typeof _lib_workflowSwitchOver;
   "_lib/writeAuthz": typeof _lib_writeAuthz;
   agent: typeof agent;
   agentHttp: typeof agentHttp;

@@ -7,7 +7,7 @@
  */
 
 import type { Doc } from '../_generated/dataModel';
-import type { MutationCtx } from '../_generated/server';
+import type { MutationCtx, QueryCtx } from '../_generated/server';
 import { closeAsksOnMilestone, openAsk, openAsksOnMilestone } from './askStore';
 import { MILESTONE_ARCHIVED, shippedLockedReason } from './closeout';
 import { DEPLOY_GITHUB_TOKEN_ENV, DEPLOY_REPORT_SECRET_ENV } from './deploy';
@@ -22,6 +22,8 @@ import {
   SHIP_ANOTHER_WAITING,
   SHIP_ONLY_PETER,
   anotherMergeWaiting,
+  clearedLegacyMergeFields,
+  currentMergeRun,
   hasOpenPull,
   mergeAskBody,
   MERGE_WORKFLOW,
@@ -30,8 +32,27 @@ import {
   shipActorError,
   shipPullRef,
   type MergeFailureKind,
+  type MergeRunNow,
 } from './shipMerge';
-import { mergeConcurrencyKey, startWorkflowRun } from './workflowRun';
+import { latestWorkflowRun, mergeConcurrencyKey, startWorkflowRun } from './workflowRun';
+
+/**
+ * The milestone's merge run now (ADR-0014): its latest Workflow run row, or
+ * the old `mergeRun*` fields for a run dispatched before the module. One
+ * indexed read; none on a merged milestone.
+ */
+export async function loadMergeRun(ctx: QueryCtx, milestone: Doc<'milestones'>): Promise<MergeRunNow | null> {
+  if (milestone.mergedAt != null) return null;
+  const row = await latestWorkflowRun(ctx, 'merge', milestone._id);
+  return currentMergeRun(milestone, row);
+}
+
+/** True while a merge run is waiting to start or running. No read on a milestone with no open pull request. */
+export async function mergeInHand(ctx: QueryCtx, milestone: Doc<'milestones'>): Promise<boolean> {
+  if (!hasOpenPull(milestone) && milestone.mergeRunStatus == null) return false;
+  const run = await loadMergeRun(ctx, milestone);
+  return run != null && mergeRunActive(run.status);
+}
 
 /** Both secrets are in place, so a merge run can start and report back (A2). */
 export function shipSetUp(): boolean {
@@ -47,20 +68,21 @@ export async function closeMergeAsks(ctx: MutationCtx, milestone: Doc<'milestone
   return closeAsksOnMilestone(ctx, milestone._id, isMergeAsk);
 }
 
-/** One open Ask on Peter for a failed merge. A second failure adds no second Ask. */
+/** One open Ask on Peter for a failed merge. A second failure adds no second Ask. True when it opened one. */
 export async function openMergeAsk(
   ctx: MutationCtx,
   milestone: Doc<'milestones'>,
   input: { kind: MergeFailureKind; detail?: string | null; workflowUrl?: string | null; at: number },
-): Promise<void> {
+): Promise<boolean> {
   const open = await openAsksOnMilestone(ctx, milestone._id);
-  if (open.some(isMergeAsk)) return;
+  if (open.some(isMergeAsk)) return false;
   await openAsk(ctx, milestone, {
     reason: 'blocked',
     body: mergeAskBody(input.kind, input.detail, input.workflowUrl),
     addedBy: MERGE_ASK_AUTHOR,
     at: input.at,
   });
+  return true;
 }
 
 /**
@@ -101,7 +123,8 @@ export async function startMergeRun(
 ): Promise<MergeRunStart> {
   if (identity.role !== 'Warehaus Staff' || shipActorError(identity.email)) return { ok: false, reason: SHIP_ONLY_PETER };
   if (milestone.archivedAt != null) return { ok: false, reason: MILESTONE_ARCHIVED };
-  if (mergeRunActive(milestone.mergeRunStatus)) return { ok: true, wrote: false, attempt: milestone.mergeRunAttempt ?? 1 };
+  const current = await loadMergeRun(ctx, milestone);
+  if (current && mergeRunActive(current.status)) return { ok: true, wrote: false, attempt: current.attempt };
   if (milestone.status !== 'Ready to Ship') return { ok: false, reason: SHIP_NOT_READY };
   const pull = hasOpenPull(milestone) ? shipPullRef(milestone.prUrl) : null;
   if (!pull) return { ok: false, reason: SHIP_NEEDS_PULL };
@@ -132,21 +155,17 @@ export async function startMergeRun(
       milestone_id: milestone._id,
       title: mergeSquashTitle(milestone.name, pull.number),
     },
-    attempt: (milestone.mergeRunAttempt ?? 0) + 1,
+    attempt: (current?.attempt ?? milestone.mergeRunAttempt ?? 0) + 1,
     at: now,
   });
   if (!started.ok) {
     return { ok: false, reason: started.activeRun.status === 'dispatched' ? SHIP_ANOTHER_WAITING : SHIP_ANOTHER_RUNNING };
   }
   const attempt = started.attempt;
-  await ctx.db.patch(milestone._id, {
-    mergeRunStatus: 'dispatching',
-    mergeRunAttempt: attempt,
-    mergeRunStartedAt: now,
-    mergeRunWorkflowUrl: undefined,
-    mergeRunFailureKind: undefined,
-    mergeRunFailureReason: undefined,
-  });
+  // The run lives on its Workflow run row. A failed run from before the
+  // module leaves its old fields, which this new attempt replaces.
+  const cleared = clearedLegacyMergeFields(milestone);
+  if (cleared) await ctx.db.patch(milestone._id, cleared);
   await closeMergeAsks(ctx, milestone);
   return { ok: true, wrote: true, attempt };
 }

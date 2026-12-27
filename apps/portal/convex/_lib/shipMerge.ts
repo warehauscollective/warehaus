@@ -222,6 +222,105 @@ export function mergeFailureLine(kind: MergeFailureKind | null | undefined): str
   return MERGE_WORKFLOW_FAILED;
 }
 
+/**
+ * The milestone's merge run now (ADR-0014): the Workflow run module's latest
+ * merge row, or, for a run dispatched before the module (decision 13), the
+ * old `mergeRun*` fields until that run ends. Null when no merge is in hand:
+ * no run, a merged pull request, or a run that succeeded.
+ */
+export type MergeRunNow = {
+  status: MergeRunStatus;
+  attempt: number;
+  failureKind?: MergeFailureKind;
+  /** The line staff read on a failed run. */
+  failureReason?: string;
+  workflowUrl?: string;
+  /** True when the run lives on the old milestone fields. */
+  legacy: boolean;
+};
+
+/** The old merge run fields on a milestone, read only for a run from before the module. */
+export type LegacyMergeFields = {
+  mergedAt?: number | null;
+  mergeRunStatus?: MergeRunStatus | null;
+  mergeRunAttempt?: number | null;
+  mergeRunFailureKind?: MergeFailureKind | null;
+  mergeRunFailureReason?: string | null;
+  mergeRunWorkflowUrl?: string | null;
+};
+
+/** The parts of a `workflowRuns` row the merge reads. */
+export type MergeWorkflowRow = {
+  attempt: number;
+  status: 'dispatched' | 'running' | 'finished';
+  outcome?: 'succeeded' | 'failed' | 'cancelled' | 'did_not_start' | 'no_report' | 'timed_out';
+  failureKind?: string;
+  workflowUrl?: string;
+};
+
+/** How a finished module run reads as a merge failure. */
+export function mergeFailureKindOf(row: Pick<MergeWorkflowRow, 'outcome' | 'failureKind'>): MergeFailureKind {
+  if (row.outcome === 'did_not_start') return 'dispatch';
+  if (row.outcome === 'no_report' || row.outcome === 'timed_out') return 'no_report';
+  if (row.outcome === 'failed' && isMergeFailureKind(row.failureKind)) return row.failureKind;
+  return 'workflow';
+}
+
+/**
+ * Picks the merge run in hand. The old fields win only while they hold a run
+ * and no module row has the same or a later attempt.
+ */
+export function currentMergeRun(milestone: LegacyMergeFields, row: MergeWorkflowRow | null): MergeRunNow | null {
+  if (milestone.mergedAt != null) return null;
+  const legacyAttempt = milestone.mergeRunAttempt ?? 0;
+  if (milestone.mergeRunStatus != null && (!row || row.attempt < legacyAttempt)) {
+    return {
+      status: milestone.mergeRunStatus,
+      attempt: milestone.mergeRunAttempt ?? 1,
+      ...(milestone.mergeRunFailureKind ? { failureKind: milestone.mergeRunFailureKind } : {}),
+      ...(milestone.mergeRunFailureReason?.trim() ? { failureReason: milestone.mergeRunFailureReason.trim() } : {}),
+      ...(milestone.mergeRunWorkflowUrl ? { workflowUrl: milestone.mergeRunWorkflowUrl } : {}),
+      legacy: true,
+    };
+  }
+  if (!row) return null;
+  const url = row.workflowUrl ? { workflowUrl: row.workflowUrl } : {};
+  if (row.status === 'dispatched') return { status: 'dispatching', attempt: row.attempt, ...url, legacy: false };
+  if (row.status === 'running') return { status: 'running', attempt: row.attempt, ...url, legacy: false };
+  if (row.outcome === 'succeeded') return null;
+  const kind = mergeFailureKindOf(row);
+  return {
+    status: 'failed',
+    attempt: row.attempt,
+    failureKind: kind,
+    failureReason: mergeFailureLine(kind),
+    ...url,
+    legacy: false,
+  };
+}
+
+/** The old merge run fields a milestone still holds, each set to undefined. Null when it holds none. */
+export function clearedLegacyMergeFields(milestone: {
+  mergeRunStatus?: unknown;
+  mergeRunAttempt?: unknown;
+  mergeRunStartedAt?: unknown;
+  mergeRunWorkflowUrl?: unknown;
+  mergeRunFailureKind?: unknown;
+  mergeRunFailureReason?: unknown;
+}): Partial<Record<keyof typeof milestone, undefined>> | null {
+  const keys = [
+    'mergeRunStatus',
+    'mergeRunAttempt',
+    'mergeRunStartedAt',
+    'mergeRunWorkflowUrl',
+    'mergeRunFailureKind',
+    'mergeRunFailureReason',
+  ] as const;
+  const patch: Partial<Record<(typeof keys)[number], undefined>> = {};
+  for (const key of keys) if (milestone[key] != null) patch[key] = undefined;
+  return Object.keys(patch).length > 0 ? patch : null;
+}
+
 /** The merge run as stored on the milestone. Null when no merge is in hand. */
 export type MergeRunState = {
   status: MergeRunStatus;

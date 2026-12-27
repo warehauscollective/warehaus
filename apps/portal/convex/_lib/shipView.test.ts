@@ -9,7 +9,7 @@ import { describe, it } from 'node:test';
 import { memoryCtx } from './memoryCtx.testkit';
 import { mergeRunView, roadmapViewForAudience, type MilestoneRoadmapView } from './milestones';
 import { seedMilestone, seedOrg, seedProject, seedTask } from './seedRows.testkit';
-import { MERGE_DID_NOT_START, MERGE_NO_REPORT, shipConfirmLead, shipPick, shipPullLabel } from './shipMerge';
+import { MERGE_DID_NOT_START, MERGE_NO_REPORT, currentMergeRun, shipConfirmLead, shipPick, shipPullLabel } from './shipMerge';
 import { listForClientProject, listForProject } from '../milestones';
 
 const REPO = 'warehauscollective/warehaus';
@@ -20,42 +20,79 @@ describe('mergeRunView', () => {
   const ready = { status: 'Ready to Ship' };
 
   it('is null with no merge in hand', () => {
-    assert.equal(mergeRunView(ready, true), null);
-    assert.equal(mergeRunView({ status: 'Shipped' }, true), null);
+    assert.equal(mergeRunView(ready, null, true), null);
+    assert.equal(mergeRunView({ status: 'Shipped' }, null, true), null);
   });
 
   it('reads merging while the run is dispatching or running', () => {
-    assert.deepEqual(mergeRunView({ ...ready, mergeRunStatus: 'dispatching' }, true), { state: 'merging' });
-    assert.deepEqual(mergeRunView({ ...ready, mergeRunStatus: 'running' }, true), { state: 'merging' });
+    assert.deepEqual(mergeRunView(ready, { status: 'dispatching' }, true), { state: 'merging' });
+    assert.deepEqual(mergeRunView(ready, { status: 'running' }, true), { state: 'merging' });
   });
 
   it('shows a failure that is not the branch’s with its reason and the log link', () => {
     assert.deepEqual(
-      mergeRunView({ ...ready, mergeRunStatus: 'failed', mergeRunFailureKind: 'dispatch', mergeRunFailureReason: MERGE_DID_NOT_START, mergeRunWorkflowUrl: LOG }, true),
+      mergeRunView(ready, { status: 'failed', failureKind: 'dispatch', failureReason: MERGE_DID_NOT_START, workflowUrl: LOG }, true),
       { state: 'failed', reason: MERGE_DID_NOT_START, logUrl: LOG },
     );
     // No stored reason: the line for the kind. No log yet: no link.
-    assert.deepEqual(mergeRunView({ ...ready, mergeRunStatus: 'failed', mergeRunFailureKind: 'no_report' }, true), {
+    assert.deepEqual(mergeRunView(ready, { status: 'failed', failureKind: 'no_report' }, true), {
       state: 'failed',
       reason: MERGE_NO_REPORT,
     });
   });
 
   it('drops a log link that is not a web address', () => {
-    const view = mergeRunView({ ...ready, mergeRunStatus: 'failed', mergeRunFailureKind: 'workflow', mergeRunWorkflowUrl: 'javascript:alert(1)' }, true);
+    const view = mergeRunView(ready, { status: 'failed', failureKind: 'workflow', workflowUrl: 'javascript:alert(1)' }, true);
     assert.equal(view?.state, 'failed');
     assert.equal(view && 'logUrl' in view, false);
   });
 
   it('hides a branch fault: the milestone went back to Building with a task', () => {
-    assert.equal(mergeRunView({ status: 'Building', mergeRunStatus: 'failed', mergeRunFailureKind: 'conflict' }, true), null);
-    assert.equal(mergeRunView({ ...ready, mergeRunStatus: 'failed', mergeRunFailureKind: 'checks' }, true), null);
+    assert.equal(mergeRunView({ status: 'Building' }, { status: 'failed', failureKind: 'conflict' }, true), null);
+    assert.equal(mergeRunView(ready, { status: 'failed', failureKind: 'checks' }, true), null);
   });
 
   it('reads merged once the code is on main, until it is deployed', () => {
-    assert.deepEqual(mergeRunView({ status: 'Shipped', mergedAt: 1 }, true), { state: 'merged', deployable: true });
-    assert.deepEqual(mergeRunView({ status: 'Shipped', mergedAt: 1 }, false), { state: 'merged', deployable: false });
-    assert.equal(mergeRunView({ status: 'Shipped', mergedAt: 1, deployFinishedAt: 2 }, true), null);
+    assert.deepEqual(mergeRunView({ status: 'Shipped', mergedAt: 1 }, null, true), { state: 'merged', deployable: true });
+    assert.deepEqual(mergeRunView({ status: 'Shipped', mergedAt: 1 }, null, false), { state: 'merged', deployable: false });
+    assert.equal(mergeRunView({ status: 'Shipped', mergedAt: 1, deployFinishedAt: 2 }, null, true), null);
+  });
+});
+
+describe('currentMergeRun', () => {
+  const row = { attempt: 2, status: 'running' as const, workflowUrl: LOG };
+
+  it('reads the Workflow run row for a run the module started', () => {
+    assert.deepEqual(currentMergeRun({}, row), { status: 'running', attempt: 2, workflowUrl: LOG, legacy: false });
+    assert.deepEqual(currentMergeRun({}, { attempt: 1, status: 'dispatched' }), { status: 'dispatching', attempt: 1, legacy: false });
+    assert.equal(currentMergeRun({}, { attempt: 1, status: 'finished', outcome: 'succeeded' }), null);
+    assert.equal(currentMergeRun({}, null), null);
+  });
+
+  it('names a finished row’s failure from its outcome and stored kind', () => {
+    const failed = (outcome: 'failed' | 'did_not_start' | 'no_report' | 'timed_out' | 'cancelled', failureKind?: string) =>
+      currentMergeRun({}, { attempt: 1, status: 'finished', outcome, ...(failureKind ? { failureKind } : {}) })?.failureKind;
+    assert.equal(failed('failed', 'conflict'), 'conflict');
+    assert.equal(failed('failed', 'capacity'), 'capacity');
+    assert.equal(failed('failed', 'nonsense'), 'workflow');
+    assert.equal(failed('cancelled'), 'workflow');
+    assert.equal(failed('did_not_start'), 'dispatch');
+    assert.equal(failed('no_report'), 'no_report');
+    assert.equal(failed('timed_out'), 'no_report');
+    assert.equal(currentMergeRun({}, { attempt: 1, status: 'finished', outcome: 'did_not_start' })?.failureReason, MERGE_DID_NOT_START);
+  });
+
+  it('finishes a run from before the module on the old fields (ADR-0014 decision 13)', () => {
+    const legacy = { mergeRunStatus: 'running' as const, mergeRunAttempt: 3, mergeRunWorkflowUrl: LOG };
+    assert.deepEqual(currentMergeRun(legacy, null), { status: 'running', attempt: 3, workflowUrl: LOG, legacy: true });
+    // A module row from an earlier attempt does not hide it; one from the same or a later attempt does.
+    assert.equal(currentMergeRun(legacy, row)?.legacy, true);
+    assert.equal(currentMergeRun(legacy, { ...row, attempt: 3 })?.legacy, false);
+  });
+
+  it('is null once the pull request is merged', () => {
+    assert.equal(currentMergeRun({ mergedAt: 1 }, row), null);
+    assert.equal(currentMergeRun({ mergedAt: 1, mergeRunStatus: 'failed' }, null), null);
   });
 });
 

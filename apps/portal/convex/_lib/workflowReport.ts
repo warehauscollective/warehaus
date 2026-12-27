@@ -83,6 +83,8 @@ export type RouteReport = {
   githubRunId?: number;
   workflowUrl?: string;
   reason?: string;
+  /** The caller's own name for a failure, kept on the run row. */
+  failureKind?: string;
   at: number;
 };
 
@@ -115,6 +117,7 @@ export function workflowReportFor(input: RouteReport): WorkflowReport | null {
     event: 'finished',
     outcome: input.event,
     ...(input.reason ? { reason: input.reason } : {}),
+    ...(input.failureKind && input.event === 'failed' ? { failureKind: input.failureKind } : {}),
     ...(input.githubRunId !== undefined ? { githubRunId: input.githubRunId } : {}),
     ...url,
   };

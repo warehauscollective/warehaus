@@ -39,13 +39,16 @@ import {
   applyMergeReport,
   isMergeReportEvent,
   mergeFailureLine,
+  clearedLegacyMergeFields,
+  isMergeFailureKind,
   mergeRunActive,
   mergedByPortalLine,
   shipActorError,
   shipPullRef,
   type MergeFailureKind,
+  type MergeRunNow,
 } from './_lib/shipMerge';
-import { closeMergeAsks, openMergeAsk, postMergedNote, startMergeRun } from './_lib/shipMergeStore';
+import { closeMergeAsks, loadMergeRun, openMergeAsk, postMergedNote, startMergeRun } from './_lib/shipMergeStore';
 import { workflowRunEndedArgs } from './_lib/workflowRun';
 import { adminMutation } from './_lib/wrappers';
 
@@ -66,22 +69,38 @@ function cleanReason(reason: string | undefined): string | undefined {
 }
 
 /**
+ * Marks a run from before the Workflow run module failed on the old milestone
+ * fields (ADR-0014 decision 13). A module run is already finished on its row.
+ */
+async function failLegacyRun(
+  ctx: MutationCtx,
+  milestone: Doc<'milestones'>,
+  run: MergeRunNow,
+  input: { kind: MergeFailureKind; workflowUrl?: string },
+) {
+  if (!run.legacy) return;
+  await ctx.db.patch(milestone._id, {
+    mergeRunStatus: 'failed',
+    mergeRunFailureKind: input.kind,
+    mergeRunFailureReason: mergeFailureLine(input.kind),
+    ...(input.workflowUrl && input.workflowUrl !== milestone.mergeRunWorkflowUrl ? { mergeRunWorkflowUrl: input.workflowUrl } : {}),
+  });
+}
+
+/**
  * A failure that is not the branch's fault (A5): the run is marked failed, the
  * milestone stays Ready to Ship and one Ask opens on Peter with Retry.
  */
 async function failRun(
   ctx: MutationCtx,
   milestone: Doc<'milestones'>,
+  run: MergeRunNow,
   input: { kind: MergeFailureKind; detail?: string; workflowUrl?: string; at: number },
-) {
-  const workflowUrl = input.workflowUrl ?? milestone.mergeRunWorkflowUrl;
-  await ctx.db.patch(milestone._id, {
-    mergeRunStatus: 'failed',
-    mergeRunFailureKind: input.kind,
-    mergeRunFailureReason: mergeFailureLine(input.kind),
-    ...(workflowUrl && workflowUrl !== milestone.mergeRunWorkflowUrl ? { mergeRunWorkflowUrl: workflowUrl } : {}),
-  });
-  await openMergeAsk(ctx, milestone, { kind: input.kind, detail: input.detail, workflowUrl, at: input.at });
+): Promise<boolean> {
+  const workflowUrl = input.workflowUrl ?? run.workflowUrl;
+  await failLegacyRun(ctx, milestone, run, { kind: input.kind, workflowUrl });
+  const asked = await openMergeAsk(ctx, milestone, { kind: input.kind, detail: input.detail, workflowUrl, at: input.at });
+  return run.legacy || asked;
 }
 
 /**
@@ -92,16 +111,12 @@ async function failRun(
 async function sendBackToBuilding(
   ctx: MutationCtx,
   milestone: Doc<'milestones'>,
+  run: MergeRunNow,
   input: { kind: MergeFailureKind; attempt: number; detail?: string; workflowUrl?: string; at: number },
 ) {
   const line = mergeFailureLine(input.kind);
-  const workflowUrl = input.workflowUrl ?? milestone.mergeRunWorkflowUrl;
-  await ctx.db.patch(milestone._id, {
-    mergeRunStatus: 'failed',
-    mergeRunFailureKind: input.kind,
-    mergeRunFailureReason: line,
-    ...(workflowUrl && workflowUrl !== milestone.mergeRunWorkflowUrl ? { mergeRunWorkflowUrl: workflowUrl } : {}),
-  });
+  const workflowUrl = input.workflowUrl ?? run.workflowUrl;
+  await failLegacyRun(ctx, milestone, run, { kind: input.kind, workflowUrl });
   await closeMergeAsks(ctx, milestone);
   const failed = (await ctx.db.get(milestone._id)) ?? milestone;
   await changeMilestoneStatus(ctx, failed, {
@@ -149,33 +164,37 @@ export const workflowRunEnded = internalMutation({
   handler: async (ctx, args) => {
     const milestoneId = ctx.db.normalizeId('milestones', args.subject);
     const milestone = milestoneId ? await ctx.db.get(milestoneId) : null;
-    if (!milestone || milestone.mergeRunAttempt !== args.attempt || !mergeRunActive(milestone.mergeRunStatus)) {
-      return { wrote: false };
-    }
+    if (!milestone) return { wrote: false };
+    // The module has already finished the row, so the run reads failed here.
+    const run = await loadMergeRun(ctx, milestone);
+    if (!run || run.legacy || run.attempt !== args.attempt || run.status !== 'failed') return { wrote: false };
     const kind: MergeFailureKind = args.outcome === 'did_not_start' ? 'dispatch' : 'no_report';
-    await failRun(ctx, milestone, {
+    // The row already reads failed, so the Ask is the one write; a repeat finds it open.
+    const wrote = await failRun(ctx, milestone, run, {
       kind,
       detail: cleanReason(args.reason),
       workflowUrl: cleanWorkflowUrl(args.workflowUrl),
       at: Date.now(),
     });
-    return { wrote: true };
+    return { wrote };
   },
 });
 
 /**
  * The old fixed timer. Nothing schedules it any more: the Workflow run
  * module's deadline sweep ends a run (`workflowRunEnded`). It stays so timers
- * scheduled before the change still find a function, and does what it did.
+ * scheduled before the change still end the run they were set for, which
+ * lives on the old milestone fields (ADR-0014 decision 13).
  */
 export const expire = internalMutation({
   args: { milestoneId: v.id('milestones'), attempt: v.number() },
   handler: async (ctx, args) => {
     const milestone = await ctx.db.get(args.milestoneId);
-    if (!milestone || milestone.mergeRunAttempt !== args.attempt || !mergeRunActive(milestone.mergeRunStatus)) {
+    const run = milestone ? await loadMergeRun(ctx, milestone) : null;
+    if (!milestone || !run || !run.legacy || run.attempt !== args.attempt || !mergeRunActive(run.status)) {
       return { wrote: false };
     }
-    await failRun(ctx, milestone, { kind: 'no_report', at: Date.now() });
+    await failRun(ctx, milestone, run, { kind: 'no_report', at: Date.now() });
     return { wrote: true };
   },
 });
@@ -188,17 +207,15 @@ export const expire = internalMutation({
 async function landMerge(
   ctx: MutationCtx,
   milestone: Doc<'milestones'>,
-  input: { prNumber: number; sha: string; workflowUrl?: string; at: number },
+  input: { prNumber: number; sha: string; at: number },
 ): Promise<boolean> {
-  if (milestone.mergedAt != null && milestone.mergeCommit != null && milestone.mergeRunStatus == null) return false;
+  const legacy = clearedLegacyMergeFields(milestone);
+  if (milestone.mergedAt != null && milestone.mergeCommit != null && !legacy) return false;
+  // The run's log link stays on its Workflow run row; the old fields go.
   await ctx.db.patch(milestone._id, {
     ...(milestone.mergedAt == null ? { mergedAt: input.at } : {}),
     ...(milestone.mergeCommit == null ? { mergeCommit: input.sha } : {}),
-    ...(input.workflowUrl && !milestone.mergeRunWorkflowUrl ? { mergeRunWorkflowUrl: input.workflowUrl } : {}),
-    mergeRunStatus: undefined,
-    mergeRunStartedAt: undefined,
-    mergeRunFailureKind: undefined,
-    mergeRunFailureReason: undefined,
+    ...(legacy ?? {}),
   });
   await closeMergeAsks(ctx, milestone);
   const merged = (await ctx.db.get(milestone._id)) ?? milestone;
@@ -271,13 +288,14 @@ export const report = internalMutation({
     const now = Date.now();
     // The Workflow run module (ADR-0014): a report from an older attempt is
     // logged and ignored, except merged, which always lands.
-    const run = { kind: 'merge' as const, subject: milestone._id, attempt: args.attempt };
-    const gate = await workflowReportGate(ctx, { ...run, event: args.event });
-    const pass = (event: 'started' | 'succeeded' | 'failed', reason?: string) =>
+    const runKey = { kind: 'merge' as const, subject: milestone._id, attempt: args.attempt };
+    const gate = await workflowReportGate(ctx, { ...runKey, event: args.event });
+    const pass = (event: 'started' | 'succeeded' | 'failed', reason?: string, failureKind?: string) =>
       passWorkflowReport(ctx, {
-        ...run,
+        ...runKey,
         event,
         at: now,
+        ...(failureKind ? { failureKind } : {}),
         ...(args.githubRunId !== undefined ? { githubRunId: args.githubRunId } : {}),
         ...(workflowUrl ? { workflowUrl } : {}),
         ...(reason ? { reason } : {}),
@@ -286,31 +304,38 @@ export const report = internalMutation({
     if (args.event === 'merged') {
       const sha = cleanCommitSha(args.sha);
       if (!sha) return refused;
-      const wrote = await landMerge(ctx, milestone, { prNumber: pull.number, sha, workflowUrl, at: now });
+      const wrote = await landMerge(ctx, milestone, { prNumber: pull.number, sha, at: now });
       await pass('succeeded');
       return { ok: true, wrote };
     }
     if (!gate.take) return { ok: true, wrote: false };
-    await pass(args.event === 'started' ? 'started' : 'failed', args.event === 'failed' ? cleanReason(args.reason) : undefined);
-
-    const result = applyMergeReport(
-      milestone.mergeRunStatus ? { status: milestone.mergeRunStatus, attempt: milestone.mergeRunAttempt ?? 1 } : null,
-      { event: args.event, attempt: args.attempt, kind: args.kind },
+    // Read before the report reaches the module row: what the run was when it arrived.
+    const run = await loadMergeRun(ctx, milestone);
+    const failureKind: MergeFailureKind = isMergeFailureKind(args.kind) ? args.kind : 'workflow';
+    const passed = await pass(
+      args.event === 'started' ? 'started' : 'failed',
+      args.event === 'failed' ? cleanReason(args.reason) : undefined,
+      args.event === 'failed' ? failureKind : undefined,
     );
-    if (!result.changed) return { ok: true, wrote: false };
+
+    const result = applyMergeReport(run, { event: args.event, attempt: args.attempt, kind: args.kind });
+    if (!run || !result.changed) return { ok: true, wrote: Boolean(passed?.applied) };
     if (result.outcome === 'running') {
-      await ctx.db.patch(milestone._id, {
-        mergeRunStatus: 'running',
-        ...(workflowUrl ? { mergeRunWorkflowUrl: workflowUrl } : {}),
-      });
+      // A module run is running on its row now. A run from before the module moves on its old fields.
+      if (run.legacy) {
+        await ctx.db.patch(milestone._id, {
+          mergeRunStatus: 'running',
+          ...(workflowUrl ? { mergeRunWorkflowUrl: workflowUrl } : {}),
+        });
+      }
       return { ok: true, wrote: true };
     }
     if (result.outcome !== 'failed') return { ok: true, wrote: false };
     const detail = cleanReason(args.reason);
     if (result.fault === 'branch') {
-      await sendBackToBuilding(ctx, milestone, { kind: result.kind, attempt: args.attempt, detail, workflowUrl, at: now });
+      await sendBackToBuilding(ctx, milestone, run, { kind: result.kind, attempt: args.attempt, detail, workflowUrl, at: now });
     } else {
-      await failRun(ctx, milestone, { kind: result.kind, detail, workflowUrl, at: now });
+      await failRun(ctx, milestone, run, { kind: result.kind, detail, workflowUrl, at: now });
     }
     return { ok: true, wrote: true };
   },
@@ -380,7 +405,7 @@ export const retryShip = adminMutation({
     if (ctx.identity.role !== 'Warehaus Staff' || shipActorError(ctx.identity.email)) fail(SHIP_ONLY_PETER);
     const milestone = await ctx.db.get(args.milestoneId);
     if (!milestone) fail('Milestone not found');
-    if (milestone.mergeRunStatus == null) fail(SHIP_NO_RETRY);
+    if ((await loadMergeRun(ctx, milestone)) == null) fail(SHIP_NO_RETRY);
     const started = await startMergeRun(ctx, milestone, ctx.identity);
     if (!started.ok) fail(started.reason);
     return { ok: true as const, wrote: started.wrote, status: milestone.status, attempt: started.attempt };

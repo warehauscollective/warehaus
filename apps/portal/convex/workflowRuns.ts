@@ -22,7 +22,15 @@ import type { MutationCtx } from './_generated/server';
 import { internalAction, internalMutation, internalQuery } from './_generated/server';
 import { internal } from './_generated/api';
 import { workflowGithub, type WorkflowTokenEnv } from './_lib/workflowGithub';
-import { applyDeadlineCheck, dueWorkflowRuns, failWorkflowDispatch, tokenEnvOf, type WorkflowRun } from './_lib/workflowRun';
+import {
+  applyDeadlineCheck,
+  dueWorkflowRuns,
+  failWorkflowDispatch,
+  latestWorkflowRun,
+  tokenEnvOf,
+  type WorkflowRun,
+} from './_lib/workflowRun';
+import { oldDeployFieldsPatch, oldMilestoneFieldsPlan, type OldRunHold } from './_lib/workflowSwitchOver';
 
 /**
  * Tells the caller that this file finished one of its runs: merge, deploy and
@@ -154,5 +162,88 @@ export const applyCheck = internalMutation({
     const result = await applyDeadlineCheck(ctx, { runId: args.runId, view: args.view, at: Date.now() });
     if (result.finished) await handOff(ctx, result.run);
     return result.finished ? { finished: true } : { finished: false, why: result.why };
+  },
+});
+
+const SWITCH_OVER_PAGE = 50;
+
+/**
+ * One-off, the switch-over (ADR-0014 decision 13): clears the old run fields
+ * once their runs are over (`_lib/workflowSwitchOver.ts`). Milestones keep
+ * the fields of an old merge run that still waits, runs, or failed at Ready
+ * to Ship, and of an old preview build the card still shows; they are listed
+ * under `held`. Deploy runs move `macFailure` into `failureReason`.
+ *
+ * One page of the table per call; run again with the returned cursor until
+ * `isDone`, for `milestones` and then `deployRuns`. Without `apply` it writes
+ * nothing and reports what it would do. Up to two indexed reads per
+ * milestone, and only on one that still holds an old field.
+ *
+ * When a full pass over both tables reports nothing held and nothing left to
+ * clear, the old fields can leave the schema in a later release.
+ *
+ * Shared dev first (graceful-mastiff-960):
+ *   npx convex run workflowRuns:clearOldRunFields '{"table":"milestones"}'
+ *   npx convex run workflowRuns:clearOldRunFields '{"table":"milestones","apply":true}'
+ * Production (unique-turtle-383) only after Peter's Deploy to main, by Peter.
+ */
+export const clearOldRunFields = internalMutation({
+  args: {
+    table: v.union(v.literal('milestones'), v.literal('deployRuns')),
+    cursor: v.optional(v.union(v.string(), v.null())),
+    apply: v.optional(v.boolean()),
+  },
+  handler: async (ctx, args) => {
+    const apply = args.apply === true;
+    const cursor = args.cursor ?? null;
+    const cleared: string[] = [];
+    const held: { id: string; holds: OldRunHold[] }[] = [];
+    let scanned = 0;
+    let isDone: boolean;
+    let continueCursor: string;
+    if (args.table === 'milestones') {
+      const page = await ctx.db.query('milestones').paginate({ cursor, numItems: SWITCH_OVER_PAGE });
+      ({ isDone, continueCursor } = page);
+      scanned = page.page.length;
+      for (const milestone of page.page) {
+        const hasOld =
+          milestone.mergeRunStatus != null ||
+          milestone.mergeRunAttempt != null ||
+          milestone.mergeRunStartedAt != null ||
+          milestone.mergeRunWorkflowUrl != null ||
+          milestone.mergeRunFailureKind != null ||
+          milestone.mergeRunFailureReason != null ||
+          milestone.previewBuildAttempt != null ||
+          milestone.previewBuildAt != null;
+        if (!hasOld) continue;
+        const plan = oldMilestoneFieldsPlan(milestone, {
+          merge: milestone.mergeRunStatus != null ? await latestWorkflowRun(ctx, 'merge', milestone._id) : null,
+          previewBuild: milestone.previewBuild ? await latestWorkflowRun(ctx, 'preview_build', milestone._id) : null,
+        });
+        if (plan.holds.length > 0) held.push({ id: milestone._id, holds: plan.holds });
+        if (!plan.patch) continue;
+        cleared.push(milestone._id);
+        if (apply) await ctx.db.patch(milestone._id, plan.patch);
+      }
+    } else {
+      const page = await ctx.db.query('deployRuns').paginate({ cursor, numItems: SWITCH_OVER_PAGE });
+      ({ isDone, continueCursor } = page);
+      scanned = page.page.length;
+      for (const run of page.page) {
+        const patch = oldDeployFieldsPatch(run);
+        if (!patch) continue;
+        cleared.push(run._id);
+        if (apply) await ctx.db.patch(run._id, patch);
+      }
+    }
+    return {
+      dryRun: !apply,
+      table: args.table,
+      scanned,
+      cleared,
+      held,
+      cursor: isDone ? null : continueCursor,
+      isDone,
+    };
   },
 });
