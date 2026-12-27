@@ -129,4 +129,17 @@ printf "const m = await import('../../../../outside.mjs');\n" > "$TMP/bundle/too
 check "an import from outside the bundle is refused" 1 "far.mjs imports ../../../../outside.mjs" -- \
   node "$CHECK" "$TMP/bundle"
 
+rm "$TMP/bundle/tools/runner/src/far.mjs"
+# npm, as it ships with Node, carries JSDoc type imports that are not runner
+# imports. The runtime's lib/ is skipped; the same line in the runner is not.
+mkdir -p "$TMP/bundle/lib/node_modules/npm/node_modules/undici/lib/web/websocket"
+printf "/** @param {import('./websocket').WebSocket} ws */\n" \
+  > "$TMP/bundle/lib/node_modules/npm/node_modules/undici/lib/web/websocket/util.js"
+check "npm in the runtime's lib/ is not read as runner imports" 0 "Every runner import resolves" -- \
+  node "$CHECK" "$TMP/bundle"
+mkdir -p "$TMP/bundle/tools/runner/node_modules/dep"
+printf "/** @param {import('./websocket').WebSocket} ws */\n" > "$TMP/bundle/tools/runner/node_modules/dep/util.js"
+check "the runner's own node_modules are still checked" 1 "util.js imports ./websocket" -- \
+  node "$CHECK" "$TMP/bundle"
+
 [[ $fails -eq 0 ]] && echo "All bundle-runtime checks passed" || { echo "$fails failed"; exit 1; }
