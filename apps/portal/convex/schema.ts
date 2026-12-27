@@ -1778,4 +1778,58 @@ export default defineSchema({
     html: v.string(),
     createdAt: v.number(),
   }).index('by_createdAt', ['createdAt']),
+
+  /**
+   * One row per attempt of a GitHub workflow the Portal starts: merge,
+   * deploy, preview build or preview backend (ADR-0014). Written only by
+   * `_lib/workflowRun.ts`. A finished row never changes again, so a late
+   * report from an old attempt cannot touch a newer one.
+   *
+   * - `subject` is what the run is for (a milestone or deploy id), and
+   *   `attempt` counts per kind and subject.
+   * - `concurrencyKey` is the caller's one-at-a-time key: no second active
+   *   run starts under the same key.
+   * - `startDeadline` counts from `dispatchedAt`; `runDeadline` from
+   *   `startedAt`, so queue time never eats the run's own limit.
+   */
+  workflowRuns: defineTable({
+    kind: v.union(
+      v.literal('merge'),
+      v.literal('deploy'),
+      v.literal('preview_build'),
+      v.literal('preview_backend'),
+    ),
+    subject: v.string(),
+    attempt: v.number(),
+    concurrencyKey: v.string(),
+    repo: v.string(),
+    workflow: v.string(),
+    ref: v.string(),
+    inputs: v.record(v.string(), v.string()),
+    runWithinMs: v.number(),
+    githubRunId: v.optional(v.number()),
+    workflowUrl: v.optional(v.string()),
+    status: v.union(v.literal('dispatched'), v.literal('running'), v.literal('finished')),
+    dispatchedAt: v.number(),
+    startedAt: v.optional(v.number()),
+    startDeadline: v.number(),
+    runDeadline: v.optional(v.number()),
+    /** Deadline checks in a row where GitHub could not be asked. */
+    checks: v.optional(v.number()),
+    finishedAt: v.optional(v.number()),
+    outcome: v.optional(
+      v.union(
+        v.literal('succeeded'),
+        v.literal('failed'),
+        v.literal('cancelled'),
+        v.literal('did_not_start'),
+        v.literal('timed_out'),
+      ),
+    ),
+    reason: v.optional(v.string()),
+  })
+    .index('by_status_and_start_deadline', ['status', 'startDeadline'])
+    .index('by_status_and_run_deadline', ['status', 'runDeadline'])
+    .index('by_kind_and_subject', ['kind', 'subject', 'attempt'])
+    .index('by_concurrency_key_and_status', ['concurrencyKey', 'status']),
 });

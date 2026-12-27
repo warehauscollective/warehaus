@@ -80,6 +80,8 @@ import type * as _lib_tokenCrypto from "../_lib/tokenCrypto.js";
 import type * as _lib_uploadBlob from "../_lib/uploadBlob.js";
 import type * as _lib_userFacingError from "../_lib/userFacingError.js";
 import type * as _lib_wrappers from "../_lib/wrappers.js";
+import type * as _lib_workflowGithub from "../_lib/workflowGithub.js";
+import type * as _lib_workflowRun from "../_lib/workflowRun.js";
 import type * as _lib_writeAuthz from "../_lib/writeAuthz.js";
 import type * as agent from "../agent.js";
 import type * as agentHttp from "../agentHttp.js";
@@ -154,6 +156,7 @@ import type * as taskPlatform from "../taskPlatform.js";
 import type * as taskResponses from "../taskResponses.js";
 import type * as tasks from "../tasks.js";
 import type * as verificationResend from "../verificationResend.js";
+import type * as workflowRuns from "../workflowRuns.js";
 
 import type {
   ApiFromModules,
@@ -234,6 +237,8 @@ declare const fullApi: ApiFromModules<{
   "_lib/uploadBlob": typeof _lib_uploadBlob;
   "_lib/userFacingError": typeof _lib_userFacingError;
   "_lib/wrappers": typeof _lib_wrappers;
+  "_lib/workflowGithub": typeof _lib_workflowGithub;
+  "_lib/workflowRun": typeof _lib_workflowRun;
   "_lib/writeAuthz": typeof _lib_writeAuthz;
   agent: typeof agent;
   agentHttp: typeof agentHttp;
@@ -308,6 +313,7 @@ declare const fullApi: ApiFromModules<{
   taskResponses: typeof taskResponses;
   tasks: typeof tasks;
   verificationResend: typeof verificationResend;
+  workflowRuns: typeof workflowRuns;
 }>;
 
 /**
