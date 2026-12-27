@@ -261,3 +261,23 @@ export async function syncAssistJob(ctx: MutationCtx, job: Doc<'assistJobs'>, at
   if (job.status === 'queued') await queueJob(ctx, subject, { orgId: job.orgId, at });
   else await dropQueuedJobs(ctx, subject);
 }
+
+/**
+ * An assist job claimed from the queue (protocol 11) is a running row until
+ * its result comes back; this ends it. One bounded, indexed read. Nothing
+ * when the old assist loop took the job, which leaves no run row.
+ */
+export async function endAssistRun(
+  ctx: MutationCtx,
+  assistJobId: Id<'assistJobs'>,
+  status: 'succeeded' | 'failed',
+  at: number,
+): Promise<void> {
+  const rows = await ctx.db
+    .query('agentRuns')
+    .withIndex('by_status_kind_readyAt', (q) => q.eq('status', 'running').eq('kind', 'assist'))
+    .take(QUEUE_KIND_SCAN);
+  for (const row of rows) {
+    if (row.assistJobId === assistJobId) await ctx.db.patch(row._id, { status, endedAt: at, settledAt: at });
+  }
+}

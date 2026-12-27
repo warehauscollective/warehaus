@@ -21,7 +21,7 @@ import {
 } from './_lib/milestoneAssist';
 import { readGlossaryTerms } from './_lib/projectContextStore';
 import { registeredRunners } from './_lib/runnerRegistryStore';
-import { syncAssistJob } from './_lib/runQueue';
+import { endAssistRun, syncAssistJob } from './_lib/runQueue';
 
 /**
  * Milestone form assist (staff only): Improve brief and Generate from Brief.
@@ -226,6 +226,7 @@ export const resultFromRunner = internalMutation({
     const now = Date.now();
     if (typeof args.text === 'string' && args.text.trim()) {
       const parsed = parseAssistResult(job.kind, args.text);
+      await endAssistRun(ctx, jobId, parsed.ok ? 'succeeded' : 'failed', now);
       await ctx.db.patch(
         jobId,
         parsed.ok
@@ -238,6 +239,7 @@ export const resultFromRunner = internalMutation({
     if (typeof args.error === 'string' && args.error.trim()) {
       console.warn(`milestoneAssist: runner ${args.runnerId} failed: ${args.error.slice(0, ASSIST_ERROR_MAX_CHARS)}`);
     }
+    await endAssistRun(ctx, jobId, 'failed', now);
     await ctx.db.patch(jobId, { status: 'failed', error: MODEL_FAILED_MESSAGE, updatedAt: now });
     return { ok: true as const, ignored: false };
   },

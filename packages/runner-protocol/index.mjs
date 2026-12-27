@@ -97,6 +97,12 @@ export const RUNNER_SETUP_PROTOCOL = 10;
  * version, so a runner below this is never handed one.
  */
 export const GRILLING_PROTOCOL = 7;
+/**
+ * The first version that claims from the runner job queue (ADR-0015): the
+ * claim reads queued jobs by kind, and assist jobs come through it. A runner
+ * below it keeps the scanning claim for one release.
+ */
+export const JOB_QUEUE_PROTOCOL = 11;
 export const RUNNER_PROTOCOL_MIN = 2;
 export const RUNNER_PROTOCOL_HEADER = 'x-runner-protocol';
 

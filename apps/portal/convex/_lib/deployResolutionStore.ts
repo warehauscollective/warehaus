@@ -61,7 +61,7 @@ export async function failResolution(ctx: MutationCtx, resolution: Doc<'deployRe
 }
 
 /** The deploy run and project behind a resolution. One that can no longer be diagnosed is failed here and null comes back. */
-async function resolutionRows(ctx: MutationCtx, resolution: Doc<'deployResolutions'>, now: number) {
+export async function resolutionRows(ctx: MutationCtx, resolution: Doc<'deployResolutions'>, now: number) {
   const deploy = await ctx.db.get(resolution.runId);
   const project = await ctx.db.get(resolution.projectId);
   const target = project ? deployTargetFor(project.agentRepo) : null;

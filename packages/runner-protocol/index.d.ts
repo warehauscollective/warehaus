@@ -30,6 +30,7 @@ export declare const GRILLING_PROTOCOL: number;
 export declare const LOCAL_PREVIEW_PROTOCOL: number;
 export declare const USAGE_LIMITS_PROTOCOL: number;
 export declare const RUNNER_SETUP_PROTOCOL: number;
+export declare const JOB_QUEUE_PROTOCOL: number;
 export declare const RUNNER_SETUP_STATUSES: readonly ['ready', 'missing', 'refused'];
 export declare const RUNNER_SETUP_PROBLEMS: readonly ['recipe', 'secrets', 'refused'];
 export declare const RUNNER_SETUP_DESIGN_CHECKS: readonly ['local', 'url', 'branch-preview', 'none'];

@@ -277,6 +277,9 @@ export const agentHttp = httpAction(async (ctx, request) => {
       ...(body.grilling === true ? { grilling: true } : {}),
       ...(body.deployResolve === true ? { deployResolve: true } : {}),
       ...(typeof body.assist === 'boolean' ? { assist: body.assist } : {}),
+      // Protocol 11 (ADR-0015): the claim reads the runner job queue, and the runner may name the agents it drives.
+      protocolVersion,
+      ...(Array.isArray(body.agents) ? { agents: body.agents.filter((agent): agent is string => typeof agent === 'string').slice(0, 4) } : {}),
     });
     const hosted = localPreviews ? { previews: await ctx.runQuery(internal.agent.hostedLocalPreviews, { runnerId }) } : {};
     return json({ ...result, ...stop, ...cleanup, ...hosted }, 200);
