@@ -12,6 +12,7 @@ export declare const RUNNER_PATHS: Readonly<{
   assistClaim: '/agent/assist-claim';
   assistResult: '/agent/assist-result';
   localPreview: '/agent/local-preview';
+  runnerSetup: '/agent/runner-setup';
 }>;
 export declare const RUNNER_APP_RELEASE_PATH: '/agent/app-release';
 export declare const RUNNER_PAIR_QUERY: 'runnerPair';
@@ -28,6 +29,29 @@ export declare const RUN_USAGE_PROTOCOL: number;
 export declare const GRILLING_PROTOCOL: number;
 export declare const LOCAL_PREVIEW_PROTOCOL: number;
 export declare const USAGE_LIMITS_PROTOCOL: number;
+export declare const RUNNER_SETUP_PROTOCOL: number;
+export declare const RUNNER_SETUP_STATUSES: readonly ['ready', 'missing', 'refused'];
+export declare const RUNNER_SETUP_PROBLEMS: readonly ['recipe', 'secrets', 'refused'];
+export declare const RUNNER_SETUP_DESIGN_CHECKS: readonly ['local', 'url', 'branch-preview', 'none'];
+export declare const SETUP_RECIPE_PATH: '.warehaus/runner.json';
+export declare const RUNNER_SETUP_ERROR_MAX: number;
+export declare const RUNNER_SETUP_PATH_MAX: number;
+export declare const RUNNER_SETUP_KEYS_MAX: number;
+export type RunnerSetupDesignCheck = (typeof RUNNER_SETUP_DESIGN_CHECKS)[number];
+/** The setup check for one claimed run's repository (protocol 10). Key names only, never values. */
+export type RunnerSetupReport =
+  | { runId: string; repo: string; status: 'ready'; preview: boolean; designCheck: RunnerSetupDesignCheck; secretsPath?: string }
+  | {
+      runId: string;
+      repo: string;
+      status: 'missing' | 'refused';
+      problem: 'recipe' | 'secrets' | 'refused';
+      error?: string;
+      missing?: string[];
+      secretsPath?: string;
+    };
+export declare function runnerSetupReport(input: unknown): { ok: true; report: RunnerSetupReport } | { ok: false; error: string };
+export declare function setupCheckFrom(read: unknown, context?: { runId?: string; repo?: string; secretsPath?: string }): Record<string, unknown>;
 export declare const USAGE_TOOLS: readonly ['claude', 'cursor'];
 export declare const USAGE_WINDOWS: readonly ['five_hour', 'seven_day'];
 export declare const USAGE_REASON_MAX: number;
@@ -173,6 +197,8 @@ export type RunnerClient = {
   assistResult(input: { jobId: string; text?: string; error?: string }): Promise<Record<string, unknown>>;
   appRelease(): Promise<Record<string, unknown>>;
   unpair(): Promise<Record<string, unknown>>;
+  /** Protocol 10: the setup check for a claimed run's repository. Throws when it is not well formed. */
+  runnerSetup(input: unknown): Promise<Record<string, unknown>>;
   event(input: { runId: string; type: string; summary: string }): Promise<Record<string, unknown>>;
   writeTasks(input: { runId: string; tasks: Array<{ title: string; detail?: string }>; agent?: RunAgent }): Promise<Record<string, unknown>>;
   completeTask(input: {

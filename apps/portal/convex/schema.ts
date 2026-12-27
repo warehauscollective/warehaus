@@ -500,9 +500,9 @@ export default defineSchema({
      * the runner, or Start again. Never timed writes.
      */
     localPreviewState: v.optional(
-      v.union(v.literal('starting'), v.literal('live'), v.literal('stopped'), v.literal('failed')),
+      v.union(v.literal('starting'), v.literal('live'), v.literal('stopped'), v.literal('failed'), v.literal('none')),
     ),
-    /** Why the preview Stopped or Failed. */
+    /** Why the preview Stopped or Failed, or why there is none (no preview in the Setup recipe, or the Runner setup is missing). */
     localPreviewReason: v.optional(v.string()),
     /** The runner that builds the milestone and hosts its preview. */
     localPreviewRunnerId: v.optional(v.string()),
@@ -1082,16 +1082,26 @@ export default defineSchema({
      */
     waitingOn: v.optional(v.id('contacts')),
     /** Why it is an Ask. Set with `open` and kept after it is answered. */
-    reason: v.optional(v.union(v.literal('approval'), v.literal('blocked'), v.literal('design'))),
+    reason: v.optional(v.union(v.literal('approval'), v.literal('blocked'), v.literal('design'), v.literal('setup'))),
     /** The blocked task. Absent on an approval request. */
     taskId: v.optional(v.id('tasks')),
     /** An urgent Ask, such as a Partly deployed Deploy to main. Absent otherwise. */
     urgent: v.optional(v.literal(true)),
+    /**
+     * A setup Ask (`_lib/runnerSetupAsk.ts`): the runner and repository whose
+     * Runner setup is missing. At most one is open per runner and repository.
+     * It lives on the first milestone that waited on it; `setupMilestoneIds`
+     * links every milestone waiting on it, that one included.
+     */
+    setupRunnerId: v.optional(v.string()),
+    setupRepo: v.optional(v.string()),
+    setupMilestoneIds: v.optional(v.array(v.id('milestones'))),
   })
     .index('by_milestone_createdAt', ['milestoneId', 'createdAt'])
     .index('by_open', ['open', 'createdAt'])
     .index('by_waitingOn_open', ['waitingOn', 'open', 'createdAt'])
-    .index('by_milestone_open', ['milestoneId', 'open']),
+    .index('by_milestone_open', ['milestoneId', 'open'])
+    .index('by_setup_open', ['setupRunnerId', 'setupRepo', 'open']),
 
   /**
    * Milestone → Shared Resource. Same org only.

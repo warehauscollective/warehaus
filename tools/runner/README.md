@@ -12,6 +12,8 @@ Staff never use a terminal. Download **Warehaus Portal** from the Portal (Runner
 
 The full staff guide, with the menu, updates, Remove and troubleshooting, is [`FIRST-RUN.md`](FIRST-RUN.md).
 
+**A setup Ask.** When the Portal asks you to fill in a repository's Runner setup, it names the file on your Mac and the keys it is missing. Open that file in any editor, add one `KEY=value` line per key it names, and save. The Ask closes by itself and the waiting preview or design check starts. When it says the repository has no Setup recipe, that file (`.warehaus/runner.json`) is committed in the repository instead: ask for it on the milestone. A worked example, for VISIT App, is [`examples/visit-social.md`](examples/visit-social.md).
+
 Everything below is for developers and maintainers.
 
 ---
@@ -72,8 +74,9 @@ The runner that builds a milestone hosts its local preview on its own Mac, so st
 - **Where.** Each preview runs from its own worktree, `<build worktree>-preview`, detached at `origin/<branch>`. It is never the runner's build folder. On stop the worktree is removed with `git worktree remove`, never forced: one with changes stays, and the log says so.
 - **Ports.** The lowest free port from 3100 up. At most 2 previews run at once. When a third would start, the one that started first stops and is reported Stopped with "Stopped to make room for <milestone>". It waits for Start again; it does not push another out. The rule is `pickEviction` in `src/preview.mjs`.
 - **Updates.** After every push in a task run, the runner fast-forwards the preview worktree (`merge --ff-only` only) and reruns `npm install` only when `package-lock.json` changed. Next hot reloads the rest. Convex function changes show only once the Vercel branch preview has pushed them to shared dev.
-- **Guards.** The same as `npm run preview:pr` (`scripts/preview-pr.mjs`): the server runs `scripts/dev-app.mjs portal` (Next only) against shared dev `graceful-mastiff-960`. A production Convex URL is refused and the preview is reported Failed with the reason. The runner never runs `convex dev`, never pushes Convex functions and never starts a Vercel build.
-- **Settings.** The clone's `apps/portal/.env.local`, else the environment in this runner's design check setup file. Without either the preview fails with "This runner has no shared dev settings for the preview". The Notion token on shared dev is still the production one (the open item in `CLAUDE.md`).
+- **Settings.** The repository's Runner setup (below): the Setup recipe `.warehaus/runner.json` as committed on the milestone branch, and the Runner secrets on this Mac. The runner picks a free port from 3100 and fills it in for `{port}`, runs `install` then `start` in the recipe's `folder`, and the preview is Live once the port answers. For one release the old design check file is read when the setup is missing.
+- **No local preview.** A recipe with `noPreview`, or a setup that is missing, incomplete or refused, reports the state `none` with the reason ("No local preview for this project" on the tile), never Failed, and starts nothing. The setup is read again on every claim, on Start again, and at most once a minute while the Portal lists the preview, so filling it in starts the preview with no rerun. A start that fails later is a Failed preview.
+- **Guards.** Production `unique-turtle-383` is refused for every repository. For `warehauscollective/warehaus` the runner keeps `npm run preview:pr`'s guard (`scripts/preview-pr.mjs`) in code, whatever the recipe says: shared dev `graceful-mastiff-960` only, else the preview is reported Failed with the reason. The runner never runs `convex dev`, never pushes Convex functions and never starts a Vercel build. The Notion token on shared dev is still the production one (the open item in `CLAUDE.md`).
 - **Reports.** `POST /agent/local-preview` with Starting, Live (with the port, once it answers), Stopped or Failed (with the reason), and only when the state changes. A preview the Portal already stopped is not reported again, so its reason stays. There are no timed writes.
 
 To follow a branch by hand instead, `npm run preview:pr -- <branch> --follow` checks origin about every 60 seconds, fast-forwards, and reruns `npm install` only when `package-lock.json` changed.
@@ -209,15 +212,45 @@ The Product Design Lead check (protocol 6, decision 0021). The Portal hands it o
 
 The build and the browser are stopped when the check ends, however it ends. The screenshots stay in the worktree under `.runner/design-check/` until the next check.
 
-### Setup file
+### Runner setup
 
-One file per repository on the runner's machine, readable by its user only:
+The check reads the repository's Runner setup (`src/runnerSetup.mjs`), the same one the local preview will read. It has two halves:
+
+- The **Setup recipe**, `.warehaus/runner.json` at the repository root, read from the milestone branch. It holds nothing secret:
+
+  ```json
+  {
+    "folder": "apps/web",
+    "install": "bun install",
+    "start": "bun run dev --port {port}",
+    "url": "http://127.0.0.1:{port}/",
+    "env": { "NEXT_PUBLIC_API_URL": "https://api.example.test" },
+    "secrets": ["SUPABASE_SERVICE_ROLE_KEY", "DESIGN_CHECK_EMAIL", "DESIGN_CHECK_PASSWORD"],
+    "designCheck": { "port": 3110, "signInPath": "/api/auth/sign-in/email", "themeStorage": "warehaus-theme" },
+    "noPreview": false
+  }
+  ```
+
+  `install` and `start` run in `folder` (default the root), split on spaces, with no shell. The runner picks the port and puts it wherever `{port}` appears, in `start`, `url` and env values, and passes `PORT` and `PORTAL_PORT`. `url` is a local address with `{port}`. `secrets` lists key names only. `designCheck.port` pins the check's port (the Portal's sign-in trusts 3110 only); without it the check takes a free port from 3200. With `"noPreview": true` there is no start or URL, and the check uses `designCheck.url`: a fixed address, or `"branch-preview"` for the link the Portal stores on the milestone (not built yet: the check ends as could not run). Unknown fields are refused. A commented example for another project, VISIT App (`thevisitapp/visit-social`: Bun, Expo and Next, no Convex), is [`examples/visit-social.md`](examples/visit-social.md).
+- The **Runner secrets**, `~/warehaus-runner/setup/<owner>/<name>.env` on the runner Mac, readable by its user only, one `KEY=value` line per key the recipe names. `DESIGN_CHECK_EMAIL` and `DESIGN_CHECK_PASSWORD` (both or neither) are a staff user on shared dev for the check to sign in as; they never go into the app's environment.
+
+A setup that names production `unique-turtle-383` anywhere is refused, for every repository. For `warehauscollective/warehaus` the runner also keeps the shared dev only guard in code: every Convex value must be shared dev `graceful-mastiff-960`, the preview needs `CONVEX_DEPLOYMENT` and `NEXT_PUBLIC_CONVEX_URL` on shared dev, and its design check URL can only be `"branch-preview"`.
+
+This repository's own recipe, `.warehaus/runner.json`, holds only the public shared dev values the Portal's Next app reads (`CONVEX_DEPLOYMENT`, `NEXT_PUBLIC_CONVEX_URL`, `NEXT_PUBLIC_CONVEX_SITE_URL`; the auth secret lives on the Convex deployment, not in Next). It names no secrets, so a fresh runner clone previews with no Runner secrets file and nobody copies `apps/portal/.env.local`. The design check pins port 3110, the one the Portal's sign-in trusts. For the check to sign in, the host adds `DESIGN_CHECK_EMAIL` and `DESIGN_CHECK_PASSWORD` (a staff user on shared dev) to `~/warehaus-runner/setup/warehauscollective/warehaus.env` once; for one release the old design check file's sign-in is used when those two are not there.
+
+Without a complete Runner setup the check ends as could not run, with "This runner has no Runner setup for the repository".
+
+**Setup check (protocol 10).** After it claims a task, a plan or a design check, the runner reads the milestone's Runner setup from its worktree (files only: nothing is installed or started) and sends the result on `/agent/runner-setup`. When the recipe is missing, a named secret is not filled in, or the setup is refused, the Portal opens the setup Ask on the staff member who hosts the runner: one per runner and repository, naming the repository, the runner, the file's full path and the missing keys, and linking every milestone waiting on it. It also opens on a visual milestone whose recipe says no preview and names no design check URL. The build is never held up. The next check that passes closes the Ask by itself.
+
+#### The old design check file, for one release
+
+When the recipe is missing, or names a secret this Mac does not have, the runner still reads the old file, and says so in the feed:
 
 ```
 ~/warehaus-runner/design-check/<owner>/<name>.env
 ```
 
-It holds the build's environment, the same names as `apps/portal/.env.local` for shared dev, plus the check's own settings. Without the file the check ends as could not run, with "This runner has no design check setup for the repository".
+It holds the build's environment, the same names as `apps/portal/.env.local` for shared dev, plus the check's own settings. The fallback goes in the release after this one.
 
 | Name | Default | What it is |
 |---|---|---|
@@ -244,7 +277,7 @@ Staff read the newest result, with a link to each screenshot, through `milestone
 
 ### Why a check could not run
 
-No setup file, no Chrome, a failed install, the port already in use, a build that did not start, a refused sign-in, or a result Claude did not return or that does not hold together. The reason goes to the feed. Claude's usage limit hands the check back instead: see [Claude's usage limit](#claudes-usage-limit).
+No Runner setup, no Chrome, a failed install, the port already in use, a build that did not start, a refused sign-in, or a result Claude did not return or that does not hold together. The reason goes to the feed. Claude's usage limit hands the check back instead: see [Claude's usage limit](#claudes-usage-limit).
 
 ## The deploy diagnosis
 

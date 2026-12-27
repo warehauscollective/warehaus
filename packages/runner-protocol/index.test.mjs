@@ -38,6 +38,11 @@ import {
   appUpdatePhase,
   APP_UPDATE_REASON_MAX,
   USAGE_LIMITS_PROTOCOL,
+  RUNNER_SETUP_PROTOCOL,
+  RUNNER_SETUP_KEYS_MAX,
+  SETUP_RECIPE_PATH,
+  runnerSetupReport,
+  setupCheckFrom,
   USAGE_REASON_MAX,
   usageLimitsReport,
 } from './index.mjs';
@@ -570,7 +575,7 @@ describe('usage limits (protocol 9)', () => {
   const resetMs = Date.parse(resetIso);
 
   it('bumps the protocol for usage limits', () => {
-    assert.equal(RUNNER_PROTOCOL_VERSION, USAGE_LIMITS_PROTOCOL);
+    assert.ok(RUNNER_PROTOCOL_VERSION >= USAGE_LIMITS_PROTOCOL);
     assert.equal(USAGE_LIMITS_PROTOCOL, 9);
     assert.ok(USAGE_LIMITS_PROTOCOL > LOCAL_PREVIEW_PROTOCOL);
   });
@@ -645,5 +650,93 @@ describe('usage limits (protocol 9)', () => {
     assert.equal('usage' in seen[1].body, false);
     await client.ping({});
     assert.equal('usage' in seen[2].body, false);
+  });
+});
+
+// The contract for the setup check (protocol 10): what the runner sends after
+// it claims a milestone, and what the Portal stores for the setup Ask.
+describe('setup check contract (protocol 10)', () => {
+  const api = (fetch) => runnerClient({ url: 'u', token: 't', runnerId: 'r', fetch });
+  const secretsPath = '/Users/host/warehaus-runner/setup/thevisitapp/visit-social.env';
+
+  it('bumps the protocol and names the route', () => {
+    assert.equal(RUNNER_PROTOCOL_VERSION, RUNNER_SETUP_PROTOCOL);
+    assert.equal(RUNNER_SETUP_PROTOCOL, 10);
+    assert.equal(RUNNER_PATHS.runnerSetup, '/agent/runner-setup');
+    assert.equal(SETUP_RECIPE_PATH, '.warehaus/runner.json');
+  });
+
+  it('sends a ready setup with its preview and design check', async () => {
+    const { seen, fetch } = recorder();
+    await api(fetch).runnerSetup({ runId: 'run1', repo: 'WarehausCollective/Warehaus', status: 'ready', preview: true, designCheck: 'local', secretsPath });
+    assert.equal(seen[0].url, `u${RUNNER_PATHS.runnerSetup}`);
+    assert.equal(seen[0].init.headers[RUNNER_PROTOCOL_HEADER], String(RUNNER_PROTOCOL_VERSION));
+    assert.deepEqual(seen[0].body, { runId: 'run1', repo: 'warehauscollective/warehaus', status: 'ready', preview: true, designCheck: 'local', secretsPath });
+  });
+
+  it('names the missing keys and the file, never a value', () => {
+    const checked = runnerSetupReport({
+      runId: 'run1',
+      repo: 'thevisitapp/visit-social',
+      status: 'missing',
+      problem: 'secrets',
+      error: 'The Runner secrets are missing EXPO_TOKEN, SUPABASE_KEY',
+      missing: ['EXPO_TOKEN', 'SUPABASE_KEY', 'SUPABASE_KEY', 'not a key=value'],
+      secretsPath,
+      value: 'secret',
+    });
+    assert.equal(checked.ok, true);
+    assert.deepEqual(checked.report, {
+      runId: 'run1',
+      repo: 'thevisitapp/visit-social',
+      status: 'missing',
+      secretsPath,
+      problem: 'secrets',
+      error: 'The Runner secrets are missing EXPO_TOKEN, SUPABASE_KEY',
+      missing: ['EXPO_TOKEN', 'SUPABASE_KEY'],
+    });
+  });
+
+  it('keeps at most the key limit', () => {
+    const missing = Array.from({ length: RUNNER_SETUP_KEYS_MAX + 5 }, (_, i) => `KEY_${i}`);
+    const checked = runnerSetupReport({ runId: 'r', repo: 'a/b', status: 'missing', problem: 'secrets', missing, secretsPath });
+    assert.equal(checked.report.missing.length, RUNNER_SETUP_KEYS_MAX);
+  });
+
+  it('refuses reports that cannot raise a useful Ask', () => {
+    const bad = [
+      null,
+      { repo: 'a/b', status: 'ready' },
+      { runId: 'r', repo: 'not a repo', status: 'ready' },
+      { runId: 'r', repo: 'a/b', status: 'broken' },
+      { runId: 'r', repo: 'a/b', status: 'missing' },
+      { runId: 'r', repo: 'a/b', status: 'missing', problem: 'secrets', missing: [], secretsPath },
+      { runId: 'r', repo: 'a/b', status: 'missing', problem: 'secrets', missing: ['KEY'] },
+      { runId: 'r', repo: 'a/b', status: 'refused' },
+    ];
+    for (const input of bad) assert.equal(runnerSetupReport(input).ok, false, JSON.stringify(input));
+  });
+
+  it('a refused setup carries its reason; an unknown design check reads as none', () => {
+    const refused = runnerSetupReport({ runId: 'r', repo: 'a/b', status: 'refused', error: 'The Runner secrets name production unique-turtle-383 in CONVEX_URL' });
+    assert.deepEqual(refused.report, { runId: 'r', repo: 'a/b', status: 'refused', problem: 'refused', error: 'The Runner secrets name production unique-turtle-383 in CONVEX_URL' });
+    const ready = runnerSetupReport({ runId: 'r', repo: 'a/b', status: 'ready', designCheck: 'somewhere' });
+    assert.deepEqual(ready.report, { runId: 'r', repo: 'a/b', status: 'ready', preview: false, designCheck: 'none' });
+  });
+
+  it('turns what readRunnerSetup returned into a report', () => {
+    const ok = setupCheckFrom({ ok: true, source: 'recipe', setup: { preview: false, designCheck: { kind: 'branch-preview', email: 'x', password: 'y' } } }, { runId: 'r', repo: 'a/b', secretsPath });
+    assert.deepEqual(runnerSetupReport(ok).report, { runId: 'r', repo: 'a/b', status: 'ready', secretsPath, preview: false, designCheck: 'branch-preview' });
+    assert.ok(!JSON.stringify(runnerSetupReport(ok).report).includes('"y"'));
+    const recipe = setupCheckFrom({ ok: false, problem: 'recipe', error: 'No recipe', missing: [], secretsPath }, { runId: 'r', repo: 'a/b' });
+    assert.deepEqual(runnerSetupReport(recipe).report, { runId: 'r', repo: 'a/b', status: 'missing', secretsPath, problem: 'recipe', error: 'No recipe' });
+    const refused = setupCheckFrom({ ok: false, problem: 'refused', error: 'Bad recipe', missing: [], secretsPath }, { runId: 'r', repo: 'a/b' });
+    assert.equal(runnerSetupReport(refused).report.status, 'refused');
+  });
+
+  it('throws before sending a report that is not well formed', () => {
+    const { seen, fetch } = recorder();
+    assert.throws(() => api(fetch).runnerSetup({ runId: 'r', repo: 'a/b', status: 'missing' }));
+    assert.equal(seen.length, 0);
   });
 });

@@ -85,7 +85,7 @@ describe('local preview view', () => {
 
   it('is dimmed outside Building and Ready to Ship, whatever the state', () => {
     for (const status of ['Idea', 'Planning', 'Awaiting Go', 'Shipped', 'Parked']) {
-      for (const state of [null, 'starting', 'live', 'stopped', 'failed']) {
+      for (const state of [null, 'starting', 'live', 'stopped', 'failed', 'none']) {
         const view = localPreviewView({ status, state, url: 'http://localhost:3101/', host: 'studio-mini', branch, source: 'runner' });
         assert.deepEqual(view, { mode: 'dimmed', href: null, hostNote: null, command: null, reason: null }, `${status} ${state}`);
       }
@@ -124,6 +124,16 @@ describe('local preview view', () => {
           reason: 'Oldest preview stopped',
         });
       }
+    });
+
+    it(`${status}: None shows no local preview, with the reason, never Failed`, () => {
+      assert.deepEqual(localPreviewView({ status, state: 'none', reason: 'The Runner setup is missing', host: 'studio-mini', branch, url: 'http://localhost:3101/', source: 'runner' }), {
+        mode: 'none',
+        href: null,
+        hostNote,
+        command: null,
+        reason: 'The Runner setup is missing',
+      });
     });
 
     it(`${status}: no state falls back to the default link and the command`, () => {
