@@ -238,6 +238,8 @@ This repository's own recipe, `.warehaus/runner.json`, holds only the public sha
 
 Without a complete Runner setup the check ends as could not run, with "This runner has no Runner setup for the repository".
 
+**Setup check (protocol 10).** After it claims a task, a plan or a design check, the runner reads the milestone's Runner setup from its worktree (files only: nothing is installed or started) and sends the result on `/agent/runner-setup`. When the recipe is missing, a named secret is not filled in, or the setup is refused, the Portal opens the setup Ask on the staff member who hosts the runner: one per runner and repository, naming the repository, the runner, the file's full path and the missing keys, and linking every milestone waiting on it. It also opens on a visual milestone whose recipe says no preview and names no design check URL. The build is never held up. The next check that passes closes the Ask by itself.
+
 #### The old design check file, for one release
 
 When the recipe is missing, or names a secret this Mac does not have, the runner still reads the old file, and says so in the feed:

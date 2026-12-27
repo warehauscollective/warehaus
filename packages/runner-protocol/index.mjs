@@ -25,6 +25,8 @@ export const RUNNER_PATHS = Object.freeze({
   assistResult: '/agent/assist-result',
   // Protocol 8: the state of a milestone's automatic local preview, sent only when it changes.
   localPreview: '/agent/local-preview',
+  // Protocol 10: the Runner setup check for one claimed milestone's repository. Missing setup opens the setup Ask.
+  runnerSetup: '/agent/runner-setup',
 });
 
 /** The latest runner app build. The app asks between runs, with its runner secret. */
@@ -70,9 +72,13 @@ export const RUNNER_PAIR_PATHS = Object.freeze({
  * limits used by the Claude and Cursor accounts signed in on the runner's Mac,
  * cleaned by `usageLimitsReport`. The Portal stores it on the runner record
  * for the Runner chip's staff-only usage hover.
+ * Version 10 adds the setup check: after it claims a milestone, the runner
+ * reads the repository's Runner setup (files only) and sends the result on
+ * `/agent/runner-setup`, cleaned by `runnerSetupReport`. Missing setup opens
+ * the setup Ask; a later report that passes closes it.
  * Version 2 still works, one run at a time.
  */
-export const RUNNER_PROTOCOL_VERSION = 9;
+export const RUNNER_PROTOCOL_VERSION = 10;
 /** The first version that honours `stop`. The Portal offers Stop run only on a run from such a runner. */
 export const STOP_RUN_PROTOCOL = 5;
 /** The first version that takes a design check. An older runner is never handed one. */
@@ -83,6 +89,8 @@ export const RUN_USAGE_PROTOCOL = 7;
 export const LOCAL_PREVIEW_PROTOCOL = 8;
 /** The first version whose pings carry `usage`. An older runner shows "Update the runner to see usage". */
 export const USAGE_LIMITS_PROTOCOL = 9;
+/** The first version that sends the setup check. An older runner raises no setup Ask. */
+export const RUNNER_SETUP_PROTOCOL = 10;
 /**
  * The first version that can work a grilling turn. Grilling shipped on
  * version 7 and is switched on by `grilling: true` on a claim, not a new
@@ -514,6 +522,94 @@ export function usageLimitsReport(value) {
   return { claude: usageTool(value.claude), cursor: usageTool(value.cursor) };
 }
 
+/**
+ * The setup check (protocol 10). What the runner found when it read one
+ * repository's Runner setup for a claimed milestone: the Setup recipe
+ * (`.warehaus/runner.json`, committed) and the Runner secrets (one file on the
+ * runner Mac). It reads files only and installs or starts nothing.
+ *
+ * - `ready`: the setup is complete. `preview` says whether the recipe has a
+ *   local preview, `designCheck` where the design check looks.
+ * - `missing`: the recipe is not on the branch (`problem: 'recipe'`) or the
+ *   Runner secrets lack keys the recipe names (`problem: 'secrets'`,
+ *   `missing` lists the key names).
+ * - `refused`: the recipe is not valid, a value names production, or the
+ *   Portal guard does not hold. `error` says why.
+ */
+export const RUNNER_SETUP_STATUSES = Object.freeze(['ready', 'missing', 'refused']);
+export const RUNNER_SETUP_PROBLEMS = Object.freeze(['recipe', 'secrets', 'refused']);
+/** Where a ready setup's design check looks: the local preview, a fixed URL, the milestone's branch preview, or nowhere. */
+export const RUNNER_SETUP_DESIGN_CHECKS = Object.freeze(['local', 'url', 'branch-preview', 'none']);
+/** The Setup recipe, relative to the repository root. */
+export const SETUP_RECIPE_PATH = '.warehaus/runner.json';
+export const RUNNER_SETUP_ERROR_MAX = 300;
+export const RUNNER_SETUP_PATH_MAX = 400;
+export const RUNNER_SETUP_KEYS_MAX = 20;
+/** A Runner secrets key name, as the recipe lists it. Never a value. */
+const SECRET_KEY = /^[A-Z][A-Z0-9_]{0,63}$/;
+const REPO_NAME = /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/;
+
+/**
+ * Checks and tidies a setup check report. Both sides use it: the runner
+ * before it sends, the Portal before it stores.
+ *
+ *   { runId, repo, status, problem?, error?, missing?, secretsPath?, preview?, designCheck? }
+ *
+ * `runId` is the claimed run, which names the milestone. `secretsPath` is the
+ * full path of the Runner secrets file on the runner Mac, so the setup Ask can
+ * name the file to fill in. Key names only ever travel, never their values.
+ * Returns `{ ok: true, report }` or `{ ok: false, error }`.
+ */
+export function runnerSetupReport(input) {
+  const fail = (error) => ({ ok: false, error });
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return fail('A setup report is an object');
+  const runId = oneLine(input.runId);
+  if (!runId || runId.length > 100) return fail('A setup report names its run');
+  const repo = oneLine(input.repo);
+  if (!REPO_NAME.test(repo)) return fail('A setup report names its repository as owner/name');
+  if (!RUNNER_SETUP_STATUSES.includes(input.status)) return fail(`The setup status is one of ${RUNNER_SETUP_STATUSES.join(', ')}`);
+  const secretsPath = cutText(oneLine(input.secretsPath), RUNNER_SETUP_PATH_MAX);
+  const base = { runId, repo: repo.toLowerCase(), status: input.status, ...(secretsPath ? { secretsPath } : {}) };
+  if (input.status === 'ready') {
+    const designCheck = RUNNER_SETUP_DESIGN_CHECKS.includes(input.designCheck) ? input.designCheck : 'none';
+    return { ok: true, report: { ...base, preview: input.preview === true, designCheck } };
+  }
+  const problem = input.status === 'refused' ? 'refused' : input.problem;
+  if (!RUNNER_SETUP_PROBLEMS.includes(problem) || (input.status === 'missing' && problem === 'refused')) {
+    return fail('A missing setup says what is missing: recipe or secrets');
+  }
+  const error = cutText(oneLine(input.error), RUNNER_SETUP_ERROR_MAX);
+  if (problem === 'refused' && !error) return fail('A refused setup says why');
+  const missing = problem === 'secrets' ? lines(input.missing, RUNNER_SETUP_KEYS_MAX, 64, (key) => (SECRET_KEY.test(key) ? key : '')) : [];
+  if (problem === 'secrets' && missing.length === 0) return fail('A setup missing secrets names the keys');
+  if (problem === 'secrets' && !secretsPath) return fail('A setup missing secrets names the Runner secrets file');
+  return { ok: true, report: { ...base, problem, ...(error ? { error } : {}), ...(missing.length ? { missing } : {}) } };
+}
+
+/**
+ * The setup check report for what the runner's `readRunnerSetup` returned
+ * (tools/runner/src/runnerSetup.mjs): `{ ok: true, setup }` or
+ * `{ ok: false, problem, error, missing, secretsPath }`. Not yet checked:
+ * the client checks it before it sends.
+ */
+export function setupCheckFrom(read, { runId, repo, secretsPath } = {}) {
+  const path = read?.secretsPath ?? secretsPath ?? '';
+  if (read?.ok) {
+    const kind = read.setup?.designCheck?.kind;
+    return { runId, repo, status: 'ready', preview: read.setup?.preview === true, designCheck: kind, ...(path ? { secretsPath: path } : {}) };
+  }
+  const refused = read?.problem === 'refused';
+  return {
+    runId,
+    repo,
+    status: refused ? 'refused' : 'missing',
+    problem: refused ? 'refused' : read?.problem,
+    error: read?.error ?? '',
+    missing: read?.missing ?? [],
+    ...(path ? { secretsPath: path } : {}),
+  };
+}
+
 /** Only `milestone/<slug>` branches are ever created or pushed. */
 export const MILESTONE_BRANCH = /^milestone\/[a-z0-9][a-z0-9-]{0,47}$/;
 
@@ -620,6 +716,13 @@ export function runnerClient({ url, token, runnerId, fetch: fetchImpl = globalTh
         ...(Number.isInteger(port) ? { port } : {}),
         ...(typeof reason === 'string' && reason ? { reason } : {}),
       }),
+    // Protocol 10: the setup check for a claimed run's repository. Throws when it is not well formed: see runnerSetupReport.
+    // A Portal that predates it answers 404.
+    runnerSetup: (input) => {
+      const checked = runnerSetupReport(input);
+      if (!checked.ok) throw new Error(checked.error);
+      return post(RUNNER_PATHS.runnerSetup, checked.report);
+    },
     // The runner revoking its own registration, for Remove this runner in the app.
     unpair: () => post(RUNNER_PATHS.unpair, {}),
     event: ({ runId, type, summary }) => post(RUNNER_PATHS.events, { runId, type, summary }),

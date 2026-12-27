@@ -45,7 +45,7 @@ import {
   removeSavedConfig,
   runSetup,
 } from './setup.mjs';
-import { DEPLOY_RESOLVE_KIND, DESIGN_CHECK_KIND, GRILLING_KIND, isRunKind, runnerClient, stopRequests } from '../../../packages/runner-protocol/index.mjs';
+import { DEPLOY_RESOLVE_KIND, DESIGN_CHECK_KIND, GRILLING_KIND, isRunKind, runnerClient, setupCheckFrom, stopRequests } from '../../../packages/runner-protocol/index.mjs';
 import {
   agentLabel,
   pickCursorKey,
@@ -325,6 +325,27 @@ function claudeEnv(config, runId, extra = {}) {
   });
 }
 
+/**
+ * The setup check after a claim (protocol 10). Reads the repository's Runner
+ * setup from the milestone's worktree (the Setup recipe on the branch, the
+ * Runner secrets on this Mac), files only: nothing is installed or started.
+ * The Portal opens the setup Ask on this runner's host when it is missing and
+ * closes it when it passes. It never holds up the run: a Portal that predates
+ * it, or any error sending, is only logged. Returns what was read.
+ */
+async function checkSetup(config, work, dir) {
+  const repo = work.milestone?.repo;
+  if (!repo || !dir) return null;
+  const loaded = loadRunnerSetup(runnerHome, repo, dir);
+  if (!loaded.ok) say(`Setup check · ${repo} · ${loaded.error}`);
+  try {
+    await client(config).runnerSetup(setupCheckFrom(loaded, { runId: work.runId, repo, secretsPath: runnerSecretsPath(runnerHome, repo) }));
+  } catch (error) {
+    if (error.status !== 404) say(`Setup check not sent · ${error.message}`);
+  }
+  return loaded;
+}
+
 /** How much of Claude's output the runner keeps, to spot a usage limit at the end. */
 const OUTPUT_TAIL = 8_000;
 
@@ -456,6 +477,7 @@ async function doTask(config, work) {
   const order = String(work.task.order).padStart(2, '0');
   say(`Task ${order} · ${work.task.title} · ${work.milestone.branch} · ${agentLabel(config)}`);
   const dir = ensureWorktree(checkoutFor(work), work.milestone.branch);
+  await checkSetup(config, work, dir);
   const notes = join(dir, '.runner');
   rmSync(join(notes, 'blocked.txt'), { force: true });
   rmSync(join(notes, 'design-done.txt'), { force: true });
@@ -524,6 +546,7 @@ async function doTask(config, work) {
 async function doPlanning(config, work) {
   say(`Planning · ${work.milestone.name} · ${agentLabel(config)}`);
   const dir = ensureWorktree(checkoutFor(work), work.milestone.branch);
+  await checkSetup(config, work, dir);
   const planned = await runClaudePlan(
     config,
     dir,
@@ -708,8 +731,9 @@ async function doDesignCheck(config, work) {
   const commit = git(dir, ['rev-parse', 'HEAD']).out;
 
   // The Runner setup: the recipe from the branch just brought up to date, the secrets from this Mac.
-  const loaded = loadRunnerSetup(runnerHome, work.milestone.repo, dir);
-  if (!loaded.ok) return couldNotRun(loaded.problem === 'refused' ? loaded.error : DESIGN_CHECK_REASONS.noSetup);
+  // Checked again here and sent, so a setup filled in since the claim closes its Ask, and one still missing keeps it open.
+  const loaded = await checkSetup(config, work, dir);
+  if (!loaded?.ok) return couldNotRun(loaded?.problem === 'refused' ? loaded.error : DESIGN_CHECK_REASONS.noSetup);
   if (loaded.source === 'legacy') say('Design check · using the old design check file. Move it to the Setup recipe and Runner secrets.');
   const target = loaded.setup.designCheck;
   if (target.kind === BRANCH_PREVIEW) return couldNotRun(DESIGN_CHECK_REASONS.branchPreview);
