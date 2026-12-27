@@ -513,7 +513,8 @@ export const applyInbound = internalMutation({
         ctx,
         current,
         [{ field: 'stage', stage: stage.stage, pullRequestLink: item.url, allowReviewStage: true }],
-        { actor: 'webhook', actorId: 'github-webhook', at: now },
+        // A merged pull request is a person's merge.
+        { actor: 'webhook', cause: 'person', actorId: 'github-webhook', at: now },
       );
       if (moved.ok && moved.wrote) stageMoves += 1;
     }

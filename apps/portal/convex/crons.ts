@@ -30,7 +30,8 @@ crons.interval(
  * minutes (Stalled), or an older run whose runner went quiet for 30. The sweep
  * runs every 10 minutes, so a stalled run is blocked 15 to 25 minutes after its
  * last sign of life. One indexed read of running runs, at most 25. With no run
- * open it writes nothing.
+ * open it writes nothing. The same tick runs the Milestone reconciler's
+ * backstop sweep: 25 Building milestones by cursor, no write when none moves.
  */
 crons.interval(
   'release-stuck-runs',

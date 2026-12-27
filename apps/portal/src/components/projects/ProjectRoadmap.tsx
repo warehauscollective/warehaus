@@ -239,6 +239,7 @@ export function ProjectRoadmap({
   const approveMilestone = useMutation(api.milestones.approve);
   const approveDesign = useMutation(api.milestones.approveDesign);
   const requestDesignChanges = useMutation(api.milestones.requestDesignChanges);
+  const backToBuilding = useMutation(api.milestones.backToBuilding);
   const setMilestoneStatus = useMutation(api.milestones.setStatus);
   const advanceMilestone = useMutation(api.milestones.advance);
   const setTileLink = useMutation(api.milestones.setTileLink);
@@ -645,6 +646,13 @@ export function ProjectRoadmap({
           taskIds: taskIds as Id<'tasks'>[],
           newTasks,
         });
+      }}
+      onBackToBuilding={async () => {
+        if (fixtures) {
+          patchMilestone(milestone.id, { status: 'Building' });
+          return;
+        }
+        await backToBuilding({ hostSlug, milestoneId: milestone.id as Id<'milestones'> });
       }}
       onSetLink={async (field, url) => {
         if (fixtures) {

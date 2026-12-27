@@ -1,6 +1,7 @@
 import { clientSeesProject, clientSeesTask, isOrgVisibleToClients, toTaskPlatformView } from '@warehaus/portal-sync';
 import { v } from 'convex/values';
 import { isStaff } from './_lib/identity';
+import { isTaskDone } from './_lib/milestoneTaskSet';
 import { linearEnv, serveTasks } from './_lib/taskPlatformRead';
 import { adminMutation, adminQuery, clientQuery } from './_lib/wrappers';
 
@@ -46,7 +47,7 @@ export const listDirectory = adminQuery({
         .collect();
       const openTasks = serveTasks(
         client.taskPlatform,
-        tasks.filter((t) => t.syncHiddenAt == null && !t.isDone),
+        tasks.filter((t) => t.syncHiddenAt == null && !isTaskDone(t)),
       );
       const openTaskCount = openTasks.length;
       const awaitingGoCount = openTasks.filter((t) => t.stage === 'Awaiting Go').length;

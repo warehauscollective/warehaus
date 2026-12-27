@@ -56,6 +56,7 @@ import {
 } from './_lib/milestoneDetails';
 import { loadLinkedTasks, loadMilestoneTaskSet, loadedTask } from './_lib/milestoneTaskSet';
 import { changeMilestoneStatus, type StatusChange } from './_lib/milestoneLifecycle';
+import { backToBuilding as moveBackToBuilding } from './_lib/milestoneReconciler';
 import {
   MILESTONE_ARCHIVED,
   RESTORED_MILESTONE_STATUS,
@@ -974,6 +975,21 @@ export const advance = adminMutation({
       actorName: ctx.identity.name,
       at: Date.now(),
     });
+    if (!moved.ok) fail(moved.reason);
+    return { ok: true as const, wrote: moved.wrote, status: moved.status, previous: moved.from };
+  },
+});
+
+/**
+ * Staff's Back to Building on the Ready to Ship tile (ADR-0013): a Ready to
+ * Ship milestone with open tasks goes back to Building, cause
+ * `request_changes`. No Ask on Peter. Rules in `_lib/milestoneReconciler.ts`.
+ */
+export const backToBuilding = adminMutation({
+  args: { milestoneId: v.id('milestones') },
+  handler: async (ctx, args) => {
+    const milestone = await loadMilestone(ctx, args.milestoneId);
+    const moved = await moveBackToBuilding(ctx, milestone, { actorName: ctx.identity.name, at: Date.now() });
     if (!moved.ok) fail(moved.reason);
     return { ok: true as const, wrote: moved.wrote, status: moved.status, previous: moved.from };
   },
