@@ -201,7 +201,7 @@ export function milestoneFilterResult<T extends MilestoneFilterRow>(
   const matches = filtered
     ? milestones.filter((milestone) => milestoneMatchesFilters(milestone, shown, staff))
     : [...milestones];
-  const groups = groupMilestones(matches, staff);
+  const groups = groupMilestones(matches);
   return {
     options,
     shown,
