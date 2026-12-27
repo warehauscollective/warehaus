@@ -29,6 +29,7 @@ import {
   taskMilestoneGate,
   taskOrigin,
 } from './milestoneTasks';
+import type { MilestoneStatus } from './milestoneStatus';
 import { reviewPreviews } from './previewLink';
 
 const project = { orgId: 'org', projectId: 'project' };
@@ -278,19 +279,32 @@ describe('project page groups', () => {
     { id: 'e', status: 'Parked' as const, approval: 'unreviewed' },
   ];
 
-  it('puts review first for staff and keeps the order inside a group', () => {
-    const groups = groupMilestones(list, true);
+  it('keeps every open milestone in one group in input order, Shipped apart', () => {
+    const groups = groupMilestones(list);
     assert.deepEqual(groups.map((group) => [group.id, group.label, group.milestones.map((item) => item.id)]), [
-      ['review', 'NEEDS YOUR REVIEW', ['b']],
-      ['progress', 'IN PROGRESS', ['a', 'd', 'e']],
+      ['progress', 'IN PROGRESS', ['a', 'b', 'd', 'e']],
       ['shipped', 'SHIPPED', ['c']],
     ]);
   });
 
-  it('never shows a review group to a client, and drops empty groups', () => {
-    const groups = groupMilestones(list.slice(0, 2), false);
-    assert.deepEqual(groups.map((group) => group.id), ['progress']);
-    assert.deepEqual(groupMilestones([], true), []);
+  it('drops empty groups', () => {
+    assert.deepEqual(groupMilestones(list.slice(0, 2)).map((group) => group.id), ['progress']);
+    assert.deepEqual(groupMilestones([]), []);
+  });
+
+  it('never moves a tile when it is approved or changes Status', () => {
+    const ids = (rows: readonly { id: string; status: MilestoneStatus }[]) =>
+      groupMilestones(rows).map((group) => [group.id, group.milestones.map((item) => item.id)]);
+    const created = [
+      { id: 'A', status: 'Building' as MilestoneStatus, approval: 'unreviewed' },
+      { id: 'B', status: 'Ready to Ship' as MilestoneStatus, approval: 'unreviewed' },
+      { id: 'C', status: 'Idea' as MilestoneStatus, approval: 'unreviewed' },
+    ];
+    const approved = created.map((row) => (row.id === 'B' ? { ...row, approval: 'approved' } : row));
+    const aReady = approved.map((row) => (row.id === 'A' ? { ...row, status: 'Ready to Ship' as MilestoneStatus } : row));
+    for (const rows of [created, approved, aReady]) {
+      assert.deepEqual(ids(rows), [['progress', ['A', 'B', 'C']]]);
+    }
   });
 });
 

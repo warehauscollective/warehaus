@@ -439,7 +439,6 @@ function OverlayFrame({ kind, phone }: { kind: ApprovalsOverlay; phone: boolean 
           staff
           isPeter
           fixtures
-          openConfirm
           phone={phone}
           cover
           onOpen={() => undefined}

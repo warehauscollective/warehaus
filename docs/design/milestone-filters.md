@@ -81,7 +81,7 @@ No matches:
 - `No milestones match these filters.`
 - Button: `Clear filters`.
 
-Group labels (as built): `NEEDS YOUR REVIEW · 1`, `IN PROGRESS · 2`, `Done · 1`.
+Group labels (as built): `IN PROGRESS · 3`, `Done · 1`. Open milestones stay in one group in creation order; approval or a Status change never moves a tile.
 
 ## Rules
 

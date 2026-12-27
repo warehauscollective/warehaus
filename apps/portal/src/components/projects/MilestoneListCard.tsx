@@ -16,7 +16,6 @@ import { StatusMenu } from './milestoneDetailsEdit';
 import { useBuildRunState } from './BuildingIndicator';
 import { DesignChangesDialog, type DesignChangesInput } from './DesignChangesDialog';
 import { STATUS_BOX_INSET, STATUS_BOX_RADIUS, STATUS_BUTTON_RADIUS, ShipConfirm, ShipNote, TileStatusControl, shipPlayLock, useMilestoneStatusMoves, useShip } from './MilestoneStatusControl';
-import { APPROVE_CONFIRM_COPY, APPROVE_CONFIRM_TITLE, RECORDING_APPROVAL, SAVING_APPROVAL_COPY } from './MilestoneReview';
 import {
   MilestoneListButton,
   StatusChip,
@@ -140,8 +139,6 @@ function initialTileMenu(preview?: string | null): boolean {
 
 const TILE_LINK_SAVE_ERROR = 'Couldn’t save the link. Nothing changed.';
 
-export const DESIGN_CONFIRM_TITLE = 'Approve the designs for this milestone?';
-export const DESIGN_CONFIRM_COPY = 'Records your approval. Build tasks unlock and the runner starts building them.';
 export const DESIGN_WAITING_NOTE = 'Waiting on design approval';
 
 /** Under the chip once Peter approved: "Designs approved · Peter · Nov 25". */
@@ -169,7 +166,6 @@ export function MilestoneListCard({
   onShip,
   onRetryShip,
   shipPreview = null,
-  openConfirm = false,
   phone = false,
   cover = false,
   stagePreview = null,
@@ -209,8 +205,6 @@ export function MilestoneListCard({
   onRetryShip?: () => void | Promise<unknown>;
   /** Fixture QA. `confirm` opens the ship confirm step. */
   shipPreview?: string | null;
-  /** Fixture QA opens the one confirm without a click. */
-  openConfirm?: boolean;
   /** Fixture phone sheet. The live tile follows the viewport. */
   phone?: boolean;
   /** Board column. Keeps the stacked tile even when the viewport is wide. */
@@ -222,7 +216,6 @@ export function MilestoneListCard({
   /** Fixture QA. `focus` opens the link modal. `error` opens it on the save failure. */
   linkPreview?: string | null;
 }) {
-  const [confirm, setConfirm] = useState(openConfirm);
   const [linkField, setLinkField] = useState<TileLinkField | null>(null);
   const [linkDraft, setLinkDraft] = useState('');
   const [linkError, setLinkError] = useState<string | null>(null);
@@ -241,7 +234,6 @@ export function MilestoneListCard({
   const desktopMenuWasOpen = useRef(false);
   const [deploying, setDeploying] = useState(false);
   const [deployError, setDeployError] = useState<string | null>(null);
-  const [designConfirm, setDesignConfirm] = useState(false);
   const [designChangesOpen, setDesignChangesOpen] = useState(false);
   const [approvingDesign, setApprovingDesign] = useState(false);
   const [backBusy, setBackBusy] = useState(false);
@@ -249,7 +241,6 @@ export function MilestoneListCard({
   const [designError, setDesignError] = useState<string | null>(null);
   useEffect(() => {
     if (!staff || stagePreview !== 'menu') return;
-    setConfirm(false);
     setStageMenuOpen(true);
   }, [staff, stagePreview]);
   useEffect(() => {
@@ -313,25 +304,21 @@ export function MilestoneListCard({
   // Staff see the approval under the chip until build is over.
   const designApproved =
     staff && Boolean(milestone.designApprovedAt) && (DESIGN_APPROVAL_STATUSES as readonly string[]).includes(milestone.status);
+  // Approve designs saves on the first press. Fixtures do nothing.
   const confirmDesign = () => {
-    if (!onApproveDesign) {
-      setDesignConfirm(false);
-      return;
-    }
+    if (fixtures || !onApproveDesign || approvingDesign) return;
     setApprovingDesign(true);
     setDesignError(null);
-    void onApproveDesign().then(() => setDesignConfirm(false)).catch((err) => {
+    void onApproveDesign().catch((err) => {
       setDesignError(userFacingErrorMessage(err, 'Couldn’t save your approval. Nothing changed. Try again.'));
     }).finally(() => setApprovingDesign(false));
   };
+  // Approve saves on the first press. Fixtures do nothing.
   const confirmDeploy = () => {
-    if (fixtures || !milestone.review || !onApprove) {
-      setConfirm(false);
-      return;
-    }
+    if (fixtures || !milestone.review || !onApprove || deploying) return;
     setDeploying(true);
     setDeployError(null);
-    void onApprove(milestone.review.iteration).then(() => setConfirm(false)).catch((err) => {
+    void onApprove(milestone.review.iteration).catch((err) => {
       setDeployError(userFacingErrorMessage(err, 'Couldn’t save your approval. Nothing changed. Try again.'));
     }).finally(() => setDeploying(false));
   };
@@ -436,7 +423,6 @@ export function MilestoneListCard({
   const closeStageMenu = () => setStageMenuOpen(false);
   const toggleMenu = () => {
     if (ship.locked) return;
-    setConfirm(false);
     moves.clearError();
     setStageMenuOpen((current) => !current);
   };
@@ -448,7 +434,6 @@ export function MilestoneListCard({
     if (next === 'Shipped' && next !== moves.shown && ship.open()) return;
     void moves.pick(next).catch(() => undefined);
   };
-  const showDeploy = confirm && !stageMenuOpen;
   // The per-phase action under the status: grill on Idea and Planning.
   const grillAction = staff && onGrill ? statusGrillAction(milestone) : null;
   // Ready to Ship with open tasks: the reconciler only moves forward, so staff move it back.
@@ -458,7 +443,6 @@ export function MilestoneListCard({
   const goBackToBuilding = () => {
     if (!onBackToBuilding || backBusy) return;
     setStageMenuOpen(false);
-    setConfirm(false);
     setBackBusy(true);
     setBackError(null);
     void onBackToBuilding()
@@ -493,24 +477,33 @@ export function MilestoneListCard({
     <StatusChip label={stage.label} live={buildState === 'live'} triangle={stage.triangle} active={stage.active} />
   );
   const approveButton = canDeploy ? (
-    <button
-      type="button"
-      data-testid="tile-approve-deploy"
-      onClick={() => { setStageMenuOpen(false); setConfirm(true); }}
-      style={{ width: '100%', height: 42, border: 0, borderRadius: STATUS_BUTTON_RADIUS, background: '#f59e0b', color: '#0a0a0b', fontSize: 14, fontWeight: 500, cursor: 'pointer' }}
-    >
-      Approve
-    </button>
+    <>
+      <button
+        type="button"
+        data-testid="tile-approve-deploy"
+        disabled={deploying}
+        onClick={() => { setStageMenuOpen(false); confirmDeploy(); }}
+        style={{ width: '100%', height: 42, border: 0, borderRadius: STATUS_BUTTON_RADIUS, background: '#f59e0b', color: '#0a0a0b', fontSize: 14, fontWeight: 500, cursor: deploying ? 'default' : 'pointer', opacity: deploying ? 0.6 : 1 }}
+      >
+        {deploying ? 'Approving…' : 'Approve'}
+      </button>
+      {deployError ? (
+        <p role="alert" data-testid="tile-approve-error" style={{ margin: 0, color: 'var(--danger-text)', fontSize: 13, lineHeight: '18px' }}>
+          {deployError}
+        </p>
+      ) : null}
+    </>
   ) : null;
   const approveDesignButton = canApproveDesign ? (
     <div style={{ display: 'flex', alignItems: 'stretch', gap: STATUS_BOX_INSET, width: '100%' }}>
       <button
         type="button"
         data-testid="tile-approve-designs"
-        onClick={() => { setStageMenuOpen(false); setConfirm(false); setDesignConfirm(true); }}
-        style={{ flex: 1, minWidth: 0, height: 42, border: 0, borderRadius: STATUS_BUTTON_RADIUS, background: '#f59e0b', color: '#0a0a0b', fontSize: 14, fontWeight: 500, cursor: 'pointer' }}
+        disabled={approvingDesign}
+        onClick={() => { setStageMenuOpen(false); confirmDesign(); }}
+        style={{ flex: 1, minWidth: 0, height: 42, border: 0, borderRadius: STATUS_BUTTON_RADIUS, background: '#f59e0b', color: '#0a0a0b', fontSize: 14, fontWeight: 500, cursor: approvingDesign ? 'default' : 'pointer', opacity: approvingDesign ? 0.6 : 1 }}
       >
-        Approve designs
+        {approvingDesign ? 'Approving…' : 'Approve designs'}
       </button>
       {firstFigma ? (
         <a
@@ -526,6 +519,11 @@ export function MilestoneListCard({
         </a>
       ) : null}
     </div>
+  ) : null;
+  const approveDesignError = canApproveDesign && designError ? (
+    <p role="alert" data-testid="tile-approve-designs-error" style={{ margin: 0, color: 'var(--danger-text)', fontSize: 13, lineHeight: '18px' }}>
+      {designError}
+    </p>
   ) : null;
   // Request design changes sits under Approve designs on a visual milestone.
   const canRequestDesignChanges = canApproveDesign && milestone.designGate?.visual === true && Boolean(onRequestDesignChanges);
@@ -543,7 +541,7 @@ export function MilestoneListCard({
     <button
       type="button"
       data-testid="tile-request-design-changes"
-      onClick={() => { setStageMenuOpen(false); setConfirm(false); setDesignConfirm(false); setDesignChangesOpen(true); }}
+      onClick={() => { setStageMenuOpen(false); setDesignChangesOpen(true); }}
       style={{ boxSizing: 'border-box', width: '100%', height: 36, border: '1px solid var(--border-2)', borderRadius: STATUS_BUTTON_RADIUS, background: 'transparent', color: 'var(--fg)', fontSize: 13, cursor: 'pointer' }}
     >
       Request design changes
@@ -554,7 +552,7 @@ export function MilestoneListCard({
       type="button"
       data-testid="tile-grill"
       data-grill-mode={grillAction.mode}
-      onClick={() => { setStageMenuOpen(false); setConfirm(false); onGrill(grillAction.mode); }}
+      onClick={() => { setStageMenuOpen(false); onGrill(grillAction.mode); }}
       style={{ boxSizing: 'border-box', width: '100%', height: 36, border: '1px solid var(--border-2)', borderRadius: STATUS_BUTTON_RADIUS, background: 'transparent', color: 'var(--fg)', fontSize: 13, cursor: 'pointer' }}
     >
       {grillAction.label}
@@ -592,8 +590,6 @@ export function MilestoneListCard({
       {designsApprovedLine(milestone.designApprovedAt)}
     </p>
   ) : null;
-  // The sheet closes if the gate stops offering the approval while it is open.
-  const showDesignConfirm = designConfirm && canApproveDesign && !stageMenuOpen;
   const linkButtonStyle = (dimmed: boolean): CSSProperties => ({
     boxSizing: 'border-box',
     display: 'inline-flex',
@@ -702,6 +698,7 @@ export function MilestoneListCard({
               {approveButton}
               {designWaitingNote}
               {approveDesignButton}
+              {approveDesignError}
               {requestDesignChangesButton}
               {designApprovedStrip}
               {grillButton}
@@ -889,80 +886,6 @@ export function MilestoneListCard({
         </p>
       ) : null}
       {staff ? moves.toast : null}
-      {showDeploy ? (
-        <PortalModal
-          testId="milestone-deploy-confirm"
-          label={deploying ? RECORDING_APPROVAL : APPROVE_CONFIRM_TITLE}
-          onClose={() => {
-            if (!deploying) setConfirm(false);
-          }}
-          narrow={phone || viewportSheet}
-          sheet="bottom"
-          header="compact"
-          blueFocus
-          showIcon={deploying}
-          icon="spinner"
-          showFooter={false}
-          cover={cover}
-          focusCancel
-          locked={deploying}
-          onConfirm={confirmDeploy}
-          confirmOnEnter
-        >
-          <div style={{ padding: phone || viewportSheet ? '8px 16px' : '8px 24px' }}>
-            {deploying ? (
-              <>
-                <p style={{ margin: 0, fontSize: 14, lineHeight: '21px' }}>{SAVING_APPROVAL_COPY}</p>
-              </>
-            ) : (
-              <>
-                <p style={{ margin: 0, fontSize: 14, lineHeight: '21px' }}>{APPROVE_CONFIRM_COPY}</p>
-                <p style={{ margin: 0, fontSize: 14, lineHeight: '21px' }}>You can’t undo this from the Portal.</p>
-              </>
-            )}
-            {deployError ? <p role="alert" style={{ color: 'var(--danger-text)', fontSize: 14 }}>{deployError}</p> : null}
-          </div>
-          <div style={{ display: 'flex', flexWrap: 'nowrap', justifyContent: 'flex-end', gap: 8, padding: phone || viewportSheet ? '16px 16px 24px' : '16px 24px 20px' }}>
-            {deploying ? null : <OutlineButton nowrap onClick={() => setConfirm(false)}>Cancel</OutlineButton>}
-            <button type="button" disabled={deploying} onClick={confirmDeploy} className="inline-flex shrink-0 items-center justify-center gap-2" style={{ background: '#f59e0b', color: '#0a0a0b', border: 0, borderRadius: 9, padding: '8px 14px', fontSize: 14, whiteSpace: 'nowrap', opacity: deploying ? 0.4 : 1 }}>
-              {deploying ? 'Approving…' : 'Approve'}
-            </button>
-          </div>
-        </PortalModal>
-      ) : null}
-      {showDesignConfirm ? (
-        <PortalModal
-          testId="milestone-design-confirm"
-          label={DESIGN_CONFIRM_TITLE}
-          onClose={() => {
-            if (!approvingDesign) setDesignConfirm(false);
-          }}
-          narrow={phone || viewportSheet}
-          sheet="bottom"
-          header="compact"
-          blueFocus
-          showIcon={approvingDesign}
-          icon="spinner"
-          showFooter={false}
-          cover={cover}
-          focusCancel
-          locked={approvingDesign}
-          onConfirm={confirmDesign}
-          confirmOnEnter
-        >
-          <div style={{ padding: phone || viewportSheet ? '8px 16px' : '8px 24px' }}>
-            <p style={{ margin: 0, fontSize: 14, lineHeight: '21px' }}>{DESIGN_CONFIRM_COPY}</p>
-            <p style={{ margin: 0, fontSize: 14, lineHeight: '21px' }}>Nothing merges or deploys.</p>
-            {designError ? <p role="alert" style={{ color: 'var(--danger-text)', fontSize: 14 }}>{designError}</p> : null}
-          </div>
-          <div style={{ display: 'flex', flexWrap: 'nowrap', justifyContent: 'flex-end', gap: 8, padding: phone || viewportSheet ? '16px 16px 24px' : '16px 24px 20px' }}>
-            {approvingDesign ? null : <OutlineButton nowrap onClick={() => setDesignConfirm(false)}>Cancel</OutlineButton>}
-            <button type="button" disabled={approvingDesign} onClick={confirmDesign} className="inline-flex shrink-0 items-center justify-center gap-2" style={{ background: '#f59e0b', color: '#0a0a0b', border: 0, borderRadius: 9, padding: '8px 14px', fontSize: 14, whiteSpace: 'nowrap', opacity: approvingDesign ? 0.4 : 1 }}>
-              {approvingDesign ? 'Approving…' : 'Approve designs'}
-            </button>
-          </div>
-        </PortalModal>
-      ) : null}
       {designChangesOpen && onRequestDesignChanges ? (
         <DesignChangesDialog
           designTasks={designTasks}
