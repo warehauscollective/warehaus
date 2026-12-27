@@ -4,10 +4,12 @@
 #
 #   Contents/Resources/runner/
 #       bin/node  bin/gh                      (pinned in apps/mac/runtime.lock)
+#       bin/npm  bin/npx                      (links into lib/, as in Node's own archive)
+#       lib/node_modules/npm                  (the npm that ships with the pinned Node)
 #       tools/runner/{src,hooks,prompts}      (from this checkout, no tests)
 #       packages/runner-protocol/{index.mjs,package.json}
 #       scripts/{preview-pr,preflight-portal-dev}.mjs   (the runner imports them)
-#       licenses/{node,gh}.txt
+#       licenses/{node,npm,gh}.txt
 #
 #   apps/mac/scripts/bundle-runtime.sh "<path>/Warehaus Portal.app" [--identity "<Developer ID>"]
 #
@@ -78,11 +80,21 @@ GH_DIR="$(find "$WORK/gh" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
 
 DEST="$APP/Contents/Resources/runner"
 rm -rf "$DEST"
-mkdir -p "$DEST/bin" "$DEST/licenses" "$DEST/tools/runner" "$DEST/packages/runner-protocol" "$DEST/scripts"
+mkdir -p "$DEST/bin" "$DEST/lib/node_modules" "$DEST/licenses" "$DEST/tools/runner" "$DEST/packages/runner-protocol" "$DEST/scripts"
 
 install -m 0755 "$WORK/node/bin/node" "$DEST/bin/node"
 install -m 0755 "$GH_DIR/bin/gh" "$DEST/bin/gh"
 cp "$WORK/node/LICENSE" "$DEST/licenses/node.txt"
+# npm from the same Node archive. The app's PATH puts bin/ first, but the
+# runner does not rely on it: an install that starts with npm runs as
+# bin/node lib/node_modules/npm/bin/npm-cli.js (tools/runner/src/npm.mjs), so a
+# broken npm link elsewhere on PATH cannot fail it. bin/npm and bin/npx are
+# for the commands the setup starts (scripts/dev-app.mjs runs npx).
+[[ -f "$WORK/node/lib/node_modules/npm/bin/npm-cli.js" ]] || { echo "The Node archive has no npm (lib/node_modules/npm/bin/npm-cli.js)" >&2; exit 1; }
+rsync -a "$WORK/node/lib/node_modules/npm" "$DEST/lib/node_modules/"
+ln -sf ../lib/node_modules/npm/bin/npm-cli.js "$DEST/bin/npm"
+ln -sf ../lib/node_modules/npm/bin/npx-cli.js "$DEST/bin/npx"
+[[ -f "$DEST/lib/node_modules/npm/LICENSE" ]] && cp "$DEST/lib/node_modules/npm/LICENSE" "$DEST/licenses/npm.txt"
 cp "$GH_DIR/LICENSE" "$DEST/licenses/gh.txt"
 
 # The runner as it is in this checkout. It imports only node: modules,
@@ -95,7 +107,8 @@ cp "$REPO/scripts/preview-pr.mjs" "$REPO/scripts/preflight-portal-dev.mjs" "$DES
 # A runner that imports a file the bundle left out exits on launch, and the
 # app restarts it over and over. Stop the build instead.
 "$WORK/node/bin/node" "$HERE/scripts/check-runner-imports.mjs" "$DEST"
-printf 'node %s\ngh %s\nrunner %s\n' "$NODE_VERSION" "$GH_VERSION" \
+NPM_VERSION="$("$WORK/node/bin/node" -p "require('$DEST/lib/node_modules/npm/package.json').version")"
+printf 'node %s\nnpm %s\ngh %s\nrunner %s\n' "$NODE_VERSION" "$NPM_VERSION" "$GH_VERSION" \
   "$(git -C "$REPO" rev-parse --short HEAD 2>/dev/null || echo unknown)" > "$DEST/VERSIONS"
 
 # Sign inside out, before the app. Ad hoc in Debug.
@@ -109,7 +122,13 @@ sign() {
 }
 sign "$DEST/bin/node" --entitlements "$HERE/App/Node.entitlements"
 sign "$DEST/bin/gh"
+# npm is JavaScript, but sign any native file it carries so the app notarizes.
+while IFS= read -r -d '' file; do
+  if file -b "$file" | grep -q 'Mach-O'; then sign "$file"; fi
+done < <(find "$DEST/lib" -type f -perm +111 -print0)
 
 "$DEST/bin/node" --version >/dev/null
 "$DEST/bin/gh" --version >/dev/null
-echo "Bundled node $NODE_VERSION, gh $GH_VERSION and the runner into $DEST"
+# The way the runner calls npm, so a bundle whose npm does not start stops the build.
+"$DEST/bin/node" "$DEST/lib/node_modules/npm/bin/npm-cli.js" --version >/dev/null
+echo "Bundled node $NODE_VERSION, npm $NPM_VERSION, gh $GH_VERSION and the runner into $DEST"

@@ -31,6 +31,7 @@ import { assistLoop, runAssist } from './assist.mjs';
 import { collectEvidence, DEPLOY_RESOLVE_REASONS, deployResolveArgs, deployResolvePrompt, parseDiagnosisOutput, resolveCommands } from './deployResolve.mjs';
 import { cursorBuild } from './drivers/cursorBuild.mjs';
 import { runInstall, runUninstall } from './install.mjs';
+import { bundledNpm, installCommand, installFailureReason } from './npm.mjs';
 import { repoTools } from './repo.mjs';
 import { hostedPreviews, previewManager, removePreviewWorktrees } from './preview.mjs';
 import { collectUsageLimits } from './usageLimits.mjs';
@@ -758,12 +759,14 @@ async function doDesignCheck(config, work) {
     const env = { ...childEnv(process.env, {}), ...run.env };
     if (run.install.length) {
       say(`Installing · ${run.install.join(' ')}`);
-      const install = startProcess(run.install[0], run.install.slice(1), { cwd: run.cwd, env });
+      // `npm …` runs as this runner's Node and the npm-cli.js beside it, never npm from PATH (npm.mjs).
+      const words = installCommand(run.install, bundledNpm());
+      const install = startProcess(words[0], words.slice(1), { cwd: run.cwd, env });
       const unwatch = stops.watch(work.runId, () => install.stop());
       const code = await install.exited;
       unwatch();
       if (stopped()) return STOPPED;
-      if (code !== 0) return couldNotRun(DESIGN_CHECK_REASONS.install);
+      if (code !== 0) return couldNotRun(installFailureReason(DESIGN_CHECK_REASONS.install, { command: words[0], code, tail: install.tail() }));
     }
     if (await portInUse(port)) return couldNotRun(DESIGN_CHECK_REASONS.portBusy);
     server = startProcess(run.start[0], run.start.slice(1), { cwd: run.cwd, env });

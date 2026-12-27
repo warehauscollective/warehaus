@@ -43,7 +43,7 @@ async function settle() {
  * promises, a server answers on its port once started, and the Portal is a
  * list of reports.
  */
-function harness({ setup = setupOf(), busy = [], lockfileChanged = false, origin = 'c2', processEnv = {} } = {}) {
+function harness({ setup = setupOf(), busy = [], lockfileChanged = false, origin = 'c2', processEnv = {}, npm = null, installEnds = { code: 0, tail: '' } } = {}) {
   const folders = new Set();
   const listening = new Set();
   const external = new Set(busy);
@@ -83,7 +83,7 @@ function harness({ setup = setupOf(), busy = [], lockfileChanged = false, origin
     const exited = new Promise((done) => {
       finish = done;
     });
-    const isInstall = args[0] === 'install';
+    const isInstall = args.includes('install');
     const port = isInstall ? null : Number(childEnv.PORT);
     const proc = {
       command,
@@ -93,6 +93,7 @@ function harness({ setup = setupOf(), busy = [], lockfileChanged = false, origin
       port,
       stopped: false,
       exited,
+      tail: () => (isInstall ? installEnds.tail : ''),
       stop() {
         if (proc.stopped) return;
         proc.stopped = true;
@@ -106,7 +107,7 @@ function harness({ setup = setupOf(), busy = [], lockfileChanged = false, origin
     };
     processes.push(proc);
     // An install ends at once; a server starts answering on its port.
-    if (isInstall) queueMicrotask(() => finish(0));
+    if (isInstall) queueMicrotask(() => finish(installEnds.code));
     else listening.add(port);
     return proc;
   };
@@ -129,6 +130,7 @@ function harness({ setup = setupOf(), busy = [], lockfileChanged = false, origin
     exists: (path) => folders.has(path.replace(/\/\.git$/, '')),
     sleep: async () => {},
     clock: () => (now += 1),
+    npm,
   });
 
   return {
@@ -139,8 +141,8 @@ function harness({ setup = setupOf(), busy = [], lockfileChanged = false, origin
     setupReads,
     folders,
     state,
-    servers: () => processes.filter((proc) => proc.args[0] !== 'install'),
-    installs: () => processes.filter((proc) => proc.args[0] === 'install'),
+    servers: () => processes.filter((proc) => !proc.args.includes('install')),
+    installs: () => processes.filter((proc) => proc.args.includes('install')),
     later: (ms) => (now += ms),
     time: () => now,
   };
@@ -159,6 +161,33 @@ describe('local preview manager', () => {
         { milestoneId: 'm2', branch: null, restartAt: null },
       ],
     );
+  });
+
+  it("runs an npm install as the runner's own Node and npm-cli.js, never npm from PATH", async () => {
+    const npm = { node: '/App/Resources/runner/bin/node', cli: '/App/Resources/runner/lib/node_modules/npm/bin/npm-cli.js' };
+    const h = harness({ npm });
+    h.manager.remember({ id: 'a', repo: 'owner/app', name: 'Alpha', branch: 'milestone/a' });
+    await h.manager.sync([item('a')]);
+    await settle();
+    const [install] = h.installs();
+    assert.deepEqual([install.command, ...install.args], [npm.node, npm.cli, 'install']);
+    // The start command runs as the recipe wrote it.
+    assert.deepEqual([h.servers()[0].command, ...h.servers()[0].args], ['node', 'scripts/dev-app.mjs', 'portal']);
+  });
+
+  it("names the cause of a failed install from its output, not only the generic line", async () => {
+    const h = harness({ installEnds: { code: 127, tail: '' } });
+    h.manager.remember({ id: 'a', repo: 'owner/app', name: 'Alpha', branch: 'milestone/a' });
+    await h.manager.sync([item('a')]);
+    await settle();
+    const failed = h.reports.find((body) => body.state === 'failed');
+    assert.equal(failed.reason, `${PREVIEW_REASONS.install}: npm was not found`);
+
+    const conflict = harness({ installEnds: { code: 1, tail: 'npm error code ERESOLVE\nnpm error ERESOLVE unable to resolve dependency tree\n' } });
+    conflict.manager.remember({ id: 'a', repo: 'owner/app', name: 'Alpha', branch: 'milestone/a' });
+    await conflict.manager.sync([item('a')]);
+    await settle();
+    assert.equal(conflict.reports.find((body) => body.state === 'failed').reason, `${PREVIEW_REASONS.install}: npm could not resolve the dependencies (ERESOLVE)`);
   });
 
   it('runs each preview from its own worktree beside the build folder', async () => {

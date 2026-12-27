@@ -25,6 +25,7 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { assertBranchName, assertPreviewTarget, fastForward, previewEnv, serverEnv } from '../../../scripts/preview-pr.mjs';
+import { bundledNpm, installCommand, installFailureReason } from './npm.mjs';
 import { PORTAL_REPO, resolveSetup } from './runnerSetup.mjs';
 
 /** At most this many previews run at once on one runner. */
@@ -120,6 +121,7 @@ export function hostedPreviews(reply) {
  * @param {() => number} [deps.clock]
  * @param {(message: string) => void} [deps.say]
  * @param {number} [deps.limit]
+ * @param {{ node: string, cli: string } | null} [deps.npm]  the Node and npm-cli.js an `npm …` install runs with (npm.mjs), never npm from PATH
  */
 export function previewManager({
   git,
@@ -137,6 +139,7 @@ export function previewManager({
   say = () => {},
   limit = PREVIEW_LIMIT,
   liveTimeoutMs = PREVIEW_LIVE_TIMEOUT_MS,
+  npm = bundledNpm(),
 }) {
   /** milestoneId → the preview this runner runs. */
   const entries = new Map();
@@ -224,15 +227,20 @@ export function previewManager({
     return git(entry.repo, ['worktree', 'add', '--detach', entry.dir, entry.ref ?? baseRef(entry.repo, entry.branch)]).ok;
   }
 
-  /** The setup's install command in its folder, when it has one. True when it worked. */
+  /**
+   * The setup's install command in its folder, when it has one. `npm …` runs
+   * as this runner's Node and npm-cli.js. Null when it worked, else the
+   * reason, naming the cause from the end of its output.
+   */
   async function install(entry) {
-    const words = entry.run?.install ?? [];
-    if (!words.length) return true;
+    const words = installCommand(entry.run?.install ?? [], npm);
+    if (!words.length) return null;
     const run = startProcess(words[0], words.slice(1), { cwd: entry.run.cwd, env: { ...baseEnv, ...entry.run.env } });
     entry.child = run;
     const code = await run.exited;
     if (entry.child === run) entry.child = null;
-    return code === 0;
+    if (code === 0) return null;
+    return installFailureReason(PREVIEW_REASONS.install, { command: words[0], code, tail: run.tail?.() ?? '' });
   }
 
   async function fail(entry, reason) {
@@ -285,7 +293,8 @@ export function previewManager({
     entry.head = git(entry.dir, ['rev-parse', 'HEAD']).out;
     if (!exists(entry.run.cwd)) return fail(entry, PREVIEW_REASONS.noFolder);
     if (entry.run.install.length) say(`Local preview · installing · ${entry.branch}`);
-    if (!(await install(entry))) return fail(entry, PREVIEW_REASONS.install);
+    const installFailed = await install(entry);
+    if (installFailed) return fail(entry, installFailed);
     if (entry.cancelled) return;
     // Something else may have taken the port during the install.
     if (await portInUse(port)) {
@@ -455,7 +464,8 @@ export function previewManager({
       }
       if (result.lockfileChanged && !entry.cancelled) {
         say(`Local preview · package-lock.json changed · installing · ${entry.branch}`);
-        if (!(await install(entry))) say(`Local preview · ${PREVIEW_REASONS.install}`);
+        const installFailed = await install(entry);
+        if (installFailed) say(`Local preview · ${installFailed}`);
       }
       return result;
     });
