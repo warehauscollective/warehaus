@@ -7,6 +7,12 @@
 //
 // Reads static `import … from`, `export … from` and `import('…')` with a
 // literal path. Exits 1 and names each missing file, or 2 on bad usage.
+//
+// Walks the runner's own files only. The bundle root's lib/ holds the Node
+// runtime's node_modules (npm, as it ships with Node), whose CommonJS files
+// carry JSDoc type imports such as import('./websocket') that are not runner
+// imports, so it is skipped. Everything else, including any node_modules the
+// runner itself bundles, is still checked.
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 
@@ -16,10 +22,14 @@ export function relativeImports(source) {
   return [...source.matchAll(SPECIFIER)].map((match) => match[2]);
 }
 
-function moduleFiles(dir) {
+// Top-level folders of the bundle that belong to the Node runtime, not the runner.
+export const RUNTIME_DIRS = ['lib'];
+
+function moduleFiles(dir, root = dir) {
   return readdirSync(dir).flatMap((name) => {
     const path = join(dir, name);
-    if (statSync(path).isDirectory()) return moduleFiles(path);
+    if (dir === root && RUNTIME_DIRS.includes(name)) return [];
+    if (statSync(path).isDirectory()) return moduleFiles(path, root);
     return /\.m?js$/.test(name) ? [path] : [];
   });
 }
