@@ -711,7 +711,7 @@ export type MilestoneRoadmapView = {
    * Staff only, the automatic local preview (runner protocol 8). Written only
    * when it changes. Absent for clients, including the keys.
    */
-  localPreviewState?: 'starting' | 'live' | 'stopped' | 'failed';
+  localPreviewState?: 'starting' | 'live' | 'stopped' | 'failed' | 'none';
   /** Staff only. Why the preview Stopped or Failed. */
   localPreviewReason?: string;
   /** Staff only. The runner that hosts the preview. */

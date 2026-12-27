@@ -25,7 +25,9 @@ import { childEnv, claudeText, cloneRepoName, DEFAULT_EFFORT, DEFAULT_MODEL, DEV
 
 /** Why a check could not run. The Portal shows the line after "Design check could not run ·". */
 export const DESIGN_CHECK_REASONS = Object.freeze({
-  noSetup: 'This runner has no design check setup for the repository',
+  noSetup: 'This runner has no Runner setup for the repository',
+  branchPreview: 'The design check waits for the branch preview link',
+  noTarget: 'The Runner setup names no local preview and no design check URL',
   noChrome: 'This runner has no Chrome to take the screenshots',
   install: 'The install failed, so the build did not start',
   portBusy: 'The design check port is in use on this runner',
@@ -34,7 +36,7 @@ export const DESIGN_CHECK_REASONS = Object.freeze({
   noResult: 'The design check did not return a result',
 });
 
-/** The setup file for one repository: <home>/design-check/<owner>/<name>.env. */
+/** The old setup file for one repository: <home>/design-check/<owner>/<name>.env. Read for one release when the Runner setup is missing (src/runnerSetup.mjs). */
 export function designCheckSetupPath(home, repo) {
   const name = cloneRepoName(repo);
   return name ? join(home, 'design-check', `${name}.env`) : null;

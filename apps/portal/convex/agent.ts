@@ -136,6 +136,7 @@ import { deployResolvePayload, failResolution, nextDeployResolution, requeueDepl
 import { failLostTarget, grillSessionPayload, grillTargetRows, requeueGrillSession, writeGrillSaves } from './_lib/grillRunStore';
 import { SESSION_NOT_RUNNING, addRoundDecision, failSessionDecision, finishSessionDecision } from './_lib/grillSession';
 import { DESIGN_SYSTEM_PROTOCOL } from './_lib/designSystemProtocol';
+import { recordRunnerSetup } from './_lib/runnerSetupAskStore';
 
 /** Building milestones looked at for one claim. Oldest first. */
 const CLAIM_MILESTONE_SCAN = 25;
@@ -919,6 +920,20 @@ export const localPreviewReport = internalMutation({
     if (!decision.ok) return failure(decision.status, decision.error);
     if (decision.patch) await ctx.db.patch(milestone._id, decision.patch);
     return { ok: true as const, wrote: decision.patch != null };
+  },
+});
+
+/**
+ * Protocol 10: a runner's setup check for the repository of a run it holds.
+ * Opens, links, updates or closes the setup Ask (`_lib/runnerSetupAskStore.ts`).
+ * It never touches the run or its tasks: a missing setup does not hold up the build.
+ */
+export const runnerSetupReport = internalMutation({
+  args: { runnerId: v.string(), runId: v.string(), body: v.any() },
+  handler: async (ctx, args) => {
+    const owned = await ownedRun(ctx, args.runnerId, args.runId);
+    if (!owned.ok) return owned;
+    return recordRunnerSetup(ctx, { runnerId: args.runnerId, run: owned.run, body: args.body, at: Date.now() });
   },
 });
 

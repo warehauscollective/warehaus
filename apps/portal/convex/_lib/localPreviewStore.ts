@@ -8,15 +8,16 @@ import type { Doc } from '../_generated/dataModel';
 import type { MutationCtx, QueryCtx } from '../_generated/server';
 import {
   LOCAL_PREVIEW_HOST_SCAN,
+  LOCAL_PREVIEW_LISTED_STATES,
   hostedPreview,
   localPreviewStopPatch,
   type HostedPreview,
 } from './localPreview';
 
-/** A runner's Starting and Live previews: two indexed reads, each limited. */
+/** A runner's Starting, Live and None previews: three indexed reads, each limited. */
 async function activeFor(ctx: QueryCtx | MutationCtx, runnerId: string): Promise<Doc<'milestones'>[]> {
   const rows: Doc<'milestones'>[] = [];
-  for (const state of ['starting', 'live'] as const) {
+  for (const state of LOCAL_PREVIEW_LISTED_STATES) {
     rows.push(
       ...(await ctx.db
         .query('milestones')
@@ -36,7 +37,7 @@ export async function hostedPreviews(ctx: QueryCtx | MutationCtx, runnerId: stri
     .filter((preview): preview is HostedPreview => preview != null);
 }
 
-/** The runner was paused or removed: each Starting or Live preview it hosts stops, with the reason. */
+/** The runner was paused or removed: each Starting, Live or None preview it hosts stops, with the reason. */
 export async function stopRunnerPreviews(ctx: MutationCtx, runnerId: string, reason: string): Promise<number> {
   let stopped = 0;
   for (const row of await activeFor(ctx, runnerId)) {
