@@ -16,6 +16,7 @@ import {
   normalizeLocalPreview,
   notionWriteAllowedForTask,
   planReview,
+  previewBuildStamp,
   previewStatusPatch,
   RETRY_WAITS_ON_TOKENS,
   reviewChatLine,
@@ -283,6 +284,18 @@ describe('preview lifecycle', () => {
     );
     assert.equal(cleared?.previewBuild, undefined);
     assert.equal('previewBuild' in (cleared ?? {}), true);
+  });
+
+  it('stores the phase only: the build attempt and time are the Workflow run row’s (ADR-0014)', () => {
+    assert.deepEqual(previewStatusPatch({}, { build: 'failed', buildAttempt: 3, buildAt: 7 }), { previewBuild: 'failed' });
+  });
+
+  it('reads the build attempt and time from the latest preview run, or the old fields for a build from before it', () => {
+    const run = { attempt: 2, dispatchedAt: 10 };
+    assert.deepEqual(previewBuildStamp({ previewBuild: 'building' }, run), { attempt: 2, at: 10 });
+    assert.deepEqual(previewBuildStamp({ previewBuild: 'failed' }, { ...run, finishedAt: 40 }), { attempt: 2, at: 40 });
+    assert.deepEqual(previewBuildStamp({ previewBuild: 'failed', previewBuildAttempt: 1, previewBuildAt: 5 }, null), { attempt: 1, at: 5 });
+    assert.deepEqual(previewBuildStamp({}, run), { attempt: null, at: null });
   });
 
   it('refuses preview retry until the GitHub and Vercel tokens exist', () => {

@@ -21,6 +21,11 @@ on:
         options:
           - production
           - dev
+      attempt:
+        description: Portal workflow run attempt (ADR-0014). Every build report sends it back. Empty on a run started by hand.
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
@@ -140,11 +145,13 @@ jobs:
 
   # Waits for the backend job, then runs whatever its result: a failed,
   # cancelled or skipped push never stops the Vercel build (ADR-0009
-  # decision 4).
+  # decision 4). Twenty minutes: the Portal's preview build window is this
+  # plus ten (WORKFLOW_POLICIES in apps/portal/convex/_lib/workflowRun.ts).
   preview:
     needs: backend
     if: always() && (github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name == 'ready-for-review'))
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       # Without both secrets this job does nothing. A missing token must not fail the check.
       - name: Stop when preview secrets are missing
@@ -177,6 +184,19 @@ jobs:
           cache: npm
       - run: npm ci
         if: steps.gate.outputs.skip != 'true'
+      # The first report, on a run the Portal started with an attempt: the
+      # GitHub run id, so the Portal asks GitHub before it fails the build
+      # (ADR-0014). Only this job holds REVIEW_PREVIEW_SECRET, so the report
+      # waits for the install. A refused report never stops the build.
+      - name: Report started with the GitHub run id
+        if: steps.gate.outputs.skip != 'true' && github.event_name == 'workflow_dispatch'
+        continue-on-error: true
+        env:
+          REVIEW_PREVIEW_SECRET: ${{ secrets.REVIEW_PREVIEW_SECRET }}
+          MILESTONE_ID: ${{ github.event.inputs.milestone_id }}
+          PREVIEW_STORE: ${{ github.event.inputs.store }}
+          PREVIEW_ATTEMPT: ${{ github.event.inputs.attempt }}
+        run: node --import tsx apps/portal/scripts/review-preview.ts started
       - name: Build one review preview
         if: steps.gate.outputs.skip != 'true'
         env:
@@ -187,6 +207,8 @@ jobs:
           MILESTONE_ID: ${{ github.event.inputs.milestone_id }}
           # Empty on the label path, which means production.
           PREVIEW_STORE: ${{ github.event.inputs.store }}
+          # Empty on the label path. Every build report sends it back (ADR-0014).
+          PREVIEW_ATTEMPT: ${{ github.event.inputs.attempt }}
           PR_BODY: ${{ github.event.pull_request.body }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}

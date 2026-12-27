@@ -432,9 +432,15 @@ export default defineSchema({
         was: v.union(v.literal('pass'), v.literal('fixes'), v.literal('pending')),
       }),
     ),
-    /** Preview build for this iteration. Absent once a preview URL is stored. */
+    /**
+     * Preview build phase for this iteration, as the review card shows it.
+     * Absent once a preview URL is stored. The build's attempt and time live
+     * on its `preview_build` Workflow run row (ADR-0014).
+     */
     previewBuild: v.optional(v.union(v.literal('building'), v.literal('failed'))),
+    /** Old (ADR-0014 decision 13): no longer written. Read only for a build from before the Workflow run module; `workflowRuns.clearOldRunFields` clears it, and a later release drops it. */
     previewBuildAttempt: v.optional(v.number()),
+    /** Old, as `previewBuildAttempt`. */
     previewBuildAt: v.optional(v.number()),
     /**
      * Iteration whose Vercel preview the Portal already started on entering
@@ -468,10 +474,14 @@ export default defineSchema({
     /** The squash commit on the default branch, as the merge workflow reported it. Staff only. */
     mergeCommit: v.optional(v.string()),
     /**
+     * Old (ADR-0014 decision 13). A merge run now lives on its `merge`
+     * Workflow run row, and the Portal reads it with `loadMergeRun`. These
+     * fields are written only to finish a merge run dispatched before the
+     * Workflow run module; `workflowRuns.clearOldRunFields` clears them once
+     * that run is over, and a later release drops them and `by_mergeRunStatus`.
+     *
      * Staff only. The merge run Peter started by moving the milestone to Shipped
-     * (ADR-0009, decisions 9 and 10, amendment A4 and A5). The Portal starts the
-     * GitHub merge workflow and the workflow reports back. Absent when no merge
-     * is in hand: cleared when the pull request merges and `mergedAt` is set.
+     * (ADR-0009, decisions 9 and 10, amendment A4 and A5).
      */
     mergeRunStatus: v.optional(v.union(v.literal('dispatching'), v.literal('running'), v.literal('failed'))),
     /** Starts at 1. Retry adds one. A report for an older attempt is ignored. */
@@ -651,7 +661,11 @@ export default defineSchema({
     startedVia: v.optional(v.literal('deploy_fix')),
     startedAt: v.number(),
     finishedAt: v.optional(v.number()),
-    /** Starts at 1. Retry adds one. */
+    /**
+     * Starts at 1. Retry adds one. The same number as its `deploy` Workflow
+     * run row: the workflow gets it as an input and sends it back on every
+     * report, and a report for another attempt is ignored (ADR-0014).
+     */
     attempt: v.number(),
     /** Shipped milestones this run releases. */
     milestoneIds: v.array(v.id('milestones')),
@@ -661,7 +675,11 @@ export default defineSchema({
     workflowUrl: v.optional(v.string()),
     /** The version this run's Mac app release takes (`nextMacVersion`). Passed to the workflow. */
     macVersion: v.optional(v.string()),
-    /** Why the Mac app release failed, on runs from before `failureReason`. No longer written. */
+    /**
+     * Old: why the Mac app release failed, on runs from before `failureReason`.
+     * No longer written. `workflowRuns.clearOldRunFields` moves it into
+     * `failureReason` (ADR-0014 decision 13), and a later release drops it.
+     */
     macFailure: v.optional(v.string()),
     /**
      * Why the run failed, one line from the workflow (the first failing test
@@ -1790,4 +1808,77 @@ export default defineSchema({
     html: v.string(),
     createdAt: v.number(),
   }).index('by_createdAt', ['createdAt']),
+
+  /**
+   * One row per attempt of a GitHub workflow the Portal starts: merge,
+   * deploy, preview build or preview backend (ADR-0014). Written only by
+   * `_lib/workflowRun.ts`. A finished row never changes again, so a late
+   * report from an old attempt cannot touch a newer one.
+   *
+   * - `subject` is what the run is for (a milestone or deploy id), and
+   *   `attempt` counts per kind and subject.
+   * - `concurrencyKey` is the caller's one-at-a-time key: no second active
+   *   run starts under the same key.
+   * - `startDeadline` counts from `dispatchedAt`; `runDeadline` from
+   *   `startedAt`, so queue time never eats the run's own limit.
+   *   `runWithinMs` is the workflow's job limits added up plus ten minutes
+   *   (`WORKFLOW_POLICIES`; `workflowLimits.test.ts` holds them to the
+   *   workflow files).
+   * - `githubRunId` comes from the workflow's started report. Past a
+   *   deadline the `workflow-run-deadlines` cron asks GitHub about it before
+   *   the run is failed, and moves `runDeadline` on while GitHub says it is
+   *   still queued or running, up to twice `runWithinMs`.
+   * - `outcome`: succeeded, failed or cancelled as the workflow reported;
+   *   did_not_start (dispatch refused, or no started report by
+   *   `startDeadline`); no_report (GitHub says over, its result in
+   *   `reason`); timed_out (GitHub still running at twice the window).
+   */
+  workflowRuns: defineTable({
+    kind: v.union(
+      v.literal('merge'),
+      v.literal('deploy'),
+      v.literal('preview_build'),
+      v.literal('preview_backend'),
+    ),
+    subject: v.string(),
+    attempt: v.number(),
+    concurrencyKey: v.string(),
+    repo: v.string(),
+    workflow: v.string(),
+    ref: v.string(),
+    inputs: v.record(v.string(), v.string()),
+    /** Env var of the GitHub token that dispatched the run; the deadline check reads the run with the same one. */
+    tokenEnv: v.optional(v.union(v.literal('DEPLOY_GITHUB_TOKEN'), v.literal('REVIEW_PREVIEW_GITHUB_TOKEN'))),
+    runWithinMs: v.number(),
+    githubRunId: v.optional(v.number()),
+    workflowUrl: v.optional(v.string()),
+    status: v.union(v.literal('dispatched'), v.literal('running'), v.literal('finished')),
+    dispatchedAt: v.number(),
+    startedAt: v.optional(v.number()),
+    startDeadline: v.number(),
+    runDeadline: v.optional(v.number()),
+    /** No longer written: the deadline check is capped at twice the run window instead. */
+    checks: v.optional(v.number()),
+    finishedAt: v.optional(v.number()),
+    outcome: v.optional(
+      v.union(
+        v.literal('succeeded'),
+        v.literal('failed'),
+        v.literal('cancelled'),
+        v.literal('did_not_start'),
+        v.literal('no_report'),
+        v.literal('timed_out'),
+      ),
+    ),
+    reason: v.optional(v.string()),
+    /**
+     * The caller's own name for a failure the workflow reported, such as a
+     * merge's `conflict` or `checks`. The module stores it and never reads it.
+     */
+    failureKind: v.optional(v.string()),
+  })
+    .index('by_status_and_start_deadline', ['status', 'startDeadline'])
+    .index('by_status_and_run_deadline', ['status', 'runDeadline'])
+    .index('by_kind_and_subject', ['kind', 'subject', 'attempt'])
+    .index('by_concurrency_key_and_status', ['concurrencyKey', 'status']),
 });

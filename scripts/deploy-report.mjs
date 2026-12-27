@@ -6,7 +6,12 @@
  * mac_notarize_ok, mac_publish_ok, failed.
  *
  * Reads DEPLOY_REPORT_URL, DEPLOY_REPORT_SECRET, DEPLOY_RUN_ID, DEPLOY_SHA,
- * DEPLOY_STEP and WORKFLOW_URL from the environment. It deploys nothing.
+ * DEPLOY_ATTEMPT, DEPLOY_STEP and WORKFLOW_URL from the environment, and
+ * GITHUB_RUN_ID, which GitHub Actions sets. It deploys nothing.
+ * Every report carries the attempt the Portal dispatched (ADR-0014) and the
+ * GitHub run id. A Portal from before the attempt input sends none, so the
+ * report goes without it; an attempt that is not a whole number is refused.
+ * `started` is refused without the GitHub run id.
  * Every report carries the run log link: WORKFLOW_URL, or the one GitHub
  * Actions' own GITHUB_SERVER_URL, GITHUB_REPOSITORY and GITHUB_RUN_ID make.
  * A failure also sends its reason, one line: DEPLOY_FAILURE_REASON, or the
@@ -126,17 +131,28 @@ export function failureReason(env, readFile = (path) => readFileSync(path, 'utf8
   }
 }
 
+function positiveInteger(value) {
+  const text = value?.trim() ?? '';
+  return /^[1-9][0-9]*$/.test(text) ? Number(text) : null;
+}
+
 export function reportBody(event, env, reason = null, log = null) {
   if (!EVENTS.has(event)) throw new Error(`Unknown event: ${event}`);
   const runId = env.DEPLOY_RUN_ID?.trim();
   const sha = env.DEPLOY_SHA?.trim();
   if (!runId || !sha) throw new Error('DEPLOY_RUN_ID and DEPLOY_SHA are required');
+  const attempt = positiveInteger(env.DEPLOY_ATTEMPT);
+  if (env.DEPLOY_ATTEMPT?.trim() && attempt == null) throw new Error('DEPLOY_ATTEMPT must be a whole number');
+  const githubRunId = positiveInteger(env.GITHUB_RUN_ID);
+  if (event === 'started' && githubRunId == null) throw new Error('GITHUB_RUN_ID is required for the started report');
   const step = env.DEPLOY_STEP?.trim();
   const url = runUrl(env);
   return {
     runId,
     sha,
     event,
+    ...(attempt != null ? { attempt } : {}),
+    ...(githubRunId != null ? { githubRunId } : {}),
     ...(event === 'failed' && step && STEPS.has(step) ? { step } : {}),
     ...(url ? { url } : {}),
     ...(event === 'failed' && cleanReason(reason) ? { reason: cleanReason(reason) } : {}),

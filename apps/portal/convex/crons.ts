@@ -40,6 +40,19 @@ crons.interval(
   {},
 );
 
+/**
+ * Workflow runs past a deadline (ADR-0014). A run that never reported it
+ * started is settled here; a started one is checked with GitHub first, with
+ * the token that started it. Indexed reads of at most 25 rows in all; with
+ * nothing due it writes nothing.
+ */
+crons.interval(
+  'workflow-run-deadlines',
+  { minutes: 5 },
+  internal.workflowRuns.checkDeadlines,
+  {},
+);
+
 /** Live invite tokens past expiresAt become expired and queue Invite Status Expired for Notion. */
 crons.interval(
   'expire-invite-tokens',
