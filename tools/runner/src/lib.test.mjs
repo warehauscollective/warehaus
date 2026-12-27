@@ -17,6 +17,7 @@ import {
   taskKindRules,
   designSystemLinkBlock,
   NO_DESIGN_SYSTEM_LINE,
+  UNMARKED_DESIGN_SYSTEM_LINE,
   defaultBranchName,
   hookEvent,
   HEARTBEAT_MS,
@@ -405,6 +406,28 @@ describe('prompts', () => {
     // An older Portal sends no protocol: the task is pointed at the MCP tool.
     const older = taskPrompt(read('../prompts/task.md'), { ...unlinked, milestone: { ...work.milestone } });
     assert.match(older, /`get_design_system_protocol`/);
+  });
+
+  it('lists the Figma source links when none is marked as the design-system file', () => {
+    const sources = [
+      { url: 'https://docs.example.com/spec', kind: 'doc', name: 'Spec', main: true },
+      { url: FILE_URL, kind: 'figma', name: 'Portal Design System' },
+      { url: 'https://www.figma.com/design/Old/Studio', kind: 'figma', name: 'Warehaus Studio' },
+      { url: 'https://evil.test/design/AbC', kind: 'figma', name: 'Not Figma' },
+    ];
+    const prompt = taskPrompt(read('../prompts/task.md'), {
+      milestone: { ...work.milestone, designSystemUrl: null, designSystemProtocol: PROTOCOL, sources },
+      task: { ...work.task, kind: 'design' },
+    });
+    assert.ok(prompt.includes(`### Design-system file\n\n${UNMARKED_DESIGN_SYSTEM_LINE}\n\n<<<FIGMA SOURCE LINKS>>>\n- Portal Design System: ${FILE_URL}\n- Warehaus Studio: https://www.figma.com/design/Old/Studio\n<<<END FIGMA SOURCE LINKS>>>`));
+    assert.equal(prompt.includes(NO_DESIGN_SYSTEM_LINE), false);
+    assert.equal(designSystemLinkBlock(null, sources).includes('evil.test'), false);
+    const plan = planPrompt(read('../prompts/plan-milestone.md'), { milestone: { ...work.milestone, sources } });
+    assert.ok(plan.includes(UNMARKED_DESIGN_SYSTEM_LINE));
+    // The marked link wins over the list.
+    assert.equal(designSystemLinkBlock(FILE_URL, sources), `<<<DESIGN SYSTEM>>>\n${FILE_URL}\n<<<END DESIGN SYSTEM>>>`);
+    // Only doc links: still the plain line.
+    assert.equal(designSystemLinkBlock(null, [sources[0]]), NO_DESIGN_SYSTEM_LINE);
   });
 
   it('leaves a build task prompt unchanged by the design-system fields', () => {

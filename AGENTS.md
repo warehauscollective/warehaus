@@ -117,7 +117,9 @@ Decided by Peter, 2026-11-25. Full record: `docs/adr/0006-multi-platform-portal.
 
 Every Warehaus project is designed in its own Figma **design-system file**, laid out and changed by the **design-system protocol** the Portal serves. Read it before any design task or Figma edit: MCP `get_design_system_protocol`, or `GET /api/v1/context/design-system`. Source: `apps/portal/convex/_lib/designSystemProtocol.ts`. Decision: ADR-0012 (amends ADR-0006). Do not restate the protocol here.
 
-The Portal's design-system file is **[Warehaus Portal Design System](https://www.figma.com/design/E9GFLqViSvJOhiykGlZP62/Warehaus-Portal-Design-System?node-id=1-14)** (file key `E9GFLqViSvJOhiykGlZP62`), set up from the Warehaus starter template. Design all Portal work there.
+A project's design-system file is the one Figma source link marked as the design system file on its **Project Details** tab in the Portal. Staff add and mark it there. The Context tab shows it read-only with a link to Project Details and has no editor of its own. `get_project_context` returns it as `designSystemUrl`, and the planner, runner design tasks and the Product Design Lead check all take it from there. When a project has Figma source links but none is marked, staff see a prompt to pick one and design tasks are told which links exist.
+
+The Portal's design-system file is **[Warehaus Portal Design System](https://www.figma.com/design/E9GFLqViSvJOhiykGlZP62/Warehaus-Portal-Design-System?node-id=1-14)** (file key `E9GFLqViSvJOhiykGlZP62`), set up from the Warehaus starter template and marked as the design system file in the Warehaus Portal project's Project Details source links. Design all Portal work there.
 
 | Page | Page ID | What is there |
 |---|---|---|

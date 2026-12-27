@@ -11,6 +11,9 @@ import {
   SOURCE_LINK_NAME_MAX,
   SOURCE_LINK_NOTE_MAX,
   SOURCE_LINK_URL_INVALID,
+  designSystemLink,
+  keepDesignSystemMark,
+  markDesignSystemLink,
   moveSourceLink,
   normalizeSourceLink,
   type SourceLink,
@@ -23,7 +26,8 @@ import { OutlineButton, PrimaryButton } from '@/components/ui/primitives';
 import { useMaxWidth } from '@/lib/design/useMaxWidth';
 
 export const SOURCE_LINKS_LABEL = 'SOURCE LINKS';
-export const SOURCE_LINKS_HELP = 'The Figma files and docs this project’s work reads from. The first link is the main source.';
+export const SOURCE_LINKS_HELP =
+  'The Figma files and docs this project’s work reads from. The first link is the main source. Design tasks work in the Figma file marked Design system.';
 export const SOURCE_LINKS_EMPTY = 'No source links yet.';
 export const SOURCE_LINKS_EMPTY_STAFF = 'Add the Figma files and docs that runners and staff should read first.';
 export const MAIN_SOURCE = 'Main source';
@@ -34,6 +38,18 @@ export const SOURCE_LINK_MOVE_ERROR = 'Couldn’t reorder the source links. Noth
 export const REMOVE_TITLE = 'Remove source link?';
 export const REMOVE_BODY = 'Runners and staff stop seeing it as a source for this project.';
 export const NOTE_PLACEHOLDER = 'What it is the source for';
+export const DESIGN_SYSTEM = 'Design system';
+export const MARK_DESIGN_SYSTEM = 'Mark as design system';
+export const UNMARK_DESIGN_SYSTEM = 'Unmark';
+export const SOURCE_LINK_MARK_ERROR = 'Couldn’t change the design system file. Nothing changed.';
+export const PICK_DESIGN_SYSTEM_TITLE = 'Pick the design system file';
+export const PICK_DESIGN_SYSTEM_BODY =
+  'No Figma link is marked as the design system file. Design tasks are given the list of Figma links until you mark the one they should work in.';
+
+/** True when the project has Figma links but none is marked as the design-system file. */
+export function needsDesignSystemPick(links: readonly SourceLink[]): boolean {
+  return links.some((link) => link.kind === 'figma') && designSystemLink(links) == null;
+}
 
 export const KIND_LABEL: Record<SourceLinkKind, string> = { figma: 'Figma', doc: 'Doc', other: 'Other' };
 const KINDS: readonly SourceLinkKind[] = ['figma', 'doc', 'other'];
@@ -43,6 +59,8 @@ export type SourceLinkHandlers = {
   onUpdate: (id: string, input: SourceLinkInput) => Promise<void>;
   onRemove: (id: string) => Promise<void>;
   onReorder: (ids: string[]) => Promise<void>;
+  /** Marks one Figma link as the design-system file; null clears the mark. */
+  onSetDesignSystem: (id: string | null) => Promise<void>;
 };
 
 export type SourceLinkFieldErrors = { url?: string; name?: string };
@@ -102,6 +120,31 @@ const inputStyle = (invalid: boolean): CSSProperties => ({
   lineHeight: '21px',
 });
 
+const textButton: CSSProperties = {
+  display: 'inline-flex',
+  alignItems: 'center',
+  minHeight: 32,
+  padding: '0 10px',
+  borderRadius: 8,
+  border: 0,
+  background: 'transparent',
+  color: 'var(--muted)',
+  fontSize: 14,
+  lineHeight: '21px',
+  whiteSpace: 'nowrap',
+  cursor: 'pointer',
+  flexShrink: 0,
+};
+
+const badge: CSSProperties = {
+  fontSize: 10,
+  lineHeight: '15px',
+  letterSpacing: '0.8px',
+  textTransform: 'uppercase',
+  borderRadius: 6,
+  padding: '2px 6px',
+};
+
 const focusRing =
   'focus-visible:[--tw-outline-style:solid] focus-visible:outline-2 focus-visible:outline-[var(--info)] focus-visible:outline-offset-2';
 
@@ -140,6 +183,7 @@ function SourceLinkRow({
   onEdit,
   onRemove,
   onMove,
+  onMark,
 }: {
   link: SourceLink;
   index: number;
@@ -149,8 +193,10 @@ function SourceLinkRow({
   onEdit?: () => void;
   onRemove?: () => void;
   onMove?: (to: number) => void;
+  onMark?: () => void;
 }) {
   const main = index === 0;
+  const marked = link.designSystem === true && link.kind === 'figma';
   return (
     <li
       data-testid="source-link-row"
@@ -175,18 +221,18 @@ function SourceLinkRow({
             <span
               data-testid="source-link-main"
               className="ds-mono"
-              style={{
-                fontSize: 10,
-                lineHeight: '15px',
-                letterSpacing: '0.8px',
-                textTransform: 'uppercase',
-                color: 'var(--accent-fg)',
-                background: 'var(--accent)',
-                borderRadius: 6,
-                padding: '2px 6px',
-              }}
+              style={{ ...badge, color: 'var(--accent-fg)', background: 'var(--accent)' }}
             >
               {MAIN_SOURCE}
+            </span>
+          ) : null}
+          {marked ? (
+            <span
+              data-testid="source-link-design-system"
+              className="ds-mono"
+              style={{ ...badge, color: 'var(--fg)', border: '1px solid var(--border)' }}
+            >
+              {DESIGN_SYSTEM}
             </span>
           ) : null}
         </div>
@@ -200,7 +246,21 @@ function SourceLinkRow({
         </p>
       </div>
       {editable ? (
-        <div className="flex shrink-0 items-center gap-1" data-testid="source-link-controls">
+        <div className="flex shrink-0 flex-wrap items-center justify-end gap-1" data-testid="source-link-controls">
+          {link.kind === 'figma' ? (
+            <button
+              type="button"
+              aria-label={marked ? `Unmark ${link.name} as the design system file` : `Mark ${link.name} as the design system file`}
+              aria-pressed={marked}
+              data-testid="source-link-mark"
+              disabled={busy}
+              onClick={onMark}
+              className={focusRing}
+              style={{ ...textButton, opacity: busy ? 0.4 : 1, cursor: busy ? 'not-allowed' : 'pointer' }}
+            >
+              {marked ? UNMARK_DESIGN_SYSTEM : MARK_DESIGN_SYSTEM}
+            </button>
+          ) : null}
           <button
             type="button"
             aria-label={`Move ${link.name} up`}
@@ -436,6 +496,8 @@ export function ProjectSourceLinksView({
   const [removeError, setRemoveError] = useState<string | null>(null);
   const [moving, setMoving] = useState(false);
   const [moveError, setMoveError] = useState<string | null>(null);
+  const [marking, setMarking] = useState(false);
+  const [markError, setMarkError] = useState<string | null>(null);
   const atLimit = links.length >= SOURCE_LINK_LIMIT;
 
   const move = async (id: string, to: number) => {
@@ -450,6 +512,19 @@ export function ProjectSourceLinksView({
       setMoveError(userFacingErrorMessage(err, SOURCE_LINK_MOVE_ERROR));
     } finally {
       setMoving(false);
+    }
+  };
+
+  const mark = async (id: string | null) => {
+    if (!handlers || marking) return;
+    setMarking(true);
+    setMarkError(null);
+    try {
+      await handlers.onSetDesignSystem(id);
+    } catch (err) {
+      setMarkError(userFacingErrorMessage(err, SOURCE_LINK_MARK_ERROR));
+    } finally {
+      setMarking(false);
     }
   };
 
@@ -496,6 +571,28 @@ export function ProjectSourceLinksView({
           {SOURCE_LINK_LIMIT_REACHED}
         </p>
       ) : null}
+      {editable && needsDesignSystemPick(links) ? (
+        <div
+          role="status"
+          data-testid="source-links-pick-design-system"
+          className="flex items-start gap-3"
+          style={{
+            marginTop: 16,
+            padding: '16px 24px',
+            borderRadius: 12,
+            border: '1px solid var(--border)',
+            background: 'var(--surface-2)',
+          }}
+        >
+          <span style={{ color: 'var(--muted)', marginTop: 2 }}>
+            <Icon name="InfoCircle" size="sm" />
+          </span>
+          <div className="flex min-w-0 flex-col gap-1">
+            <p style={{ margin: 0, fontSize: 14, lineHeight: '21px', fontWeight: 600, color: 'var(--fg)' }}>{PICK_DESIGN_SYSTEM_TITLE}</p>
+            <p style={muted13}>{PICK_DESIGN_SYSTEM_BODY}</p>
+          </div>
+        </div>
+      ) : null}
       {editing?.mode === 'add' && handlers ? (
         <SourceLinkForm
           initial={EMPTY_DRAFT}
@@ -534,13 +631,14 @@ export function ProjectSourceLinksView({
                 index={index}
                 count={links.length}
                 editable={editable}
-                busy={moving || editing != null}
+                busy={moving || marking || editing != null}
                 onEdit={() => setEditing({ mode: 'edit', id: link.id })}
                 onRemove={() => {
                   setRemoveError(null);
                   setRemoving(link);
                 }}
                 onMove={(to) => void move(link.id, to)}
+                onMark={() => void mark(link.designSystem ? null : link.id)}
               />
             ),
           )}
@@ -549,6 +647,11 @@ export function ProjectSourceLinksView({
       {moveError ? (
         <p role="alert" style={{ ...errorText, marginTop: 8 }}>
           {moveError}
+        </p>
+      ) : null}
+      {markError ? (
+        <p role="alert" data-testid="source-link-mark-error" style={{ ...errorText, marginTop: 8 }}>
+          {markError}
         </p>
       ) : null}
       {removing ? (
@@ -644,6 +747,7 @@ export function ProjectSourceLinks({
   const update = useMutation(api.projectSourceLinks.update);
   const remove = useMutation(api.projectSourceLinks.remove);
   const reorder = useMutation(api.projectSourceLinks.reorder);
+  const setDesignSystem = useMutation(api.projectSourceLinks.setDesignSystem);
   const [local, setLocal] = useState<SourceLink[]>(() => [...links]);
   if (readOnly) return <ProjectSourceLinksView links={links} readOnly />;
   if (fixtures) {
@@ -660,11 +764,16 @@ export function ProjectSourceLinks({
           onUpdate: async (id, input) => {
             const result = normalizeSourceLink(input);
             if (!result.ok) throw new Error(result.error);
-            setLocal((current) => current.map((link) => (link.id === id ? { id, ...result.link } : link)));
+            setLocal((current) => current.map((link) => (link.id === id ? keepDesignSystemMark(link, { id, ...result.link }) : link)));
           },
           onRemove: async (id) => setLocal((current) => current.filter((link) => link.id !== id)),
           onReorder: async (ids) =>
             setLocal((current) => ids.map((id) => current.find((link) => link.id === id)).filter((link): link is SourceLink => link != null)),
+          onSetDesignSystem: async (id) => {
+            const result = markDesignSystemLink(local, id);
+            if (!result.ok) throw new Error(result.error);
+            setLocal(result.links);
+          },
         }}
       />
     );
@@ -685,6 +794,9 @@ export function ProjectSourceLinks({
         },
         onReorder: async (ids) => {
           await reorder({ hostSlug, projectId: project, ids });
+        },
+        onSetDesignSystem: async (id) => {
+          await setDesignSystem({ hostSlug, projectId: project, id });
         },
       }}
     />
