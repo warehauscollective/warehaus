@@ -6,6 +6,8 @@ import {
   SOURCE_LINK_LIMIT_REACHED,
   SOURCE_LINK_NOT_FOUND,
   SOURCE_LINK_ORDER_MISMATCH,
+  designSystemLink,
+  figmaFileKey,
   keepDesignSystemMark,
   markDesignSystemLink,
   normalizeSourceLink,
@@ -14,7 +16,8 @@ import {
   type SourceLink,
 } from './_lib/sourceLinks';
 import type { Doc, Id } from './_generated/dataModel';
-import type { MutationCtx } from './_generated/server';
+import { internal } from './_generated/api';
+import { internalMutation, type MutationCtx } from './_generated/server';
 
 /**
  * Staff edit a project's source links. Each mutation reads the project once,
@@ -46,9 +49,63 @@ function normalized(input: { url: string; kind: SourceLink['kind']; name: string
 async function save(ctx: MutationCtx, project: Doc<'projects'>, next: SourceLink[]) {
   const current = project.sourceLinks ?? [];
   if (sameSourceLinks(current, next)) return { ok: true as const, wrote: false, sourceLinks: current };
-  await ctx.db.patch(project._id, { sourceLinks: next });
+  // Each save also drains the deprecated designSystemUrl field (ADR-0016, decision 5).
+  await ctx.db.patch(project._id, {
+    sourceLinks: next,
+    ...(project.designSystemUrl !== undefined ? { designSystemUrl: undefined } : {}),
+  });
   return { ok: true as const, wrote: true, sourceLinks: next };
 }
+
+/**
+ * The patch that clears a project's deprecated designSystemUrl, or null when
+ * the project does not hold it. With no link marked, a Figma link to the same
+ * file gets the design-system mark first, so the value is not lost.
+ */
+export function legacyDesignSystemUrlPatch(
+  project: Pick<Doc<'projects'>, 'designSystemUrl' | 'sourceLinks'>,
+): { designSystemUrl: undefined; sourceLinks?: SourceLink[] } | null {
+  if (project.designSystemUrl === undefined) return null;
+  const links = project.sourceLinks ?? [];
+  const key = figmaFileKey(project.designSystemUrl);
+  const match = key ? links.find((link) => link.kind === 'figma' && figmaFileKey(link.url) === key) : undefined;
+  if (!designSystemLink(links) && match) {
+    const marked = markDesignSystemLink(links, match.id);
+    if (marked.ok) return { designSystemUrl: undefined, sourceLinks: marked.links };
+  }
+  return { designSystemUrl: undefined };
+}
+
+const LEGACY_CLEANUP_PAGE = 50;
+
+/**
+ * One-off: clears the deprecated projects.designSystemUrl, one bounded page
+ * per run through the by_orgId index, scheduling the next page until done.
+ * Projects without the field are not written. Run it once on each deployment:
+ * `npx convex run projectSourceLinks:clearLegacyDesignSystemUrl`.
+ */
+export const clearLegacyDesignSystemUrl = internalMutation({
+  args: { cursor: v.optional(v.union(v.string(), v.null())) },
+  handler: async (ctx, { cursor }) => {
+    const page = await ctx.db
+      .query('projects')
+      .withIndex('by_orgId')
+      .paginate({ numItems: LEGACY_CLEANUP_PAGE, cursor: cursor ?? null });
+    let cleared = 0;
+    for (const project of page.page) {
+      const patch = legacyDesignSystemUrlPatch(project);
+      if (!patch) continue;
+      await ctx.db.patch(project._id, patch);
+      cleared += 1;
+    }
+    if (!page.isDone) {
+      await ctx.scheduler.runAfter(0, internal.projectSourceLinks.clearLegacyDesignSystemUrl, {
+        cursor: page.continueCursor,
+      });
+    }
+    return { cleared, isDone: page.isDone };
+  },
+});
 
 export const add = adminMutation({
   args: { projectId: v.id('projects'), ...linkArgs },

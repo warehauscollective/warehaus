@@ -140,6 +140,16 @@ export default defineSchema({
         }),
       ),
     ),
+    /**
+     * Deprecated (ADR-0016, decision 5). Never read. Kept only so the schema
+     * still accepts production documents that hold it; Convex refuses a push
+     * while any document carries a field the validator lacks.
+     * `projectSourceLinks:clearLegacyDesignSystemUrl` moves it onto the
+     * matching Figma link's design-system mark and unsets it, and every
+     * source-link save unsets it. Remove it in a later milestone, once no
+     * production project holds it.
+     */
+    designSystemUrl: v.optional(v.string()),
     /** Set once the Notion Figma Link and Docs URL were copied into sourceLinks. A pull never seeds again. */
     sourceLinksSeededAt: v.optional(v.number()),
     stack: v.optional(v.array(v.string())),
