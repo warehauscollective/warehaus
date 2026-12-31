@@ -168,6 +168,13 @@ export function roadmapCounts(rows: readonly (Pick<TaskSetRow, 'stage' | 'status
   return { openCount: open, doneCount: done, canClose: shipDecision(open + done, open).ok };
 }
 
+/** What the milestone itself says about its designs. */
+type DesignGateFields = {
+  designApprovedAt?: number | null;
+  designSystemApprovedAt?: number | null;
+  designPublish?: { publishedAt?: number } | null;
+};
+
 /** A task the runner's claim looks at. */
 export type ClaimRow = TaskSetRow & {
   status: string;
@@ -176,6 +183,7 @@ export type ClaimRow = TaskSetRow & {
   milestoneOrder?: number | null;
   kind?: string | null;
   name?: string | null;
+  designStep?: string | null;
 };
 
 export type ClaimableTasks<T extends ClaimRow> = {
@@ -194,13 +202,14 @@ function byOrder(a: ClaimRow, b: ClaimRow): number {
  * never taken, and a task that syncs from Notion is left for a person,
  * because a status written here would be overwritten by the next pull.
  * On a visual milestone whose designs Peter has not approved, only design
- * tasks are offered (the design gate, `designGate.ts`). Pure.
+ * tasks are offered, and Screens tasks wait for the library to be published
+ * (the design gate, `designGate.ts`). Pure.
  */
 export function classifyClaimable<T extends ClaimRow>(
   rows: readonly T[],
-  options: { designApprovedAt?: number | null; designSystemApprovedAt?: number | null } = {},
+  options: DesignGateFields = {},
 ): ClaimableTasks<T> {
-  const gate = designGate(rows, options.designApprovedAt, options.designSystemApprovedAt);
+  const gate = designGate(rows, options.designApprovedAt, options.designSystemApprovedAt, options.designPublish);
   const buildable = rows.filter(
     (task) =>
       task.archived !== true &&
@@ -232,6 +241,7 @@ export function loadedTask(doc: Doc<'tasks'>): LoadedTask {
     milestoneOrder: doc.milestoneOrder ?? null,
     kind: doc.kind ?? null,
     name: doc.name,
+    designStep: doc.designStep ?? null,
     doc,
   };
 }
@@ -299,13 +309,10 @@ export async function loadMilestoneTaskSet(
  */
 export async function loadClaimableTasks(
   ctx: QueryCtx | MutationCtx,
-  milestone: MilestoneRef & { designApprovedAt?: number | null; designSystemApprovedAt?: number | null },
+  milestone: MilestoneRef & DesignGateFields,
 ): Promise<({ ok: true } & ClaimableTasks<LoadedTask>) | TooMany> {
   const linked = await linkedDocs(ctx, milestone);
   if (linked.length > MILESTONE_TASK_SET_CAP) return { ok: false, reason: TOO_MANY_TASKS };
-  const claim = classifyClaimable(linked.map(loadedTask), {
-    designApprovedAt: milestone.designApprovedAt,
-    designSystemApprovedAt: milestone.designSystemApprovedAt,
-  });
+  const claim = classifyClaimable(linked.map(loadedTask), milestone);
   return { ok: true, ...claim };
 }

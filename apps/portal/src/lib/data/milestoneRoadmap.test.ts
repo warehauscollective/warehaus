@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { FigmaLinksPanel, MilestoneDesignStop } from '../../components/projects/DesignStops';
 import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
 import React, { createElement } from 'react';
@@ -889,6 +890,46 @@ describe('design gate on the tile', () => {
     const build = renderTile({ staff: true, isPeter: true, milestone: gateTile('build') });
     assert.doesNotMatch(build, /building-phase/);
     assert.doesNotMatch(build, /tile-request-design-changes/);
+  });
+
+  it('shows the publish stop to staff as a line and gives Peter Published', () => {
+    const publish = gateTile('publish');
+    assert.equal(publish.designGate?.phase, 'publish');
+    const peter = renderTile({ staff: true, isPeter: true, milestone: publish });
+    assert.match(peter, /WAITING FOR PETER TO PUBLISH/);
+    assert.match(peter, /3 parts changed\. 1 breaking change affects 2 screens\./);
+    assert.match(peter, /data-testid="tile-published"/);
+    assert.doesNotMatch(peter, /tile-approve-designs/);
+    // The Figma button opens the changed library section.
+    assert.match(peter, /data-testid="milestone-figma"[^>]*href="[^"]*E9GFLqViSvJOhiykGlZP62[^"]*101-1"/);
+    const other = renderTile({ staff: true, isPeter: false, milestone: publish });
+    assert.match(other, /WAITING FOR PETER TO PUBLISH/);
+    assert.doesNotMatch(other, /tile-published/);
+    assert.doesNotMatch(renderTile({ staff: false, isPeter: false, milestone: publish }), /tile-publish-stop/);
+    assert.doesNotMatch(renderTile({ staff: true, isPeter: true, milestone: gateTile('waiting') }), /tile-publish-stop/);
+  });
+
+  it('puts the stop on the milestone page: publish with its parts, then approve', () => {
+    const page = (phase: string, isPeter: boolean, staffView = true) =>
+      renderToStaticMarkup(createElement(MilestoneDesignStop, { milestone: gateTile(phase), staff: staffView, isPeter, narrow: false }));
+    const peter = page('publish', true);
+    assert.match(peter, /Publish the design system/);
+    assert.match(peter, /SearchField[\s\S]*NEW[\s\S]*CHANGED[\s\S]*BREAKING[\s\S]*Affects Projects list and Milestone overview\./);
+    const other = page('publish', false);
+    assert.match(other, /Waiting for Peter to publish/);
+    assert.doesNotMatch(other, /<button/);
+    assert.match(page('waiting', true), /Approve the designs/);
+    assert.equal(page('waiting', false), '');
+    assert.equal(page('publish', false, false), '');
+    assert.equal(page('designs', true), '');
+  });
+
+  it('lists Screens before Design system, and only the library at the publish stop', () => {
+    const panel = (phase: string) => renderToStaticMarkup(createElement(FigmaLinksPanel, { links: gateTile(phase).figmaLinks }));
+    assert.match(panel('waiting'), /4 sections[\s\S]*>Screens<[\s\S]*Design system/);
+    assert.match(panel('publish'), /2 sections/);
+    assert.doesNotMatch(panel('publish'), />Screens</);
+    assert.equal(panel('designs'), '');
   });
 
   it('shows Peter Approve designs only once a design task is done', () => {

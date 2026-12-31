@@ -2,13 +2,15 @@
  * Keeps the Approve designs Ask in step with the design gate. Called after
  * anything that can finish a design task or settle the designs: a runner
  * finishing a task, a staff task change, Approve designs and Request design
- * changes. At most one design Ask is open per milestone.
+ * changes, Published. At most one design Ask is open per milestone.
  */
 
 import type { Doc } from '../_generated/dataModel';
 import type { MutationCtx } from '../_generated/server';
 import { closeAsk, openAsk, openAsksOnMilestone } from './askStore';
-import { designAskBody, designAskDue, designGate, isDesignSystemAsk, taskKind, type GateRow, type TaskKind } from './designGate';
+import { designAskBody, designAskDue, designAskKind, designGate, publishAskBody, storedDesignAskKind, taskKind, type GateRow, type TaskKind } from './designGate';
+import { publishSummary } from './designPublish';
+import type { DesignStep } from './designSystemProtocol';
 import { loadMilestoneTaskSet } from './milestoneTaskSet';
 
 export async function syncDesignAsk(
@@ -22,17 +24,19 @@ export async function syncDesignAsk(
     if (!loaded.ok) return 'unchanged';
     rows = loaded.set.tasks;
   }
-  const gate = designGate(rows, milestone.designApprovedAt, milestone.designSystemApprovedAt);
-  const due = milestone.status === 'Building' && milestone.archivedAt == null && designAskDue(gate);
+  const gate = designGate(rows, milestone.designApprovedAt, milestone.designSystemApprovedAt, milestone.designPublish);
+  // A milestone that only changes the library is Ready to Ship once its tasks are done, and still waits to be published.
+  const asks = milestone.status === 'Building' || (milestone.status === 'Ready to Ship' && gate.publishPending);
+  const due = asks && milestone.archivedAt == null && designAskDue(gate);
   const open = (await openAsksOnMilestone(ctx, milestone._id)).filter((ask) => ask.reason === 'design');
   if (due) {
-    const body = designAskBody({
-      milestoneName: milestone.name,
-      designDone: gate.doneDesign,
-      designSystem: gate.setupLocked,
-    });
-    // The design system's Ask gives way to the designs' Ask when it is still open.
-    if (open.some((ask) => isDesignSystemAsk(ask.body) === gate.setupLocked)) return 'unchanged';
+    const kind = designAskKind(gate);
+    const body =
+      kind === 'publish' && milestone.designPublish
+        ? publishAskBody({ milestoneName: milestone.name, summary: publishSummary(milestone.designPublish) })
+        : designAskBody({ milestoneName: milestone.name, designDone: gate.doneDesign, designSystem: kind === 'system' });
+    // One design Ask at a time: an open one of another kind gives way.
+    if (open.some((ask) => storedDesignAskKind(ask.body) === kind)) return 'unchanged';
     for (const ask of open) await closeAsk(ctx, ask);
     await openAsk(ctx, milestone, {
       reason: 'design',
@@ -59,7 +63,24 @@ export async function setTaskKind(
   input: { addedBy: string; at: number },
 ): Promise<{ wrote: boolean }> {
   if (taskKind(task) === kind) return { wrote: false };
-  await ctx.db.patch(task._id, { kind, updatedAt: input.at });
+  // A step belongs to a design task only.
+  await ctx.db.patch(task._id, { kind, ...(kind === 'build' ? { designStep: undefined } : {}), updatedAt: input.at });
+  if (task.milestoneId) {
+    const milestone = await ctx.db.get(task.milestoneId);
+    if (milestone) await syncDesignAsk(ctx, milestone, input);
+  }
+  return { wrote: true };
+}
+
+/** Sets a design task's step. Then the design Asks follow the new task set. */
+export async function setTaskStep(
+  ctx: MutationCtx,
+  task: Doc<'tasks'>,
+  step: DesignStep,
+  input: { addedBy: string; at: number },
+): Promise<{ wrote: boolean }> {
+  if (task.designStep === step) return { wrote: false };
+  await ctx.db.patch(task._id, { designStep: step, updatedAt: input.at });
   if (task.milestoneId) {
     const milestone = await ctx.db.get(task.milestoneId);
     if (milestone) await syncDesignAsk(ctx, milestone, input);

@@ -1,6 +1,6 @@
 # Figma ID map
 
-Old and new locations of sections and frames in Warehaus Studio (file key `TS3DcaCgrIdYf0jhvnMy3k`). Rules: `docs/design/figma-protocol.md`.
+Old and new locations of sections and frames in Warehaus Studio App (file key `TS3DcaCgrIdYf0jhvnMy3k`, called Warehaus Studio in older rows) and Warehaus Portal Design System (`E9GFLqViSvJOhiykGlZP62`). Rules: `docs/design/figma-protocol.md`.
 
 Frames are moved, never copied, so a node ID stays the same when a frame changes section or page. This map records the move, and any renumbered section ID, so old links in tasks, notes and ADRs can still be followed.
 
@@ -1258,3 +1258,5 @@ Moves inside Warehaus Portal Design System (file key `E9GFLqViSvJOhiykGlZP62`). 
 | 2026-12-24 | A10 `4:161895`, `4:161908` | Old hand-built layers of Screen/Account / Integrations | Screens / A10 · Integrations (`4:161894`) | Archive / Screens before Template/Page · Resources, Activity and Account (`69:18887`) | `4:161894` | `69:18887` | Figma Design file clean up · 10 Lay out the Resources, Activity, Account and Onboarding screens |
 | 2026-12-24 | `70:106953` | Pattern/TeamInvites, new (Size 1440 `70:106951`, 390 `70:106952`), built by moving the A02 tabs, staff lists and note, with its Doc/Block `70:106954` | Screens / A02 · Team & invites (`4:161634`) | Patterns / Compositions / Account (`52:111562`) | `4:161634` | `52:111562` | Figma Design file clean up · 10 Lay out the Resources, Activity, Account and Onboarding screens |
 | 2026-12-24 | `72:5640` | Atom/Bevel Content slot, replaces the Content frame of `8:118533` | | Components / Atoms | | | Figma Design file clean up · 10 Lay out the Resources, Activity, Account and Onboarding screens |
+| 2026-12-29 | `1:14` | Legacy Read me | Docs | Archive | | `245:114036` | Two-file design process · Clean up the Portal's two Figma files |
+| 2026-12-29 | 31 screen sections, node IDs unchanged | O01-O12, D01, D02, P09, P11, R01-R03, V01-V03, A01, A02, A04-A10. The live versions are in Warehaus Studio App | Screens (`1:6`) | Archive (`1:8`) | | `245:114036` | Two-file design process · Clean up the Portal's two Figma files |

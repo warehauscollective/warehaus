@@ -7,9 +7,8 @@ import { api } from '@convex/_generated/api';
 import type { Id } from '@convex/_generated/dataModel';
 import { BRIEF_FIELDS, CONTEXT_LIMITS, type BriefFieldKey, type ContextView } from '@convex/_lib/projectContext';
 import { userFacingErrorMessage } from '@convex/_lib/userFacingError';
-import type { SourceLink } from '@convex/_lib/sourceLinks';
-import { designSystemView } from '@convex/_lib/agentContext';
-import { SourceLinkKindTag, sourceLinkHost } from './ProjectSourceLinks';
+import { linkSlot, type SourceLink } from '@convex/_lib/sourceLinks';
+import { FigmaFilesPanel } from './FigmaFiles';
 import { OutlineButton, PrimaryButton } from '@/components/ui/primitives';
 import { useSafeQuery } from '@/hooks/useSafeQuery';
 import {
@@ -268,79 +267,7 @@ function BriefSection({
   );
 }
 
-export const DESIGN_SYSTEM_FROM_DETAILS = 'From Project details';
-export const DESIGN_SYSTEM_MARKED_NOTE = 'Marked on Project details. Design tasks, the planner and the design check work in this file.';
-export const DESIGN_SYSTEM_PICK_NOTE =
-  'No Figma link is marked as the design system file. Design tasks are given the list of Figma links until staff mark one on Project details.';
-export const DESIGN_SYSTEM_NONE_NOTE =
-  'This project has no Figma source link yet. Add the design system file on Project details and mark it there.';
 export const CHANGE_ON_DETAILS = 'Change on Project details';
-export const PICK_ON_DETAILS = 'Pick on Project details';
-
-/**
- * The project's one Figma design-system file (ADR-0012): the Figma source link
- * staff mark on Project Details. Read-only here, with a way to Project
- * Details. Design tasks and the planner are given this link. Staff only.
- */
-export function DesignSystemSection({
-  view,
-  sourceLinks,
-  onOpenDetails,
-}: {
-  view: ContextView;
-  sourceLinks?: readonly SourceLink[];
-  onOpenDetails?: () => void;
-}) {
-  // The Agent context module's one design-system rule (ADR-0016): the live
-  // read carries it; fixtures and a bare view work it out from the links.
-  const designSystem = view.designSystem ?? designSystemView(sourceLinks, sourceLinks ?? []);
-  const url = designSystem.marked?.url ?? null;
-  const name = designSystem.marked?.name ?? null;
-  const hasFigma = designSystem.figma.length > 0;
-  const note = url ? DESIGN_SYSTEM_MARKED_NOTE : hasFigma ? DESIGN_SYSTEM_PICK_NOTE : DESIGN_SYSTEM_NONE_NOTE;
-  return (
-    <Panel testId="context-design-system">
-      <div className="flex flex-col gap-4">
-        <SectionHeader label="DESIGN SYSTEM (FIGMA)" note={url ? DESIGN_SYSTEM_FROM_DETAILS : 'Not set'} />
-        {url ? (
-          <a
-            href={url}
-            target="_blank"
-            rel="noreferrer"
-            data-testid="context-design-system-link"
-            className="flex min-w-0 items-center gap-3"
-            style={{
-              padding: '12px 16px',
-              borderRadius: 12,
-              border: '1px solid var(--border)',
-              color: 'var(--fg)',
-              textDecoration: 'none',
-            }}
-          >
-            <SourceLinkKindTag kind="figma" />
-            <span className="flex min-w-0 flex-col">
-              <span style={{ fontSize: 15, lineHeight: '23px', fontWeight: 500, overflowWrap: 'anywhere' }}>{name ?? url}</span>
-              <span className="ds-mono" style={{ ...meta, fontSize: 11, lineHeight: '17px', overflowWrap: 'anywhere' }}>
-                {sourceLinkHost(url)}
-              </span>
-            </span>
-          </a>
-        ) : null}
-        <p style={muted} data-testid="context-design-system-note">
-          {note}
-        </p>
-        <div className="flex flex-wrap items-center gap-3">
-          {onOpenDetails ? (
-            <OutlineButton onClick={onOpenDetails} testId="context-design-system-open-details">
-              {url ? CHANGE_ON_DETAILS : PICK_ON_DETAILS}
-            </OutlineButton>
-          ) : null}
-          <ContextChip>Staff only</ContextChip>
-        </div>
-      </div>
-    </Panel>
-  );
-}
 
 function GlossarySection({ view }: { view: ContextView }) {
   return (
@@ -420,16 +347,42 @@ export function ProjectContextTab({
   hostSlug?: string;
   context: ProjectContextState;
   resources: ReactNode;
-  /** Opens the Project details tab, where staff mark the design-system file. */
+  /** Opens the Project details tab, where staff edit the Figma files. */
   onOpenDetails?: () => void;
 }) {
   const [tab, setTab] = useState<ContextSubTab>('brief');
   const { view } = context;
   const subTabs = contextSubTabs(view);
   const direction = useTabDirection(subTabs.findIndex((item) => item.id === tab));
-  if (!staff) return <>{resources}</>;
+  const files = project.sourceLinks ?? [];
+  if (!staff) {
+    return (
+      <div className="flex flex-col gap-5">
+        {files.some((link) => linkSlot(link) !== null) ? <FigmaFilesPanel links={files} /> : null}
+        {resources}
+      </div>
+    );
+  }
   const section = () => {
-    if (tab === 'resources') return resources;
+    if (tab === 'resources') {
+      return (
+        <div className="flex flex-col gap-5">
+          <FigmaFilesPanel
+            links={files}
+            footer={
+              onOpenDetails ? (
+                <div>
+                  <OutlineButton onClick={onOpenDetails} testId="context-figma-files-open-details">
+                    {CHANGE_ON_DETAILS}
+                  </OutlineButton>
+                </div>
+              ) : undefined
+            }
+          />
+          {resources}
+        </div>
+      );
+    }
     if (context.error) {
       return (
         <Panel>
@@ -443,10 +396,7 @@ export function ProjectContextTab({
     if (tab === 'brief') {
       return (
         <ReadingWidth>
-          <div className="flex flex-col gap-6">
-            <BriefSection view={view} project={project} fixtures={fixtures} hostSlug={hostSlug} />
-            <DesignSystemSection view={view} sourceLinks={project.sourceLinks} onOpenDetails={onOpenDetails} />
-          </div>
+          <BriefSection view={view} project={project} fixtures={fixtures} hostSlug={hostSlug} />
         </ReadingWidth>
       );
     }

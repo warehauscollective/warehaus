@@ -209,7 +209,7 @@ export type RunnerClient = {
   event(input: { runId: string; type: string; summary: string }): Promise<Record<string, unknown>>;
   /** Protocol 11: one result for any job, with the job id and attempt the claim named. */
   report(input: { jobId: string; attempt: number; outcome: { status: string } & Record<string, unknown>; agent?: RunAgent }): Promise<Record<string, unknown>>;
-  writeTasks(input: JobRef & { tasks: Array<{ title: string; detail?: string }>; agent?: RunAgent }): Promise<Record<string, unknown>>;
+  writeTasks(input: JobRef & { tasks: Array<{ title: string; detail?: string; kind?: 'design' | 'build'; step?: 'system' | 'screens' }>; agent?: RunAgent }): Promise<Record<string, unknown>>;
   completeTask(input: JobRef & {
     status: CompleteStatus;
     commitSha?: string;
@@ -217,6 +217,10 @@ export type RunnerClient = {
     prUrl?: string;
     /** Figma frame links from a finished design task. */
     figmaFrameUrls?: string[];
+    /** The same links with the section and page names from the design task's done note. */
+    figmaLinks?: Array<{ url: string; name?: string; page?: string }>;
+    /** What a Design system task did to the library. */
+    library?: { changed: boolean; parts: Array<{ name: string; layer: string; change: 'new' | 'changed' | 'breaking'; note: string; affects?: string[] }> };
     cause?: RunCause;
     output?: string;
     agent?: RunAgent;

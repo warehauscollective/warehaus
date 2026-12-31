@@ -14,7 +14,9 @@ import {
   isMilestoneStatus,
   type MilestoneStatus,
 } from './milestoneStatus';
-import type { BuildingPhase, MilestoneWorkType, TaskKind } from './designGate';
+import type { DesignGate, MilestoneWorkType, TaskKind } from './designGate';
+import type { DesignPublish, FigmaLinkView } from './designPublish';
+import type { DesignStep } from './designSystemProtocol';
 import { blockedCause, type BlockedCause } from './troubleshoot';
 import type { MilestoneCreatedVia, TaskOrigin } from './milestoneTasks';
 import { classifyMilestoneTasks, roadmapCounts, taskSetGroups } from './milestoneTaskSet';
@@ -26,6 +28,7 @@ export const MILESTONE_ACTIVITY = {
   ready: 'milestone.ready',
   approved: 'milestone.approved',
   designApproved: 'milestone.design_approved',
+  designPublished: 'milestone.design_published',
   designChangesRequested: 'milestone.design_changes_requested',
   designCheckOverridden: 'milestone.design_check_overridden',
   changesRequested: 'milestone.changes_requested',
@@ -306,6 +309,7 @@ export type RoadmapTaskInput = {
   origin?: TaskOrigin | null;
   round?: number | null;
   kind?: TaskKind | null;
+  designStep?: DesignStep | null;
   portalOwned?: boolean;
   detail?: string | null;
   runner?: string | null;
@@ -330,6 +334,8 @@ export type RoadmapChild = {
   round?: number;
   /** Staff only, and only on a design task. A task with no kind is build. */
   kind?: 'design';
+  /** Staff only. The design task's step, when it has one. */
+  designStep?: DesignStep;
   /** Staff only. True when the portal owns the task, so it can be edited and removed here. */
   portalOwned?: boolean;
   /** Staff only, and only on a task the portal owns. */
@@ -382,6 +388,7 @@ function roadmapTask(
     ...(audience === 'staff' && task.origin ? { origin: task.origin } : {}),
     ...(audience === 'staff' && task.round != null ? { round: task.round } : {}),
     ...(audience === 'staff' && task.kind === 'design' ? { kind: 'design' as const } : {}),
+    ...(audience === 'staff' && task.kind === 'design' && task.designStep ? { designStep: task.designStep } : {}),
     ...(audience === 'staff' && task.portalOwned ? { portalOwned: true } : {}),
     ...(audience === 'staff' && task.portalOwned && task.detail ? { detail: task.detail } : {}),
     ...(audience === 'staff' && task.runner ? { runner: task.runner } : {}),
@@ -491,7 +498,7 @@ export function milestoneActivityInsert(input: {
     tone:
       input.type === 'milestone.changes_requested' || input.type === 'milestone.design_changes_requested'
         ? 'warn'
-        : input.type === 'milestone.approved' || input.type === 'milestone.design_approved'
+        : input.type === 'milestone.approved' || input.type === 'milestone.design_approved' || input.type === 'milestone.design_published'
           ? 'success'
           : 'accent',
     timestamp: input.timestamp,
@@ -544,6 +551,8 @@ const CLIENT_ROADMAP_OMIT = [
   'localPreviewUrl',
   'figmaUrl',
   'figmaFrameUrls',
+  'figmaLinks',
+  'designPublish',
   'createdVia',
   'planning',
   'planningBlockedReason',
@@ -730,10 +739,15 @@ export type MilestoneRoadmapView = {
   figmaUrl?: string | null;
   /** Staff-only Figma section links from finished design tasks. Absent for clients, including the key. */
   figmaFrameUrls?: string[];
+  /** Staff only. The section links named and grouped by file, screens first. At the publish stop, the changed library sections. */
+  figmaLinks?: FigmaLinkView[];
+  /** Staff only. The library change that waits to be published, or the last one that was. */
+  designPublish?: DesignPublish;
   /** Staff only. When Peter approved the design. Absent for clients and until he approves. */
   designApprovedAt?: number;
   /** Staff only. The design gate: whether build waits, the Building phase, and how many design tasks are done. */
-  designGate?: { visual: boolean; buildLocked: boolean; phase: BuildingPhase; doneDesign: number };
+  designGate?: Pick<DesignGate, 'visual' | 'buildLocked' | 'phase' | 'doneDesign'> &
+    Partial<Pick<DesignGate, 'setupLocked' | 'openSetup' | 'openSystem' | 'screens' | 'doneScreens' | 'publishPending' | 'screensLocked'>>;
   /**
    * Staff and clients. Design tasks only, build tasks only, or both, from the
    * counted tasks (`milestoneWorkType`). Absent when no task counts. Names no task.

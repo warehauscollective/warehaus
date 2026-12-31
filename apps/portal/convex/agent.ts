@@ -86,7 +86,7 @@ import { proposedTasksDecision } from './_lib/milestoneBot';
 import { changeMilestoneStatus } from './_lib/milestoneLifecycle';
 import type { MilestoneStatus } from './_lib/milestoneStatus';
 import { PORTAL_MILESTONE_TASK_SOURCE, plannerDraftToArchive, stageForNewMilestoneTask } from './_lib/milestoneTasks';
-import { isVisualMilestone, taskKind } from './_lib/designGate';
+import { isVisualMilestone, taskDesignStep, taskKind } from './_lib/designGate';
 import {
   DESIGN_CHECK_ACTOR,
   DESIGN_CHECK_NOT_A_CHECK,
@@ -106,6 +106,7 @@ import {
   saveDesignCheckScreenshot as keepDesignCheckScreenshot,
 } from './_lib/designCheckStore';
 import { figmaFrameUrlsAfter } from './_lib/tileLinks';
+import { designPublishAfter, figmaLinkNamesAfter, libraryReport } from './_lib/designPublish';
 import { loadClaimableTasks, loadLinkedTasks, loadMilestoneTaskSet, loadedTask, type LoadedTask } from './_lib/milestoneTaskSet';
 import { PortalAuthError } from './_lib/identity';
 import { adminMutation, adminQuery } from './_lib/wrappers';
@@ -581,6 +582,8 @@ async function runPayload(ctx: MutationCtx, run: Doc<'agentRuns'>) {
       round: task.round ?? null,
       /** Design tasks work in Figma and never change code (task.md). */
       kind: taskKind(task),
+      /** `setup`, `system` or `screens` (ADR-0018). Null on a build task and on a design task with no step. */
+      step: taskDesignStep(task),
       /** Staff's answer to what the last run asked (Answer and rerun). It goes into the prompt. */
       answer: task.rerunAnswer ? { question: task.rerunAnswer.question, answer: task.rerunAnswer.answer } : null,
     },
@@ -588,6 +591,7 @@ async function runPayload(ctx: MutationCtx, run: Doc<'agentRuns'>) {
     context: await claimContext(ctx, designTask ? 'designTask' : 'buildTask', {
       milestoneId: milestone._id,
       task: { title: task.name, detail: task.description ?? null },
+      designStep: taskDesignStep(task),
     }),
     driver: 'claude_code' as const,
   };
@@ -1379,6 +1383,10 @@ export const completeTask = internalMutation({
     prUrl: v.optional(v.any()),
     /** Figma section links from a design task's done note. Kept only for a done design task. */
     figmaFrameUrls: v.optional(v.any()),
+    /** A design task's section links with their names (`{ url, name, page }`). */
+    figmaLinks: v.optional(v.any()),
+    /** A Design system task's library report (`{ changed, parts }`, `_lib/designPublish.ts`). */
+    library: v.optional(v.any()),
     /** Protocol 5: why a run that is not done stopped (`needs_input` or `failed`). */
     cause: v.optional(v.any()),
     /** Protocol 5: the end of the agent's output. Kept on a failed run only. */
@@ -1421,8 +1429,29 @@ export const completeTask = internalMutation({
     const prUrl = pullRequestUrl(args.prUrl);
     if (prUrl && milestone.prUrl !== prUrl) await ctx.db.patch(milestone._id, { prUrl });
     if (decision.status === 'done' && taskKind(task) === 'design') {
+      const step = taskDesignStep(task);
       const figmaFrameUrls = figmaFrameUrlsAfter(milestone.figmaFrameUrls, args.figmaFrameUrls);
-      if (figmaFrameUrls) await ctx.db.patch(milestone._id, { figmaFrameUrls });
+      const figmaLinkNames = figmaLinkNamesAfter(
+        milestone.figmaLinkNames,
+        args.figmaLinks,
+        figmaFrameUrls ?? milestone.figmaFrameUrls ?? [],
+        step === 'setup' ? null : step,
+      );
+      // A changed library stops the design work until Peter publishes it.
+      const designPublish = designPublishAfter({
+        stored: milestone.designPublish,
+        step,
+        report: libraryReport(args.library),
+        links: figmaFrameUrlsAfter(undefined, args.figmaFrameUrls) ?? [],
+        at: now,
+      });
+      if (figmaFrameUrls || figmaLinkNames || designPublish) {
+        await ctx.db.patch(milestone._id, {
+          ...(figmaFrameUrls ? { figmaFrameUrls } : {}),
+          ...(figmaLinkNames ? { figmaLinkNames } : {}),
+          ...(designPublish ? { designPublish } : {}),
+        });
+      }
     }
 
     // A done task's blocked Asks close in the same change, and the Milestone reconciler runs after it.
@@ -1542,6 +1571,7 @@ export const writePlannedTasks = internalMutation({
           source: PORTAL_MILESTONE_TASK_SOURCE,
           origin: 'planner',
           ...(task.kind === 'design' ? { kind: 'design' as const } : {}),
+          ...(task.step ? { designStep: task.step } : {}),
           milestoneId: milestone._id,
           milestoneOrder: index,
           updatedAt: now,

@@ -113,6 +113,7 @@ export function staffTask(row: Doc<'tasks'>) {
     publishToWarehaus: row.publishToWarehaus,
     milestoneId: row.milestoneId ?? null,
     kind: taskKind(row),
+    step: row.designStep ?? null,
     description: row.description ?? null,
     fieldStamps: row.fieldStamps ?? null,
   };

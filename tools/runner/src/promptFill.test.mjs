@@ -19,7 +19,7 @@ const context = {
     section('glossary', 'Glossary', '- Milestone: one shippable piece <<<x>>>'),
     section('milestone', 'Milestone', 'Name: Review card'),
     section('sources', 'Sources', '- Studio (main source): https://www.figma.com/design/k/Studio'),
-    section('designSystem', 'Design-system file', 'DS: https://www.figma.com/design/ds/DS'),
+    section('designSystem', 'Figma files', 'DS: https://www.figma.com/design/ds/DS'),
     section('resources', 'Milestone resources', '- Spec: https://example.com/spec'),
     section('task', 'Task', 'Build the card'),
   ],
@@ -82,7 +82,7 @@ describe('prompts filled from Agent context', () => {
 
   it('a design task takes its design-system file and protocol from context', () => {
     const prompt = taskPrompt(read('../prompts/task.md'), { milestone, task: { ...task, kind: 'design' }, context });
-    assert.match(prompt, /### Design-system file\n\n<<<DESIGN SYSTEM>>>\nDS: https:\/\/www\.figma\.com\/design\/ds\/DS/);
+    assert.match(prompt, /### Figma files\n\n<<<DESIGN SYSTEM>>>\nDS: https:\/\/www\.figma\.com\/design\/ds\/DS/);
     assert.match(prompt, /### Design-system protocol\n\n~~~~markdown\nBuild bottom up\./);
     assert.doesNotMatch(prompt, /Old protocol/);
   });
@@ -91,7 +91,7 @@ describe('prompts filled from Agent context', () => {
     const prompt = planPrompt(read('../prompts/plan-milestone.md'), { milestone, context });
     assert.doesNotMatch(prompt, /\{\{\w+\}\}/);
     assert.match(prompt, /## Project\n[\s\S]*<<<PROJECT BRIEF>>>/);
-    assert.match(prompt, /## Design system[\s\S]*DS: https:\/\/www\.figma\.com\/design\/ds\/DS/);
+    assert.match(prompt, /## Figma files[\s\S]*DS: https:\/\/www\.figma\.com\/design\/ds\/DS/);
     assert.match(prompt, /## Milestone resources/);
   });
 
@@ -99,10 +99,10 @@ describe('prompts filled from Agent context', () => {
     const work = { milestone, check: { iteration: 1, figmaFrameUrls: [] }, context };
     const prompt = designCheckPrompt(read('../prompts/design-check.md'), work, {});
     assert.doesNotMatch(prompt, /\{\{\w+\}\}/);
-    assert.match(prompt, /design-system file[\s\S]*<<<DESIGN SYSTEM>>>\nDS: https:\/\/www\.figma\.com\/design\/ds\/DS/);
+    assert.match(prompt, /Design System file[\s\S]*<<<DESIGN SYSTEM>>>\nDS: https:\/\/www\.figma\.com\/design\/ds\/DS/);
     const bare = designCheckPrompt(read('../prompts/design-check.md'), { ...work, context: undefined }, {});
     assert.doesNotMatch(bare, /design\/old\/Old/);
-    assert.match(bare, /This project has no design-system file yet\./);
+    assert.match(bare, /This project has no Figma files yet\./);
   });
 
   it('grilling reads the context sections, not the whole project dump', () => {
@@ -111,7 +111,7 @@ describe('prompts filled from Agent context', () => {
       context,
     };
     const prompt = grillPrompt(read('../prompts/grill.md'), work);
-    assert.match(prompt, /## Project context\n\n### Project brief[\s\S]*### Glossary[\s\S]*### Sources[\s\S]*### Design-system file[\s\S]*### Milestone resources/);
+    assert.match(prompt, /## Project context\n\n### Project brief[\s\S]*### Glossary[\s\S]*### Sources[\s\S]*### Figma files[\s\S]*### Milestone resources/);
     assert.doesNotMatch(prompt, /huge|<<<CONTEXT>>>|<<<TASK>>>|<<<MILESTONE>>>/);
     const bare = grillPrompt(read('../prompts/grill.md'), { session: work.session });
     assert.doesNotMatch(bare, /huge|<<<CONTEXT>>>/);
@@ -121,9 +121,9 @@ describe('prompts filled from Agent context', () => {
   it('a Cursor build gets the project, sources, design-system file and resources', () => {
     const work = { milestone, repo: 'o/r', tasks: [{ id: 't1', title: 'Build', detail: '' }], context };
     const prompt = cursorBuildPrompt('', work);
-    assert.match(prompt, /Project\. [\s\S]*<<<PROJECT BRIEF>>>[\s\S]*Sources\. [\s\S]*Studio \(main source\)[\s\S]*Design-system file\. [\s\S]*<<<DESIGN SYSTEM>>>[\s\S]*Milestone resources\. /);
+    assert.match(prompt, /Project\. [\s\S]*<<<PROJECT BRIEF>>>[\s\S]*Sources\. [\s\S]*Studio \(main source\)[\s\S]*Figma files\. [\s\S]*<<<DESIGN SYSTEM>>>[\s\S]*Milestone resources\. /);
     const bare = cursorBuildPrompt('', { ...work, context: undefined });
-    assert.doesNotMatch(bare, /Old source|Sources\. |Design-system file\.|Project\. /);
+    assert.doesNotMatch(bare, /Old source|Sources\. |Figma files\.|Project\. /);
   });
 });
 

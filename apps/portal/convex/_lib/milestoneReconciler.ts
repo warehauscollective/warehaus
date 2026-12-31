@@ -9,7 +9,8 @@
  * For one milestone:
  * - nothing while a merge run is active.
  * - not Building: nothing moves. The Approve designs Ask is only asked while
- *   Building, so an open one closes. A Ready to Ship milestone that gains an
+ *   Building, so an open one closes. A Ready to Ship milestone whose library
+ *   change is not published keeps its publish Ask. A Ready to Ship milestone that gains an
  *   open task stays Ready to Ship; staff see Back to Building on the tile.
  * - Building: one bounded read of the task set. Over the cap it leaves the
  *   too-many-tasks note, once, and moves nothing. Otherwise the note closes,
@@ -111,7 +112,7 @@ export async function reconcileMilestone(
   if (mergeRunActive(milestone.mergeRunStatus)) return milestone.status;
   const addedBy = writer.actorId ?? writer.cause;
   if (milestone.status !== 'Building') {
-    // The design Ask is only due while Building: an empty row list closes it without reading the set.
+    // Off Building only the publish Ask can be due, and it needs no row: an empty list closes any other without reading the set.
     await syncDesignAsk(ctx, milestone, { addedBy, at: writer.at, rows: [] });
     await syncBuildJob(ctx, milestone, null, writer.at);
     return milestone.status;

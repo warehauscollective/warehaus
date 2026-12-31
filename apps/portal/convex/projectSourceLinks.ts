@@ -4,15 +4,17 @@ import { PortalAuthError } from './_lib/identity';
 import {
   SOURCE_LINK_LIMIT,
   SOURCE_LINK_LIMIT_REACHED,
-  SOURCE_LINK_NOT_FOUND,
   SOURCE_LINK_ORDER_MISMATCH,
+  addSourceLink,
   designSystemLink,
   figmaFileKey,
-  keepDesignSystemMark,
-  markDesignSystemLink,
   normalizeSourceLink,
+  removeSourceLink,
   reorderSourceLinks,
   sameSourceLinks,
+  setLinkSlot,
+  updateSourceLink,
+  type LinksResult,
   type SourceLink,
 } from './_lib/sourceLinks';
 import type { Doc, Id } from './_generated/dataModel';
@@ -21,12 +23,12 @@ import { internalMutation, type MutationCtx } from './_generated/server';
 
 /**
  * Staff edit a project's source links. Each mutation reads the project once,
- * skips the patch when nothing changes, and never writes to Notion. At most
- * one Figma link carries the design-system mark; `setDesignSystem` sets,
- * moves and clears it.
+ * skips the patch when nothing changes, and never writes to Notion. The slot
+ * rules (ADR-0018) are in `_lib/sourceLinks.ts`.
  */
 
 const kindArg = v.union(v.literal('figma'), v.literal('doc'), v.literal('other'));
+const slotArg = v.union(v.literal('designSystem'), v.literal('app'), v.literal('website'), v.literal('marketing'));
 const linkArgs = {
   url: v.string(),
   kind: kindArg,
@@ -70,7 +72,7 @@ export function legacyDesignSystemUrlPatch(
   const key = figmaFileKey(project.designSystemUrl);
   const match = key ? links.find((link) => link.kind === 'figma' && figmaFileKey(link.url) === key) : undefined;
   if (!designSystemLink(links) && match) {
-    const marked = markDesignSystemLink(links, match.id);
+    const marked = setLinkSlot(links, match.id, 'designSystem');
     if (marked.ok) return { designSystemUrl: undefined, sourceLinks: marked.links };
   }
   return { designSystemUrl: undefined };
@@ -107,14 +109,18 @@ export const clearLegacyDesignSystemUrl = internalMutation({
   },
 });
 
+/** The new list, or the reason it is refused. */
+function changed(result: LinksResult): SourceLink[] {
+  if (!result.ok) throw new PortalAuthError(result.error, 'FORBIDDEN');
+  return result.links;
+}
+
 export const add = adminMutation({
-  args: { projectId: v.id('projects'), ...linkArgs },
-  handler: async (ctx, { projectId, ...input }) => {
+  args: { projectId: v.id('projects'), ...linkArgs, slot: v.optional(slotArg) },
+  handler: async (ctx, { projectId, slot, ...input }) => {
     const project = await loadProject(ctx, projectId);
-    const current = project.sourceLinks ?? [];
-    if (current.length >= SOURCE_LINK_LIMIT) throw new PortalAuthError(SOURCE_LINK_LIMIT_REACHED, 'FORBIDDEN');
     const link: SourceLink = { id: crypto.randomUUID(), ...normalized(input) };
-    const result = await save(ctx, project, [...current, link]);
+    const result = await save(ctx, project, changed(addSourceLink(project.sourceLinks ?? [], link, slot)));
     return { ...result, id: link.id };
   },
 });
@@ -123,12 +129,7 @@ export const update = adminMutation({
   args: { projectId: v.id('projects'), id: v.string(), ...linkArgs },
   handler: async (ctx, { projectId, id, ...input }) => {
     const project = await loadProject(ctx, projectId);
-    const current = project.sourceLinks ?? [];
-    const index = current.findIndex((link) => link.id === id);
-    if (index < 0) throw new PortalAuthError(SOURCE_LINK_NOT_FOUND, 'FORBIDDEN');
-    const next = [...current];
-    next[index] = keepDesignSystemMark(current[index], { id, ...normalized(input) });
-    return save(ctx, project, next);
+    return save(ctx, project, changed(updateSourceLink(project.sourceLinks ?? [], { id, ...normalized(input) })));
   },
 });
 
@@ -136,8 +137,7 @@ export const remove = adminMutation({
   args: { projectId: v.id('projects'), id: v.string() },
   handler: async (ctx, { projectId, id }) => {
     const project = await loadProject(ctx, projectId);
-    const current = project.sourceLinks ?? [];
-    return save(ctx, project, current.filter((link) => link.id !== id));
+    return save(ctx, project, changed(removeSourceLink(project.sourceLinks ?? [], id)));
   },
 });
 
@@ -153,16 +153,11 @@ export const reorder = adminMutation({
   },
 });
 
-/**
- * Marks one Figma link as the project's design-system file, moving the mark
- * off any other link. A null id clears it.
- */
-export const setDesignSystem = adminMutation({
-  args: { projectId: v.id('projects'), id: v.union(v.string(), v.null()) },
-  handler: async (ctx, { projectId, id }) => {
+/** Puts a Figma link in a slot of the Figma files section, or takes it out with null. */
+export const setSlot = adminMutation({
+  args: { projectId: v.id('projects'), id: v.string(), slot: v.union(slotArg, v.null()) },
+  handler: async (ctx, { projectId, id, slot }) => {
     const project = await loadProject(ctx, projectId);
-    const result = markDesignSystemLink(project.sourceLinks ?? [], id);
-    if (!result.ok) throw new PortalAuthError(result.error, 'FORBIDDEN');
-    return save(ctx, project, result.links);
+    return save(ctx, project, changed(setLinkSlot(project.sourceLinks ?? [], id, slot)));
   },
 });

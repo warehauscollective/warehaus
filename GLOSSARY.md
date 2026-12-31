@@ -193,7 +193,7 @@ One piece of work queued for a runner: a planning run, a task run, a Cursor buil
 _Avoid_: task (that is a milestone's work item), ticket, work item
 
 **Agent context**:
-What a runner job's prompt is told about its project and milestone: the project brief, glossary, decisions, milestone brief, sources, design-system file and resources, chosen per job kind within a budget. The Context tab and the MCP read the full view.
+What a runner job's prompt is told about its project and milestone: the project brief, glossary, decisions, milestone brief, sources, Figma files and resources, chosen per job kind within a budget. The Context tab and the MCP read the full view.
 _Avoid_: prompt context, project context dump, payload
 
 **Runner workspace**:
@@ -301,27 +301,42 @@ The section on a tab page for side-by-side options and proposals waiting on Pete
 _Avoid_: proposal section, iteration copy, sandbox
 
 **Design-system file**:
-A project's one Figma file, which holds everything the project designs: its Primitives, Components, Patterns, Templates and Screens. It starts as a copy of the Warehaus starter template, owns its own primitives and is never published. The project's Context links to it. Rules: the design-system protocol (`get_design_system_protocol`), ADR-0012.
-_Avoid_: Figma library, shared library, design file, Warehaus Studio
+The Figma file that holds a project's reusable parts, with neutral sample content: its Foundations, Primitives, Patterns and Templates. Peter publishes it as a library; agents never do. Every project needs one, in the Design system slot on Project Details; every other file is built from it. Rules: the design-system protocol (`get_design_system_protocol`), ADR-0018.
+_Avoid_: shared library, design file
+
+**App file**:
+The Figma file that holds a project's real Screens and overlays, with real copy, built from instances of its Design-system file. It is in an App slot on Project Details. A small one-off project uses one file for both.
+_Avoid_: screens file, mockup file, archive
+
+**Built file**:
+Any Figma file built from a project's Design-system file: App, Website (a site's pages) or Marketing (campaign artwork). A project may have several of each. A Screens task works in the one it names, or in the App file when it names none.
+_Avoid_: output file, child file
+
+**File slot**:
+A place for one kind of Figma file in the Figma files section of Project Details: Design system (always required), App, Website or Marketing.
+_Avoid_: mark, tag
+
+**Published** (design):
+What Peter presses in the Portal after he publishes the changed library parts in Figma. Screens tasks wait for it. Not a deploy, and not a milestone's client visibility.
+
+**Foundations**:
+The design tokens (color, type, spacing, radius, elevation and motion), icons and logo of a Design-system file. Token names mirror the CSS token names.
+_Avoid_: tokens page, styles
 
 **Primitives**:
-The design tokens of a design-system file, as Figma variables for color, type, spacing, radius, elevation and motion. Two tiers: raw values, and semantic aliases that change between the Dark and Light modes. Their names mirror the CSS token names. Not layout components.
-_Avoid_: tokens page, foundations, styles
-
-**Components**:
-The atoms and molecules of a design-system file, each a component set with every variant and state. An atom is one element that cannot be split; a molecule is a few atoms that work as one.
-_Avoid_: library, UI kit, elements
+The single parts of a Design-system file, such as Button, Input and Chip, each with every variant and state. The Figma variable collection also called `Primitives` holds raw token values and is part of Foundations.
+_Avoid_: components (as a layer name), atoms, molecules, elements
 
 **Patterns**:
-The organisms, overlays (modals, sheets, toasts, menus) and repeated compositions of a design-system file, built from Components.
-_Avoid_: organisms page, blocks, sections
+The self-contained regions, overlays (modals, sheets, toasts, menus) and repeated compositions of a Design-system file, built from Primitives.
+_Avoid_: organisms, blocks, sections
 
 **Templates**:
-The page layouts of a design-system file, with slots that a screen fills. Each has a 1440 and a 390 version.
+The page layouts of a Design-system file, with slots that a screen fills. Each has a 1440 and a 390 version.
 _Avoid_: layouts, page shells, wireframes
 
 **Screens**:
-The truly unique screens of a design-system file, each a Template with its slots filled. States are variants on Components and Patterns, never copied screens.
+The real pages in a Built file, one per route or tab in an App file, built from library instances. A state gets its own frame only when the page layout really changes; other states are variants in the library.
 _Avoid_: pages, mockups, state screens
 
 ## Layout

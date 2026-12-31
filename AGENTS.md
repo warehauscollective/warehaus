@@ -120,40 +120,43 @@ Decided by Peter, 2026-11-25. Full record: `docs/adr/0006-multi-platform-portal.
 
 ## Design source
 
-Every Warehaus project is designed in its own Figma **design-system file**, laid out and changed by the **design-system protocol** the Portal serves. Read it before any design task or Figma edit: MCP `get_design_system_protocol`, or `GET /api/v1/context/design-system`. Source: `apps/portal/convex/_lib/designSystemProtocol.ts`. Decision: ADR-0012 (amends ADR-0006). Do not restate the protocol here.
+Every Warehaus project has a **Design System file** (reusable parts, published as a library). It is the base for the project's other Figma files, which are built from that library: **App** (real screens and overlays), **Website** (pages) and **Marketing** (campaign artwork), one or several of each. All are laid out and changed by the **design-system protocol** the Portal serves. Read it before any design task or Figma edit: MCP `get_design_system_protocol`, or `GET /api/v1/context/design-system`. Source: `apps/portal/convex/_lib/designSystemProtocol.ts`. Decisions: ADR-0018 (file slots, publish step) and ADR-0012. Do not restate the protocol here.
 
-A project's design-system file is the one Figma source link marked as the design system file on its **Project Details** tab in the Portal. Staff add and mark it there. The Context tab shows it read-only with a link to Project Details and has no editor of its own. That is the only design-system rule (ADR-0016; the old `projects.designSystemUrl` field is gone). The Agent context module applies it for everyone: `get_project_context` returns it as `designSystemUrl` and `designSystem`, and the planner, design tasks, Cursor builds on a visual milestone, grilling and the Product Design Lead check get it in their prompt context. When a project has Figma source links but none is marked, staff see a prompt to pick one and those prompts list the Figma sources instead.
+A project's files are in the **Figma files** section of its **Project Details** tab: a Design system slot that is always required, then App, Website and Marketing slots. Staff add and change them there; a one-file project has the same link in two slots. The Context tab shows them read-only. When a project has several built files, each Screens task names the one it uses; a task that names none uses the App file, or the only one there is. The Agent context module hands every file to everyone: `get_project_context` returns `designSystem`, `designSystemUrl` and `appFileUrl` (the file to use when a task names none), and the planner, design tasks, Cursor builds on a visual milestone, grilling and the Product Design Lead check get them in their prompt context. When a file is missing, the prompts say which and list the Figma sources.
 
-The Portal's design-system file is **[Warehaus Portal Design System](https://www.figma.com/design/E9GFLqViSvJOhiykGlZP62/Warehaus-Portal-Design-System?node-id=1-14)** (file key `E9GFLqViSvJOhiykGlZP62`), set up from the Warehaus starter template and marked as the design system file in the Warehaus Portal project's Project Details source links. Design all Portal work there.
+Design work runs in this order: **Design system** tasks, then Peter publishes the library and presses **Published** in the Portal, then **Screens** tasks, then Peter approves the designs, then build. The publish stop is skipped when the library did not change. Agents never publish.
+
+**[Warehaus Portal Design System](https://www.figma.com/design/E9GFLqViSvJOhiykGlZP62/Warehaus-Portal-Design-System)** (file key `E9GFLqViSvJOhiykGlZP62`) holds the Portal's reusable parts:
 
 | Page | Page ID | What is there |
 |---|---|---|
-| Read me | `0:1` | Cover, file map, rules and token map (section `1:14`), Documentation kit (`1:15`) |
-| Primitives | `1:2` | Variable collections `Primitives` (mode Value) and `Theme` (modes Dark, Light) as swatches and scales: Color `1:72`, Type `1:73`, Spacing `1:74`, Radius `1:75`, Elevation `1:76`, Motion `1:77` (durations 120/180/280ms, `--ease`, `--ease-exit`, the modal spring, `--scrim`, `--scrim-blur`) |
-| Components | `1:3` | Atoms, then molecules |
-| Patterns | `1:4` | Organisms, overlays and repeated compositions |
+| Cover | `95:27` | File cover |
+| Docs | `0:1` | The rules and how to use the library |
+| Brand & Foundations | `1:2` | Tokens (`Primitives` and `Theme` collections), type, icons, logo |
+| Primitives | `1:3` | Single parts, such as Button and Input |
+| Patterns | `1:4` | Regions, overlays and repeated compositions |
 | Templates | `1:5` | Page layouts with slots, 1440 and 390 |
-| Screens | `1:6` | Unique screens, one section per screen |
-| Exploration | `1:7` | Options waiting on Peter |
-| Archive | `1:8` | Retired frames, including the copied Portal - Component Library |
+| Screens | `1:6` | Old screens whose states are not in the App file yet. Peter keeps them for now; do not design or build from them |
+| Proposals | `1:7` | Part options waiting on Peter |
+| _Utilities | `95:28` | Private helpers |
+| Archive | `1:8` | Retired frames |
 
-Warehaus Studio's Portal pages below are a read-only archive: nobody edits or builds from them. They stay for history:
+**[Warehaus Studio App](https://www.figma.com/design/TS3DcaCgrIdYf0jhvnMy3k/Warehaus-Studio-App)** (file key `TS3DcaCgrIdYf0jhvnMy3k`) holds the Portal's live screens and overlays:
 
-| Portal tab | Warehaus Studio page | Link |
-|---|---|---|
-| Dashboard | Portal - Dashboard | [689:31056](https://www.figma.com/design/TS3DcaCgrIdYf0jhvnMy3k/Warehaus-Studio?node-id=689-31056) |
-| Projects (project, milestone and task pages) | Portal - Projects | [689:31057](https://www.figma.com/design/TS3DcaCgrIdYf0jhvnMy3k/Warehaus-Studio?node-id=689-31057) |
-| Resources | Portal - Resources | [689:31058](https://www.figma.com/design/TS3DcaCgrIdYf0jhvnMy3k/Warehaus-Studio?node-id=689-31058) |
-| Activity | Portal - Activity | [689:31059](https://www.figma.com/design/TS3DcaCgrIdYf0jhvnMy3k/Warehaus-Studio?node-id=689-31059) |
-| Account | Portal - Account | [689:31060](https://www.figma.com/design/TS3DcaCgrIdYf0jhvnMy3k/Warehaus-Studio?node-id=689-31060) |
-| Core / Components (the component library) | Portal - Component Library | [151:5387](https://www.figma.com/design/TS3DcaCgrIdYf0jhvnMy3k/Warehaus-Studio?node-id=151-5387) |
+| Page | Page ID |
+|---|---|
+| Onboarding Pages (sign-in, sign-up, invites) | [`689:31055`](https://www.figma.com/design/TS3DcaCgrIdYf0jhvnMy3k/Warehaus-Studio-App?node-id=689-31055) |
+| Dashboard Pages | [`689:31056`](https://www.figma.com/design/TS3DcaCgrIdYf0jhvnMy3k/Warehaus-Studio-App?node-id=689-31056) |
+| Projects Pages (project, milestone and task pages) | [`689:31057`](https://www.figma.com/design/TS3DcaCgrIdYf0jhvnMy3k/Warehaus-Studio-App?node-id=689-31057) |
+| Resources Pages | [`689:31058`](https://www.figma.com/design/TS3DcaCgrIdYf0jhvnMy3k/Warehaus-Studio-App?node-id=689-31058) |
+| Activity Pages | [`689:31059`](https://www.figma.com/design/TS3DcaCgrIdYf0jhvnMy3k/Warehaus-Studio-App?node-id=689-31059) |
+| Account Pages | [`689:31060`](https://www.figma.com/design/TS3DcaCgrIdYf0jhvnMy3k/Warehaus-Studio-App?node-id=689-31060) |
+| Playground (screen options waiting on Peter) | [`28:151`](https://www.figma.com/design/TS3DcaCgrIdYf0jhvnMy3k/Warehaus-Studio-App?node-id=28-151) |
 
-Warehaus Studio file key: `TS3DcaCgrIdYf0jhvnMy3k`. Sign-up and invite screens are on Portal - Onboarding (`689:31055`). The two Archive pages are history.
-
-- No new Figma file outside the project's own design-system file, and nothing is published.
+- No other Figma file. Never build from Proposals, Playground or Archive.
 - Design comes first (see Work above): Dark and Light at 1440 and 390, approved by Peter before build. If a build shows the design is wrong, the component or frame is updated first, then the code.
 - Copy in the build matches the frame, character for character. When the two differ, say so on the milestone. Do not pick one quietly.
-- Moves out of Warehaus Studio go in `docs/design/figma-id-map.md`.
+- Moves go in `docs/design/figma-id-map.md`.
 
 
 ## Agent context

@@ -74,16 +74,18 @@ A task only exists inside a milestone. `create_task` and `POST /api/v1/tasks` ne
 
 Every task has a `kind`, `design` or `build` (ADR-0008). `create_task` and `update_task` take it; a task created without one is `build`. On a milestone with a design task, the runner works only design tasks until Peter approves the designs. Changing a kind can open or close the Approve designs Ask.
 
+A design task also has a `step` (ADR-0018): `system` works in the project's Design System file, `screens` in the App, Website or Marketing file the task names (the App file when it names none). `create_task`, `update_task` and `proposedTasks` take it, on design tasks only. Screens tasks wait until the Design system tasks are done. When one of those changed the library, they also wait until Peter has published it in Figma and pressed Published. A design task with no step behaves as it did before.
+
 To start new work, create the milestone and its task list in one call:
 
 - `create_milestone` (`POST /api/v1/milestones`) takes `projectId`, `name`, `objective`, `goals`, and `proposedTasks`.
-- `proposedTasks` is 3 to 10 concrete tasks, in the order they should be done. Each is `{ title, detail?, kind? }`. A plain title string works too, and is a build task. Leave it out to create a milestone with no tasks.
+- `proposedTasks` is 3 to 10 concrete tasks, in the order they should be done. Each is `{ title, detail?, kind?, step? }`. A plain title string works too, and is a build task. Leave it out to create a milestone with no tasks.
 - The milestone starts at `Idea`. A `status` in the call is kept, except `Building` and `Shipped`.
 - `createdVia` is taken from the token name, not from the request. A token named `grok-bot` or containing `grok` is grok, a name containing `claude` is claude, and anything else is other. The Portal shows it on the milestone as "via Grok Bot" or "via Claude".
 - These tasks are stored in the Portal only. They are not sent to Notion.
 - The result is `{ id, status, createdVia, taskIds }`.
 
-`get_milestone_status` (`GET /api/v1/milestones/item?id=`) returns one milestone: `status`, `approval`, `iteration`, the ordered `tasks` with `origin` (`brief`, `review`, `manual`), `round` and `kind`, `design` (`{ visual, approvedAt, buildLocked, phase }`, where `phase` is `designs`, `design-approval` or `build`), `previews.local` and `previews.vercel`, `pullRequest`, and the latest `reviews`, `notes` and `events`.
+`get_milestone_status` (`GET /api/v1/milestones/item?id=`) returns one milestone: `status`, `approval`, `iteration`, the ordered `tasks` with `origin` (`brief`, `review`, `manual`), `round`, `kind` and `step`, `design` (`{ visual, approvedAt, buildLocked, phase, publish }`, where `phase` is `designs`, `publish`, `design-approval` or `build`, and `publish` is the library change Peter publishes: `{ parts, links, requestedAt, publishedAt }` or null), `previews.local` and `previews.vercel`, `pullRequest`, and the latest `reviews`, `notes` and `events`.
 
 Each task in `get_milestone_status` also has `cause`, `reason` and `currentRun`. `cause` is the Blocked cause (`needs_input`, `failed` or `stalled`) and `reason` its sentence; both are null unless the task is Blocked, and `cause` is null when a person blocked it. `currentRun` is `{ id, runnerId, startedAt, aliveAt, canStop }` while a task run is going, else null. `canStop` says whether `stop_run` will work.
 
@@ -100,7 +102,7 @@ Any staff token may call both, as any staff member may press the buttons.
 An Ask is a milestone note that waits on one named staff member (see `GLOSSARY.md`). The Portal shows it as Needs you. There are three kinds:
 
 - `approval`: a milestone reached Ready to Ship. The note has the pull request, the local preview command and link, and the approval line. Approval Asks wait on Peter, the only approver.
-- `design`: every design task on a visual milestone is done and the designs are not approved. It waits on Peter, and closes when he approves the designs or requests design changes, or the milestone leaves Building.
+- `design`: every design task on a visual milestone is done and the designs are not approved. It waits on Peter, and closes when he approves the designs or requests design changes, or the milestone leaves Building. The same kind also asks Peter to publish the design system when a Design system task changed the library; that one closes when he presses Published or requests design changes, and stays open at Ready to Ship.
 - `blocked`: a runner stopped on a task. The note has the task and the reason. Blocked Asks wait on Peter until milestones or tasks have an owner.
 
 `list_asks` (`GET /api/v1/milestones/asks`) lists the open Asks, newest first, at most 20.
@@ -222,13 +224,13 @@ Each project has a context: a brief, a glossary, and recorded decisions. It is s
 
 `get_grilling_instructions` returns the rules for a grilling session, from `apps/portal/convex/_lib/grillingInstructions.ts`. Every bot reads the same text. The portal serves it and never calls a model. The rules are adapted from the `grilling` and `domain-modeling` skills in `mattpocock/skills` (MIT).
 
-`get_design_system_protocol` returns `{ version, protocol }`: the Figma design-system protocol every Warehaus project follows, from `apps/portal/convex/_lib/designSystemProtocol.ts` (ADR-0012). It covers one design-system file per project copied from the starter template, the eight pages, the five layers (Primitives, Components, Patterns, Templates, Screens), the two variable tiers with Dark and Light modes, naming that mirrors the CSS tokens, states as variants, the Read me page and documentation blocks, iterating in place, and the Set up design system first task. Call it before any design task or Figma edit. The portal serves the text and never calls a model; a change to it bumps `version`.
+`get_design_system_protocol` returns `{ version, protocol }`: the Figma protocol every Warehaus project follows, from `apps/portal/convex/_lib/designSystemProtocol.ts` (ADR-0018 and ADR-0012). It covers the Design System file, the App, Website and Marketing files built from it, and their starters, pages and layers, Design system work before Screens work, the publish step, breaking changes, naming that mirrors the code, states as variants, Doc/Blocks, iterating in place and approvals. Call it before any design task or Figma edit. The portal serves the text and never calls a model; a change to it bumps `version`.
 
 The brief has four fields: `goal`, `audience`, `outOfScope`, `doneWhen`. A field left out of `save_project_brief` is not changed. An empty string clears it. `summary.incomplete` is true while no field is set.
 
 `save_milestone_brief` saves the settled answers from grilling one milestone: `milestoneId` and `brief`, plain sentences, at most 8 KB. It replaces the whole brief, so send everything settled so far; the same text writes nothing, and a Shipped milestone is refused. Staff open grilling on an Idea or Planning milestone in the Portal (`milestones.startGrilling`). While it is open no planning run is queued, and a queued one is taken off the queue. Staff finish it (`milestones.finishGrilling`), and a Planning milestone with no tasks has its plan queued. The runner gives the brief to the planner and to every task run as the settled answers. A brief saved with no grilling open is stored and holds nothing.
 
-`get_project_context` also returns `sourceLinks`: the project's source links (Figma files and docs), in order, each with `url`, `kind` (`figma`, `doc` or `other`), `name` and an optional `note`. The first is the main source. They are read-only here; staff add, edit, reorder and remove them on the Project details tab. A project holds at most 20.
+`get_project_context` also returns `sourceLinks`: the project's source links (Figma files and docs), in order, each with `url`, `kind` (`figma`, `doc` or `other`), `name`, an optional `note`, and for a Figma file its `slot` (`designSystem`, `app`, `website` or `marketing`). They are read-only here; staff add, edit, reorder and remove them on the Project details tab. `designSystemUrl` is the Design System file, or null. `appFileUrl` is the file a Screens task uses when it names none: the App file, or the only file built from the design system, or null. `designSystem.files` lists every built file with its slot. A project holds at most 20.
 
 Glossary terms match without regard to case. Writing a term again updates its definition. Decisions are numbered per project from 0001 and a number is never reused. Recording the same title again returns the first record.
 

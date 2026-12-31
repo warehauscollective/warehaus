@@ -520,42 +520,41 @@ export function designApprovalLine(designApprovedAt) {
   return `Design: approved by Peter in the Portal on ${day}. Build tasks can go ahead.`;
 }
 
-/** The planner's exact title for the first design task of a project with no design-system file. */
+/** The planner's exact title for the first design task of a project that has no Design System file, or no file built from it. */
 export const SET_UP_DESIGN_SYSTEM_TITLE = 'Set up design system';
 
 /**
  * What a design task is told instead of the commit rules. Empty for a build
- * task, so its prompt reads as before. Project-neutral: the project's
- * design-system file and the Portal's design-system protocol (ADR-0012) are
- * appended by `taskKindRules`.
+ * task, so its prompt reads as before. Only what every design task shares:
+ * how to work in Figma, and what each step writes and where it stops, come
+ * from the Portal's design-system protocol (ADR-0018), which `taskKindRules`
+ * appends, so a change to the process needs no runner release.
  */
 export const DESIGN_TASK_RULES = [
   '## This is a design task',
   '',
-  'Work in Figma, in this project\'s design-system file (below), under the design-system protocol (below). Build bottom up through its layers: change what is already there before adding, add anything missing to the right layer first, give states as variants instead of copied screens, use the Dark and Light variable modes, and never publish. Do not create any other Figma file.',
+  'Work in Figma, in this project\'s Figma files (below), under the design-system protocol (below). The end of the protocol says which step this task is, which file it works in, what to write to `.runner/design-done.txt`, and when to stop and write `.runner/blocked.txt` instead. Never publish a library. Do not create any Figma file unless this task is "Set up design system".',
   '',
-  'Do all design work inside the screen\'s section. Do not change code and do not commit. When the Figma work is done, write the Figma URL of each section you changed to `.runner/design-done.txt`, one https://www.figma.com/design/... link per line with the section\'s `node-id` (not a frame\'s) and nothing else on the line, and exit. The Portal shows those links on the milestone. Peter approves the designs before any build task starts.',
-  '',
-  `For a task titled "${SET_UP_DESIGN_SYSTEM_TITLE}": copy the Warehaus starter template to make the project's design-system file, fill in the primitives from the project's code or brand, and write the new file's Read me page link to \`.runner/design-done.txt\` in the same form.`,
+  'Do not change code and do not commit. The Portal shows the links in `.runner/design-done.txt` on the milestone. One https://www.figma.com/design/... link per line, each to a section with its `node-id` (not a frame\'s). Peter approves the designs before any build task starts.',
 ].join('\n');
 
-export const NO_DESIGN_SYSTEM_LINE = 'This project has no design-system file yet.';
+export const NO_DESIGN_SYSTEM_LINE = 'This project has no Figma files yet.';
 
 /** What a design task is told when the claim carries no protocol. */
 export const NO_PROTOCOL_LINE = 'Read it with the Portal MCP tool `get_design_system_protocol` before you start.';
 
 /**
- * The project's design-system file from the claim's Agent context (ADR-0016),
- * fenced as untrusted: the marked source link, or with none marked the Figma
- * sources. Without the section, the fixed line saying there is no
- * design-system file.
+ * The project's Design System file and the files built from it, from the claim's Agent context
+ * (ADR-0016, ADR-0018), fenced as untrusted: the files in their slots, or
+ * with one missing the Figma sources too. Without the section, the fixed line saying
+ * there are none.
  */
 export function designSystemBlock(context) {
   return contextSection(context, 'designSystem') || NO_DESIGN_SYSTEM_LINE;
 }
 
 /**
- * The design task's rules with its design-system file and protocol, both from
+ * The design task's rules with its Figma files and protocol, both from
  * the claim's Agent context (`context`). The protocol goes only to design tasks.
  */
 export function taskKindRules(kind, context = null) {
@@ -563,7 +562,7 @@ export function taskKindRules(kind, context = null) {
   return [
     DESIGN_TASK_RULES,
     '',
-    '### Design-system file',
+    '### Figma files',
     '',
     designSystemBlock(context),
     '',
@@ -680,6 +679,9 @@ export function planPrompt(template, work) {
   }, work);
 }
 
+/** A design task's step (ADR-0018): the Design System file first, then screens in a file built from it. */
+export const DESIGN_STEPS = Object.freeze(['system', 'screens']);
+
 /**
  * Reads a planner task list: `{ "tasks": [{ "title": "...", "detail": "..." }] }`,
  * 3 to 10 tasks. The planner prints this. It does not write a file.
@@ -702,7 +704,9 @@ export function parsePlan(text) {
     if (typeof title !== 'string' || !title.trim()) return { ok: false, error: 'Every task needs a title.' };
     const detail = typeof task?.detail === 'string' ? task.detail.trim() : '';
     const kind = String(task?.kind ?? '').trim().toLowerCase() === 'design' ? 'design' : null;
-    out.push({ title: title.trim(), ...(detail ? { detail } : {}), ...(kind ? { kind } : {}) });
+    // A bad step is dropped, not refused: the task then runs as a design task with no step.
+    const step = kind ? DESIGN_STEPS.find((value) => value === String(task?.step ?? '').trim().toLowerCase()) : null;
+    out.push({ title: title.trim(), ...(detail ? { detail } : {}), ...(kind ? { kind } : {}), ...(step ? { step } : {}) });
   }
   return { ok: true, tasks: out };
 }
@@ -1060,23 +1064,36 @@ export function parseGitLog(text) {
  * on the account usage limit is released: the task goes back to To do, with
  * no Ask, and any commit it made stays in the worktree for the
  * next run. Otherwise no new commit means the run failed. A done design task
- * carries the Figma section links from its done note.
+ * carries the Figma section links and the library report from its done note.
  * A result that is not done carries its cause: a blocked file is Claude asking
  * for something (needs_input); anything else is failed.
  */
 /** Most section links one design task reports. The Portal caps the stored list too. */
 export const FIGMA_FRAME_URL_LIMIT = 20;
 
+/** A done note's lines, without list marks. */
+function noteLines(text) {
+  return String(text ?? '')
+    .split(/\r?\n/)
+    .map((line) => line.trim().replace(/^[-*]\s+/, ''))
+    .filter(Boolean);
+}
+
+/** The cells of a `a | b | c` line, each on one line and at most `max` long. */
+function noteCells(line, max = 240) {
+  return line.split('|').map((cell) => cell.replace(/\s+/g, ' ').trim().slice(0, max));
+}
+
 /**
- * The Figma section links in a design task's done note: one URL per line, one
- * per changed screen section. A line that is not an https figma.com link is
- * skipped, so an older note that only names the frames still counts as done
- * and sends no links. An older note with frame links parses the same way.
+ * The Figma section links in a design task's done note, one per line:
+ * `URL | section name | page name`, or the URL alone. A line that does not
+ * start with an https figma.com link is skipped, so an older note that only
+ * names the frames still counts as done and sends no links.
  */
-export function figmaFrameUrls(text) {
-  const urls = [];
-  for (const line of String(text ?? '').split(/\r?\n/)) {
-    const raw = line.trim().replace(/^[-*]\s+/, '');
+export function figmaLinks(text) {
+  const links = [];
+  for (const line of noteLines(text)) {
+    const [raw, name, page] = noteCells(line, 2000);
     if (!raw || /\s/.test(raw)) continue;
     let url;
     try {
@@ -1089,10 +1106,52 @@ export function figmaFrameUrls(text) {
     if (host !== 'figma.com' && host !== 'www.figma.com') continue;
     if (url.pathname === '/' || url.pathname === '') continue;
     const clean = url.toString();
-    if (!urls.includes(clean)) urls.push(clean);
-    if (urls.length >= FIGMA_FRAME_URL_LIMIT) break;
+    if (!links.some((link) => link.url === clean)) {
+      links.push({ url: clean, ...(name ? { name: name.slice(0, 120) } : {}), ...(page ? { page: page.slice(0, 120) } : {}) });
+    }
+    if (links.length >= FIGMA_FRAME_URL_LIMIT) break;
   }
-  return urls;
+  return links;
+}
+
+/** The links alone, for the milestone's Figma links. */
+export function figmaFrameUrls(text) {
+  return figmaLinks(text).map((link) => link.url);
+}
+
+/** Most changed parts one design task reports. The Portal caps the stored list too. */
+export const LIBRARY_PART_LIMIT = 40;
+
+/**
+ * What a design task says it did to the library (ADR-0018):
+ *
+ *   Library: changed
+ *   New: SearchField | Primitives | new component
+ *   Breaking: ListRow | Patterns | subtitle renamed to meta | Projects list, Milestone overview
+ *
+ * Null when the note says nothing about the library, as on a Screens task or
+ * an older note. A listed part means changed, whatever the first line says:
+ * a missed publish would leave Screens tasks without the part.
+ */
+export function libraryReport(text) {
+  let changed = null;
+  const parts = [];
+  for (const line of noteLines(text)) {
+    const [, label, rest] = /^(library|new|changed|breaking)\s*:\s*(.*)$/i.exec(line) ?? [];
+    if (!label) continue;
+    const change = label.toLowerCase();
+    if (change === 'library') {
+      if (/^changed\b/i.test(rest)) changed = true;
+      else if (/^unchanged\b/i.test(rest)) changed ??= false;
+      continue;
+    }
+    const [name, layer = '', note = '', affects = ''] = noteCells(rest);
+    if (!name || parts.length >= LIBRARY_PART_LIMIT) continue;
+    const screens = affects.split(',').map((screen) => screen.trim()).filter(Boolean);
+    parts.push({ name, layer, change, note, ...(change === 'breaking' && screens.length ? { affects: screens } : {}) });
+  }
+  if (parts.length) return { changed: true, parts };
+  return changed == null ? null : { changed, parts };
 }
 
 /**
@@ -1111,8 +1170,13 @@ export function taskOutcome({ before, after, blockedReason, usageLimit = null, d
   if (usageLimit) return { status: RELEASED, reason: usageLimitReason(usageLimit) };
   // A design task works in Figma and commits nothing. Its done note is the proof.
   const designNote = (designDone ?? '').replace(/\s+/g, ' ').trim();
-  const frames = figmaFrameUrls(designDone);
-  const links = frames.length ? { figmaFrameUrls: frames } : {};
+  const sections = figmaLinks(designDone);
+  const library = libraryReport(designDone);
+  const links = {
+    ...(sections.length ? { figmaFrameUrls: sections.map((section) => section.url) } : {}),
+    ...(sections.some((section) => section.name || section.page) ? { figmaLinks: sections } : {}),
+    ...(library ? { library } : {}),
+  };
   if ((!after || after === before) && designNote) return { status: done, ...links };
   const earlier = String(earlierCommit ?? '').trim().toLowerCase();
   if ((!after || after === before) && /^[0-9a-f]{7,40}$/.test(earlier)) return { status: done, commitSha: earlier };

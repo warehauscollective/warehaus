@@ -3,7 +3,7 @@
  * Writes send the idempotency key as a header, not a body field.
  */
 
-import { TASK_KINDS } from '@convex/_lib/designGate';
+import { DESIGN_STEPS, TASK_KINDS } from '@convex/_lib/designGate';
 import {
   API_PAGE_MAX,
   LIVE_TASK_STATUSES,
@@ -25,6 +25,7 @@ const idempotencyKey = z.string().min(1).max(200);
 const stage = z.enum(TASK_STAGES);
 const status = z.enum(LIVE_TASK_STATUSES);
 const taskKind = z.enum(TASK_KINDS);
+const taskStep = z.enum(DESIGN_STEPS);
 /** Statuses a bot may set. Building is claimed by the runner. Shipped is set later, when the tasks are Done. */
 const settableMilestoneStatuses = MILESTONE_STATUSES.filter((value) => value !== 'Shipped' && value !== 'Building') as [
   string,
@@ -160,7 +161,7 @@ export const portalTools: PortalTool[] = [
   {
     name: 'create_task',
     description:
-      'Create one task inside an existing milestone through the staff task path. kind is design or build (default build): a design task works in Figma, and on a milestone with any design task the runner holds build tasks until Peter approves the designs. To start new work, use create_milestone with proposedTasks instead. milestoneId is required: a task only exists inside a milestone on the same project, and a Shipped milestone takes no new tasks. It is stored in the Portal only, like a staff add: no Notion page and no outbox row, so it is on the milestone as soon as this returns. The result has its task id. Send an idempotency key. Retries with the same key replay the first result.',
+      'Create one task inside an existing milestone through the staff task path. kind is design or build (default build): a design task works in Figma, and on a milestone with any design task the runner holds build tasks until Peter approves the designs. A design task also takes a step: system (works in the Design System file, comes first) or screens (works in the App, Website or Marketing file named in the task, or the App file when none is named, after Peter has published any library change). To start new work, use create_milestone with proposedTasks instead. milestoneId is required: a task only exists inside a milestone on the same project, and a Shipped milestone takes no new tasks. It is stored in the Portal only, like a staff add: no Notion page and no outbox row, so it is on the milestone as soon as this returns. The result has its task id. Send an idempotency key. Retries with the same key replay the first result.',
     write: true,
     schema: {
       projectId: z.string().min(1),
@@ -170,6 +171,7 @@ export const portalTools: PortalTool[] = [
       stage: stage.optional(),
       milestoneId: z.string().min(1),
       kind: taskKind.optional(),
+      step: taskStep.optional(),
       idempotencyKey,
     },
     call: (args) => ({
@@ -184,13 +186,14 @@ export const portalTools: PortalTool[] = [
         stage: args.stage,
         milestoneId: args.milestoneId,
         kind: args.kind,
+        step: args.step,
       }),
     }),
   },
   {
     name: 'update_task',
     description:
-      'Update task status, priority, next action, stage, or kind (design or build, milestone tasks only, Portal only) through the staff update path. Last write wins per field. Stage Shipped is allowed when the task has a pull request link and GitHub shows that pull request merged into main. The check runs on this write. Send lastEditedTime from get_task as expectedLastEditedTime and an idempotency key. Leave it out when get_task shows portalOwned true or lastEditedTime null (a Portal-only task). A Portal-only task has no Notion edit time, so any expectedLastEditedTime sent for it is ignored.',
+      'Update task status, priority, next action, stage, kind (design or build, milestone tasks only, Portal only), or step (system or screens, design tasks only, Portal only) through the staff update path. Last write wins per field. Stage Shipped is allowed when the task has a pull request link and GitHub shows that pull request merged into main. The check runs on this write. Send lastEditedTime from get_task as expectedLastEditedTime and an idempotency key. Leave it out when get_task shows portalOwned true or lastEditedTime null (a Portal-only task). A Portal-only task has no Notion edit time, so any expectedLastEditedTime sent for it is ignored.',
     write: true,
     schema: {
       taskId: z.string().min(1),
@@ -201,6 +204,7 @@ export const portalTools: PortalTool[] = [
       stage: stage.optional(),
       pullRequestLink: z.string().min(1).optional(),
       kind: taskKind.optional(),
+      step: taskStep.optional(),
       idempotencyKey,
     },
     call: (args) => ({
@@ -216,6 +220,7 @@ export const portalTools: PortalTool[] = [
         stage: args.stage,
         pullRequestLink: args.pullRequestLink,
         kind: args.kind,
+        step: args.step,
       }),
     }),
   },
@@ -398,7 +403,7 @@ export const portalTools: PortalTool[] = [
   {
     name: 'create_milestone',
     description:
-      'Create a milestone and its task list in one call. Call list_milestones first and reuse a matching milestone instead of making a second one. Read the brief and propose 3 to 10 concrete tasks in proposedTasks, each one a piece of work a developer can finish and check, in the order they should be done. Give each task a kind: design when it changes what people see (it comes first and works in Figma), otherwise build (the default). It starts at Idea. A status you send is kept, except Building and Shipped, which cannot be sent on create. The objective is at most 2000 characters. It stays unpublished. The tasks are stored in the Portal only and are not sent to Notion. Where it was created is taken from the token name. Send an idempotency key. Retries with the same key replay the first result.',
+      'Create a milestone and its task list in one call. Call list_milestones first and reuse a matching milestone instead of making a second one. Read the brief and propose 3 to 10 concrete tasks in proposedTasks, each one a piece of work a developer can finish and check, in the order they should be done. Give each task a kind: design when it changes what people see (it comes first and works in Figma), otherwise build (the default). Give each design task a step: system for library parts in the Design System file, listed first, then screens for pages and overlays in the App, Website or Marketing file; name the file when the project has several. It starts at Idea. A status you send is kept, except Building and Shipped, which cannot be sent on create. The objective is at most 2000 characters. It stays unpublished. The tasks are stored in the Portal only and are not sent to Notion. Where it was created is taken from the token name. Send an idempotency key. Retries with the same key replay the first result.',
     write: true,
     schema: {
       projectId: z.string().min(1),
@@ -412,6 +417,7 @@ export const portalTools: PortalTool[] = [
             title: z.string().min(1).max(200),
             detail: z.string().max(4000).optional(),
             kind: taskKind.optional(),
+            step: taskStep.optional(),
           }),
         )
         .min(PROPOSED_TASKS_MIN)
@@ -608,7 +614,7 @@ export const portalTools: PortalTool[] = [
   {
     name: 'get_project_context',
     description:
-      'Read one project\'s context: the brief (goal, audience, outOfScope, doneWhen), glossary terms, recorded decisions, and sourceLinks (the project\'s Figma files and docs, as url, kind, name and note; the first is the main source). Also the Agent context full view: designSystem (the marked design-system file, or the Figma sources when none is marked), sources, and sections (the same text runner prompts get, untrimmed). Staff only. Source links are read-only here: staff add and edit them in the Portal. summary.incomplete is true when no brief field is set; run a grilling session before planning work on such a project. Read this before asking the user anything about a project, and use the glossary\'s words.',
+      'Read one project\'s context: the brief (goal, audience, outOfScope, doneWhen), glossary terms, recorded decisions, and sourceLinks (the project\'s Figma files and docs, as url, kind, name and note; a Figma file also has its slot: designSystem, app, website or marketing). Also designSystemUrl: the project\'s Design System file (reusable parts, a published library), and appFileUrl: the file a screens task uses when it names none (the App file, or the only file built from the design system); each null when missing. Also the Agent context full view: designSystem (every file with its slot, and the Figma sources), sources, and sections (the same text runner prompts get, untrimmed). Staff only. Source links are read-only here: staff add and edit them in the Portal. summary.incomplete is true when no brief field is set; run a grilling session before planning work on such a project. Read this before asking the user anything about a project, and use the glossary\'s words.',
     write: false,
     schema: { projectId: z.string().min(1) },
     call: (args) => ({ method: 'GET', path: '/api/v1/context', search: { projectId: String(args.projectId) } }),
@@ -624,7 +630,7 @@ export const portalTools: PortalTool[] = [
   {
     name: 'get_design_system_protocol',
     description:
-      'Return the Warehaus design-system protocol: how every project\'s Figma file is laid out and changed (one design-system file per project copied from the starter template, the eight pages, the five layers Primitives, Components, Patterns, Templates and Screens, two variable tiers with Dark and Light modes, naming that mirrors the CSS tokens, states as variants, Read me and documentation blocks, iterating in place, nothing published). Call this before any design task or Figma edit, in any project.',
+      'Return the Warehaus design-system protocol: how every project\'s Figma files are laid out and changed (a Design System file of reusable parts and App, Website and Marketing files of real screens built from it, their pages and starters, the layers Foundations, Primitives, Patterns, Templates and Screens, Design system work before Screens work, publishing by Peter only, breaking changes, names that match the code, states as variants, Doc/Blocks and approvals). Call this before any design task or Figma edit, in any project.',
     write: false,
     schema: {},
     call: () => ({ method: 'GET', path: '/api/v1/context/design-system' }),

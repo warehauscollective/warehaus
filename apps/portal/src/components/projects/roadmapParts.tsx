@@ -7,13 +7,13 @@ import {
   Panel,
   fieldStyle,
 } from './milestoneChrome';
-import { ProjectSourceLinksView } from './ProjectSourceLinks';
+import { OtherLinksPanel } from './ProjectSourceLinks';
 import { type RoadmapProject, type MilestoneActivityItem, resourceLabel } from './milestoneTile';
 
 export function ProjectResources({ project, extra }: { project: RoadmapProject; extra?: ReactNode }) {
   const sourceLinks = project.sourceLinks ?? [];
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex flex-col gap-5">
       <Panel>
         <h2 style={{ fontSize: 20, lineHeight: '30px', fontWeight: 500 }}>Project resources</h2>
         {project.description ? (
@@ -28,10 +28,8 @@ export function ProjectResources({ project, extra }: { project: RoadmapProject; 
             </li>
           </ul>
         ) : null}
-        <div style={{ marginTop: 16 }}>
-          <ProjectSourceLinksView links={sourceLinks} readOnly panel={false} />
-        </div>
       </Panel>
+      <OtherLinksPanel links={sourceLinks} />
       {extra}
     </div>
   );

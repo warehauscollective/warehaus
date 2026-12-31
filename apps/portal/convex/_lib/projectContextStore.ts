@@ -20,7 +20,7 @@ import {
   type ContextKind,
   type ContextSource,
 } from './projectContext';
-import { designSystemLink } from './sourceLinks';
+import { defaultBuiltLink, designSystemLink, linkSlot } from './sourceLinks';
 
 /**
  * Reads and writes for project context. The callers decide who may call:
@@ -59,19 +59,23 @@ export async function readProjectContext(ctx: QueryCtx | MutationCtx, projectId:
     .query('projectContextEntries')
     .withIndex('by_projectId_kind_key', (q) => q.eq('projectId', projectId))
     .take(MAX_ROWS);
-  // Read-only here. Staff edit source links in the Portal UI. The first is the main source.
-  const sourceLinks = (project.sourceLinks ?? []).map(({ url, kind, name, note }) =>
-    note ? { url, kind, name, note } : { url, kind, name },
-  );
+  // Read-only here. Staff edit source links in the Portal UI.
+  const sourceLinks = (project.sourceLinks ?? []).map((link) => {
+    const { url, kind, name, note } = link;
+    const slot = linkSlot(link);
+    return { url, kind, name, ...(note ? { note } : {}), ...(slot ? { slot } : {}) };
+  });
   return {
     projectId,
     projectName: project.name,
     sourceLinks,
     /**
-     * The project's Figma design-system file: the source link staff marked on
-     * Project Details, or null when none is marked.
+     * The project's Figma design-system file: the link in the Design system slot
+     * on Project Details, or null when it is empty.
      */
     designSystemUrl: designSystemLink(project.sourceLinks)?.url ?? null,
+    /** Where screens go when a task names no file: the App file, or the only built file (ADR-0018). */
+    appFileUrl: defaultBuiltLink(project.sourceLinks)?.url ?? null,
     ...buildContextView(rows),
   };
 }

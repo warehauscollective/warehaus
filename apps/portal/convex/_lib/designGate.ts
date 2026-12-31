@@ -5,8 +5,15 @@
  * designs. Building shows a phase derived here, never stored: Designs while a
  * design task is open, Waiting on design approval once they are all done,
  * then plain Build. Pure.
+ *
+ * A design task may also have a step (ADR-0018): Design system or Screens.
+ * Screens tasks wait until the Design system tasks are done and, when the
+ * library changed, until Peter has published it (`designPublish.ts`). A
+ * milestone with no steps behaves as it did before them.
  */
 
+import { publishPending, type DesignPublish } from './designPublish';
+import type { DesignStep } from './designSystemProtocol';
 import { taskState, type TaskSetRow } from './milestoneTaskSet';
 
 export const TASK_KINDS = ['design', 'build'] as const;
@@ -31,14 +38,33 @@ export function parseTaskKind(value: unknown): TaskKind | null {
   return isTaskKind(lower) ? lower : null;
 }
 
+export const DESIGN_STEPS = ['system', 'screens'] as const satisfies readonly DesignStep[];
+
+export const TASK_STEP_INVALID = 'Step is system or screens.';
+export const TASK_STEP_NEEDS_DESIGN = 'Only a design task has a step.';
+
+/** Null when the value is neither step. */
+export function parseDesignStep(value: unknown): DesignStep | null {
+  if (typeof value !== 'string') return null;
+  const lower = value.trim().toLowerCase();
+  return DESIGN_STEPS.find((step) => step === lower) ?? null;
+}
+
+/** A design task's step: setup by its title, else the stored one. Null for a build task and for a task written before steps. */
+export function taskDesignStep(task: { kind?: string | null; name?: string | null; designStep?: string | null }): DesignStep | 'setup' | null {
+  if (taskKind(task) !== 'design') return null;
+  return isSetupTask(task) ? 'setup' : parseDesignStep(task.designStep);
+}
+
 export const TASK_KIND_INVALID = 'Kind is Design or Build.';
 export const TASK_KIND_NEEDS_MILESTONE = 'Only a milestone task has a kind.';
 
-export type BuildingPhase = 'designs' | 'design-approval' | 'build';
+export type BuildingPhase = 'designs' | 'publish' | 'design-approval' | 'build';
 
 export type GateRow = Pick<TaskSetRow, 'stage' | 'status' | 'isDone' | 'archived' | 'parentTaskId'> & {
   kind?: string | null;
   name?: string | null;
+  designStep?: string | null;
 };
 
 /** The title the planner gives the task that sets up a project's Figma design system. */
@@ -95,12 +121,24 @@ export type DesignGate = {
   doneSetup: number;
   /** Open tasks that are not setup tasks: what waits on the design system. */
   openOther: number;
+  /** The milestone has a Design system step, so its other design tasks are Screens tasks. */
+  stepped: boolean;
+  /** Open Design system step tasks. Screens tasks wait for them. */
+  openSystem: number;
+  /** Screens tasks (any other design task on a stepped milestone), and how many are done. */
+  screens: number;
+  doneScreens: number;
+  /** The library changed and Peter has not pressed Published. */
+  publishPending: boolean;
+  /** Screens tasks wait: a Design system task is open, or the library waits to be published. */
+  screensLocked: boolean;
 };
 
 export function designGate(
   rows: readonly GateRow[],
   designApprovedAt: number | null | undefined,
   designSystemApprovedAt?: number | null,
+  designPublish?: Pick<DesignPublish, 'publishedAt'> | null,
 ): DesignGate {
   const tasks = counted(rows);
   const visual = tasks.some((task) => taskKind(task) === 'design');
@@ -115,9 +153,18 @@ export function designGate(
   const doneSetup = setup.filter((task) => taskState(task) === 'done').length;
   const setupLocked = setup.length > 0 && designSystemApprovedAt == null && !approved;
   const openOther = open.length - openSetup;
+  const system = tasks.filter((task) => taskDesignStep(task) === 'system');
+  const openSystem = system.filter((task) => taskState(task) === 'open').length;
+  const pending = publishPending(designPublish);
+  const stepped = system.length > 0 || tasks.some((task) => taskDesignStep(task) === 'screens');
+  const screens = stepped
+    ? tasks.filter((task) => taskKind(task) === 'design' && !isSetupTask(task) && taskDesignStep(task) !== 'system')
+    : [];
+  const doneScreens = screens.filter((task) => taskState(task) === 'done').length;
+  const publishDue = publishAskDue({ publishPending: pending, openSystem, openSetup, setupLocked });
   // An open design task means designs are still being made, even after an
   // approval (a late design change). Otherwise a locked milestone waits on Peter.
-  const phase: BuildingPhase = !visual ? 'build' : openDesign > 0 ? 'designs' : approved ? 'build' : 'design-approval';
+  const phase: BuildingPhase = !visual ? 'build' : publishDue ? 'publish' : openDesign > 0 ? 'designs' : approved ? 'build' : 'design-approval';
   return {
     visual,
     approved,
@@ -130,7 +177,22 @@ export function designGate(
     openSetup,
     doneSetup,
     openOther,
+    stepped,
+    openSystem,
+    screens: screens.length,
+    doneScreens,
+    publishPending: pending,
+    screensLocked: pending || openSystem > 0,
   };
+}
+
+/**
+ * Peter can publish: the library changed and no task is still changing it.
+ * While the setup gate holds, open Design system tasks cannot start until he
+ * publishes, so they do not hold the publish back.
+ */
+export function publishAskDue(gate: Pick<DesignGate, 'publishPending' | 'openSystem' | 'openSetup' | 'setupLocked'>): boolean {
+  return gate.publishPending && gate.openSetup === 0 && (gate.openSystem === 0 || gate.setupLocked);
 }
 
 /** The setup Ask: the design system is done, unapproved, and other tasks wait on it. */
@@ -143,9 +205,11 @@ export function designSystemAskDue(gate: DesignGate): boolean {
  * the designs are not approved, and build work still waits on them. A
  * milestone with no build task left goes to Ready to Ship instead. Before
  * that, while the setup gate holds, it opens once the 'Set up design system'
- * task is done and other tasks still wait.
+ * task is done and other tasks still wait. A library that waits to be
+ * published comes before both.
  */
 export function designAskDue(gate: DesignGate): boolean {
+  if (gate.publishPending) return publishAskDue(gate);
   if (gate.setupLocked) return designSystemAskDue(gate);
   return gate.buildLocked && gate.openDesign === 0 && gate.openBuild > 0;
 }
@@ -153,23 +217,45 @@ export function designAskDue(gate: DesignGate): boolean {
 /**
  * Whether a runner may take this task now. While the setup gate holds, only
  * the 'Set up design system' task; then design tasks until the designs are
- * approved; then anything.
+ * approved; then anything. A design task that is not a Design system step
+ * waits while `screensLocked`.
  */
 export function claimableUnderGate(
-  task: { kind?: string | null; name?: string | null },
-  gate: Pick<DesignGate, 'buildLocked'> & Partial<Pick<DesignGate, 'setupLocked'>>,
+  task: { kind?: string | null; name?: string | null; designStep?: string | null },
+  gate: Pick<DesignGate, 'buildLocked'> & Partial<Pick<DesignGate, 'setupLocked' | 'screensLocked'>>,
 ): boolean {
   if (gate.setupLocked) return isSetupTask(task);
+  const step = taskDesignStep(task);
+  if (gate.screensLocked && taskKind(task) === 'design' && step !== 'system' && step !== 'setup') return false;
   return !gate.buildLocked || taskKind(task) === 'design';
 }
 
 export const DESIGN_ASK_PREFIX = 'Approve designs:';
+
+export const PUBLISH_ASK_PREFIX = 'Publish the design system:';
 
 const DESIGN_SYSTEM_ASK_MARK = 'the design system is set up';
 
 /** The Approve designs Ask that asks for the design system, not the screens. */
 export function isDesignSystemAsk(body: string | null | undefined): boolean {
   return typeof body === 'string' && body.includes(DESIGN_SYSTEM_ASK_MARK);
+}
+
+export type DesignAskKind = 'publish' | 'system' | 'designs';
+
+/** Which design Ask is due: the publish stop, then the design system's approval, then the designs'. */
+export function designAskKind(gate: Pick<DesignGate, 'publishPending' | 'setupLocked'>): DesignAskKind {
+  return gate.publishPending ? 'publish' : gate.setupLocked ? 'system' : 'designs';
+}
+
+/** Which design Ask a stored one is. */
+export function storedDesignAskKind(body: string | null | undefined): DesignAskKind {
+  if (body?.startsWith(PUBLISH_ASK_PREFIX)) return 'publish';
+  return isDesignSystemAsk(body) ? 'system' : 'designs';
+}
+
+export function publishAskBody(input: { milestoneName: string; summary: string }): string {
+  return `${PUBLISH_ASK_PREFIX} ${input.summary} On "${input.milestoneName}". Publish the library in Figma, then press Published in the Portal, or request design changes.`;
 }
 
 export function designAskBody(input: { milestoneName: string; designDone: number; designSystem?: boolean }): string {

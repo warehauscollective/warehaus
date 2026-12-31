@@ -126,11 +126,15 @@ import {
   ONLY_PETER_DESIGN_CHANGES,
   ONLY_PETER_DESIGNS,
   requestDesignChangesDecision,
+  ONLY_PETER_PUBLISHES,
+  designPublishedDecision,
 } from './_lib/designApproval';
 import { deployMark, deployPartlyDeployed, deployTargetFor } from './_lib/deploy';
 import { SHIP_ONLY_PETER, shipActorError } from './_lib/shipMerge';
 import { loadMergeRun, startMergeRun } from './_lib/shipMergeStore';
-import { designGate, milestoneWorkType, taskKind, TASK_KIND_NEEDS_MILESTONE } from './_lib/designGate';
+import { designGate, milestoneWorkType, publishAskDue, taskDesignStep, taskKind, TASK_KIND_NEEDS_MILESTONE } from './_lib/designGate';
+import { figmaLinkViews } from './_lib/designPublish';
+import type { DesignStep } from './_lib/designSystemProtocol';
 import { stageForNewMilestoneTask } from './_lib/milestoneTasks';
 import { setTaskKind as writeTaskKind, syncDesignAsk } from './_lib/designGateStore';
 import {
@@ -343,6 +347,7 @@ async function roadmapTasks(
       origin: taskOrigin({ origin: task.origin, source: task.source }),
       round: task.round ?? null,
       kind: taskKind(task),
+      designStep: task.designStep ?? null,
       portalOwned: isPortalOwnedTask({ source: task.source, notionPageId: task.notionPageId }),
       detail: task.description ?? null,
       runner: task.claimedBy ?? null,
@@ -422,8 +427,11 @@ function roadmapDesignGate(inputs: readonly RoadmapTaskInput[], milestone: Doc<'
   const gate = designGate(
     inputs.filter((task) => task.milestoneId === milestone._id),
     milestone.designApprovedAt,
+    milestone.designSystemApprovedAt,
+    milestone.designPublish,
   );
-  return { visual: gate.visual, buildLocked: gate.buildLocked, phase: gate.phase, doneDesign: gate.doneDesign };
+  const { visual, buildLocked, phase, doneDesign, setupLocked, openSetup, openSystem, screens, doneScreens, publishPending, screensLocked } = gate;
+  return { visual, buildLocked, phase, doneDesign, setupLocked, openSetup, openSystem, screens, doneScreens, publishPending, screensLocked };
 }
 
 /**
@@ -436,6 +444,8 @@ type RoadmapShared = {
   resourceChoices: { id: string; title: string }[] | null;
   /** Staff only: the viewer has connected Mogbot on the Account page. Read once per query. */
   mogbotConnected: boolean;
+  /** The project's source links, which name the Figma files a milestone's section links are in. Staff only. */
+  sourceLinks: Doc<'projects'>['sourceLinks'] | null;
 };
 
 async function roadmapShared(
@@ -449,7 +459,7 @@ async function roadmapShared(
 ): Promise<RoadmapShared> {
   const inputs = await roadmapTasks(ctx, project.orgId, tasks, audience, orgVisible);
   const inputsById = new Map(inputs.map((input) => [input.id as string, input]));
-  if (audience !== 'staff') return { inputsById, resourceChoices: null, mogbotConnected: false };
+  if (audience !== 'staff') return { inputsById, resourceChoices: null, mogbotConnected: false, sourceLinks: null };
   // One indexed read per query, never per milestone.
   const connected = viewerContactId ? await mogbotConnected(ctx, viewerContactId) : false;
   const choices = await ctx.db
@@ -461,7 +471,7 @@ async function roadmapShared(
     .filter((resource) => !resource.projectId || resource.projectId === project._id)
     .map((resource) => ({ id: resource._id, title: resource.title }))
     .sort((a, b) => a.title.localeCompare(b.title));
-  return { inputsById, resourceChoices, mogbotConnected: connected };
+  return { inputsById, resourceChoices, mogbotConnected: connected, sourceLinks: project.sourceLinks ?? null };
 }
 
 async function toRoadmap(
@@ -522,6 +532,17 @@ async function toRoadmap(
     ...(audience === 'staff' ? staffLocalPreview(milestone) : {}),
     ...(audience === 'staff' && milestone.figmaUrl ? { figmaUrl: milestone.figmaUrl } : {}),
     ...(audience === 'staff' && milestone.figmaFrameUrls?.length ? { figmaFrameUrls: milestone.figmaFrameUrls } : {}),
+    ...(audience === 'staff' && milestone.figmaFrameUrls?.length
+      ? {
+          figmaLinks: figmaLinkViews({
+            urls: milestone.figmaFrameUrls,
+            names: milestone.figmaLinkNames,
+            sourceLinks: shared.sourceLinks,
+            publish: milestone.designPublish,
+          }),
+        }
+      : {}),
+    ...(audience === 'staff' && milestone.designPublish ? { designPublish: milestone.designPublish } : {}),
     ...(audience === 'staff' && milestone.designApprovedAt ? { designApprovedAt: milestone.designApprovedAt } : {}),
     ...(audience === 'staff' ? { designGate: roadmapDesignGate(inputs, milestone) } : {}),
     ...(workType ? { workType } : {}),
@@ -1689,7 +1710,7 @@ export const approveDesign = adminMutation({
     }
     const loaded = await loadMilestoneTaskSet(ctx, milestone);
     if (!loaded.ok) fail(loaded.reason);
-    const gate = designGate(loaded.set.tasks, null, milestone.designSystemApprovedAt);
+    const gate = designGate(loaded.set.tasks, null, milestone.designSystemApprovedAt, milestone.designPublish);
     const decision = approveDesignDecision({ status: milestone.status, gate });
     if (!decision.ok) fail(decision.reason);
     const at = Date.now();
@@ -1713,10 +1734,47 @@ export const approveDesign = adminMutation({
 });
 
 /**
- * Request design changes, beside Approve designs. Peter only. Adds top-level
+ * Published, at the publish stop (ADR-0018). Peter only: he has published the
+ * library in Figma, which the Portal cannot check. Screens tasks can start.
+ * When the change came from 'Set up design system', this is its approval too.
+ * Status does not change. A second press writes nothing.
+ */
+export const markDesignPublished = adminMutation({
+  args: { milestoneId: v.id('milestones') },
+  handler: async (ctx, args) => {
+    if (ctx.identity.role !== 'Warehaus Staff' || !isPeterEmail(ctx.identity.email)) fail(ONLY_PETER_PUBLISHES);
+    const milestone = await loadMilestone(ctx, args.milestoneId);
+    const loaded = await loadMilestoneTaskSet(ctx, milestone);
+    if (!loaded.ok) fail(loaded.reason);
+    const gate = designGate(
+      loaded.set.tasks,
+      milestone.designApprovedAt,
+      milestone.designSystemApprovedAt,
+      milestone.designPublish,
+    );
+    const decision = designPublishedDecision({ status: milestone.status, publishedAt: milestone.designPublish?.publishedAt, gate });
+    if (!decision.ok) fail(decision.reason);
+    if (decision.already || !milestone.designPublish) return { ok: true as const, already: true };
+    const at = Date.now();
+    const patch = {
+      designPublish: { ...milestone.designPublish, publishedAt: at },
+      ...(gate.setupLocked && gate.doneSetup > 0 ? { designSystemApprovedAt: at } : {}),
+    };
+    await ctx.db.patch(milestone._id, patch);
+    await logMilestone(ctx, milestone, 'milestone.design_published', at, 'Design system published by Peter');
+    await syncDesignAsk(ctx, { ...milestone, ...patch }, { addedBy: ctx.identity.email, at });
+    // Screens tasks are claimable now.
+    await refreshBuildJob(ctx, milestone._id, at);
+    return { ok: true as const, already: false };
+  },
+});
+
+/**
+ * Request design changes, beside Approve designs and Published. Peter only. Adds top-level
  * design tasks that say which design tasks they revise, answers the Approve
  * designs Ask, and leaves the designs unapproved, so build stays locked.
- * Status does not change.
+ * Status does not change. At the publish stop the new tasks are Design system
+ * tasks, and the stop stays until they are done and Peter publishes.
  */
 export async function applyDesignChanges(
   ctx: MutationCtx,
@@ -1734,11 +1792,23 @@ export async function applyDesignChanges(
   if (!loaded.ok) return { ok: false, error: loaded.reason };
   const byId = new Map(loaded.set.tasks.map((task) => [task.id as string, task]));
   const revises = input.taskIds.map((id) => byId.get(id)?.doc.name).filter((name): name is string => Boolean(name));
+  const gate = designGate(loaded.set.tasks, milestone.designApprovedAt, milestone.designSystemApprovedAt, milestone.designPublish);
+  const setup = gate.setupLocked;
+  const steps = input.taskIds.map((id) => byId.get(id)).map((task) => (task ? taskDesignStep(task) : null));
+  // The changes go where the revised tasks worked. On a milestone with no steps, none is set.
+  const designStep: DesignStep | null = setup
+    ? null
+    : gate.publishPending || (steps.length > 0 && steps.every((step) => step === 'system' || step === 'setup') && gate.stepped)
+      ? 'system'
+      : gate.stepped
+        ? 'screens'
+        : null;
   const decision = requestDesignChangesDecision({
     status: milestone.status,
     designApprovedAt: milestone.designApprovedAt,
-    visual: designGate(loaded.set.tasks, null).visual,
-    setup: designGate(loaded.set.tasks, null, milestone.designSystemApprovedAt).setupLocked,
+    visual: gate.visual,
+    setup,
+    publish: publishAskDue(gate),
     notes: input.notes,
     revises,
     newTasks: input.newTasks,
@@ -1770,6 +1840,7 @@ export async function applyDesignChanges(
         origin: 'review',
         round,
         kind: 'design',
+        ...(designStep ? { designStep } : {}),
         milestoneId: milestone._id,
         milestoneOrder: order,
         updatedAt: at,
@@ -1792,6 +1863,7 @@ export async function applyDesignChanges(
     `Design changes requested · ${created.length === 1 ? '1 design task' : `${created.length} design tasks`} added`,
   );
   await syncDesignAsk(ctx, milestone, { addedBy: input.actor, at });
+  await refreshBuildJob(ctx, milestone._id, at);
   return { ok: true, taskIds: created };
 }
 

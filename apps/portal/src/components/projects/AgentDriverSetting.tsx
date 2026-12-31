@@ -35,7 +35,7 @@ const card: CSSProperties = {
   border: '1px solid var(--border)',
   borderRadius: 'var(--panel-radius, 12px)',
   padding: 24,
-  marginTop: 16,
+  marginTop: 20,
 };
 
 const outline: CSSProperties = {

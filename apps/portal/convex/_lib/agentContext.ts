@@ -6,7 +6,7 @@
  */
 
 import type { BriefFieldKey } from './projectContext';
-import type { RunnerSource, SourceLink } from './sourceLinks';
+import { builtFileLinks, defaultBuiltLink, designSystemLink, type BuiltSlot, type RunnerSource, type SourceLink } from './sourceLinks';
 
 export type AgentContextKind =
   | 'planning'
@@ -118,7 +118,7 @@ const SECTION_TITLES: Record<AgentContextSectionKey, string> = {
   decisions: 'Decisions',
   milestone: 'Milestone',
   sources: 'Sources',
-  designSystem: 'Design-system file',
+  designSystem: 'Figma files',
   resources: 'Milestone resources',
   task: 'Task',
 };
@@ -275,33 +275,66 @@ function sourceLine(source: RunnerSource): string {
   return `- ${source.name}${tag}: ${source.url}${note}`;
 }
 
-/** The design-system file as the Context tab, MCP and prompts see it (ADR-0016, decision 5). */
+/** What each built file holds, for the prompts. */
+const BUILT_FILE_TEXT: Record<BuiltSlot, string> = {
+  app: 'App file (real screens and overlays)',
+  website: 'Website file (real pages)',
+  marketing: 'Marketing file (campaign artwork)',
+};
+
+/** The project's Figma files as the Context tab, MCP and prompts see them (ADR-0016, decision 5; ADR-0018). */
 export type DesignSystemView = {
-  /** The marked Figma source link, or null when none is marked. */
+  /** The Design System file, or null when the slot is empty. */
   marked: { name: string; url: string } | null;
-  /** The Figma sources, listed in its place when none is marked. */
+  /** The file a Screens task works in when it names none: the App file, or the only built file. */
+  app: { name: string; url: string } | null;
+  /** The App, Website and Marketing files. */
+  files: Array<{ slot: BuiltSlot; name: string; url: string }>;
+  /** The Figma sources, listed in the prompt when a file is missing. */
   figma: Array<{ name: string; url: string }>;
-  /** The prompt text of the design-system section. */
+  /** The prompt text of the Figma files section. */
   text: string;
 };
 
 /**
- * ADR-0016, decision 5: the marked source link is the design-system file. With
- * none marked, the Figma sources are listed instead. The one rule: prompts,
- * MCP and the Context tab all read it from here.
+ * The project's Design System file and the App, Website and Marketing files
+ * built from it. With the Design System file or every built file missing, the
+ * text says so and lists the Figma sources. The one rule: prompts and MCP read
+ * it from here.
  */
 export function designSystemView(
   links: readonly SourceLink[] | null | undefined,
   sources: ReadonlyArray<{ kind: string; name: string; url: string }>,
 ): DesignSystemView {
-  const marked = (links ?? []).find((link) => link.designSystem === true && link.kind === 'figma');
+  const file = (link: SourceLink | null) => (link ? { name: link.name, url: link.url } : null);
+  const marked = file(designSystemLink(links));
+  const app = file(defaultBuiltLink(links));
+  const files = builtFileLinks(links).map((link) => ({ slot: link.slot as BuiltSlot, name: link.name, url: link.url }));
   const figma = sources.filter((source) => source.kind === 'figma').map(({ name, url }) => ({ name, url }));
-  if (marked) return { marked: { name: marked.name, url: marked.url }, figma, text: `${marked.name}: ${marked.url}` };
-  const text =
-    figma.length === 0
-      ? 'No design-system file is marked and the project has no Figma source.'
-      : ['No design-system file is marked. The Figma sources:', ...figma.map((source) => `- ${source.name}: ${source.url}`)].join('\n');
-  return { marked: null, figma, text };
+  const lines: string[] = [];
+  if (marked && files.length === 1 && marked.url === files[0].url) {
+    lines.push(`One file holds the reusable parts and the screens. ${marked.name}: ${marked.url}`);
+  } else {
+    lines.push(
+      marked
+        ? `Design System file (reusable parts, published library). ${marked.name}: ${marked.url}`
+        : 'Design System file: none added yet. Every project needs one.',
+      ...files.map((entry) => `${BUILT_FILE_TEXT[entry.slot]}. ${entry.name}: ${entry.url}`),
+    );
+    if (files.length === 0) lines.push('App, Website or Marketing file: none added yet.');
+    if (files.length > 1) {
+      lines.push(
+        app
+          ? `Work in the file the task names. When it names none, use ${app.name}.`
+          : 'Work in the file the task names. When it names none, stop and ask which file.',
+      );
+    }
+  }
+  if (!marked || files.length === 0) {
+    if (figma.length === 0) lines.push('The project has no Figma source.');
+    else lines.push('The Figma sources:', ...figma.map((source) => `- ${source.name}: ${source.url}`));
+  }
+  return { marked, app, files, figma, text: lines.join('\n') };
 }
 
 /** The design-system section's prompt text. */

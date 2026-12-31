@@ -148,16 +148,13 @@ export async function startQueuedRun(
 
 /** Whether a Building milestone's task set has work a runner can take now. Pure. */
 export function hasClaimableWork(
-  milestone: Pick<Doc<'milestones'>, '_id' | 'designApprovedAt' | 'designSystemApprovedAt'>,
+  milestone: Pick<Doc<'milestones'>, '_id' | 'designApprovedAt' | 'designSystemApprovedAt' | 'designPublish'>,
   tasks: readonly LoadedTask[],
   tool: Doc<'agentRuns'>['tool'],
 ): boolean {
   // The claim reads the tasks linked to the milestone, not their subtasks.
   const linked = tasks.filter((task) => task.milestoneId === milestone._id);
-  const claim = classifyClaimable(linked, {
-    designApprovedAt: milestone.designApprovedAt,
-    designSystemApprovedAt: milestone.designSystemApprovedAt,
-  });
+  const claim = classifyClaimable(linked, milestone);
   return tool === 'cursor' ? claim.openBuild.length > 0 : claim.nextClaimable != null;
 }
 

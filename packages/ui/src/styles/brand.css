@@ -186,6 +186,8 @@ body {
   --danger: oklch(64% 0.2 25);
   /* 14px error text. Lighter than --danger so it clears 4.5:1 on dark surfaces. */
   --danger-text: #ff9b93;
+  /* Small success text. Same as --success on Dark; a darker green on Light. */
+  --success-text: var(--success);
   /* One scrim for every portal modal. Ten percent ink, plus a 40px blur, in both themes. */
   --scrim: color-mix(in oklab, var(--ink) 10%, transparent);
   --scrim-blur: 40px;
@@ -233,6 +235,8 @@ body {
   --portal-warning: #92400e;
   /* Darker than --danger. 7.9:1 on paper, so 14px error text clears 4.5:1. */
   --danger-text: #9b1e22;
+  /* Green-700. 5.0:1 on white, so 11px badge text clears 4.5:1. */
+  --success-text: #15803d;
 }
 
 /* Rail width reserved for the style-guide sub-nav on desktop.

@@ -36,7 +36,7 @@ export function cursorBuildPrompt(template, work) {
     })
     .join('\n');
   const { projectContext, sources, resources } = milestoneContextValues(work);
-  // A visual milestone's Cursor build gets the design-system file (ADR-0016).
+  // A visual milestone's Cursor build gets the project's Figma files (ADR-0016, ADR-0018).
   const designSystem = contextSection(work.context, 'designSystem');
   return [
     template,
@@ -48,7 +48,7 @@ export function cursorBuildPrompt(template, work) {
     '',
     ...(projectContext ? ['Project. What it is and the words it uses:', projectContext, ''] : []),
     ...(sources ? ['Sources. Read these before working:', sources, ''] : []),
-    ...(designSystem ? ['Design-system file. Build with its variables and components:', designSystem, ''] : []),
+    ...(designSystem ? ['Figma files. Build the screens in the App, Website or Marketing file with the variables and components of the Design System file:', designSystem, ''] : []),
     ...(resources ? ['Milestone resources. Open one when the work touches it:', resources, ''] : []),
     'Tasks, in order:',
     tasks || '- (none)',

@@ -1,3 +1,5 @@
+import { figmaLinkViews, type DesignPublish, type FigmaLinkName } from '@convex/_lib/designPublish';
+import type { SourceLink } from '@convex/_lib/sourceLinks';
 import {
   buildRoadmap,
   clientMaySeeMilestone,
@@ -282,23 +284,46 @@ const GATE_TITLES: { name: string; kind?: 'design' }[] = [
   { name: 'Hold build tasks in the runner claim' },
 ];
 
-/** Section links the `?gate=waiting` tile carries, so Approve designs shows the Figma icon. */
-const GATE_FIGMA_SECTION_URLS = [
-  'https://www.figma.com/design/TS3DcaCgrIdYf0jhvnMy3k/Warehaus-Studio?node-id=1352-10004',
-  'https://www.figma.com/design/TS3DcaCgrIdYf0jhvnMy3k/Warehaus-Studio?node-id=1352-49584',
+const SYSTEM_FILE = 'https://www.figma.com/design/E9GFLqViSvJOhiykGlZP62/Warehaus-Portal-Design-System';
+const APP_FILE = 'https://www.figma.com/design/TS3DcaCgrIdYf0jhvnMy3k/Warehaus-Studio-App';
+
+const GATE_SOURCE_LINKS: SourceLink[] = [
+  { id: 'gate-system', url: SYSTEM_FILE, kind: 'figma', name: 'Warehaus Portal Design System', designSystem: true },
+  { id: 'gate-app', url: APP_FILE, kind: 'figma', name: 'Warehaus Studio App', slot: 'app' },
 ];
 
+/** Section links the `?gate=publish` and `?gate=waiting` tiles carry. */
+const GATE_FIGMA_LINKS: FigmaLinkName[] = [
+  { url: `${SYSTEM_FILE}?node-id=101-1`, name: '01 · Inputs', page: 'Primitives', file: 'system' },
+  { url: `${SYSTEM_FILE}?node-id=104-1`, name: '04 · Data display and states', page: 'Patterns', file: 'system' },
+  { url: `${APP_FILE}?node-id=1352-10004`, name: '01 · Projects (Home)', page: 'Projects Pages', file: 'screens' },
+  { url: `${APP_FILE}?node-id=1352-49584`, name: '03 · Milestone Details', page: 'Projects Pages', file: 'screens' },
+];
+
+const GATE_PUBLISH: DesignPublish = {
+  parts: [
+    { name: 'SearchField', layer: 'Primitives', change: 'new', note: 'new component', affects: [] },
+    { name: 'Banner', layer: 'Patterns', change: 'changed', note: 'optional action added', affects: [] },
+    { name: 'ListRow', layer: 'Patterns', change: 'breaking', note: 'subtitle renamed to meta', affects: ['Projects list', 'Milestone overview'] },
+  ],
+  links: GATE_FIGMA_LINKS.slice(0, 2).map((link) => link.url),
+  requestedAt: Date.parse('2026-11-25T15:00:00Z'),
+};
+
 /**
- * `?gate=designs|waiting|build`: a visual milestone in Building, in each
- * phase of the design gate. Two design tasks, then three build tasks.
+ * `?gate=designs|publish|waiting|build`: a visual milestone in Building, in
+ * each phase of the design gate. Two design tasks, then three build tasks.
+ * `publish` waits on Peter to publish the library: the first task is the
+ * Design system step, done, and the second is Screens.
  */
 function withDesignGateFixture(milestone: MilestoneRoadmapView, phase: string): MilestoneRoadmapView {
-  const designsDone = phase !== 'designs';
+  const publishing = phase === 'publish';
+  const designsDone = phase !== 'designs' && !publishing;
   const approvedAt = phase === 'build' ? Date.parse('2026-11-26T15:00:00Z') : null;
   const rows = GATE_TITLES.map((task, index) => {
     const design = task.kind === 'design';
     const done = design ? designsDone || index === 0 : false;
-    const doing = design ? !done : approvedAt != null && index === 2;
+    const doing = design ? !done && !publishing : approvedAt != null && index === 2;
     return {
       id: `gate-${index + 1}`,
       name: task.name,
@@ -309,22 +334,29 @@ function withDesignGateFixture(milestone: MilestoneRoadmapView, phase: string): 
       children: [],
       portalOwned: true,
       origin: 'planner' as const,
-      ...(design ? { kind: 'design' as const } : {}),
+      ...(design ? { kind: 'design' as const, designStep: index === 0 ? ('system' as const) : ('screens' as const) } : {}),
     };
   });
-  const gateRows = rows.map((row) => ({ kind: row.kind ?? null, status: row.status, isDone: row.isDone, stage: null }));
-  const gate = designGate(gateRows, approvedAt);
+  const gateRows = rows.map((row) => ({ kind: row.kind ?? null, designStep: row.designStep ?? null, status: row.status, isDone: row.isDone, stage: null }));
+  const designPublish = phase === 'designs' ? undefined : { ...GATE_PUBLISH, ...(publishing ? {} : { publishedAt: GATE_PUBLISH.requestedAt }) };
+  const gate = designGate(gateRows, approvedAt, null, designPublish);
+  const figmaLinks =
+    gate.phase === 'publish' || gate.phase === 'design-approval'
+      ? figmaLinkViews({ urls: GATE_FIGMA_LINKS.map((link) => link.url), names: GATE_FIGMA_LINKS, sourceLinks: GATE_SOURCE_LINKS, publish: designPublish })
+      : [];
   return {
     ...withRows(milestone, rows),
     name: 'Design gate and task kinds',
     status: 'Building',
     ...(approvedAt != null ? { designApprovedAt: approvedAt } : { designApprovedAt: undefined }),
-    designGate: { visual: gate.visual, buildLocked: gate.buildLocked, phase: gate.phase, doneDesign: gate.doneDesign },
+    designGate: gate,
+    ...(designPublish ? { designPublish } : {}),
     workType: milestoneWorkType(gateRows) ?? undefined,
     branch: 'milestone/design-gate-and-task-kinds',
-    // In design approval the Figma icon beside Approve designs opens the first section link.
+    // The Figma button opens the first section link: the App file's in design approval, the library's at the publish stop.
     figmaUrl: null,
-    figmaFrameUrls: gate.phase === 'design-approval' ? GATE_FIGMA_SECTION_URLS : [],
+    figmaFrameUrls: figmaLinks.map((link) => link.url),
+    figmaLinks,
   };
 }
 

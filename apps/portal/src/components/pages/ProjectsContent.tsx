@@ -500,11 +500,6 @@ export function ProjectsContent() {
               }
               details={
                 <>
-            {summary.showEdit ? (
-              <div className="hidden justify-end md:flex">
-                <EditProjectButton disabled={summary.editDisabled} />
-              </div>
-            ) : null}
             <ProjectSummary
               project={openProject}
               tasks={projectTasks}
@@ -512,7 +507,7 @@ export function ProjectsContent() {
               onOpenClient={openLinkedClient}
               summary={summary}
             />
-            <div style={{ marginTop: 24 }}>
+            <div style={{ marginTop: 20 }}>
               <ProjectSourceLinks
                 key={`${openProject.id}-sources`}
                 projectId={openProject.id}
@@ -523,7 +518,7 @@ export function ProjectsContent() {
               />
             </div>
             {isStaff ? (
-              <div style={{ marginTop: 24 }}>
+              <div style={{ marginTop: 20 }}>
                 <ProjectRepoSetting
                   key={openProject.id}
                   projectId={openProject.id}
@@ -923,7 +918,7 @@ const summaryLabel = {
   textTransform: 'uppercase' as const,
 };
 
-function EditProjectButton({ disabled }: { disabled: boolean }) {
+function EditProjectButton({ disabled, full = false }: { disabled: boolean; full?: boolean }) {
   const hintId = useId();
   const button = (
     <button
@@ -933,6 +928,7 @@ function EditProjectButton({ disabled }: { disabled: boolean }) {
       tabIndex={disabled ? -1 : undefined}
       data-testid="edit-project"
       style={{
+        width: full ? '100%' : undefined,
         pointerEvents: disabled ? 'none' : undefined,
         background: 'transparent',
         color: 'var(--fg)',
@@ -957,7 +953,7 @@ function EditProjectButton({ disabled }: { disabled: boolean }) {
       aria-describedby={hintId}
       title={EDIT_PROJECT_WRITEBACK_HINT}
       data-testid="edit-project-hint"
-      className="item-state-btn inline-flex"
+      className={`item-state-btn ${full ? 'flex w-full' : 'inline-flex'}`}
       style={{ cursor: 'not-allowed' }}
     >
       {button}
@@ -1003,7 +999,7 @@ function ProjectSummary({
           >
             {projectInitials(project.name)}
           </span>
-          <div className="min-w-0">
+          <div className="min-w-0 flex-1">
             <p style={{ fontSize: 26, lineHeight: '32px', fontWeight: 600 }}>{project.name}</p>
             <div className="mt-1 flex flex-col items-start gap-2 md:flex-row md:flex-wrap md:items-center">
               {project.internal ? (
@@ -1024,6 +1020,11 @@ function ProjectSummary({
               ) : null}
             </div>
           </div>
+          {summary.showEdit ? (
+            <div className="hidden shrink-0 md:block">
+              <EditProjectButton disabled={summary.editDisabled} />
+            </div>
+          ) : null}
         </div>
         {summary.showPublish || summary.showSourceNotion ? (
           <div className="mt-6 flex flex-wrap items-center gap-3">
@@ -1048,11 +1049,6 @@ function ProjectSummary({
             ) : null}
           </div>
         ) : null}
-        {summary.showEdit ? (
-          <div className="mt-4 flex justify-end md:hidden">
-            <EditProjectButton disabled={summary.editDisabled} />
-          </div>
-        ) : null}
         <div className="mt-6 flex flex-col gap-2 md:flex-row md:items-center md:gap-3">
           <p
             className="ds-mono shrink-0 md:w-[112px]"
@@ -1075,6 +1071,11 @@ function ProjectSummary({
             </span>
           </div>
         </div>
+        {summary.showEdit ? (
+          <div className="mt-6 md:hidden">
+            <EditProjectButton disabled={summary.editDisabled} full />
+          </div>
+        ) : null}
       </div>
     </Surface>
   );

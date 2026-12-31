@@ -37,7 +37,7 @@ export type PortalProject = {
   startDate: string | null;
   endDate: string | null;
   liveUrl: string | null;
-  /** Ordered source links (Figma files, docs). The first is the main source. */
+  /** Ordered source links (Figma files, docs). */
   sourceLinks: SourceLink[];
   stack: string[];
   notionPageId?: string | null;

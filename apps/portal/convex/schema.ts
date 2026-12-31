@@ -123,8 +123,9 @@ export default defineSchema({
     docsUrl: v.optional(v.string()),
     /**
      * The project's source links (Figma files, docs). Portal-owned: staff edit
-     * them, nothing writes them to Notion. The first link is the main source.
-     * One Figma link may be marked as the design-system file (`designSystem`).
+     * them, nothing writes them to Notion. A Figma link may fill a slot
+     * (ADR-0018): the one Design System file (`designSystem`), or an App, Website
+     * or Marketing file (`slot`), any number of each.
      * At most 20 (`SOURCE_LINK_LIMIT` in `_lib/sourceLinks.ts`).
      */
     sourceLinks: v.optional(
@@ -137,6 +138,8 @@ export default defineSchema({
           note: v.optional(v.string()),
           /** Set on the one Figma link that is the project's design-system file. At most one per project. */
           designSystem: v.optional(v.literal(true)),
+          /** Set on a Figma link that is a file built from the design system. */
+          slot: v.optional(v.union(v.literal('app'), v.literal('website'), v.literal('marketing'))),
         }),
       ),
     ),
@@ -260,6 +263,12 @@ export default defineSchema({
      * approves the designs. Staff only.
      */
     kind: v.optional(v.union(v.literal('design'), v.literal('build'))),
+    /**
+     * A design task's step (ADR-0018): it works in the Design System file or
+     * in a file built from it. Missing on build tasks and on design tasks written
+     * before the steps. Staff only.
+     */
+    designStep: v.optional(v.union(v.literal('system'), v.literal('screens'))),
     /** Runner id working this task. Set on claim, cleared when the run ends. Staff only. */
     claimedBy: v.optional(v.string()),
     claimedAt: v.optional(v.number()),
@@ -392,6 +401,29 @@ export default defineSchema({
      * it; build still waits for designApprovedAt. Staff only.
      */
     designSystemApprovedAt: v.optional(v.number()),
+    /**
+     * The library change a Design system task reported (ADR-0018,
+     * `_lib/designPublish.ts`). It waits on Peter until `publishedAt` is set
+     * by Published, and Screens tasks wait with it. A later change replaces
+     * it. Staff only.
+     */
+    designPublish: v.optional(
+      v.object({
+        /** At most 40. Empty when an older runner did not list them. */
+        parts: v.array(
+          v.object({
+            name: v.string(),
+            layer: v.string(),
+            change: v.union(v.literal('new'), v.literal('changed'), v.literal('breaking')),
+            note: v.string(),
+            affects: v.array(v.string()),
+          }),
+        ),
+        links: v.array(v.string()),
+        requestedAt: v.number(),
+        publishedAt: v.optional(v.number()),
+      }),
+    ),
     /** Clients do not see a milestone until this is true. Inserts stay false. */
     publishToWarehaus: v.boolean(),
     /**
@@ -562,6 +594,17 @@ export default defineSchema({
      * never receive it.
      */
     figmaFrameUrls: v.optional(v.array(v.string())),
+    /** What design tasks called their section links: name, page and which file. One entry per link in figmaFrameUrls at most. Staff only. */
+    figmaLinkNames: v.optional(
+      v.array(
+        v.object({
+          url: v.string(),
+          name: v.optional(v.string()),
+          page: v.optional(v.string()),
+          file: v.optional(v.union(v.literal('system'), v.literal('screens'))),
+        }),
+      ),
+    ),
     /** Where the milestone was created. Staff only. Absent on older rows. */
     createdVia: v.optional(
       v.union(v.literal('grok'), v.literal('claude'), v.literal('portal'), v.literal('other')),

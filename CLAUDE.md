@@ -29,11 +29,13 @@ Open item: shared dev still uses the production Notion token, so a local preview
 
 ## Design source
 
-Every project is designed in its own Figma design-system file, following the design-system protocol the Portal serves: MCP `get_design_system_protocol` (`GET /api/v1/context/design-system`, source `apps/portal/convex/_lib/designSystemProtocol.ts`, ADR-0012). Read it before any design task. Full section: `AGENTS.md`, "Design source".
+Every project has a Design System file (reusable parts, a published library). Its other Figma files are built from that library: App (real screens and overlays), Website and Marketing, one or several of each. All follow the design-system protocol the Portal serves: MCP `get_design_system_protocol` (`GET /api/v1/context/design-system`, source `apps/portal/convex/_lib/designSystemProtocol.ts`, ADR-0018 and ADR-0012). Read it before any design task. Full section: `AGENTS.md`, "Design source".
 
-- A project's design-system file is the Figma source link marked as the design system file on its Project Details tab. The Context tab shows it read-only; `get_project_context` returns it as `designSystemUrl`. Staff set it on Project Details, never on Context.
-- The Portal's file is Warehaus Portal Design System, set up in the milestone "Figma Design Skills Update"; its link goes in `AGENTS.md` when it exists. From then on, Warehaus Studio's Portal pages ([Warehaus Studio](https://www.figma.com/design/TS3DcaCgrIdYf0jhvnMy3k/Warehaus-Studio?node-id=689-31057), file key `TS3DcaCgrIdYf0jhvnMy3k`) are a read-only archive. Until then, read current Portal designs there.
-- No new file outside the project's own design-system file, and do not publish.
+- A project's files are in the Figma files section of its Project Details tab, one slot per kind; the Design system slot is always required. The Context tab shows them read-only; `get_project_context` returns them in `designSystem.files`, `designSystemUrl` and `appFileUrl`. Staff change them on Project Details, never on Context. A Screens task works in the file it names; when it names none, the App file, or the only one there is.
+- The Portal's files are [Warehaus Portal Design System](https://www.figma.com/design/E9GFLqViSvJOhiykGlZP62/Warehaus-Portal-Design-System) (`E9GFLqViSvJOhiykGlZP62`) and [Warehaus Studio App](https://www.figma.com/design/TS3DcaCgrIdYf0jhvnMy3k/Warehaus-Studio-App) (`TS3DcaCgrIdYf0jhvnMy3k`). Page IDs are in `AGENTS.md`.
+- Order: Design system tasks, Peter publishes and presses Published, Screens tasks, Peter approves the designs, build. No publish stop when the library did not change.
+- Agents never publish a library, and never draw a stand-in for a part that is missing or unpublished: they stop and name it.
+- No other Figma file.
 
 ## Code graph (graphify)
 

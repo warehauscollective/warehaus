@@ -239,6 +239,7 @@ export function ProjectRoadmap({
   const approveMilestone = useMutation(api.milestones.approve);
   const approveDesign = useMutation(api.milestones.approveDesign);
   const requestDesignChanges = useMutation(api.milestones.requestDesignChanges);
+  const markDesignPublished = useMutation(api.milestones.markDesignPublished);
   const backToBuilding = useMutation(api.milestones.backToBuilding);
   const setMilestoneStatus = useMutation(api.milestones.setStatus);
   const advanceMilestone = useMutation(api.milestones.advance);
@@ -638,6 +639,9 @@ export function ProjectRoadmap({
         }
         await approveDesign({ hostSlug, milestoneId: milestone.id as Id<'milestones'> });
       }}
+      onPublished={async () => {
+        await markDesignPublished({ hostSlug, milestoneId: milestone.id as Id<'milestones'> });
+      }}
       onRequestDesignChanges={async ({ notes, taskIds, newTasks }) => {
         if (fixtures) return;
         await requestDesignChanges({
@@ -819,7 +823,7 @@ export function ProjectRoadmap({
           staff={staff}
           fixtures={fixtures}
           hostSlug={hostSlug}
-          isPeter={isPeter || shipPeter}
+          isPeter={isPeter || (fixtures && tileApprove) || shipPeter}
           viewerEmail={viewerEmail}
           clientName={clientName ?? project.clientName ?? null}
           preview={detailsPreview}
@@ -879,7 +883,7 @@ export function ProjectRoadmap({
               onOpenDetails={() => {
                 setProjectTab('details');
                 window.setTimeout(() => {
-                  document.querySelector('[data-testid="project-source-links"]')?.scrollIntoView({ block: 'center' });
+                  document.querySelector('[data-testid="project-figma-files"]')?.scrollIntoView({ block: 'center' });
                 }, 50);
               }}
             />

@@ -11,20 +11,28 @@ import {
   SOURCE_LINK_NOT_FOUND,
   SOURCE_LINK_ORDER_MISMATCH,
   SOURCE_LINK_URL_INVALID,
-  SOURCE_LINK_DESIGN_SYSTEM_NOT_FIGMA,
+  DESIGN_SYSTEM_REQUIRED,
+  SLOT_NOT_FIGMA,
+  addSourceLink,
+  builtFileLinks,
+  defaultBuiltLink,
   designSystemLink,
   figmaFileKey,
-  keepDesignSystemMark,
-  markDesignSystemLink,
+  isFigmaUrl,
+  linkSlot,
   mergeSeed,
   moveSourceLink,
   normalizeSourceLink,
+  otherSourceLinks,
+  removeSourceLink,
   reorderSourceLinks,
   sameSourceLinks,
   seedFromNotion,
+  setLinkSlot,
+  updateSourceLink,
   type SourceLink,
 } from './sourceLinks';
-import { add, remove, reorder, setDesignSystem, update } from '../projectSourceLinks';
+import { add, remove, reorder, setSlot, update } from '../projectSourceLinks';
 import { upsertProject } from '../sync/upsert';
 import { PortalAuthError } from './identity';
 import { memoryCtx, type MemoryCtx } from './memoryCtx.testkit';
@@ -146,44 +154,64 @@ function project(t: MemoryCtx, fields: Record<string, unknown> = {}) {
 
 const links = (t: MemoryCtx, projectId: string) => (t.row(projectId)?.sourceLinks ?? []) as SourceLink[];
 
-describe('design-system mark', () => {
+describe('file slots', () => {
   const figma = (id: string, fields: Partial<SourceLink> = {}) => link(id, { url: `${FIGMA}-${id}`, kind: 'figma', ...fields });
+  const saved = (result: ReturnType<typeof setLinkSlot>): SourceLink[] => {
+    assert.ok(result.ok, result.ok ? '' : result.error);
+    return result.links;
+  };
 
-  it('marks one Figma link and clears every other mark', () => {
-    const result = markDesignSystemLink([figma('a', { designSystem: true }), figma('b'), link('c', { designSystem: true })], 'b');
-    assert.equal(result.ok, true);
-    if (!result.ok) return;
-    assert.deepEqual(result.links.map((l) => l.designSystem ?? null), [null, true, null]);
-    assert.equal('designSystem' in result.links[0], false);
-    assert.equal(designSystemLink(result.links)?.id, 'b');
+  it('holds one Design system file and moves the old one out of the slot', () => {
+    const next = saved(setLinkSlot([figma('a', { designSystem: true }), figma('b', { slot: 'app' })], 'b', 'designSystem'));
+    assert.deepEqual(next.map(linkSlot), [null, 'designSystem']);
+    assert.equal('designSystem' in next[0], false);
+    assert.equal('slot' in next[1], false);
   });
 
-  it('clears the mark with a null id', () => {
-    const result = markDesignSystemLink([figma('a', { designSystem: true })], null);
-    assert.deepEqual(result, { ok: true, links: [figma('a')] });
-    assert.equal(designSystemLink(result.ok ? result.links : []), null);
+  it('holds several files of one kind, listed App, Website, Marketing', () => {
+    const list = [figma('m1', { slot: 'marketing' }), figma('w', { slot: 'website' }), figma('m2', { slot: 'marketing' }), figma('a', { slot: 'app' }), link('doc')];
+    assert.deepEqual(builtFileLinks(list).map((l) => l.id), ['a', 'w', 'm1', 'm2']);
+    assert.deepEqual(otherSourceLinks(list).map((l) => l.id), ['doc']);
   });
 
-  it('refuses a link that is not Figma and a missing id', () => {
-    assert.deepEqual(markDesignSystemLink([link('a')], 'a'), { ok: false, error: SOURCE_LINK_DESIGN_SYSTEM_NOT_FIGMA });
-    assert.deepEqual(markDesignSystemLink([figma('a')], 'x'), { ok: false, error: SOURCE_LINK_NOT_FOUND });
+  it('defaults to the App file, or the only file, or none', () => {
+    const app = figma('a', { slot: 'app' });
+    const site = figma('w', { slot: 'website' });
+    const ads = figma('m', { slot: 'marketing' });
+    assert.equal(defaultBuiltLink([site, app])?.id, 'a');
+    assert.equal(defaultBuiltLink([site])?.id, 'w');
+    assert.equal(defaultBuiltLink([site, ads]), null);
+    assert.equal(defaultBuiltLink(undefined), null);
   });
 
-  it('finds no design-system link in an empty or unmarked list', () => {
-    assert.equal(designSystemLink(undefined), null);
-    assert.equal(designSystemLink([figma('a'), link('b')]), null);
+  it('never empties the Design system slot', () => {
+    const list = [figma('a', { designSystem: true })];
+    const refused = { ok: false, error: DESIGN_SYSTEM_REQUIRED };
+    assert.deepEqual(removeSourceLink(list, 'a'), refused);
+    assert.deepEqual(setLinkSlot(list, 'a', null), refused);
+    assert.deepEqual(setLinkSlot(list, 'a', 'app'), refused);
   });
 
-  it('keeps the mark through an edit only while the link stays Figma', () => {
-    const before = figma('a', { designSystem: true });
-    assert.equal(keepDesignSystemMark(before, figma('a', { name: 'Renamed' })).designSystem, true);
-    assert.equal('designSystem' in keepDesignSystemMark(before, link('a', { kind: 'doc' })), false);
-    assert.equal('designSystem' in keepDesignSystemMark(figma('a'), figma('a')), false);
+  it('takes only links to Figma', () => {
+    const refused = { ok: false, error: SLOT_NOT_FIGMA };
+    assert.deepEqual(setLinkSlot([link('a')], 'a', 'app'), refused);
+    assert.deepEqual(addSourceLink([], link('a', { kind: 'figma' }), 'website'), refused);
+    assert.deepEqual(setLinkSlot([figma('a')], 'x', 'app'), { ok: false, error: SOURCE_LINK_NOT_FOUND });
+    assert.equal(linkSlot(link('a', { designSystem: true })), null);
+    assert.equal(isFigmaUrl(FIGMA), true);
+    for (const url of ['', 'https://evilfigma.com/design/a', 'https://figma.com.evil.test/design/a']) assert.equal(isFigmaUrl(url), false);
   });
 
-  it('counts the mark as a change', () => {
+  it('keeps the slot through an edit, and refuses an edit away from Figma', () => {
+    const list = [figma('a', { slot: 'website' })];
+    assert.equal(linkSlot(saved(updateSourceLink(list, figma('a', { name: 'Renamed' })))[0]), 'website');
+    assert.deepEqual(updateSourceLink(list, link('a', { kind: 'doc' })), { ok: false, error: SLOT_NOT_FIGMA });
+  });
+
+  it('counts a slot as a change', () => {
     assert.equal(sameSourceLinks([figma('a')], [figma('a', { designSystem: true })]), false);
-    assert.equal(sameSourceLinks([figma('a', { designSystem: true })], [figma('a', { designSystem: true })]), true);
+    assert.equal(sameSourceLinks([figma('a', { slot: 'app' })], [figma('a', { slot: 'website' })]), false);
+    assert.equal(sameSourceLinks([figma('a', { slot: 'app' })], [figma('a', { slot: 'app' })]), true);
   });
 });
 
@@ -251,46 +279,29 @@ describe('project source link mutations', () => {
     assert.equal((await t.call<Saved>(remove, { projectId, id: 'missing' }, { as: 'staff' })).wrote, false);
   });
 
-  it('sets, moves and clears the design-system mark, skipping no-op writes', async () => {
+  it('adds a file to a slot, moves the Design system slot, and skips no-op writes', async () => {
     const t = memoryCtx();
-    const a = link('a', { url: FIGMA, kind: 'figma', name: 'System' });
-    const b = link('b', { url: `${FIGMA}2`, kind: 'figma', name: 'Screens' });
-    const projectId = project(t, { sourceLinks: [a, b, link('c')] });
-    const marked = (): (string | null)[] => links(t, projectId).map((l) => (l.designSystem ? l.id : null));
-
-    assert.equal((await t.call<Saved>(setDesignSystem, { projectId, id: 'a' }, { as: 'staff' })).wrote, true);
-    assert.deepEqual(marked(), ['a', null, null]);
-    assert.equal((await t.call<Saved>(setDesignSystem, { projectId, id: 'a' }, { as: 'staff' })).wrote, false);
-
-    await t.call(setDesignSystem, { projectId, id: 'b' }, { as: 'staff' });
-    assert.deepEqual(marked(), [null, 'b', null]);
-
-    await t.call(update, { projectId, id: 'b', url: `${FIGMA}2`, kind: 'figma', name: 'Screens v2' }, { as: 'staff' });
-    assert.deepEqual(marked(), [null, 'b', null]);
-    await t.call(reorder, { projectId, ids: ['c', 'b', 'a'] }, { as: 'staff' });
-    assert.deepEqual(marked(), [null, 'b', null]);
-
-    await assert.rejects(t.call(setDesignSystem, { projectId, id: 'c' }, { as: 'staff' }), {
-      message: SOURCE_LINK_DESIGN_SYSTEM_NOT_FIGMA,
-    });
-    await assert.rejects(t.call(setDesignSystem, { projectId, id: 'x' }, { as: 'staff' }), { message: SOURCE_LINK_NOT_FOUND });
-    assert.deepEqual(marked(), [null, 'b', null]);
-
-    assert.equal((await t.call<Saved>(setDesignSystem, { projectId, id: null }, { as: 'staff' })).wrote, true);
-    assert.deepEqual(marked(), [null, null, null]);
-    assert.equal((await t.call<Saved>(setDesignSystem, { projectId, id: null }, { as: 'staff' })).wrote, false);
+    const projectId = project(t, { sourceLinks: [link('a', { url: FIGMA, kind: 'figma' }), link('doc')] });
+    const slots = () => links(t, projectId).map(linkSlot);
+    assert.equal((await t.call<Saved>(setSlot, { projectId, id: 'a', slot: 'designSystem' }, { as: 'staff' })).wrote, true);
+    assert.equal((await t.call<Saved>(setSlot, { projectId, id: 'a', slot: 'designSystem' }, { as: 'staff' })).wrote, false);
+    const app = await t.call<Saved>(add, { projectId, url: `${FIGMA}2`, kind: 'figma', name: 'App', slot: 'app' }, { as: 'staff' });
+    await t.call(add, { projectId, url: `${FIGMA}3`, kind: 'figma', name: 'App 2', slot: 'app' }, { as: 'staff' });
+    assert.deepEqual(slots(), ['designSystem', null, 'app', 'app']);
+    await t.call(setSlot, { projectId, id: app.id!, slot: 'designSystem' }, { as: 'staff' });
+    assert.deepEqual(slots(), [null, null, 'designSystem', 'app']);
     assert.deepEqual(t.reads.unbounded(), []);
     assert.deepEqual(t.reads.unindexed(), []);
   });
 
-  it('drops the mark when an edit makes the link not Figma, and with the link on remove', async () => {
+  it('refuses to remove the Design system file and to fill a slot with a doc', async () => {
     const t = memoryCtx();
-    const a = link('a', { url: FIGMA, kind: 'figma', name: 'System', designSystem: true });
-    const projectId = project(t, { sourceLinks: [a, link('b', { url: `${FIGMA}2`, kind: 'figma', designSystem: true })] });
-    await t.call(update, { projectId, id: 'a', url: DOCS, kind: 'doc', name: 'Spec' }, { as: 'staff' });
-    assert.equal('designSystem' in links(t, projectId)[0], false);
-    await t.call(remove, { projectId, id: 'b' }, { as: 'staff' });
-    assert.equal(designSystemLink(links(t, projectId)), null);
+    const projectId = project(t, { sourceLinks: [link('a', { url: FIGMA, kind: 'figma', designSystem: true }), link('doc')] });
+    await assert.rejects(t.call(remove, { projectId, id: 'a' }, { as: 'staff' }), { message: DESIGN_SYSTEM_REQUIRED });
+    await assert.rejects(t.call(setSlot, { projectId, id: 'doc', slot: 'app' }, { as: 'staff' }), { message: SLOT_NOT_FIGMA });
+    await assert.rejects(t.call(add, { projectId, url: DOCS, kind: 'figma', name: 'X', slot: 'app' }, { as: 'staff' }), { message: SLOT_NOT_FIGMA });
+    await t.call(update, { projectId, id: 'a', url: `${FIGMA}9`, kind: 'figma', name: 'New system' }, { as: 'staff' });
+    assert.deepEqual(links(t, projectId)[0], { id: 'a', url: `${FIGMA}9`, kind: 'figma', name: 'New system', designSystem: true });
   });
 
   it('refuses a client and a signed-out caller', async () => {
@@ -301,7 +312,7 @@ describe('project source link mutations', () => {
       await assert.rejects(t.call(update, { projectId, id: 'a', url: FIGMA, kind: 'figma', name: 'F' }, { as }), PortalAuthError);
       await assert.rejects(t.call(remove, { projectId, id: 'a' }, { as }), PortalAuthError);
       await assert.rejects(t.call(reorder, { projectId, ids: ['b', 'a'] }, { as }), PortalAuthError);
-      await assert.rejects(t.call(setDesignSystem, { projectId, id: null }, { as }), PortalAuthError);
+      await assert.rejects(t.call(setSlot, { projectId, id: 'a', slot: null }, { as }), PortalAuthError);
     }
     assert.deepEqual(links(t, projectId).map((l) => l.id), ['a', 'b']);
   });
@@ -371,6 +382,11 @@ describe('runnerSources', () => {
       { url: spec.url, kind: 'doc', name: 'Spec' },
       { url: 'https://www.figma.com/design/k/m?node-id=1-2', kind: 'figma', name: 'Milestone Figma' },
     ]);
+  });
+
+  it('makes the App file the main source wherever it sits in the list', () => {
+    const list = [spec, { ...studio, designSystem: true as const }, { ...studio, id: 's3', url: 'https://www.figma.com/design/a/App', name: 'App', slot: 'app' as const }];
+    assert.deepEqual(runnerSources(list, null).filter((source) => source.main).map((source) => source.name), ['App']);
   });
 
   it('skips the milestone Figma link when the list holds it, or it is empty or invalid', () => {

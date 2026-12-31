@@ -62,12 +62,19 @@ describe('portalApiHttp', () => {
     assert.equal(response.status, 200);
     const body = (await response.json()) as { version: number; protocol: string };
     assert.deepEqual(body, { version: DESIGN_SYSTEM_PROTOCOL_VERSION, protocol: DESIGN_SYSTEM_PROTOCOL });
-    assert.equal(body.version, 1);
-    for (const section of ['Read me', 'Primitives', 'Components', 'Patterns', 'Templates', 'Screens', 'Exploration', 'Archive']) {
-      assert.match(body.protocol, new RegExp(`\\*\\*${section}\\*\\*`), section);
+    assert.equal(body.version, 2);
+    for (const name of ['Design System file', 'App file', 'Foundations', 'Primitives', 'Patterns', 'Templates', 'Screens', 'Proposals', 'Playground', 'Archive']) {
+      assert.match(body.protocol, new RegExp(`\\*\\*${name}\\*\\*`), name);
     }
     assert.match(body.protocol, /Set up design system/);
-    assert.match(body.protocol, /Nothing is published/);
+    assert.match(body.protocol, /Agents never publish a library\. Peter does\./);
+    assert.match(body.protocol, /GXimqkJADqq2Cprb0v3ZBT/);
+    assert.match(body.protocol, /EOGTkBZsh9KglUqVHpP4cK/);
+    // The one-file rules of version 1 (ADR-0012) are gone, and no project's own files are named.
+    assert.doesNotMatch(
+      body.protocol,
+      /exactly one Figma file|nothing is published|do not publish the file|eight pages|Exploration|starter template|Atom\/|Molecule\/|Pattern\/|Portal Design System|Warehaus Studio/i,
+    );
   });
 
   it('routes the Asks list with an optional person, and the old needs-peter path to Peter', async () => {
