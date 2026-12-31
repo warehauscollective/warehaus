@@ -8,6 +8,7 @@
  */
 import type { Doc, Id } from '../_generated/dataModel';
 import type { MutationCtx } from '../_generated/server';
+import type { DesignStep } from './designSystemProtocol';
 import { nextMilestoneOrder } from './milestones';
 import { loadLinkedTasks } from './milestoneTaskSet';
 import { PORTAL_MILESTONE_TASK_SOURCE, stageForNewMilestoneTask } from './milestoneTasks';
@@ -27,6 +28,8 @@ export type MilestoneTaskInput = {
   ref: string;
   /** Design or build. Missing is build. */
   kind?: 'design' | 'build';
+  /** A design task's step. */
+  designStep?: DesignStep;
 };
 
 export function milestoneTaskKey(milestoneId: string, via: 'api' | 'ui', ref: string): string {
@@ -61,6 +64,7 @@ export async function insertMilestoneTask(
     source: PORTAL_MILESTONE_TASK_SOURCE,
     origin: 'manual',
     ...(input.kind === 'design' ? { kind: 'design' as const } : {}),
+    ...(input.kind === 'design' && input.designStep ? { designStep: input.designStep } : {}),
     milestoneId: input.milestone._id,
     milestoneOrder: nextMilestoneOrder(siblings.rows.map((row) => row.milestoneOrder)),
     updatedAt: at,

@@ -373,6 +373,8 @@ export const agentHttp = httpAction(async (ctx, request) => {
       ...(body.reason !== undefined ? { reason: body.reason } : {}),
       ...(body.prUrl !== undefined ? { prUrl: body.prUrl } : {}),
       ...(body.figmaFrameUrls !== undefined ? { figmaFrameUrls: body.figmaFrameUrls } : {}),
+      ...(body.figmaLinks !== undefined ? { figmaLinks: body.figmaLinks } : {}),
+      ...(body.library !== undefined ? { library: body.library } : {}),
       ...(body.cause !== undefined ? { cause: body.cause } : {}),
       ...(body.output !== undefined ? { output: body.output } : {}),
       ...(body.agent !== undefined ? { agent: body.agent } : {}),

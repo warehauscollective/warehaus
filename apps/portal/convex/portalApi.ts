@@ -5,8 +5,17 @@
  * in the portal only, like a staff add. Milestones and comments stay in Convex. There is no Notion database or comment write for them.
  */
 
-import { designGate, parseTaskKind, taskKind, TASK_KIND_INVALID, TASK_KIND_NEEDS_MILESTONE } from './_lib/designGate';
-import { setTaskKind } from './_lib/designGateStore';
+import {
+  designGate,
+  parseDesignStep,
+  parseTaskKind,
+  taskKind,
+  TASK_KIND_INVALID,
+  TASK_KIND_NEEDS_MILESTONE,
+  TASK_STEP_INVALID,
+  TASK_STEP_NEEDS_DESIGN,
+} from './_lib/designGate';
+import { setTaskKind, setTaskStep } from './_lib/designGateStore';
 import { ONLY_PETER_DESIGN_CHANGES } from './_lib/designApproval';
 import { PETER_CHAT_TOKEN } from './_lib/milestoneReview';
 import { applyDesignChanges } from './milestones';
@@ -487,16 +496,22 @@ export const listLinks = internalQuery({
  * task would never reach the milestone.
  */
 /** The design gate as get_milestone_status shows it. */
-function designSummary(tasks: readonly Doc<'tasks'>[], designApprovedAt: number | undefined) {
+function designSummary(tasks: readonly Doc<'tasks'>[], milestone: Doc<'milestones'>) {
   const gate = designGate(
     tasks.map((task) => ({ ...task, archived: task.archivedAt != null, parentTaskId: task.parentTaskId ?? null })),
-    designApprovedAt,
+    milestone.designApprovedAt,
+    milestone.designSystemApprovedAt,
+    milestone.designPublish,
   );
   return {
     visual: gate.visual,
-    approvedAt: designApprovedAt ?? null,
+    approvedAt: milestone.designApprovedAt ?? null,
     buildLocked: gate.buildLocked,
     phase: gate.phase,
+    /** The library change Peter publishes (ADR-0018), or null. `publishedAt` null means it waits on him. */
+    publish: milestone.designPublish
+      ? { ...milestone.designPublish, publishedAt: milestone.designPublish.publishedAt ?? null }
+      : null,
   };
 }
 
@@ -512,6 +527,8 @@ export const createTask = internalMutation({
     milestoneId: v.optional(v.id('milestones')),
     /** Design or Build. Missing is Build. */
     kind: v.optional(v.string()),
+    /** A design task's step, system or screens (ADR-0018). Portal only. */
+    step: v.optional(v.string()),
   },
   handler: async (ctx, args): Promise<ApiResult> => {
     const opened = await openIdempotency(ctx, args);
@@ -538,8 +555,12 @@ export const createTask = internalMutation({
     if (!planned.ok) return finishIdempotency(ctx, opened.id, fail(400, planned.error));
     const kind = args.kind === undefined ? 'build' : parseTaskKind(args.kind);
     if (!kind) return finishIdempotency(ctx, opened.id, fail(400, TASK_KIND_INVALID));
+    const step = args.step === undefined ? null : parseDesignStep(args.step);
+    if (args.step !== undefined && !step) return finishIdempotency(ctx, opened.id, fail(400, TASK_STEP_INVALID));
+    if (step && kind !== 'design') return finishIdempotency(ctx, opened.id, fail(400, TASK_STEP_NEEDS_DESIGN));
     const inserted = await insertMilestoneTask(ctx, {
       kind,
+      ...(step ? { designStep: step } : {}),
       project,
       milestone,
       name: String(planned.properties.Name),
@@ -571,6 +592,8 @@ export const updateTask = internalMutation({
     pullRequestLink: v.optional(v.string()),
     /** Design or Build. Portal only: never written to Notion. */
     kind: v.optional(v.string()),
+    /** A design task's step, system or screens (ADR-0018). Portal only. */
+    step: v.optional(v.string()),
     /** Set by the HTTP action after GitHub confirms the merge. Not a request field. */
     verifiedMerge: v.optional(v.boolean()),
   },
@@ -597,7 +620,15 @@ export const updateTask = internalMutation({
     const kind = args.kind === undefined ? null : parseTaskKind(args.kind);
     if (args.kind !== undefined && !kind) return finishIdempotency(ctx, opened.id, fail(400, TASK_KIND_INVALID));
     if (kind && !task.milestoneId) return finishIdempotency(ctx, opened.id, fail(400, TASK_KIND_NEEDS_MILESTONE));
-    const kindWrite = kind ? await setTaskKind(ctx, task, kind, { addedBy: args.tokenName, at: now }) : { wrote: false };
+    const step = args.step === undefined ? null : parseDesignStep(args.step);
+    if (args.step !== undefined && !step) return finishIdempotency(ctx, opened.id, fail(400, TASK_STEP_INVALID));
+    if (step && (!task.milestoneId || (kind ?? taskKind(task)) !== 'design')) {
+      return finishIdempotency(ctx, opened.id, fail(400, TASK_STEP_NEEDS_DESIGN));
+    }
+    const writer = { addedBy: args.tokenName, at: now };
+    const kindWrote = kind ? (await setTaskKind(ctx, task, kind, writer)).wrote : false;
+    const stepWrote = step ? (await setTaskStep(ctx, task, step, writer)).wrote : false;
+    const kindWrite = { wrote: kindWrote || stepWrote };
     if (changes.length === 0) {
       return finishIdempotency(ctx, opened.id, {
         status: 200,
@@ -703,6 +734,7 @@ export const createMilestone = internalMutation({
           source: PORTAL_MILESTONE_TASK_SOURCE,
           origin: 'brief',
           ...(task.kind === 'design' ? { kind: 'design' as const } : {}),
+          ...(task.step ? { designStep: task.step } : {}),
           milestoneId,
           milestoneOrder: index,
           updatedAt: at,
@@ -821,10 +853,11 @@ export const getMilestoneStatus = internalQuery({
           origin: taskOrigin({ origin: task.origin, source: task.source }),
           round: task.round ?? null,
           kind: taskKind(task),
+          step: task.designStep ?? null,
           ...taskTrouble(task),
           currentRun: currentRuns.get(task._id) ?? null,
         })),
-        design: designSummary(ordered, milestone.designApprovedAt),
+        design: designSummary(ordered, milestone),
         taskCounts: {
           total: ordered.length,
           done: ordered.filter(isTaskDone).length,
@@ -1271,8 +1304,8 @@ function json(body: unknown, status: number): Response {
   });
 }
 
-const TASK_UPDATE_FIELDS = ['taskId', 'expectedLastEditedTime', 'status', 'priority', 'nextAction', 'stage', 'pullRequestLink', 'kind'];
-const TASK_CREATE_FIELDS = ['projectId', 'name', 'status', 'date', 'stage', 'milestoneId', 'kind'];
+const TASK_UPDATE_FIELDS = ['taskId', 'expectedLastEditedTime', 'status', 'priority', 'nextAction', 'stage', 'pullRequestLink', 'kind', 'step'];
+const TASK_CREATE_FIELDS = ['projectId', 'name', 'status', 'date', 'stage', 'milestoneId', 'kind', 'step'];
 const DESIGN_CHANGES_FIELDS = ['milestoneId', 'notes', 'taskIds', 'newTasks'];
 // `stage` and `workStatus` are aliases of `status` for one release.
 const MILESTONE_CREATE_FIELDS = [
@@ -1670,6 +1703,7 @@ async function dispatchWrite(
       stage: typeof body.stage === 'string' ? body.stage : undefined,
       milestoneId: typeof body.milestoneId === 'string' ? (body.milestoneId as Id<'milestones'>) : undefined,
       kind: typeof body.kind === 'string' ? body.kind : undefined,
+      step: typeof body.step === 'string' ? body.step : undefined,
     });
   }
   if (path === '/api/v1/tasks/update') {
@@ -1703,6 +1737,7 @@ async function dispatchWrite(
       stage,
       pullRequestLink: verifiedLink,
       kind: typeof body.kind === 'string' ? body.kind : undefined,
+      step: typeof body.step === 'string' ? body.step : undefined,
       verifiedMerge,
     });
   }

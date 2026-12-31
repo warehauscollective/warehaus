@@ -10,7 +10,8 @@
  * what happened:
  *
  * - task (a Claude Code build job's run): `done` (commitSha), `blocked` or
- *   `failed` (reason, cause, output), with prUrl and figmaFrameUrls as before.
+ *   `failed` (reason, cause, output), with prUrl and figmaFrameUrls as before,
+ *   and from a design task figmaLinks (names) and library (ADR-0018).
  * - build (Cursor): `started`, `running`, `finished` or `failed`, with
  *   agentId, agentUrl, tasks, prUrl and reason.
  * - planning: `planned` (tasks) or `failed` (reason).
@@ -90,7 +91,7 @@ export function jobReportRoute(kind: Doc<'agentRuns'>['kind'], outcome: unknown,
       return {
         handler: 'completeTask',
         fields: withAgent(
-          { status, ...pick(o, ['commitSha', 'reason', 'prUrl', 'figmaFrameUrls', 'cause', 'output']) },
+          { status, ...pick(o, ['commitSha', 'reason', 'prUrl', 'figmaFrameUrls', 'figmaLinks', 'library', 'cause', 'output']) },
           agent,
         ),
       };

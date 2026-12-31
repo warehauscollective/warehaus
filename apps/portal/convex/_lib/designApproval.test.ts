@@ -50,6 +50,11 @@ async function peterMilestoneRoadmap(t: MemoryCtx, projectId: string, milestoneI
   return view;
 }
 
+/** The gate fields a milestone with no steps is judged by. */
+function gateFacts({ designGate: gate }: MilestoneRoadmapView) {
+  return { visual: gate?.visual, buildLocked: gate?.buildLocked, phase: gate?.phase, doneDesign: gate?.doneDesign };
+}
+
 describe('Approve designs gate', () => {
   it('shows only to Peter, before build, until he approves', () => {
     const base = { staff: true, isPeter: true, status: 'Building', gate: doneGate };
@@ -140,7 +145,7 @@ describe('Approve designs waits for a done design task', () => {
     const t = memoryCtx();
     const { milestoneId, projectId } = world(t);
     const tile = await peterMilestoneRoadmap(t, projectId, milestoneId);
-    assert.deepEqual(tile.designGate, { visual: false, buildLocked: false, phase: 'build', doneDesign: 0 });
+    assert.deepEqual(gateFacts(tile), { visual: false, buildLocked: false, phase: 'build', doneDesign: 0 });
     assert.equal(peterMayApproveDesign({ staff: true, isPeter: true, status: tile.status, gate: tile.designGate }), false);
 
     await assert.rejects(t.call(approveDesign, { milestoneId }, { as: 'peter' }), rejectsWith(DESIGN_APPROVAL_NEEDS_DESIGN));
@@ -152,7 +157,7 @@ describe('Approve designs waits for a done design task', () => {
     const t = memoryCtx();
     const { milestoneId, projectId } = world(t, { design: 'open' });
     const tile = await peterMilestoneRoadmap(t, projectId, milestoneId);
-    assert.deepEqual(tile.designGate, { visual: true, buildLocked: true, phase: 'designs', doneDesign: 0 });
+    assert.deepEqual(gateFacts(tile), { visual: true, buildLocked: true, phase: 'designs', doneDesign: 0 });
     assert.equal(peterMayApproveDesign({ staff: true, isPeter: true, status: tile.status, gate: tile.designGate }), false);
 
     await assert.rejects(
@@ -166,7 +171,7 @@ describe('Approve designs waits for a done design task', () => {
     const t = memoryCtx();
     const { milestoneId, projectId } = world(t, { design: 'done' });
     const tile = await peterMilestoneRoadmap(t, projectId, milestoneId);
-    assert.deepEqual(tile.designGate, { visual: true, buildLocked: true, phase: 'design-approval', doneDesign: 1 });
+    assert.deepEqual(gateFacts(tile), { visual: true, buildLocked: true, phase: 'design-approval', doneDesign: 1 });
     assert.equal(peterMayApproveDesign({ staff: true, isPeter: true, status: tile.status, gate: tile.designGate }), true);
 
     const result = await t.call<Result>(approveDesign, { milestoneId }, { as: 'peter' });
