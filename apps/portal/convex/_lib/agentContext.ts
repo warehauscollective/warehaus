@@ -6,7 +6,7 @@
  */
 
 import type { BriefFieldKey } from './projectContext';
-import type { RunnerSource, SourceLink } from './sourceLinks';
+import { appScreensLink, designSystemLink, type RunnerSource, type SourceLink } from './sourceLinks';
 
 export type AgentContextKind =
   | 'planning'
@@ -118,7 +118,7 @@ const SECTION_TITLES: Record<AgentContextSectionKey, string> = {
   decisions: 'Decisions',
   milestone: 'Milestone',
   sources: 'Sources',
-  designSystem: 'Design-system file',
+  designSystem: 'Figma files',
   resources: 'Milestone resources',
   task: 'Task',
 };
@@ -275,33 +275,49 @@ function sourceLine(source: RunnerSource): string {
   return `- ${source.name}${tag}: ${source.url}${note}`;
 }
 
-/** The design-system file as the Context tab, MCP and prompts see it (ADR-0016, decision 5). */
+/** The project's two Figma files as the Context tab, MCP and prompts see them (ADR-0016, decision 5; ADR-0018). */
 export type DesignSystemView = {
-  /** The marked Figma source link, or null when none is marked. */
+  /** The link marked Design system, or null when none is marked. */
   marked: { name: string; url: string } | null;
-  /** The Figma sources, listed in its place when none is marked. */
+  /** The link marked App screens, or null when none is marked. The same link as `marked` in a one-file project. */
+  app: { name: string; url: string } | null;
+  /** The Figma sources, listed in the prompt when a mark is missing. */
   figma: Array<{ name: string; url: string }>;
-  /** The prompt text of the design-system section. */
+  /** The prompt text of the Figma files section. */
   text: string;
 };
 
 /**
- * ADR-0016, decision 5: the marked source link is the design-system file. With
- * none marked, the Figma sources are listed instead. The one rule: prompts,
- * MCP and the Context tab all read it from here.
+ * The marked source links are the project's Design System file and App file.
+ * With a mark missing, the text says which and lists the Figma sources. The one
+ * rule: prompts, MCP and the Context tab all read it from here.
  */
 export function designSystemView(
   links: readonly SourceLink[] | null | undefined,
   sources: ReadonlyArray<{ kind: string; name: string; url: string }>,
 ): DesignSystemView {
-  const marked = (links ?? []).find((link) => link.designSystem === true && link.kind === 'figma');
+  const file = (link: SourceLink | null) => (link ? { name: link.name, url: link.url } : null);
+  const marked = file(designSystemLink(links));
+  const app = file(appScreensLink(links));
   const figma = sources.filter((source) => source.kind === 'figma').map(({ name, url }) => ({ name, url }));
-  if (marked) return { marked: { name: marked.name, url: marked.url }, figma, text: `${marked.name}: ${marked.url}` };
-  const text =
-    figma.length === 0
-      ? 'No design-system file is marked and the project has no Figma source.'
-      : ['No design-system file is marked. The Figma sources:', ...figma.map((source) => `- ${source.name}: ${source.url}`)].join('\n');
-  return { marked: null, figma, text };
+  const lines: string[] = [];
+  if (marked && app && marked.url === app.url) {
+    lines.push(`One file holds the reusable parts and the screens. ${marked.name}: ${marked.url}`);
+  } else {
+    lines.push(
+      marked
+        ? `Design System file (reusable parts, published library). ${marked.name}: ${marked.url}`
+        : 'Design System file: no Figma link is marked Design system.',
+      app
+        ? `App file (real screens and overlays). ${app.name}: ${app.url}`
+        : 'App file: no Figma link is marked App screens.',
+    );
+  }
+  if (!marked || !app) {
+    if (figma.length === 0) lines.push('The project has no Figma source.');
+    else lines.push('The Figma sources:', ...figma.map((source) => `- ${source.name}: ${source.url}`));
+  }
+  return { marked, app, figma, text: lines.join('\n') };
 }
 
 /** The design-system section's prompt text. */

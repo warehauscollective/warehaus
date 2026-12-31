@@ -98,19 +98,20 @@ const NO_SOURCE_LINKS: SourceLink[] = [];
 /** Fixture source links for the first project. The first is the main source. */
 const FIXTURE_SOURCE_LINKS: SourceLink[] = [
   {
+    id: 'src-app',
+    url: 'https://www.figma.com/design/TS3DcaCgrIdYf0jhvnMy3k/Warehaus-Studio-App',
+    kind: 'figma',
+    name: 'Warehaus Studio App',
+    note: 'Screens and overlays. Build tasks and the design check read this file.',
+    appScreens: true,
+  },
+  {
     id: 'src-design-system',
     url: 'https://www.figma.com/design/E9GFLqViSvJOhiykGlZP62/Warehaus-Portal-Design-System',
     kind: 'figma',
     name: 'Warehaus Portal Design System',
-    note: 'Components, patterns and every Portal screen',
+    note: 'Tokens, components and templates. Peter publishes it.',
     designSystem: true,
-  },
-  {
-    id: 'src-figma',
-    url: 'https://www.figma.com/design/TS3DcaCgrIdYf0jhvnMy3k/Warehaus-Studio?node-id=689-31057',
-    kind: 'figma',
-    name: 'Warehaus Studio',
-    note: 'Read-only archive of the old Portal pages',
   },
   { id: 'src-doc', url: 'https://www.notion.so/warehaus/brand-guide', kind: 'doc', name: 'Brand guide' },
 ];

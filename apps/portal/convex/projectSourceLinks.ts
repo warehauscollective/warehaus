@@ -8,7 +8,8 @@ import {
   SOURCE_LINK_ORDER_MISMATCH,
   designSystemLink,
   figmaFileKey,
-  keepDesignSystemMark,
+  keepFileMarks,
+  markAppScreensLink,
   markDesignSystemLink,
   normalizeSourceLink,
   reorderSourceLinks,
@@ -22,8 +23,8 @@ import { internalMutation, type MutationCtx } from './_generated/server';
 /**
  * Staff edit a project's source links. Each mutation reads the project once,
  * skips the patch when nothing changes, and never writes to Notion. At most
- * one Figma link carries the design-system mark; `setDesignSystem` sets,
- * moves and clears it.
+ * one Figma link carries the Design system mark and at most one the App screens
+ * mark; `setDesignSystem` and `setAppScreens` set, move and clear them.
  */
 
 const kindArg = v.union(v.literal('figma'), v.literal('doc'), v.literal('other'));
@@ -127,7 +128,7 @@ export const update = adminMutation({
     const index = current.findIndex((link) => link.id === id);
     if (index < 0) throw new PortalAuthError(SOURCE_LINK_NOT_FOUND, 'FORBIDDEN');
     const next = [...current];
-    next[index] = keepDesignSystemMark(current[index], { id, ...normalized(input) });
+    next[index] = keepFileMarks(current[index], { id, ...normalized(input) });
     return save(ctx, project, next);
   },
 });
@@ -162,6 +163,20 @@ export const setDesignSystem = adminMutation({
   handler: async (ctx, { projectId, id }) => {
     const project = await loadProject(ctx, projectId);
     const result = markDesignSystemLink(project.sourceLinks ?? [], id);
+    if (!result.ok) throw new PortalAuthError(result.error, 'FORBIDDEN');
+    return save(ctx, project, result.links);
+  },
+});
+
+/**
+ * Marks one Figma link as the project's App file, moving the mark off any
+ * other link. A null id clears it. The Design system mark is not touched.
+ */
+export const setAppScreens = adminMutation({
+  args: { projectId: v.id('projects'), id: v.union(v.string(), v.null()) },
+  handler: async (ctx, { projectId, id }) => {
+    const project = await loadProject(ctx, projectId);
+    const result = markAppScreensLink(project.sourceLinks ?? [], id);
     if (!result.ok) throw new PortalAuthError(result.error, 'FORBIDDEN');
     return save(ctx, project, result.links);
   },

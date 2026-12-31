@@ -7,9 +7,8 @@ import { api } from '@convex/_generated/api';
 import type { Id } from '@convex/_generated/dataModel';
 import { BRIEF_FIELDS, CONTEXT_LIMITS, type BriefFieldKey, type ContextView } from '@convex/_lib/projectContext';
 import { userFacingErrorMessage } from '@convex/_lib/userFacingError';
-import type { SourceLink } from '@convex/_lib/sourceLinks';
-import { designSystemView } from '@convex/_lib/agentContext';
-import { SourceLinkKindTag, sourceLinkHost } from './ProjectSourceLinks';
+import { appScreensLink, designSystemLink, type SourceLink } from '@convex/_lib/sourceLinks';
+import { SourceLinkCard } from './ProjectSourceLinks';
 import { OutlineButton, PrimaryButton } from '@/components/ui/primitives';
 import { useSafeQuery } from '@/hooks/useSafeQuery';
 import {
@@ -268,75 +267,56 @@ function BriefSection({
   );
 }
 
-export const DESIGN_SYSTEM_FROM_DETAILS = 'From Project details';
-export const DESIGN_SYSTEM_MARKED_NOTE = 'Marked on Project details. Design tasks, the planner and the design check work in this file.';
-export const DESIGN_SYSTEM_PICK_NOTE =
-  'No Figma link is marked as the design system file. Design tasks are given the list of Figma links until staff mark one on Project details.';
-export const DESIGN_SYSTEM_NONE_NOTE =
-  'This project has no Figma source link yet. Add the design system file on Project details and mark it there.';
+export const FIGMA_FILES_FROM_DETAILS = 'From Project details';
+export const FIGMA_FILES_NOTE = 'Staff mark these files on Project details. Agents get both.';
+export const FIGMA_FILES_NONE_NOTE =
+  'This project has no Figma source link yet. Add the Design system and App screens files on Project details and mark them there.';
 export const CHANGE_ON_DETAILS = 'Change on Project details';
 export const PICK_ON_DETAILS = 'Pick on Project details';
 
+/** What the panel says under the files: which mark is missing, if any. */
+export function figmaFilesNote(sourceLinks: readonly SourceLink[]): string {
+  const missing = [
+    designSystemLink(sourceLinks) ? null : 'Design system',
+    appScreensLink(sourceLinks) ? null : 'App screens',
+  ].filter(Boolean);
+  if (missing.length === 0) return FIGMA_FILES_NOTE;
+  if (!sourceLinks.some((link) => link.kind === 'figma')) return FIGMA_FILES_NONE_NOTE;
+  return `No Figma link is marked ${missing.join(' or ')}. Agents are given the list of Figma links until staff mark it on Project details.`;
+}
+
 /**
- * The project's one Figma design-system file (ADR-0012): the Figma source link
- * staff mark on Project Details. Read-only here, with a way to Project
- * Details. Design tasks and the planner are given this link. Staff only.
+ * The project's two Figma files (ADR-0018): the source links staff mark App
+ * screens and Design system on Project Details. Read-only here, with a way to
+ * Project Details. Agents are given both links. Staff only.
  */
-export function DesignSystemSection({
-  view,
-  sourceLinks,
+export function FigmaFilesSection({
+  sourceLinks = [],
   onOpenDetails,
 }: {
-  view: ContextView;
   sourceLinks?: readonly SourceLink[];
   onOpenDetails?: () => void;
 }) {
-  // The Agent context module's one design-system rule (ADR-0016): the live
-  // read carries it; fixtures and a bare view work it out from the links.
-  const designSystem = view.designSystem ?? designSystemView(sourceLinks, sourceLinks ?? []);
-  const url = designSystem.marked?.url ?? null;
-  const name = designSystem.marked?.name ?? null;
-  const hasFigma = designSystem.figma.length > 0;
-  const note = url ? DESIGN_SYSTEM_MARKED_NOTE : hasFigma ? DESIGN_SYSTEM_PICK_NOTE : DESIGN_SYSTEM_NONE_NOTE;
+  const app = appScreensLink(sourceLinks);
+  const system = designSystemLink(sourceLinks);
+  const files = [app, system].filter((link, index, all): link is SourceLink => link != null && all.indexOf(link) === index);
   return (
-    <Panel testId="context-design-system">
+    <Panel testId="context-figma-files">
       <div className="flex flex-col gap-4">
-        <SectionHeader label="DESIGN SYSTEM (FIGMA)" note={url ? DESIGN_SYSTEM_FROM_DETAILS : 'Not set'} />
-        {url ? (
-          <a
-            href={url}
-            target="_blank"
-            rel="noreferrer"
-            data-testid="context-design-system-link"
-            className="flex min-w-0 items-center gap-3"
-            style={{
-              padding: '12px 16px',
-              borderRadius: 12,
-              border: '1px solid var(--border)',
-              color: 'var(--fg)',
-              textDecoration: 'none',
-            }}
-          >
-            <SourceLinkKindTag kind="figma" />
-            <span className="flex min-w-0 flex-col">
-              <span style={{ fontSize: 15, lineHeight: '23px', fontWeight: 500, overflowWrap: 'anywhere' }}>{name ?? url}</span>
-              <span className="ds-mono" style={{ ...meta, fontSize: 11, lineHeight: '17px', overflowWrap: 'anywhere' }}>
-                {sourceLinkHost(url)}
-              </span>
-            </span>
-          </a>
-        ) : null}
-        <p style={muted} data-testid="context-design-system-note">
-          {note}
+        <SectionHeader label="FIGMA FILES" note={files.length ? FIGMA_FILES_FROM_DETAILS : 'Not set'} />
+        {files.map((link) => (
+          <SourceLinkCard key={link.id} link={link} />
+        ))}
+        <p style={muted} data-testid="context-figma-files-note">
+          {figmaFilesNote(sourceLinks)}
         </p>
-        <div className="flex flex-wrap items-center gap-3">
-          {onOpenDetails ? (
-            <OutlineButton onClick={onOpenDetails} testId="context-design-system-open-details">
-              {url ? CHANGE_ON_DETAILS : PICK_ON_DETAILS}
+        {onOpenDetails ? (
+          <div>
+            <OutlineButton onClick={onOpenDetails} testId="context-figma-files-open-details">
+              {app && system ? CHANGE_ON_DETAILS : PICK_ON_DETAILS}
             </OutlineButton>
-          ) : null}
-          <ContextChip>Staff only</ContextChip>
-        </div>
+          </div>
+        ) : null}
       </div>
     </Panel>
   );
@@ -420,7 +400,7 @@ export function ProjectContextTab({
   hostSlug?: string;
   context: ProjectContextState;
   resources: ReactNode;
-  /** Opens the Project details tab, where staff mark the design-system file. */
+  /** Opens the Project details tab, where staff mark the two Figma files. */
   onOpenDetails?: () => void;
 }) {
   const [tab, setTab] = useState<ContextSubTab>('brief');
@@ -429,7 +409,14 @@ export function ProjectContextTab({
   const direction = useTabDirection(subTabs.findIndex((item) => item.id === tab));
   if (!staff) return <>{resources}</>;
   const section = () => {
-    if (tab === 'resources') return resources;
+    if (tab === 'resources') {
+      return (
+        <div className="flex flex-col gap-4">
+          <FigmaFilesSection sourceLinks={project.sourceLinks} onOpenDetails={onOpenDetails} />
+          {resources}
+        </div>
+      );
+    }
     if (context.error) {
       return (
         <Panel>
@@ -443,10 +430,7 @@ export function ProjectContextTab({
     if (tab === 'brief') {
       return (
         <ReadingWidth>
-          <div className="flex flex-col gap-6">
-            <BriefSection view={view} project={project} fixtures={fixtures} hostSlug={hostSlug} />
-            <DesignSystemSection view={view} sourceLinks={project.sourceLinks} onOpenDetails={onOpenDetails} />
-          </div>
+          <BriefSection view={view} project={project} fixtures={fixtures} hostSlug={hostSlug} />
         </ReadingWidth>
       );
     }

@@ -20,7 +20,7 @@ import {
   type ContextKind,
   type ContextSource,
 } from './projectContext';
-import { designSystemLink } from './sourceLinks';
+import { appScreensLink, designSystemLink } from './sourceLinks';
 
 /**
  * Reads and writes for project context. The callers decide who may call:
@@ -72,6 +72,8 @@ export async function readProjectContext(ctx: QueryCtx | MutationCtx, projectId:
      * Project Details, or null when none is marked.
      */
     designSystemUrl: designSystemLink(project.sourceLinks)?.url ?? null,
+    /** The project's App file, which holds its screens, or null when none is marked (ADR-0018). */
+    appFileUrl: appScreensLink(project.sourceLinks)?.url ?? null,
     ...buildContextView(rows),
   };
 }

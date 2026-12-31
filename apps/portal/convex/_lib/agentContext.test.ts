@@ -61,6 +61,9 @@ function input(kind: AgentContextKind, over: Partial<AgentContextInput> = {}): A
 const keys = (kind: AgentContextKind, over?: Partial<AgentContextInput>) =>
   buildAgentContext(input(kind, over)).sections.map((s) => s.key);
 
+const DS_URL = 'https://www.figma.com/design/KEY1/DS';
+const DS_ONLY = `Design System file (reusable parts, published library). DS: ${DS_URL}\nApp file: no Figma link is marked App screens.\nThe Figma sources:\n- DS: ${DS_URL}`;
+
 describe('agent context matrix (ADR-0016)', () => {
   it('has a rule for every kind with the agreed budgets', () => {
     assert.deepEqual(
@@ -156,10 +159,10 @@ describe('every kind gets its matrix row (ADR-0016, decision 2)', () => {
 
   it('the design check gets its design-system link', () => {
     const ctx = buildAgentContext(input('designCheck', { task: null }));
-    assert.equal(ctx.sections.find((s) => s.key === 'designSystem')?.text, 'DS: https://www.figma.com/design/KEY1/DS');
+    assert.equal(ctx.sections.find((s) => s.key === 'designSystem')?.text, DS_ONLY);
     const unmarked = input('designCheck', { task: null, project: { name: 'Portal', sourceLinks: [links[0]] } });
     const text = buildAgentContext(unmarked).sections.find((s) => s.key === 'designSystem')!.text;
-    assert.match(text, /No design-system file is marked\. The Figma sources:\n- DS: https:\/\/www\.figma\.com\/design\/KEY1\/DS/);
+    assert.match(text, /no Figma link is marked Design system\.\nApp file: no Figma link is marked App screens\.\nThe Figma sources:\n- DS: https:\/\/www\.figma\.com\/design\/KEY1\/DS/);
   });
 
   it('a non-design task gets no protocol even when one is offered; a design task gets it verbatim', () => {
@@ -281,10 +284,13 @@ describe('helpers', () => {
   });
 
   it('design-system file: the marked link, else the Figma sources', () => {
-    assert.equal(designSystemText(links, []), 'DS: https://www.figma.com/design/KEY1/DS');
+    assert.equal(
+      designSystemText(links, []),
+      `Design System file (reusable parts, published library). DS: ${DS_URL}\nApp file: no Figma link is marked App screens.\nThe project has no Figma source.`,
+    );
     const unmarked = links.map(({ designSystem: _d, ...rest }) => rest);
     const text = designSystemText(unmarked, [{ url: 'https://www.figma.com/design/K/F', kind: 'figma', name: 'F' }]);
-    assert.match(text, /No design-system file is marked/);
+    assert.match(text, /no Figma link is marked Design system/);
     assert.match(text, /- F: https:\/\/www\.figma\.com\/design\/K\/F/);
   });
 
@@ -308,11 +314,24 @@ describe('designSystemView', () => {
     assert.equal(view.text, designSystemText(links, sources as never));
   });
 
+  it('gives both files, and says so when one link holds both', () => {
+    const app = { id: 'app', url: 'https://www.figma.com/design/KEY2/App', kind: 'figma' as const, name: 'App', appScreens: true as const };
+    const two = designSystemView([...links, app], sources);
+    assert.deepEqual(two.app, { name: 'App', url: app.url });
+    assert.equal(
+      two.text,
+      `Design System file (reusable parts, published library). DS: ${DS_URL}\nApp file (real screens and overlays). App: ${app.url}`,
+    );
+    const one = designSystemView([{ ...app, designSystem: true }], sources);
+    assert.deepEqual(one.marked, one.app);
+    assert.equal(one.text, `One file holds the reusable parts and the screens. App: ${app.url}`);
+  });
+
   it('lists the Figma sources when none is marked', () => {
     const view = designSystemView([links[0], { ...links[1], designSystem: undefined }], sources);
     assert.equal(view.marked, null);
     assert.deepEqual(view.figma, [{ name: 'DS', url: 'https://www.figma.com/design/KEY1/DS' }]);
-    assert.match(view.text, /No design-system file is marked/);
+    assert.match(view.text, /no Figma link is marked Design system/);
   });
 });
 

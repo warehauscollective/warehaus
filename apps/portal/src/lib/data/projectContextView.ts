@@ -57,6 +57,7 @@ export const FIXTURE_PROJECT_CONTEXT: ContextView = {
     { number: 1, id: '0001', title: 'Tasks live only inside milestones.', body: '', recordedAt: day('2026-11-19') },
   ],
   designSystemUrl: 'https://www.figma.com/design/E9GFLqViSvJOhiykGlZP62/Warehaus-Portal-Design-System',
+  appFileUrl: 'https://www.figma.com/design/TS3DcaCgrIdYf0jhvnMy3k/Warehaus-Studio-App',
   summary: {
     briefFieldsSet: 4,
     briefComplete: true,

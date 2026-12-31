@@ -2,7 +2,8 @@
  * Project source links: the Figma files and docs a project's work reads from.
  * Pure helpers. The list lives only in the Portal; nothing writes it to Notion.
  * The first link is the main source. At most one Figma link is marked as the
- * project's design-system file (`designSystem: true`).
+ * project's Design System file (`designSystem: true`) and at most one as its App
+ * file (`appScreens: true`). One link may carry both marks (ADR-0018).
  */
 
 export type SourceLinkKind = 'figma' | 'doc' | 'other';
@@ -13,8 +14,10 @@ export type SourceLink = {
   kind: SourceLinkKind;
   name: string;
   note?: string;
-  /** Set on the one Figma link that is the project's design-system file. */
+  /** Set on the one Figma link that is the project's Design System file. */
   designSystem?: true;
+  /** Set on the one Figma link that is the project's App file, which holds the screens. */
+  appScreens?: true;
 };
 
 export type SourceLinkInput = {
@@ -36,6 +39,7 @@ export const SOURCE_LINK_NAME_TOO_LONG = `A source link name is at most ${SOURCE
 export const SOURCE_LINK_NOT_FOUND = 'Source link not found';
 export const SOURCE_LINK_ORDER_MISMATCH = 'The new order must list every source link once';
 export const SOURCE_LINK_DESIGN_SYSTEM_NOT_FIGMA = 'Only a Figma link can be the design system file';
+export const SOURCE_LINK_APP_SCREENS_NOT_FIGMA = 'Only a Figma link can be the App screens file';
 
 const KINDS: readonly SourceLinkKind[] = ['figma', 'doc', 'other'];
 
@@ -147,49 +151,83 @@ export function sameSourceLinks(a: readonly SourceLink[], b: readonly SourceLink
       link.kind === other.kind &&
       link.name === other.name &&
       (link.note ?? undefined) === (other.note ?? undefined) &&
-      link.designSystem === other.designSystem
+      link.designSystem === other.designSystem &&
+      link.appScreens === other.appScreens
     );
   });
 }
 
-/** The link marked as the project's design-system file, or null. */
+/** The two marks a Figma link can carry (ADR-0018). They are set and cleared independently. */
+export type FileMark = 'designSystem' | 'appScreens';
+
+const NOT_FIGMA: Record<FileMark, string> = {
+  designSystem: SOURCE_LINK_DESIGN_SYSTEM_NOT_FIGMA,
+  appScreens: SOURCE_LINK_APP_SCREENS_NOT_FIGMA,
+};
+
+function linkWithMark(links: readonly SourceLink[] | null | undefined, mark: FileMark): SourceLink | null {
+  return (links ?? []).find((link) => link[mark] === true && link.kind === 'figma') ?? null;
+}
+
+/** The link marked as the project's Design System file, or null. */
 export function designSystemLink(links: readonly SourceLink[] | null | undefined): SourceLink | null {
-  return (links ?? []).find((link) => link.designSystem === true && link.kind === 'figma') ?? null;
+  return linkWithMark(links, 'designSystem');
 }
 
-/** A link without the design-system flag. */
-function unmarked(link: SourceLink): SourceLink {
-  if (!link.designSystem) return link;
-  const { designSystem: _flag, ...rest } = link;
-  return rest;
+/** The link marked as the project's App file, or null. */
+export function appScreensLink(links: readonly SourceLink[] | null | undefined): SourceLink | null {
+  return linkWithMark(links, 'appScreens');
 }
 
-export type MarkDesignSystemResult = { ok: true; links: SourceLink[] } | { ok: false; error: string };
+/** A link without one of its marks. */
+function without(link: SourceLink, mark: FileMark): SourceLink {
+  if (!link[mark]) return link;
+  const next = { ...link };
+  delete next[mark];
+  return next;
+}
+
+export type MarkLinkResult = { ok: true; links: SourceLink[] } | { ok: false; error: string };
 
 /**
- * The list with `id` marked as the design-system file and every other link
- * unmarked, so at most one is marked. A null id clears the mark. Only a Figma
- * link can be marked.
+ * The list with `id` carrying `mark` and no other link carrying it, so at most
+ * one does. The other mark is left alone. A null id clears the mark. Only a
+ * Figma link can be marked.
  */
-export function markDesignSystemLink(links: readonly SourceLink[], id: string | null): MarkDesignSystemResult {
+export function markSourceLink(links: readonly SourceLink[], id: string | null, mark: FileMark): MarkLinkResult {
   if (id !== null) {
     const target = links.find((link) => link.id === id);
     if (!target) return { ok: false, error: SOURCE_LINK_NOT_FOUND };
-    if (target.kind !== 'figma') return { ok: false, error: SOURCE_LINK_DESIGN_SYSTEM_NOT_FIGMA };
+    if (target.kind !== 'figma') return { ok: false, error: NOT_FIGMA[mark] };
   }
   return {
     ok: true,
-    links: links.map((link) => (link.id === id ? { ...unmarked(link), designSystem: true as const } : unmarked(link))),
+    links: links.map((link) => (link.id === id ? { ...link, [mark]: true as const } : without(link, mark))),
   };
 }
 
+/** `markSourceLink` for the Design System file. */
+export function markDesignSystemLink(links: readonly SourceLink[], id: string | null): MarkLinkResult {
+  return markSourceLink(links, id, 'designSystem');
+}
+
+/** `markSourceLink` for the App file. */
+export function markAppScreensLink(links: readonly SourceLink[], id: string | null): MarkLinkResult {
+  return markSourceLink(links, id, 'appScreens');
+}
+
 /**
- * A link after staff edit it: keeps the design-system mark of the link it
- * replaces while it stays a Figma link, and drops the mark otherwise.
+ * A link after staff edit it: keeps the marks of the link it replaces while it
+ * stays a Figma link, and drops them otherwise.
  */
-export function keepDesignSystemMark(previous: SourceLink, next: SourceLink): SourceLink {
-  const base = unmarked(next);
-  return previous.designSystem && base.kind === 'figma' ? { ...base, designSystem: true } : base;
+export function keepFileMarks(previous: SourceLink, next: SourceLink): SourceLink {
+  const base = without(without(next, 'designSystem'), 'appScreens');
+  if (base.kind !== 'figma') return base;
+  return {
+    ...base,
+    ...(previous.designSystem ? { designSystem: true as const } : {}),
+    ...(previous.appScreens ? { appScreens: true as const } : {}),
+  };
 }
 
 /** One source a runner reads before working. `main` is set on the project's first link. */

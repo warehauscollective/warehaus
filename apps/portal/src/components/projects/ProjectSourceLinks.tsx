@@ -1,7 +1,7 @@
 'use client';
 
 import { Icon } from '@/components/ui/Icon';
-import { useState, type CSSProperties, type FormEvent } from 'react';
+import { useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
 import { useMutation } from 'convex/react';
 import { api } from '@convex/_generated/api';
 import type { Id } from '@convex/_generated/dataModel';
@@ -11,23 +11,26 @@ import {
   SOURCE_LINK_NAME_MAX,
   SOURCE_LINK_NOTE_MAX,
   SOURCE_LINK_URL_INVALID,
+  appScreensLink,
   designSystemLink,
-  keepDesignSystemMark,
-  markDesignSystemLink,
+  keepFileMarks,
+  markSourceLink,
   moveSourceLink,
   normalizeSourceLink,
+  type FileMark,
   type SourceLink,
   type SourceLinkInput,
   type SourceLinkKind,
 } from '@convex/_lib/sourceLinks';
 import { userFacingErrorMessage } from '@convex/_lib/userFacingError';
 import { PortalModal } from '@/components/ui/PortalModal';
+import { ActionMenu, type ActionMenuItem } from '@/components/ui/ActionMenu';
 import { OutlineButton, PrimaryButton } from '@/components/ui/primitives';
 import { useMaxWidth } from '@/lib/design/useMaxWidth';
 
 export const SOURCE_LINKS_LABEL = 'SOURCE LINKS';
 export const SOURCE_LINKS_HELP =
-  'The Figma files and docs this project’s work reads from. The first link is the main source. Design tasks work in the Figma file marked Design system.';
+  'Design tasks add parts to the Design system file, then lay out screens in the App screens file.';
 export const SOURCE_LINKS_EMPTY = 'No source links yet.';
 export const SOURCE_LINKS_EMPTY_STAFF = 'Add the Figma files and docs that runners and staff should read first.';
 export const MAIN_SOURCE = 'Main source';
@@ -39,16 +42,46 @@ export const REMOVE_TITLE = 'Remove source link?';
 export const REMOVE_BODY = 'Runners and staff stop seeing it as a source for this project.';
 export const NOTE_PLACEHOLDER = 'What it is the source for';
 export const DESIGN_SYSTEM = 'Design system';
-export const MARK_DESIGN_SYSTEM = 'Mark as design system';
-export const UNMARK_DESIGN_SYSTEM = 'Unmark';
-export const SOURCE_LINK_MARK_ERROR = 'Couldn’t change the design system file. Nothing changed.';
-export const PICK_DESIGN_SYSTEM_TITLE = 'Pick the design system file';
-export const PICK_DESIGN_SYSTEM_BODY =
-  'No Figma link is marked as the design system file. Design tasks are given the list of Figma links until you mark the one they should work in.';
+export const APP_SCREENS = 'App screens';
+export const MARK_LABEL: Record<FileMark, string> = { appScreens: APP_SCREENS, designSystem: DESIGN_SYSTEM };
+export const SOURCE_LINK_MARK_ERROR = 'Couldn’t change the mark. Nothing changed.';
 
-/** True when the project has Figma links but none is marked as the design-system file. */
-export function needsDesignSystemPick(links: readonly SourceLink[]): boolean {
-  return links.some((link) => link.kind === 'figma') && designSystemLink(links) == null;
+/** What staff see while a mark is missing, by mark. */
+export const PICK_FILE: Record<FileMark, { title: string; body: string }> = {
+  appScreens: {
+    title: 'Pick the App screens file',
+    body: 'No Figma link is marked App screens. Design tasks are given the list of Figma links until you mark the file that holds the screens.',
+  },
+  designSystem: {
+    title: 'Pick the Design system file',
+    body: 'No Figma link is marked Design system. Design tasks are given the list of Figma links until you mark the file that holds the parts.',
+  },
+};
+
+/** The marks no Figma link carries, when the project has Figma links. */
+export function missingFileMarks(links: readonly SourceLink[]): FileMark[] {
+  if (!links.some((link) => link.kind === 'figma')) return [];
+  const missing: FileMark[] = [];
+  if (!designSystemLink(links)) missing.push('designSystem');
+  if (!appScreensLink(links)) missing.push('appScreens');
+  return missing;
+}
+
+export type SourceLinkAction = FileMark | 'up' | 'down' | 'edit' | 'remove';
+
+/** The "…" menu of one link. Only a Figma link can be marked. */
+export function sourceLinkMenuItems(link: SourceLink, index: number, count: number): ActionMenuItem<SourceLinkAction>[] {
+  const markItem = (mark: FileMark): ActionMenuItem<SourceLinkAction> => ({
+    id: mark,
+    label: link[mark] ? `Unmark ${MARK_LABEL[mark]}` : `Mark as ${MARK_LABEL[mark]}`,
+  });
+  return [
+    ...(link.kind === 'figma' ? [markItem('appScreens'), markItem('designSystem')] : []),
+    { id: 'up', label: 'Move up', disabled: index === 0 },
+    { id: 'down', label: 'Move down', disabled: index === count - 1 },
+    { id: 'edit', label: 'Edit link' },
+    { id: 'remove', label: 'Remove link', danger: true },
+  ];
 }
 
 export const KIND_LABEL: Record<SourceLinkKind, string> = { figma: 'Figma', doc: 'Doc', other: 'Other' };
@@ -59,8 +92,8 @@ export type SourceLinkHandlers = {
   onUpdate: (id: string, input: SourceLinkInput) => Promise<void>;
   onRemove: (id: string) => Promise<void>;
   onReorder: (ids: string[]) => Promise<void>;
-  /** Marks one Figma link as the design-system file; null clears the mark. */
-  onSetDesignSystem: (id: string | null) => Promise<void>;
+  /** Puts one mark on a Figma link, moving it off any other; null clears it. */
+  onSetMark: (mark: FileMark, id: string | null) => Promise<void>;
 };
 
 export type SourceLinkFieldErrors = { url?: string; name?: string };
@@ -95,20 +128,6 @@ const eyebrow: CSSProperties = { margin: 0, fontSize: 10, lineHeight: '15px', le
 const muted13: CSSProperties = { margin: 0, fontSize: 13, lineHeight: '20px', color: 'var(--muted)' };
 const errorText: CSSProperties = { margin: 0, fontSize: 13, lineHeight: '20px', color: 'var(--danger-text)' };
 
-const iconButton: CSSProperties = {
-  display: 'inline-flex',
-  alignItems: 'center',
-  justifyContent: 'center',
-  width: 32,
-  height: 32,
-  borderRadius: 8,
-  border: '1px solid var(--border)',
-  background: 'transparent',
-  color: 'var(--muted)',
-  cursor: 'pointer',
-  flexShrink: 0,
-};
-
 const inputStyle = (invalid: boolean): CSSProperties => ({
   width: '100%',
   border: invalid ? '1px solid var(--danger)' : '1px solid var(--border)',
@@ -120,198 +139,97 @@ const inputStyle = (invalid: boolean): CSSProperties => ({
   lineHeight: '21px',
 });
 
-const textButton: CSSProperties = {
-  display: 'inline-flex',
-  alignItems: 'center',
-  minHeight: 32,
-  padding: '0 10px',
-  borderRadius: 8,
-  border: 0,
-  background: 'transparent',
-  color: 'var(--muted)',
-  fontSize: 14,
-  lineHeight: '21px',
-  whiteSpace: 'nowrap',
-  cursor: 'pointer',
-  flexShrink: 0,
-};
-
 const badge: CSSProperties = {
   fontSize: 10,
   lineHeight: '15px',
   letterSpacing: '0.8px',
   textTransform: 'uppercase',
-  borderRadius: 6,
-  padding: '2px 6px',
+  borderRadius: 999,
+  padding: '3px 10px',
+  border: '1px solid var(--border-2)',
+  background: 'var(--surface-2)',
+  color: 'var(--fg)',
+  whiteSpace: 'nowrap',
 };
+const markBadge: CSSProperties = { ...badge, border: '1px solid var(--fg)', background: 'transparent' };
 
 const focusRing =
   'focus-visible:[--tw-outline-style:solid] focus-visible:outline-2 focus-visible:outline-[var(--info)] focus-visible:outline-offset-2';
 
-export function SourceLinkKindTag({ kind }: { kind: SourceLinkKind }) {
+/** One source link as a card: name, badges, "Figma · figma.com" and the note. The Context tab shows it without a menu. */
+export function SourceLinkCard({ link, main = false, menu }: { link: SourceLink; main?: boolean; menu?: ReactNode }) {
+  const marks = (['appScreens', 'designSystem'] as const).filter((mark) => link.kind === 'figma' && link[mark] === true);
   return (
-    <span
-      data-testid="source-link-kind"
-      className="ds-mono"
-      style={{
-        display: 'inline-flex',
-        alignItems: 'center',
-        gap: 4,
-        flexShrink: 0,
-        border: '1px solid var(--border)',
-        borderRadius: 6,
-        padding: '2px 6px',
-        fontSize: 10,
-        lineHeight: '15px',
-        letterSpacing: '0.8px',
-        textTransform: 'uppercase',
-        color: 'var(--muted)',
-      }}
-    >
-      {kind === 'figma' ? <Icon name="Figma" size="2xs" /> : kind === 'doc' ? <Icon name="DocumentText" size="2xs" /> : <Icon name="Link" size="2xs" />}
-      {KIND_LABEL[kind]}
-    </span>
-  );
-}
-
-function SourceLinkRow({
-  link,
-  index,
-  count,
-  editable,
-  busy,
-  onEdit,
-  onRemove,
-  onMove,
-  onMark,
-}: {
-  link: SourceLink;
-  index: number;
-  count: number;
-  editable: boolean;
-  busy: boolean;
-  onEdit?: () => void;
-  onRemove?: () => void;
-  onMove?: (to: number) => void;
-  onMark?: () => void;
-}) {
-  const main = index === 0;
-  const marked = link.designSystem === true && link.kind === 'figma';
-  return (
-    <li
-      data-testid="source-link-row"
-      data-main={main ? 'true' : undefined}
-      className="flex items-start gap-3"
-      style={{ padding: '12px 0', borderTop: index === 0 ? 0 : '1px solid var(--border)' }}
+    <div
+      className="flex items-start gap-3 md:items-center"
+      style={{ border: '1px solid var(--border)', borderRadius: 10, padding: '12px 16px' }}
     >
       <div className="flex min-w-0 flex-1 flex-col gap-1">
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <SourceLinkKindTag kind={link.kind} />
+        <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
           <a
             href={link.url}
             target="_blank"
             rel="noreferrer"
             data-testid="source-link-name"
             className={focusRing}
-            style={{ color: 'var(--fg)', fontSize: 15, lineHeight: '23px', fontWeight: 500, overflowWrap: 'anywhere' }}
+            style={{ color: 'var(--fg)', fontSize: 14, lineHeight: '21px', fontWeight: 500, overflowWrap: 'anywhere' }}
           >
             {link.name}
           </a>
-          {main ? (
-            <span
-              data-testid="source-link-main"
-              className="ds-mono"
-              style={{ ...badge, color: 'var(--accent-fg)', background: 'var(--accent)' }}
-            >
-              {MAIN_SOURCE}
-            </span>
-          ) : null}
-          {marked ? (
-            <span
-              data-testid="source-link-design-system"
-              className="ds-mono"
-              style={{ ...badge, color: 'var(--fg)', border: '1px solid var(--border)' }}
-            >
-              {DESIGN_SYSTEM}
+          {main || marks.length ? (
+            <span className="flex flex-wrap items-center gap-2">
+              {main ? (
+                <span data-testid="source-link-main" className="ds-mono" style={badge}>
+                  {MAIN_SOURCE}
+                </span>
+              ) : null}
+              {marks.map((mark) => (
+                <span
+                  key={mark}
+                  data-testid={mark === 'appScreens' ? 'source-link-app-screens' : 'source-link-design-system'}
+                  className="ds-mono"
+                  style={markBadge}
+                >
+                  {MARK_LABEL[mark]}
+                </span>
+              ))}
             </span>
           ) : null}
         </div>
+        <p data-testid="source-link-kind" style={{ ...muted13, fontSize: 12, lineHeight: '18px', overflowWrap: 'anywhere' }}>
+          {KIND_LABEL[link.kind]} · {sourceLinkHost(link.url)}
+        </p>
         {link.note ? (
-          <p data-testid="source-link-note" style={{ ...muted13, color: 'var(--fg)', overflowWrap: 'anywhere' }}>
+          <p data-testid="source-link-note" style={{ ...muted13, overflowWrap: 'anywhere' }}>
             {link.note}
           </p>
         ) : null}
-        <p className="ds-mono" style={{ ...muted13, fontSize: 11, lineHeight: '17px', overflowWrap: 'anywhere' }}>
-          {sourceLinkHost(link.url)}
-        </p>
       </div>
-      {editable ? (
-        <div className="flex shrink-0 flex-wrap items-center justify-end gap-1" data-testid="source-link-controls">
-          {link.kind === 'figma' ? (
-            <button
-              type="button"
-              aria-label={marked ? `Unmark ${link.name} as the design system file` : `Mark ${link.name} as the design system file`}
-              aria-pressed={marked}
-              data-testid="source-link-mark"
-              disabled={busy}
-              onClick={onMark}
-              className={focusRing}
-              style={{ ...textButton, opacity: busy ? 0.4 : 1, cursor: busy ? 'not-allowed' : 'pointer' }}
-            >
-              {marked ? UNMARK_DESIGN_SYSTEM : MARK_DESIGN_SYSTEM}
-            </button>
-          ) : null}
-          <button
-            type="button"
-            aria-label={`Move ${link.name} up`}
-            data-testid="source-link-up"
-            disabled={busy || index === 0}
-            onClick={() => onMove?.(index - 1)}
-            className={focusRing}
-            style={{ ...iconButton, opacity: busy || index === 0 ? 0.4 : 1, cursor: busy || index === 0 ? 'not-allowed' : 'pointer' }}
-          >
-            <Icon name="ArrowUp2" size="sm" />
-          </button>
-          <button
-            type="button"
-            aria-label={`Move ${link.name} down`}
-            data-testid="source-link-down"
-            disabled={busy || index === count - 1}
-            onClick={() => onMove?.(index + 1)}
-            className={focusRing}
-            style={{
-              ...iconButton,
-              opacity: busy || index === count - 1 ? 0.4 : 1,
-              cursor: busy || index === count - 1 ? 'not-allowed' : 'pointer',
-            }}
-          >
-            <Icon name="ArrowDown2" size="sm" />
-          </button>
-          <button
-            type="button"
-            aria-label={`Edit ${link.name}`}
-            data-testid="source-link-edit"
-            disabled={busy}
-            onClick={onEdit}
-            className={focusRing}
-            style={iconButton}
-          >
-            <Icon name="Edit2" size="sm" />
-          </button>
-          <button
-            type="button"
-            aria-label={`Remove ${link.name}`}
-            data-testid="source-link-remove"
-            disabled={busy}
-            onClick={onRemove}
-            className={focusRing}
-            style={{ ...iconButton, color: 'var(--danger)' }}
-          >
-            <Icon name="X" size="sm" />
-          </button>
-        </div>
+      {menu ? (
+        <span className="inline-flex shrink-0" data-testid="source-link-controls">
+          {menu}
+        </span>
       ) : null}
-    </li>
+    </div>
+  );
+}
+
+function PickFileNotice({ mark }: { mark: FileMark }) {
+  return (
+    <div
+      role="status"
+      data-testid={mark === 'appScreens' ? 'source-links-pick-app-screens' : 'source-links-pick-design-system'}
+      className="flex items-start gap-3"
+      style={{ padding: '16px 24px', borderRadius: 18, border: '1px solid var(--border-2)', background: 'var(--surface-2)' }}
+    >
+      <span style={{ color: 'var(--muted)', marginTop: 2 }}>
+        <Icon name="InfoCircle" size="sm" />
+      </span>
+      <div className="flex min-w-0 flex-col gap-1">
+        <p style={{ margin: 0, fontSize: 14, lineHeight: '21px', fontWeight: 600, color: 'var(--fg)' }}>{PICK_FILE[mark].title}</p>
+        <p style={muted13}>{PICK_FILE[mark].body}</p>
+      </div>
+    </div>
   );
 }
 
@@ -515,12 +433,12 @@ export function ProjectSourceLinksView({
     }
   };
 
-  const mark = async (id: string | null) => {
+  const setMark = async (mark: FileMark, id: string | null) => {
     if (!handlers || marking) return;
     setMarking(true);
     setMarkError(null);
     try {
-      await handlers.onSetDesignSystem(id);
+      await handlers.onSetMark(mark, id);
     } catch (err) {
       setMarkError(userFacingErrorMessage(err, SOURCE_LINK_MARK_ERROR));
     } finally {
@@ -542,78 +460,48 @@ export function ProjectSourceLinksView({
     }
   };
 
+  const act = (link: SourceLink, index: number, action: SourceLinkAction) => {
+    if (action === 'up') void move(link.id, index - 1);
+    else if (action === 'down') void move(link.id, index + 1);
+    else if (action === 'edit') setEditing({ mode: 'edit', id: link.id });
+    else if (action === 'remove') {
+      setRemoveError(null);
+      setRemoving(link);
+    } else void setMark(action, link[action] ? null : link.id);
+  };
+
   const editingLink = editing?.mode === 'edit' ? links.find((link) => link.id === editing.id) ?? null : null;
 
   const body = (
     <>
-      <div className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
-        <div className="min-w-0">
-          <p className="ds-mono" style={eyebrow}>
-            {SOURCE_LINKS_LABEL}
+      <div className="flex items-baseline justify-between gap-3">
+        <p className="ds-mono" style={eyebrow}>
+          {SOURCE_LINKS_LABEL}
+        </p>
+        {links.length ? (
+          <p data-testid="source-links-count" style={{ ...muted13, fontSize: 12, lineHeight: '18px', whiteSpace: 'nowrap' }}>
+            {links.length === 1 ? '1 link' : `${links.length} links`}
           </p>
-          <p style={{ ...muted13, marginTop: 6 }}>{SOURCE_LINKS_HELP}</p>
-        </div>
-        {editable && editing == null ? (
-          <OutlineButton
-            nowrap
-            blueFocus
-            testId="source-link-add"
-            disabled={atLimit}
-            describedBy={atLimit ? 'source-link-limit' : undefined}
-            onClick={() => setEditing({ mode: 'add' })}
-          >
-            {ADD_SOURCE_LINK}
-          </OutlineButton>
         ) : null}
       </div>
-      {editable && atLimit ? (
-        <p id="source-link-limit" data-testid="source-link-limit" style={{ ...muted13, marginTop: 8 }}>
-          {SOURCE_LINK_LIMIT_REACHED}
-        </p>
-      ) : null}
-      {editable && needsDesignSystemPick(links) ? (
-        <div
-          role="status"
-          data-testid="source-links-pick-design-system"
-          className="flex items-start gap-3"
-          style={{
-            marginTop: 16,
-            padding: '16px 24px',
-            borderRadius: 12,
-            border: '1px solid var(--border)',
-            background: 'var(--surface-2)',
-          }}
-        >
-          <span style={{ color: 'var(--muted)', marginTop: 2 }}>
-            <Icon name="InfoCircle" size="sm" />
-          </span>
-          <div className="flex min-w-0 flex-col gap-1">
-            <p style={{ margin: 0, fontSize: 14, lineHeight: '21px', fontWeight: 600, color: 'var(--fg)' }}>{PICK_DESIGN_SYSTEM_TITLE}</p>
-            <p style={muted13}>{PICK_DESIGN_SYSTEM_BODY}</p>
-          </div>
-        </div>
-      ) : null}
-      {editing?.mode === 'add' && handlers ? (
-        <SourceLinkForm
-          initial={EMPTY_DRAFT}
-          submitLabel="Add link"
-          onCancel={() => setEditing(null)}
-          onSubmit={async (input) => {
-            await handlers.onAdd(input);
-            setEditing(null);
-          }}
-        />
-      ) : null}
+      {readOnly ? null : <p style={{ ...muted13, marginTop: 12 }}>{SOURCE_LINKS_HELP}</p>}
+      {editable
+        ? missingFileMarks(links).map((mark) => (
+            <div key={mark} style={{ marginTop: 16 }}>
+              <PickFileNotice mark={mark} />
+            </div>
+          ))
+        : null}
       {links.length === 0 ? (
         <div data-testid="source-links-empty" style={{ marginTop: 12 }}>
           <p style={{ margin: 0, fontSize: 14, lineHeight: '21px', color: 'var(--muted)' }}>{SOURCE_LINKS_EMPTY}</p>
           {editable ? <p style={{ ...muted13, marginTop: 4 }}>{SOURCE_LINKS_EMPTY_STAFF}</p> : null}
         </div>
       ) : (
-        <ol data-testid="source-links-list" className="flex flex-col" style={{ listStyle: 'none', margin: '8px 0 0', padding: 0 }}>
+        <ol data-testid="source-links-list" className="flex flex-col gap-4" style={{ listStyle: 'none', margin: '16px 0 0', padding: 0 }}>
           {links.map((link, index) =>
             editingLink && editingLink.id === link.id && handlers ? (
-              <li key={link.id} style={{ borderTop: index === 0 ? 0 : '1px solid var(--border)' }}>
+              <li key={link.id}>
                 <SourceLinkForm
                   initial={{ url: link.url, kind: link.kind, name: link.name, note: link.note ?? '' }}
                   submitLabel="Save link"
@@ -625,25 +513,60 @@ export function ProjectSourceLinksView({
                 />
               </li>
             ) : (
-              <SourceLinkRow
-                key={link.id}
-                link={link}
-                index={index}
-                count={links.length}
-                editable={editable}
-                busy={moving || marking || editing != null}
-                onEdit={() => setEditing({ mode: 'edit', id: link.id })}
-                onRemove={() => {
-                  setRemoveError(null);
-                  setRemoving(link);
-                }}
-                onMove={(to) => void move(link.id, to)}
-                onMark={() => void mark(link.designSystem ? null : link.id)}
-              />
+              <li key={link.id} data-testid="source-link-row" data-main={index === 0 ? 'true' : undefined}>
+                <SourceLinkCard
+                  link={link}
+                  main={index === 0}
+                  menu={
+                    editable ? (
+                      <ActionMenu
+                        title="Source link"
+                        label={link.name}
+                        items={sourceLinkMenuItems(link, index, links.length)}
+                        onAction={(action) => act(link, index, action)}
+                        disabled={moving || marking || editing != null}
+                        testId="source-link-menu"
+                        itemTestId="source-link-item"
+                        sheetTestId="source-link-sheet"
+                      />
+                    ) : undefined
+                  }
+                />
+              </li>
             ),
           )}
         </ol>
       )}
+      {editing?.mode === 'add' && handlers ? (
+        <SourceLinkForm
+          initial={EMPTY_DRAFT}
+          submitLabel="Add link"
+          onCancel={() => setEditing(null)}
+          onSubmit={async (input) => {
+            await handlers.onAdd(input);
+            setEditing(null);
+          }}
+        />
+      ) : null}
+      {editable && editing == null ? (
+        <div className="flex flex-col items-start gap-2" style={{ marginTop: 16 }}>
+          <OutlineButton
+            nowrap
+            blueFocus
+            testId="source-link-add"
+            disabled={atLimit}
+            describedBy={atLimit ? 'source-link-limit' : undefined}
+            onClick={() => setEditing({ mode: 'add' })}
+          >
+            {ADD_SOURCE_LINK}
+          </OutlineButton>
+          {atLimit ? (
+            <p id="source-link-limit" data-testid="source-link-limit" style={muted13}>
+              {SOURCE_LINK_LIMIT_REACHED}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
       {moveError ? (
         <p role="alert" style={{ ...errorText, marginTop: 8 }}>
           {moveError}
@@ -748,6 +671,7 @@ export function ProjectSourceLinks({
   const remove = useMutation(api.projectSourceLinks.remove);
   const reorder = useMutation(api.projectSourceLinks.reorder);
   const setDesignSystem = useMutation(api.projectSourceLinks.setDesignSystem);
+  const setAppScreens = useMutation(api.projectSourceLinks.setAppScreens);
   const [local, setLocal] = useState<SourceLink[]>(() => [...links]);
   if (readOnly) return <ProjectSourceLinksView links={links} readOnly />;
   if (fixtures) {
@@ -764,13 +688,13 @@ export function ProjectSourceLinks({
           onUpdate: async (id, input) => {
             const result = normalizeSourceLink(input);
             if (!result.ok) throw new Error(result.error);
-            setLocal((current) => current.map((link) => (link.id === id ? keepDesignSystemMark(link, { id, ...result.link }) : link)));
+            setLocal((current) => current.map((link) => (link.id === id ? keepFileMarks(link, { id, ...result.link }) : link)));
           },
           onRemove: async (id) => setLocal((current) => current.filter((link) => link.id !== id)),
           onReorder: async (ids) =>
             setLocal((current) => ids.map((id) => current.find((link) => link.id === id)).filter((link): link is SourceLink => link != null)),
-          onSetDesignSystem: async (id) => {
-            const result = markDesignSystemLink(local, id);
+          onSetMark: async (mark, id) => {
+            const result = markSourceLink(local, id, mark);
             if (!result.ok) throw new Error(result.error);
             setLocal(result.links);
           },
@@ -795,8 +719,9 @@ export function ProjectSourceLinks({
         onReorder: async (ids) => {
           await reorder({ hostSlug, projectId: project, ids });
         },
-        onSetDesignSystem: async (id) => {
-          await setDesignSystem({ hostSlug, projectId: project, id });
+        onSetMark: async (mark, id) => {
+          const set = mark === 'appScreens' ? setAppScreens : setDesignSystem;
+          await set({ hostSlug, projectId: project, id });
         },
       }}
     />

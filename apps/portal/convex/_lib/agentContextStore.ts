@@ -10,7 +10,7 @@ import {
   type AgentContextInput,
   type AgentContextKind,
 } from './agentContext';
-import { DESIGN_SYSTEM_PROTOCOL } from './designSystemProtocol';
+import { designTaskProtocol, type DesignStep } from './designSystemProtocol';
 import { milestoneBrief } from './milestoneGrill';
 import { readProjectContext } from './projectContextStore';
 import { runnerSources } from './sourceLinks';
@@ -32,6 +32,8 @@ export type ReadAgentContextArgs = {
   formText?: string | null;
   /** A milestone with a design task. Only the Cursor build uses it. */
   visual?: boolean;
+  /** Which rules a design task's protocol ends with (ADR-0018). Only a design task uses it. */
+  designStep?: DesignStep | 'setup' | null;
 };
 
 async function readResources(ctx: QueryCtx, milestone: Doc<'milestones'>) {
@@ -86,7 +88,7 @@ export async function readAgentContext(ctx: QueryCtx, args: ReadAgentContextArgs
     resourcesMore: more,
     task: args.task ?? null,
     formText: args.formText ?? null,
-    protocol: rule.protocol ? DESIGN_SYSTEM_PROTOCOL : undefined,
+    protocol: rule.protocol ? designTaskProtocol(args.designStep ?? null) : undefined,
   };
   return buildAgentContext(input);
 }
@@ -106,5 +108,10 @@ export async function readFullAgentContext(ctx: QueryCtx, projectId: Id<'project
     projectContext: view,
     sources: runnerSources(project.sourceLinks),
   });
-  return { ...view, designSystemUrl: full.designSystem.marked?.url ?? null, ...full };
+  return {
+    ...view,
+    designSystemUrl: full.designSystem.marked?.url ?? null,
+    appFileUrl: full.designSystem.app?.url ?? null,
+    ...full,
+  };
 }

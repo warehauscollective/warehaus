@@ -14,10 +14,10 @@ import {
   ADD_SOURCE_LINK,
   DESIGN_SYSTEM,
   MAIN_SOURCE,
-  MARK_DESIGN_SYSTEM,
-  PICK_DESIGN_SYSTEM_TITLE,
-  UNMARK_DESIGN_SYSTEM,
-  needsDesignSystemPick,
+  APP_SCREENS,
+  PICK_FILE,
+  missingFileMarks,
+  sourceLinkMenuItems,
   ProjectSourceLinksView,
   SOURCE_LINKS_EMPTY,
   SOURCE_LINKS_EMPTY_STAFF,
@@ -28,13 +28,11 @@ import {
 import { ProjectResources } from './roadmapParts';
 import {
   CHANGE_ON_DETAILS,
-  DESIGN_SYSTEM_MARKED_NOTE,
-  DESIGN_SYSTEM_NONE_NOTE,
-  DESIGN_SYSTEM_PICK_NOTE,
-  DesignSystemSection,
+  FIGMA_FILES_NONE_NOTE,
+  FIGMA_FILES_NOTE,
+  FigmaFilesSection,
   PICK_ON_DETAILS,
 } from './ProjectContext';
-import { FIXTURE_PROJECT_CONTEXT } from '@/lib/data/projectContextView';
 
 // The test runner compiles JSX to React.createElement, so React has to be in scope.
 Object.assign(globalThis, { React });
@@ -51,10 +49,11 @@ const handlers: SourceLinkHandlers = {
   onUpdate: async () => undefined,
   onRemove: async () => undefined,
   onReorder: async () => undefined,
-  onSetDesignSystem: async () => undefined,
+  onSetMark: async () => undefined,
 };
 
-const MARKED: SourceLink[] = [{ ...LINKS[0], designSystem: true }, LINKS[1]];
+const MARKED: SourceLink[] = [{ ...LINKS[0], designSystem: true, appScreens: true }, LINKS[1]];
+const APP: SourceLink = { id: 'c', url: 'https://www.figma.com/design/xyz/App', kind: 'figma', name: 'App file', appScreens: true };
 
 const count = (html: string, needle: string) => html.split(needle).length - 1;
 
@@ -64,9 +63,6 @@ describe('project source links', () => {
     assert.match(html, new RegExp(ADD_SOURCE_LINK));
     assert.equal(count(html, 'data-testid="source-link-row"'), 2);
     assert.equal(count(html, 'data-testid="source-link-controls"'), 2);
-    assert.equal(count(html, 'data-testid="source-link-up"'), 2);
-    assert.equal(count(html, 'data-testid="source-link-edit"'), 2);
-    assert.equal(count(html, 'data-testid="source-link-remove"'), 2);
     assert.equal(count(html, 'data-testid="source-link-main"'), 1);
     assert.match(html, new RegExp(MAIN_SOURCE));
     assert.match(html, /Studio file/);
@@ -148,68 +144,78 @@ describe('project source links', () => {
     assert.match(block, /links=\{openProject\.sourceLinks \?\? \[\]\}/);
   });
 
-  it('offers staff Mark as design system on Figma links only, and prompts a pick while none is marked', () => {
-    const html = renderToStaticMarkup(createElement(ProjectSourceLinksView, { links: LINKS, handlers, narrow: false }));
-    assert.equal(count(html, 'data-testid="source-link-mark"'), 1);
-    assert.match(html, new RegExp(MARK_DESIGN_SYSTEM));
-    assert.equal(html.includes('data-testid="source-link-design-system"'), false);
-    assert.match(html, /data-testid="source-links-pick-design-system"/);
-    assert.match(html, new RegExp(PICK_DESIGN_SYSTEM_TITLE));
+  it('offers the marks on Figma links only, and moves within the list', () => {
+    const labels = (link: SourceLink, index: number) => sourceLinkMenuItems(link, index, 3).map((item) => item.label);
+    assert.deepEqual(labels(APP, 1), ['Unmark App screens', 'Mark as Design system', 'Move up', 'Move down', 'Edit link', 'Remove link']);
+    assert.deepEqual(labels(LINKS[1], 1), ['Move up', 'Move down', 'Edit link', 'Remove link']);
+    const locked = (index: number) => sourceLinkMenuItems(LINKS[1], index, 3).filter((item) => item.disabled).map((item) => item.id);
+    assert.deepEqual([locked(0), locked(1), locked(2)], [['up'], [], ['down']]);
   });
 
-  it('badges the marked link, offers Unmark and drops the pick prompt', () => {
+  it('asks staff to pick each file no link is marked for', () => {
+    const none = renderToStaticMarkup(createElement(ProjectSourceLinksView, { links: LINKS, handlers, narrow: false }));
+    assert.match(none, new RegExp(PICK_FILE.appScreens.title));
+    assert.match(none, new RegExp(PICK_FILE.designSystem.title));
+    const system = renderToStaticMarkup(
+      createElement(ProjectSourceLinksView, { links: [{ ...LINKS[0], designSystem: true }], handlers, narrow: false }),
+    );
+    assert.match(system, new RegExp(PICK_FILE.appScreens.body));
+    assert.equal(system.includes('source-links-pick-design-system'), false);
+  });
+
+  it('badges the marked links and drops the pick prompts', () => {
     const html = renderToStaticMarkup(createElement(ProjectSourceLinksView, { links: MARKED, handlers, narrow: false }));
     assert.equal(count(html, 'data-testid="source-link-design-system"'), 1);
+    assert.equal(count(html, 'data-testid="source-link-app-screens"'), 1);
     assert.match(html, new RegExp(`>${DESIGN_SYSTEM}<`));
-    assert.match(html, new RegExp(`>${UNMARK_DESIGN_SYSTEM}<`));
-    assert.match(html, /aria-pressed="true"/);
-    assert.equal(html.includes('source-links-pick-design-system'), false);
+    assert.match(html, new RegExp(`>${APP_SCREENS}<`));
+    assert.match(html, /2 links/);
+    assert.equal(html.includes('source-links-pick'), false);
   });
 
-  it('shows clients the badge but no mark control or pick prompt', () => {
+  it('shows clients the badges but no menu or pick prompt', () => {
     const marked = renderToStaticMarkup(createElement(ProjectSourceLinksView, { links: MARKED, readOnly: true }));
     assert.equal(count(marked, 'data-testid="source-link-design-system"'), 1);
-    assert.equal(marked.includes('source-link-mark'), false);
+    assert.equal(marked.includes('source-link-menu'), false);
     const unmarked = renderToStaticMarkup(createElement(ProjectSourceLinksView, { links: LINKS, readOnly: true }));
-    assert.equal(unmarked.includes('source-links-pick-design-system'), false);
+    assert.equal(unmarked.includes('source-links-pick'), false);
   });
 
-  it('needs a pick only when Figma links exist and none is marked', () => {
-    assert.equal(needsDesignSystemPick(LINKS), true);
-    assert.equal(needsDesignSystemPick(MARKED), false);
-    assert.equal(needsDesignSystemPick([LINKS[1]]), false);
-    assert.equal(needsDesignSystemPick([]), false);
+  it('needs a pick only when Figma links exist', () => {
+    assert.deepEqual(missingFileMarks(LINKS), ['designSystem', 'appScreens']);
+    assert.deepEqual(missingFileMarks([APP]), ['designSystem']);
+    assert.deepEqual(missingFileMarks(MARKED), []);
+    assert.deepEqual(missingFileMarks([LINKS[1]]), []);
+    assert.deepEqual(missingFileMarks([]), []);
   });
 });
 
-describe('Context design system row', () => {
-  const view = { ...FIXTURE_PROJECT_CONTEXT, designSystemUrl: null };
+describe('Context Figma files', () => {
   const onOpenDetails = () => undefined;
+  const render = (sourceLinks: SourceLink[]) =>
+    renderToStaticMarkup(createElement(FigmaFilesSection, { sourceLinks, onOpenDetails }));
 
-  it('shows the marked link read-only with a way to Project details, and no editor', () => {
-    const html = renderToStaticMarkup(
-      createElement(DesignSystemSection, { view: { ...view, designSystemUrl: MARKED[0].url }, sourceLinks: MARKED, onOpenDetails }),
-    );
-    assert.match(html, /data-testid="context-design-system-link"/);
-    assert.match(html, /Studio file/);
-    assert.match(html, /figma\.com/);
-    assert.match(html, new RegExp(DESIGN_SYSTEM_MARKED_NOTE));
+  it('shows both files read-only, App screens first, with a way to Project details', () => {
+    const html = render([{ ...LINKS[0], designSystem: true }, APP]);
+    assert.ok(html.indexOf('App file') < html.indexOf('Studio file'));
+    assert.match(html, new RegExp(FIGMA_FILES_NOTE));
     assert.match(html, new RegExp(CHANGE_ON_DETAILS));
     assert.equal(html.includes('<input'), false);
-    assert.equal(html.includes('context-design-system-input'), false);
-    assert.equal(html.includes('context-edit-design-system'), false);
+    assert.equal(html.includes('source-link-menu'), false);
   });
 
-  it('asks staff to pick when Figma links exist but none is marked', () => {
-    const html = renderToStaticMarkup(createElement(DesignSystemSection, { view, sourceLinks: LINKS, onOpenDetails }));
-    assert.equal(html.includes('context-design-system-link'), false);
-    assert.match(html, new RegExp(DESIGN_SYSTEM_PICK_NOTE));
-    assert.match(html, new RegExp(PICK_ON_DETAILS));
+  it('shows a one-file project once, with both badges', () => {
+    const html = render(MARKED);
+    assert.equal(count(html, 'data-testid="source-link-name"'), 1);
+    assert.equal(count(html, 'data-testid="source-link-app-screens"'), 1);
+    assert.equal(count(html, 'data-testid="source-link-design-system"'), 1);
   });
 
-  it('says there is no Figma link when the project has none', () => {
-    const html = renderToStaticMarkup(createElement(DesignSystemSection, { view, sourceLinks: [LINKS[1]], onOpenDetails }));
-    assert.match(html, new RegExp(DESIGN_SYSTEM_NONE_NOTE));
+  it('names the missing mark, or says the project has no Figma link', () => {
+    assert.match(render([APP]), /No Figma link is marked Design system\./);
+    assert.match(render(LINKS), /No Figma link is marked Design system or App screens\./);
+    assert.match(render(LINKS), new RegExp(PICK_ON_DETAILS));
+    assert.match(render([LINKS[1]]), new RegExp(FIGMA_FILES_NONE_NOTE));
   });
 
   it('has no Design system editor left in the Context tab', () => {

@@ -11,10 +11,13 @@ import {
   SOURCE_LINK_NOT_FOUND,
   SOURCE_LINK_ORDER_MISMATCH,
   SOURCE_LINK_URL_INVALID,
+  SOURCE_LINK_APP_SCREENS_NOT_FIGMA,
   SOURCE_LINK_DESIGN_SYSTEM_NOT_FIGMA,
   designSystemLink,
   figmaFileKey,
-  keepDesignSystemMark,
+  keepFileMarks,
+  appScreensLink,
+  markAppScreensLink,
   markDesignSystemLink,
   mergeSeed,
   moveSourceLink,
@@ -24,7 +27,7 @@ import {
   seedFromNotion,
   type SourceLink,
 } from './sourceLinks';
-import { add, remove, reorder, setDesignSystem, update } from '../projectSourceLinks';
+import { add, remove, reorder, setAppScreens, setDesignSystem, update } from '../projectSourceLinks';
 import { upsertProject } from '../sync/upsert';
 import { PortalAuthError } from './identity';
 import { memoryCtx, type MemoryCtx } from './memoryCtx.testkit';
@@ -158,6 +161,27 @@ describe('design-system mark', () => {
     assert.equal(designSystemLink(result.links)?.id, 'b');
   });
 
+  it('sets and clears the two marks independently, and both may sit on one link', () => {
+    const both = markAppScreensLink([figma('a', { designSystem: true }), figma('b')], 'a');
+    assert.ok(both.ok);
+    assert.equal(designSystemLink(both.links)?.id, 'a');
+    assert.equal(appScreensLink(both.links)?.id, 'a');
+    const moved = markAppScreensLink(both.links, 'b');
+    assert.ok(moved.ok);
+    assert.equal(designSystemLink(moved.links)?.id, 'a');
+    assert.equal(appScreensLink(moved.links)?.id, 'b');
+    assert.equal('appScreens' in moved.links[0], false);
+    const cleared = markDesignSystemLink(moved.links, null);
+    assert.ok(cleared.ok);
+    assert.equal(designSystemLink(cleared.links), null);
+    assert.equal(appScreensLink(cleared.links)?.id, 'b');
+    assert.deepEqual(markAppScreensLink([link('a')], 'a'), { ok: false, error: SOURCE_LINK_APP_SCREENS_NOT_FIGMA });
+    assert.equal(sameSourceLinks([figma('a')], [figma('a', { appScreens: true })]), false);
+    const kept = keepFileMarks(figma('a', { designSystem: true, appScreens: true }), figma('a', { name: 'Renamed' }));
+    assert.deepEqual([kept.designSystem, kept.appScreens], [true, true]);
+    assert.equal('appScreens' in keepFileMarks(kept, link('a', { kind: 'doc' })), false);
+  });
+
   it('clears the mark with a null id', () => {
     const result = markDesignSystemLink([figma('a', { designSystem: true })], null);
     assert.deepEqual(result, { ok: true, links: [figma('a')] });
@@ -176,9 +200,9 @@ describe('design-system mark', () => {
 
   it('keeps the mark through an edit only while the link stays Figma', () => {
     const before = figma('a', { designSystem: true });
-    assert.equal(keepDesignSystemMark(before, figma('a', { name: 'Renamed' })).designSystem, true);
-    assert.equal('designSystem' in keepDesignSystemMark(before, link('a', { kind: 'doc' })), false);
-    assert.equal('designSystem' in keepDesignSystemMark(figma('a'), figma('a')), false);
+    assert.equal(keepFileMarks(before, figma('a', { name: 'Renamed' })).designSystem, true);
+    assert.equal('designSystem' in keepFileMarks(before, link('a', { kind: 'doc' })), false);
+    assert.equal('designSystem' in keepFileMarks(figma('a'), figma('a')), false);
   });
 
   it('counts the mark as a change', () => {
@@ -276,6 +300,12 @@ describe('project source link mutations', () => {
     await assert.rejects(t.call(setDesignSystem, { projectId, id: 'x' }, { as: 'staff' }), { message: SOURCE_LINK_NOT_FOUND });
     assert.deepEqual(marked(), [null, 'b', null]);
 
+    assert.equal((await t.call<Saved>(setAppScreens, { projectId, id: 'a' }, { as: 'staff' })).wrote, true);
+    assert.equal((await t.call<Saved>(setAppScreens, { projectId, id: 'a' }, { as: 'staff' })).wrote, false);
+    assert.equal(appScreensLink(links(t, projectId))?.id, 'a');
+    assert.equal(designSystemLink(links(t, projectId))?.id, 'b');
+    await assert.rejects(t.call(setAppScreens, { projectId, id: 'c' }, { as: 'staff' }), { message: SOURCE_LINK_APP_SCREENS_NOT_FIGMA });
+    assert.equal((await t.call<Saved>(setAppScreens, { projectId, id: null }, { as: 'staff' })).wrote, true);
     assert.equal((await t.call<Saved>(setDesignSystem, { projectId, id: null }, { as: 'staff' })).wrote, true);
     assert.deepEqual(marked(), [null, null, null]);
     assert.equal((await t.call<Saved>(setDesignSystem, { projectId, id: null }, { as: 'staff' })).wrote, false);
@@ -301,6 +331,7 @@ describe('project source link mutations', () => {
       await assert.rejects(t.call(update, { projectId, id: 'a', url: FIGMA, kind: 'figma', name: 'F' }, { as }), PortalAuthError);
       await assert.rejects(t.call(remove, { projectId, id: 'a' }, { as }), PortalAuthError);
       await assert.rejects(t.call(reorder, { projectId, ids: ['b', 'a'] }, { as }), PortalAuthError);
+      await assert.rejects(t.call(setAppScreens, { projectId, id: null }, { as }), PortalAuthError);
       await assert.rejects(t.call(setDesignSystem, { projectId, id: null }, { as }), PortalAuthError);
     }
     assert.deepEqual(links(t, projectId).map((l) => l.id), ['a', 'b']);

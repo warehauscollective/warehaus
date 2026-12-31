@@ -128,10 +128,10 @@ describe('OverflowMenu', () => {
   });
 
   it('is a popover on desktop and a PortalModal bottom sheet on a phone', () => {
-    const text = source('./OverflowMenu.tsx');
+    const text = source('../ui/ActionMenu.tsx');
     assert.match(text, /useMaxWidth\(767\)/);
     assert.match(text, /const popover = open && !phone/);
-    const sheet = text.slice(text.indexOf('export function OverflowSheet('), text.indexOf('export function OverflowSheetItems'));
+    const sheet = text.slice(text.indexOf('export function ActionSheet('));
     assert.match(sheet, /<PortalModal/);
     assert.match(sheet, /narrow\s+sheet="bottom"/);
   });
@@ -331,7 +331,7 @@ describe('close-out wiring', () => {
   });
 
   it('adds no right-side drawer and no theme control', () => {
-    for (const file of ['./OverflowMenu.tsx', './CloseoutConfirm.tsx', './CloseoutControls.tsx', '../projects/ArchivedView.tsx']) {
+    for (const file of ['./OverflowMenu.tsx', '../ui/ActionMenu.tsx', './CloseoutConfirm.tsx', './CloseoutControls.tsx', '../projects/ArchivedView.tsx']) {
       const text = source(file);
       assert.equal(/drawer/i.test(text), false, file);
       assert.equal(/ThemeControl|theme toggle/i.test(text), false, file);
