@@ -924,11 +924,11 @@ describe('design gate on the tile', () => {
     assert.equal(page('designs', true), '');
   });
 
-  it('lists App screens before Design system, and only the library at the publish stop', () => {
+  it('lists Screens before Design system, and only the library at the publish stop', () => {
     const panel = (phase: string) => renderToStaticMarkup(createElement(FigmaLinksPanel, { links: gateTile(phase).figmaLinks }));
-    assert.match(panel('waiting'), /4 sections[\s\S]*App screens[\s\S]*Design system/);
+    assert.match(panel('waiting'), /4 sections[\s\S]*>Screens<[\s\S]*Design system/);
     assert.match(panel('publish'), /2 sections/);
-    assert.doesNotMatch(panel('publish'), /App screens/);
+    assert.doesNotMatch(panel('publish'), />Screens</);
     assert.equal(panel('designs'), '');
   });
 

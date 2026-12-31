@@ -95,7 +95,7 @@ export const FIXTURE_CLIENTS = [
 
 const NO_SOURCE_LINKS: SourceLink[] = [];
 
-/** Fixture source links for the first project. The first is the main source. */
+/** Fixture source links for the first project. */
 const FIXTURE_SOURCE_LINKS: SourceLink[] = [
   {
     id: 'src-app',
@@ -103,7 +103,7 @@ const FIXTURE_SOURCE_LINKS: SourceLink[] = [
     kind: 'figma',
     name: 'Warehaus Studio App',
     note: 'Screens and overlays. Build tasks and the design check read this file.',
-    appScreens: true,
+    slot: 'app',
   },
   {
     id: 'src-design-system',

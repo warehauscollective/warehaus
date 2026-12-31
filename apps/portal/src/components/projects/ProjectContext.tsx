@@ -7,8 +7,8 @@ import { api } from '@convex/_generated/api';
 import type { Id } from '@convex/_generated/dataModel';
 import { BRIEF_FIELDS, CONTEXT_LIMITS, type BriefFieldKey, type ContextView } from '@convex/_lib/projectContext';
 import { userFacingErrorMessage } from '@convex/_lib/userFacingError';
-import { appScreensLink, designSystemLink, type SourceLink } from '@convex/_lib/sourceLinks';
-import { SourceLinkCard } from './ProjectSourceLinks';
+import { linkSlot, type SourceLink } from '@convex/_lib/sourceLinks';
+import { FigmaFilesPanel } from './FigmaFiles';
 import { OutlineButton, PrimaryButton } from '@/components/ui/primitives';
 import { useSafeQuery } from '@/hooks/useSafeQuery';
 import {
@@ -267,60 +267,7 @@ function BriefSection({
   );
 }
 
-export const FIGMA_FILES_FROM_DETAILS = 'From Project details';
-export const FIGMA_FILES_NOTE = 'Staff mark these files on Project details. Agents get both.';
-export const FIGMA_FILES_NONE_NOTE =
-  'This project has no Figma source link yet. Add the Design system and App screens files on Project details and mark them there.';
 export const CHANGE_ON_DETAILS = 'Change on Project details';
-export const PICK_ON_DETAILS = 'Pick on Project details';
-
-/** What the panel says under the files: which mark is missing, if any. */
-export function figmaFilesNote(sourceLinks: readonly SourceLink[]): string {
-  const missing = [
-    designSystemLink(sourceLinks) ? null : 'Design system',
-    appScreensLink(sourceLinks) ? null : 'App screens',
-  ].filter(Boolean);
-  if (missing.length === 0) return FIGMA_FILES_NOTE;
-  if (!sourceLinks.some((link) => link.kind === 'figma')) return FIGMA_FILES_NONE_NOTE;
-  return `No Figma link is marked ${missing.join(' or ')}. Agents are given the list of Figma links until staff mark it on Project details.`;
-}
-
-/**
- * The project's two Figma files (ADR-0018): the source links staff mark App
- * screens and Design system on Project Details. Read-only here, with a way to
- * Project Details. Agents are given both links. Staff only.
- */
-export function FigmaFilesSection({
-  sourceLinks = [],
-  onOpenDetails,
-}: {
-  sourceLinks?: readonly SourceLink[];
-  onOpenDetails?: () => void;
-}) {
-  const app = appScreensLink(sourceLinks);
-  const system = designSystemLink(sourceLinks);
-  const files = [app, system].filter((link, index, all): link is SourceLink => link != null && all.indexOf(link) === index);
-  return (
-    <Panel testId="context-figma-files">
-      <div className="flex flex-col gap-4">
-        <SectionHeader label="FIGMA FILES" note={files.length ? FIGMA_FILES_FROM_DETAILS : 'Not set'} />
-        {files.map((link) => (
-          <SourceLinkCard key={link.id} link={link} />
-        ))}
-        <p style={muted} data-testid="context-figma-files-note">
-          {figmaFilesNote(sourceLinks)}
-        </p>
-        {onOpenDetails ? (
-          <div>
-            <OutlineButton onClick={onOpenDetails} testId="context-figma-files-open-details">
-              {app && system ? CHANGE_ON_DETAILS : PICK_ON_DETAILS}
-            </OutlineButton>
-          </div>
-        ) : null}
-      </div>
-    </Panel>
-  );
-}
 
 function GlossarySection({ view }: { view: ContextView }) {
   return (
@@ -400,19 +347,38 @@ export function ProjectContextTab({
   hostSlug?: string;
   context: ProjectContextState;
   resources: ReactNode;
-  /** Opens the Project details tab, where staff mark the two Figma files. */
+  /** Opens the Project details tab, where staff edit the Figma files. */
   onOpenDetails?: () => void;
 }) {
   const [tab, setTab] = useState<ContextSubTab>('brief');
   const { view } = context;
   const subTabs = contextSubTabs(view);
   const direction = useTabDirection(subTabs.findIndex((item) => item.id === tab));
-  if (!staff) return <>{resources}</>;
+  const files = project.sourceLinks ?? [];
+  if (!staff) {
+    return (
+      <div className="flex flex-col gap-5">
+        {files.some((link) => linkSlot(link) !== null) ? <FigmaFilesPanel links={files} /> : null}
+        {resources}
+      </div>
+    );
+  }
   const section = () => {
     if (tab === 'resources') {
       return (
-        <div className="flex flex-col gap-4">
-          <FigmaFilesSection sourceLinks={project.sourceLinks} onOpenDetails={onOpenDetails} />
+        <div className="flex flex-col gap-5">
+          <FigmaFilesPanel
+            links={files}
+            footer={
+              onOpenDetails ? (
+                <div>
+                  <OutlineButton onClick={onOpenDetails} testId="context-figma-files-open-details">
+                    {CHANGE_ON_DETAILS}
+                  </OutlineButton>
+                </div>
+              ) : undefined
+            }
+          />
           {resources}
         </div>
       );

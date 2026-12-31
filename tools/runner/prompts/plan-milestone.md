@@ -42,7 +42,7 @@ Pages and files staff attached to the milestone, by title and link. Open one whe
 
 ## Figma files
 
-The project's Design System file (reusable parts, a published library) and App file (real screens and overlays, built from that library):
+The project's Design System file (reusable parts, a published library) and the files built from it (App, Website or Marketing):
 
 {{designSystem}}
 
@@ -74,11 +74,11 @@ Merge small related changes into one task: edits to the same files, or a change 
 Design tasks: when the milestone changes what people see, the first task is a design task (`"kind": "design"`), as `AGENTS.md` says. A milestone that changes nothing people see has none. Design work has two steps, in this order:
 
 1. `"step": "system"`: one task for the reusable parts the screens need that the Design System file lacks or has wrong. Name each part in `detail`. Leave this task out only when you know the library already has every part.
-2. `"step": "screens"`: the pages and overlays, in the App file, from the published parts. Name each screen in `detail`. One task, or one per separate screen.
+2. `"step": "screens"`: the pages and overlays, in the App, Website or Marketing file, from the published parts. Name each screen in `detail`, and when the project has several of these files, the file too. One task, or one per separate screen.
 
 When the first step changes the library, the Portal stops until Peter has published it. Do not plan a task for publishing, and never put both steps in one task.
 
-If the milestone needs design tasks and the Figma files section above does not name both a Design System file and an App file, the first task is a design task titled exactly `Set up design system`, with no `step`, that creates the missing file from its Warehaus starter. Every other design task comes after it. When that section lists Figma sources with none marked, do not plan a setup task: the files may only need marking, which staff do.
+If the milestone needs design tasks and the Figma files section above does not name a Design System file and at least one file built from it, the first task is a design task titled exactly `Set up design system`, with no `step`, that creates the missing file from its Warehaus starter. Every other design task comes after it. When that section lists Figma sources but names no file, do not plan a setup task: staff may only need to put the files in their slots.
 
 Together the tasks must cover every "done when" line, and nothing outside the milestone.
 

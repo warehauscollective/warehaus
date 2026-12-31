@@ -7,7 +7,7 @@
  */
 
 import type { DesignStep } from './designSystemProtocol';
-import { designSystemLink, appScreensLink, type SourceLink } from './sourceLinks';
+import { builtFileLinks, defaultBuiltLink, designSystemLink, type SourceLink } from './sourceLinks';
 import { FIGMA_FRAME_URL_LIMIT, figmaFrameLabel, normalizeFigmaUrl } from './tileLinks';
 
 export const PART_CHANGES = ['new', 'changed', 'breaking'] as const;
@@ -198,8 +198,8 @@ function figmaFileKey(url: string | null | undefined): string | null {
 }
 
 /**
- * The milestone's section links, the App file's first so the first one opens a
- * real screen, then the Design System file's, then links from neither. While a
+ * The milestone's section links, the built files' first (App, Website or
+ * Marketing) so the first one opens a real screen, then the Design System file's, then links from neither. While a
  * publish waits on Peter, only the Design System links.
  */
 export function figmaLinkViews(input: {
@@ -209,17 +209,19 @@ export function figmaLinkViews(input: {
   publish?: DesignPublish | null;
 }): FigmaLinkView[] {
   const system = designSystemLink(input.sourceLinks);
-  const app = appScreensLink(input.sourceLinks);
+  const built = builtFileLinks(input.sourceLinks);
+  const fallback = defaultBuiltLink(input.sourceLinks);
   const systemKey = figmaFileKey(system?.url);
-  const appKey = figmaFileKey(app?.url);
   const names = new Map((input.names ?? []).map((entry) => [entry.url, entry]));
   const views = (input.urls ?? []).map((url, index): FigmaLinkView => {
     const named = names.get(url);
     const key = figmaFileKey(url);
-    // One file with both marks cannot say which half a link is: the task's step does.
-    const byKey = systemKey === appKey ? null : key === systemKey ? 'system' : key === appKey ? 'screens' : null;
+    const builtFile = key ? built.find((link) => figmaFileKey(link.url) === key) : undefined;
+    const inSystem = key !== null && key === systemKey;
+    // One file in both slots cannot say which half a link is: the task's step does.
+    const byKey = inSystem && builtFile ? null : inSystem ? 'system' : builtFile ? 'screens' : null;
     const file = byKey ?? named?.file ?? null;
-    const fileName = file === 'system' ? system?.name : file === 'screens' ? app?.name : null;
+    const fileName = file === 'system' ? system?.name : file === 'screens' ? (builtFile ?? fallback)?.name : null;
     const page = file === 'screens' ? null : named?.page;
     return {
       url,

@@ -520,7 +520,7 @@ export function designApprovalLine(designApprovedAt) {
   return `Design: approved by Peter in the Portal on ${day}. Build tasks can go ahead.`;
 }
 
-/** The planner's exact title for the first design task of a project that is missing one of its two Figma files. */
+/** The planner's exact title for the first design task of a project that has no Design System file, or no file built from it. */
 export const SET_UP_DESIGN_SYSTEM_TITLE = 'Set up design system';
 
 /**
@@ -533,20 +533,20 @@ export const SET_UP_DESIGN_SYSTEM_TITLE = 'Set up design system';
 export const DESIGN_TASK_RULES = [
   '## This is a design task',
   '',
-  'Work in Figma, in this project\'s two files (below), under the design-system protocol (below). The end of the protocol says which step this task is, which file it works in, what to write to `.runner/design-done.txt`, and when to stop and write `.runner/blocked.txt` instead. Never publish a library. Do not create any Figma file unless this task is "Set up design system".',
+  'Work in Figma, in this project\'s Figma files (below), under the design-system protocol (below). The end of the protocol says which step this task is, which file it works in, what to write to `.runner/design-done.txt`, and when to stop and write `.runner/blocked.txt` instead. Never publish a library. Do not create any Figma file unless this task is "Set up design system".',
   '',
   'Do not change code and do not commit. The Portal shows the links in `.runner/design-done.txt` on the milestone. One https://www.figma.com/design/... link per line, each to a section with its `node-id` (not a frame\'s). Peter approves the designs before any build task starts.',
 ].join('\n');
 
-export const NO_DESIGN_SYSTEM_LINE = 'This project has no Design System file or App file yet.';
+export const NO_DESIGN_SYSTEM_LINE = 'This project has no Figma files yet.';
 
 /** What a design task is told when the claim carries no protocol. */
 export const NO_PROTOCOL_LINE = 'Read it with the Portal MCP tool `get_design_system_protocol` before you start.';
 
 /**
- * The project's Design System file and App file from the claim's Agent context
- * (ADR-0016, ADR-0018), fenced as untrusted: the marked source links, or with
- * none marked the Figma sources. Without the section, the fixed line saying
+ * The project's Design System file and the files built from it, from the claim's Agent context
+ * (ADR-0016, ADR-0018), fenced as untrusted: the files in their slots, or
+ * with one missing the Figma sources too. Without the section, the fixed line saying
  * there are none.
  */
 export function designSystemBlock(context) {
@@ -679,7 +679,7 @@ export function planPrompt(template, work) {
   }, work);
 }
 
-/** A design task's step (ADR-0018): the Design System file first, then screens in the App file. */
+/** A design task's step (ADR-0018): the Design System file first, then screens in a file built from it. */
 export const DESIGN_STEPS = Object.freeze(['system', 'screens']);
 
 /**

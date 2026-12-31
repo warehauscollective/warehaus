@@ -123,9 +123,9 @@ export default defineSchema({
     docsUrl: v.optional(v.string()),
     /**
      * The project's source links (Figma files, docs). Portal-owned: staff edit
-     * them, nothing writes them to Notion. The first link is the main source.
-     * One Figma link may be marked as the Design System file (`designSystem`) and
-     * one as the App file (`appScreens`); one link may carry both (ADR-0018).
+     * them, nothing writes them to Notion. A Figma link may fill a slot
+     * (ADR-0018): the one Design System file (`designSystem`), or an App, Website
+     * or Marketing file (`slot`), any number of each.
      * At most 20 (`SOURCE_LINK_LIMIT` in `_lib/sourceLinks.ts`).
      */
     sourceLinks: v.optional(
@@ -138,8 +138,8 @@ export default defineSchema({
           note: v.optional(v.string()),
           /** Set on the one Figma link that is the project's design-system file. At most one per project. */
           designSystem: v.optional(v.literal(true)),
-          /** Set on the one Figma link that is the project's App file (its screens). At most one per project. */
-          appScreens: v.optional(v.literal(true)),
+          /** Set on a Figma link that is a file built from the design system. */
+          slot: v.optional(v.union(v.literal('app'), v.literal('website'), v.literal('marketing'))),
         }),
       ),
     ),
@@ -265,7 +265,7 @@ export default defineSchema({
     kind: v.optional(v.union(v.literal('design'), v.literal('build'))),
     /**
      * A design task's step (ADR-0018): it works in the Design System file or
-     * in the App file. Missing on build tasks and on design tasks written
+     * in a file built from it. Missing on build tasks and on design tasks written
      * before the steps. Staff only.
      */
     designStep: v.optional(v.union(v.literal('system'), v.literal('screens'))),

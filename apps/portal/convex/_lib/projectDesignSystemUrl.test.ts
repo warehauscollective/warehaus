@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
 import { get } from '../projectContext';
-import { clearLegacyDesignSystemUrl, setDesignSystem } from '../projectSourceLinks';
+import { clearLegacyDesignSystemUrl, setSlot } from '../projectSourceLinks';
 import { memoryCtx } from './memoryCtx.testkit';
 import { seedProject } from './seedRows.testkit';
 
@@ -114,7 +114,7 @@ describe('legacy projects.designSystemUrl', () => {
   it('a source-link save unsets the field', async () => {
     const { t, projectId } = world();
     await t.db.patch(projectId, { designSystemUrl: FILE, sourceLinks: [figma('system', FILE)] });
-    await t.call(setDesignSystem, { projectId, id: 'system' }, { as: 'staff' });
+    await t.call(setSlot, { projectId, id: 'system', slot: 'designSystem' }, { as: 'staff' });
     assert.equal('designSystemUrl' in (t.row(projectId) ?? {}), false);
   });
 });

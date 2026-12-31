@@ -19,7 +19,7 @@ Figma frames stored on the milestone:
 The project's source files, the reference files beside those frames (the main source first). Use them to find the Figma screens a frame does not cover:
 {{sources}}
 
-The project's Figma files. The App file has the real screens and overlays: compare the build with those only. The Design System file has the variables and components the build should use: read it to name a token or component in a finding, and never compare a screenshot with it:
+The project's Figma files. The App, Website and Marketing files have the real screens and overlays: compare the build with those only. The Design System file has the variables and components the build should use: read it to name a token or component in a finding, and never compare a screenshot with it:
 {{designSystem}}
 
 The milestone's tasks, by number, with the commit each one left:
@@ -29,7 +29,7 @@ The milestone's tasks, by number, with the commit each one left:
 
 - `git diff --stat origin/{{defaultBranch}}...HEAD` shows what the milestone changed. Read the changed pages and components, and any design note the milestone added under `docs/design/`, to learn which screens changed and which Figma frames show them.
 - A screen is one page of the build as a person sees it, with the state the design shows. Pick the screens the milestone changed, at most {{maxScreens}}. Leave out screens it did not touch.
-- For each screen, find its canonical Figma frames: 1440 Dark and 390 Dark, with Light as instances. Use the links above, the design note, and the Figma pages named in `AGENTS.md`. Compare only with frames in the App file. Skip the links above that lead to the Design System file, and never compare with a frame on a Proposals, Playground or Archive page or in an Exploration section.
+- For each screen, find its canonical Figma frames: 1440 Dark and 390 Dark, with Light as instances. Use the links above, the design note, and the Figma pages named in `AGENTS.md`. Compare only with frames in those files. Skip the links above that lead to the Design System file, and never compare with a frame on a Proposals, Playground or Archive page or in an Exploration section.
 
 ## 2. Screenshot the build
 

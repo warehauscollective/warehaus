@@ -160,7 +160,7 @@ describe('design steps in the gate', () => {
 describe('section links by file', () => {
   const sourceLinks = [
     { id: 'a', url: SYSTEM_FILE, kind: 'figma' as const, name: 'Portal Design System', designSystem: true as const },
-    { id: 'b', url: APP_FILE, kind: 'figma' as const, name: 'Studio App', appScreens: true as const },
+    { id: 'b', url: APP_FILE, kind: 'figma' as const, name: 'Studio App', slot: 'app' as const },
   ];
   const names = [
     { url: INPUTS, name: '01 · Inputs', page: 'Primitives', file: 'system' as const },
@@ -184,8 +184,15 @@ describe('section links by file', () => {
     assert.deepEqual(waiting.map((view) => view.url), [INPUTS]);
   });
 
+  it('names the file a link is in when the project has several', () => {
+    const site = 'https://www.figma.com/design/SITE1/Site';
+    const several = [...sourceLinks, { id: 'c', url: site, kind: 'figma' as const, name: 'Marketing site', slot: 'website' as const }];
+    const [view] = figmaLinkViews({ urls: [`${site}?node-id=1-2`], names: undefined, sourceLinks: several });
+    assert.deepEqual([view?.file, view?.detail], ['screens', 'Marketing site']);
+  });
+
   it('uses the task step when one file does both jobs', () => {
-    const one = [{ ...sourceLinks[0]!, appScreens: true as const }];
+    const one = [sourceLinks[0]!, { ...sourceLinks[0]!, id: 'one', slot: 'app' as const, designSystem: undefined }];
     const url = `${SYSTEM_FILE}?node-id=9-9`;
     assert.equal(figmaLinkViews({ urls: [url], names: [{ url, file: 'screens' }], sourceLinks: one })[0]?.file, 'screens');
     assert.equal(figmaLinkViews({ urls: [url], names: undefined, sourceLinks: one })[0]?.file, null);

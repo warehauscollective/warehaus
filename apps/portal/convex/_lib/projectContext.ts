@@ -117,7 +117,7 @@ export function isSameContent(
 export type ContextView = {
   /** The project's Figma design-system file. Set by the store read; absent in a bare view. */
   designSystemUrl?: string | null;
-  /** The project's Figma App file. Set by the store read; absent in a bare view. */
+  /** The App file, or the only file built from the design system. Set by the store read; absent in a bare view. */
   appFileUrl?: string | null;
   /** The design-system file from the Agent context module (ADR-0016). Set by the full read; absent in a bare view. */
   designSystem?: DesignSystemView;

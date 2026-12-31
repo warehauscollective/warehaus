@@ -739,7 +739,7 @@ export type MilestoneRoadmapView = {
   figmaUrl?: string | null;
   /** Staff-only Figma section links from finished design tasks. Absent for clients, including the key. */
   figmaFrameUrls?: string[];
-  /** Staff only. The section links named and grouped by file, the App file's first. At the publish stop, the changed library sections. */
+  /** Staff only. The section links named and grouped by file, screens first. At the publish stop, the changed library sections. */
   figmaLinks?: FigmaLinkView[];
   /** Staff only. The library change that waits to be published, or the last one that was. */
   designPublish?: DesignPublish;

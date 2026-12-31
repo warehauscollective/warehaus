@@ -102,7 +102,7 @@ describe('prompts filled from Agent context', () => {
     assert.match(prompt, /Design System file[\s\S]*<<<DESIGN SYSTEM>>>\nDS: https:\/\/www\.figma\.com\/design\/ds\/DS/);
     const bare = designCheckPrompt(read('../prompts/design-check.md'), { ...work, context: undefined }, {});
     assert.doesNotMatch(bare, /design\/old\/Old/);
-    assert.match(bare, /This project has no Design System file or App file yet\./);
+    assert.match(bare, /This project has no Figma files yet\./);
   });
 
   it('grilling reads the context sections, not the whole project dump', () => {

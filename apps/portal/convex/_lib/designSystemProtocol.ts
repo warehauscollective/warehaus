@@ -2,7 +2,7 @@
  * The Figma design protocol the portal serves to agents through
  * `get_design_system_protocol` and `GET /api/v1/context/design-system`.
  * Every Warehaus project's Figma files follow it, so every design task reads
- * the same rules. Decided in ADR-0012 and ADR-0018 (two files, publish step).
+ * the same rules. Decided in ADR-0012 and ADR-0018 (file slots, publish step).
  * Project-neutral: a project's own file links are on its Project Details.
  * The portal only stores and serves this text. It never calls a model.
  */
@@ -15,31 +15,34 @@ export const DESIGN_SYSTEM_PROTOCOL = `# Warehaus design-system protocol
 
 How every Warehaus project is designed in Figma. Read it before any design task, in any project. It replaces any older per-project Figma rules.
 
-## Two files per project
+## A project's Figma files
 
-- A project with an app or a website has two Figma files:
+- Every project has a Design System file. It is the base: every other file is built from it.
   - The **Design System file** holds reusable parts only: foundations, primitives, patterns and templates, with neutral sample content. It is published as a library.
-  - The **App file** holds the real screens and overlays, with real copy, built from instances of that library.
+  - An **App file** holds an app's real screens and overlays, with real copy, built from instances of that library.
+  - A **Website file** holds a site's real pages, and a **Marketing file** holds campaign artwork, built the same way.
+- A project has the App, Website and Marketing files it needs: one, or several of a kind. They are its **built files**. What this protocol says about the App file holds for each of them.
+- Work in the built file the task names. When it names none, use the App file, or the only built file there is. With several and no App file, stop and ask.
 - Example: \`ConfirmDialog\` is in the Design System file. "Archive project" is an instance of it, with its real copy, in the App file.
-- Small one-off work, such as a single marketing template, stays in one file that does both jobs.
+- Small one-off work, such as a single marketing template, may stay in one file that does both jobs.
 - No library is shared between projects. Each project owns its own foundations.
-- Staff mark both files on the project's Project Details tab in the Portal: **Design system** and **App screens**. A one-file project has both marks on the same link. Read them with \`get_project_context\` (\`designSystemUrl\` and \`appFileUrl\`).
+- Staff add each file to its slot in **Figma files** on the project's Project Details tab in the Portal: Design system (required), App, Website and Marketing. A one-file project has the same link in two slots. Read them with \`get_project_context\` (\`designSystem.files\`, \`designSystemUrl\`, and \`appFileUrl\` for the file to use when a task names none).
 - Do not create any other Figma file for the project, and no parallel copy of a page, part or screen.
 
 ## Set up design system
 
-If a milestone has design tasks and the project is missing either file, the first design task is **Set up design system**. It creates only what is missing:
+If a milestone has design tasks and the project has no Design System file or no built file, the first design task is **Set up design system**. It creates only what is missing:
 
 - Design System file: a copy of the Design System starter (${DESIGN_SYSTEM_STARTER_URL}). Fill in the foundations from the project's code or brand.
-- App file: a copy of the App starter (${APP_STARTER_URL}).
+- Built file: a copy of the App starter (${APP_STARTER_URL}), named for its use: App, Website or Marketing.
 
-Staff then add both links on Project Details and mark them. Never edit or publish a starter. No other design task runs until this one is Done and Peter has approved the result.
+Staff then add each link to its slot on Project Details. Never edit or publish a starter. No other design task runs until this one is Done and Peter has approved the result.
 
 ## Pages
 
 Design System file: **Cover**, **Docs** (the rules and how to use the library), **Brand & Foundations**, **Primitives**, **Patterns**, **Templates**, **Proposals** (options waiting on Peter), **_Utilities** (private helpers), **Archive**.
 
-App file: a start page, one page per area of the product, and **Playground** (screen options waiting on Peter).
+App, Website or Marketing file: a start page, one page per area of the product, site or campaign, and **Playground** (screen options waiting on Peter).
 
 - An existing file keeps its own page names. Find the page that does the job; do not add a second one.
 - Top-level sections sit side by side with a 240px gap, so each can grow downward.
@@ -51,7 +54,7 @@ App file: a start page, one page per area of the product, and **Playground** (sc
 - **Primitives**: single parts, such as Button, Input, Chip or Field, with every variant and state.
 - **Patterns**: self-contained regions, overlays and repeated compositions, built from primitives.
 - **Templates**: page layouts with slots, at 1440 and 390.
-- **Screens**: real pages, in the App file only.
+- **Screens**: real pages, in the built files only.
 
 One exception in naming: the variable collection called \`Primitives\` holds raw token values. It keeps that name and has nothing to do with the Primitives layer.
 
@@ -65,7 +68,7 @@ Every visual milestone has two kinds of design task, in this order.
 - Adding a variant or a property is fine. Renaming or removing one, or changing a default look, is a **breaking change**: do it only when the milestone calls for it, and list the screens it affects.
 - Each new part gets a tile in the right numbered section, with its Doc/Block on the left.
 
-**2. Screens.** Works only in the App file.
+**2. Screens.** Works only in the built file the task names.
 
 - Before drawing, check that every library part the screens need is published and current. If one is not, stop and name it. Never draw a local stand-in, and never detach an instance.
 - Lay out pages and overlays from library instances. A new screen starts from a published template. An existing screen keeps its structure until a milestone redesigns it.
@@ -83,7 +86,7 @@ Every visual milestone has two kinds of design task, in this order.
 - Semantic names say role, then state (\`accent-hover\`). Never name a semantic token after its color.
 - Dark and Light are variable modes. 1440 and 390 are frame sizes, never modes. No component has a Theme or Mode property.
 - Composite values become styles: effect styles for shadows, text styles for type.
-- The App file defines no variables of its own.
+- A built file defines no variables of its own.
 - There is no automatic token sync between Figma and code. Keep them in step by hand.
 
 ## Naming mirrors code
@@ -105,7 +108,7 @@ Every visual milestone has two kinds of design task, in this order.
 - Every screen is shown in Dark and Light at 1440 and 390. Build the Dark frame, make it a component, and make Light an instance of it with the \`Theme\` mode set to Light. Edit only the Dark one.
 - A state gets its own frame only when the page layout really changes, such as "Filtered empty". Every other state is a variant in the library.
 - Each overlay appears once, with its real copy and no page behind it. It gets a 390 version only when its layout differs on mobile.
-- App file screens get no Doc/Block.
+- Screens get no Doc/Block.
 
 ## Doc/Blocks
 
@@ -121,12 +124,12 @@ Beside every primitive, pattern and template, on its left, sits one \`Doc/Block\
 ## Approval
 
 - Design comes first: Dark and Light at 1440 and 390, approved by Peter before build. Build tasks stay locked until then.
-- An approval request lists the App file's screens first, so the first link opens the real screen, then any changed Design System sections. At the publish stop, only the Design System links.
+- An approval request lists the real screens first, so the first link opens the real screen, then any changed Design System sections. At the publish stop, only the Design System links.
 - Peter approves in chat or the Portal, never in Notion.
 
 ## Adopting the protocol
 
-An existing project switches to two files at its next visual milestone. Until then its Figma file stays as it is, and nobody restructures it inside an unrelated milestone.
+An existing project switches to a Design System file and built files at its next visual milestone. Until then its Figma file stays as it is, and nobody restructures it inside an unrelated milestone.
 `;
 
 /** Which half of the design work a task does (ADR-0018). */
@@ -136,7 +139,7 @@ const DONE_NOTE = 'When the Figma work is done, write `.runner/design-done.txt` 
 
 const SYSTEM_STEP_RULES = `## This task: Design system step
 
-Work only in the Design System file. Do not touch the App file, and do not publish.
+Work only in the Design System file. Do not touch any other file, and do not publish.
 
 ${DONE_NOTE} Put in it, one per line:
 
@@ -153,7 +156,7 @@ Example:
 
 const SCREENS_STEP_RULES = `## This task: Screens step
 
-Work only in the App file, from published library instances. Do not change the Design System file.
+Work only in the App, Website or Marketing file this task names, from published library instances. When it names none, use the one the Figma files section says to use. Do not change the Design System file.
 
 First check every library part you need, in Figma. If one is missing, or is changed but not published, draw nothing: write one line to \`.runner/blocked.txt\` that names it, such as \`Unpublished part: SearchField (Primitives)\`, and stop.
 
@@ -161,9 +164,9 @@ ${DONE_NOTE} Put one line per section you changed: \`<section URL with its node-
 
 const SETUP_STEP_RULES = `## This task: Set up design system
 
-Create only the file that is missing, from its starter, as the protocol says. Do not publish either file.
+Create only the file that is missing, from its starter, as the protocol says. Do not publish any file.
 
-${DONE_NOTE} Put \`Library: changed\` on the first line if you made the Design System file, or \`Library: unchanged\` if it was already there. Then one line per file you made: \`<file URL> | <file name>\`. Staff add the links on Project Details.`;
+${DONE_NOTE} Put \`Library: changed\` on the first line if you made the Design System file, or \`Library: unchanged\` if it was already there. Then one line per file you made: \`<file URL> | <file name>\`. Staff add each link to its slot on Project Details.`;
 
 /**
  * The protocol as one design task gets it: the shared text, then what this

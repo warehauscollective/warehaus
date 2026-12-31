@@ -305,7 +305,7 @@ export function MilestoneDesignStop({
 }
 
 const FILE_GROUPS: { file: FigmaLinkView['file']; label: string }[] = [
-  { file: 'screens', label: 'App screens' },
+  { file: 'screens', label: 'Screens' },
   { file: 'system', label: 'Design system' },
   { file: null, label: 'Other' },
 ];

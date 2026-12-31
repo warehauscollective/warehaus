@@ -301,12 +301,20 @@ The section on a tab page for side-by-side options and proposals waiting on Pete
 _Avoid_: proposal section, iteration copy, sandbox
 
 **Design-system file**:
-The Figma file that holds a project's reusable parts, with neutral sample content: its Foundations, Primitives, Patterns and Templates. Peter publishes it as a library; agents never do. It is the source link marked Design system on Project Details. Rules: the design-system protocol (`get_design_system_protocol`), ADR-0018.
+The Figma file that holds a project's reusable parts, with neutral sample content: its Foundations, Primitives, Patterns and Templates. Peter publishes it as a library; agents never do. Every project needs one, in the Design system slot on Project Details; every other file is built from it. Rules: the design-system protocol (`get_design_system_protocol`), ADR-0018.
 _Avoid_: shared library, design file
 
 **App file**:
-The Figma file that holds a project's real Screens and overlays, with real copy, built from instances of its Design-system file. It is the source link marked App screens on Project Details. A small one-off project uses one file for both.
+The Figma file that holds a project's real Screens and overlays, with real copy, built from instances of its Design-system file. It is in an App slot on Project Details. A small one-off project uses one file for both.
 _Avoid_: screens file, mockup file, archive
+
+**Built file**:
+Any Figma file built from a project's Design-system file: App, Website (a site's pages) or Marketing (campaign artwork). A project may have several of each. A Screens task works in the one it names, or in the App file when it names none.
+_Avoid_: output file, child file
+
+**File slot**:
+A place for one kind of Figma file in the Figma files section of Project Details: Design system (always required), App, Website or Marketing.
+_Avoid_: mark, tag
 
 **Published** (design):
 What Peter presses in the Portal after he publishes the changed library parts in Figma. Screens tasks wait for it. Not a deploy, and not a milestone's client visibility.
@@ -328,7 +336,7 @@ The page layouts of a Design-system file, with slots that a screen fills. Each h
 _Avoid_: layouts, page shells, wireframes
 
 **Screens**:
-The real pages in an App file, one per route or tab, built from library instances. A state gets its own frame only when the page layout really changes; other states are variants in the library.
+The real pages in a Built file, one per route or tab in an App file, built from library instances. A state gets its own frame only when the page layout really changes; other states are variants in the library.
 _Avoid_: pages, mockups, state screens
 
 ## Layout

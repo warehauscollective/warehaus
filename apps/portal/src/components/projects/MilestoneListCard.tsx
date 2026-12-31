@@ -383,7 +383,7 @@ export function MilestoneListCard({
       .finally(() => setPreviewStartBusy(false));
   };
   const figmaUrl = staff ? milestone.figmaUrl ?? null : null;
-  // Links are sent App screens first. While the library waits to be published, only its changed sections are sent.
+  // Links are sent screens first. While the library waits to be published, only its changed sections are sent.
   const sectionUrls = milestone.figmaLinks?.map((link) => link.url) ?? milestone.figmaFrameUrls;
   const publishStop = publishStopShows({ staff, status: milestone.status, gate: milestone.designGate });
   // At the publish stop the Figma button opens what Peter publishes, not the milestone's own link.

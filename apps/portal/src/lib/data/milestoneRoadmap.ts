@@ -289,7 +289,7 @@ const APP_FILE = 'https://www.figma.com/design/TS3DcaCgrIdYf0jhvnMy3k/Warehaus-S
 
 const GATE_SOURCE_LINKS: SourceLink[] = [
   { id: 'gate-system', url: SYSTEM_FILE, kind: 'figma', name: 'Warehaus Portal Design System', designSystem: true },
-  { id: 'gate-app', url: APP_FILE, kind: 'figma', name: 'Warehaus Studio App', appScreens: true },
+  { id: 'gate-app', url: APP_FILE, kind: 'figma', name: 'Warehaus Studio App', slot: 'app' },
 ];
 
 /** Section links the `?gate=publish` and `?gate=waiting` tiles carry. */

@@ -8,31 +8,34 @@ import {
   SOURCE_LINK_LIMIT_REACHED,
   SOURCE_LINK_NAME_REQUIRED,
   SOURCE_LINK_URL_INVALID,
+  SLOT_NOT_FIGMA,
   type SourceLink,
 } from '@convex/_lib/sourceLinks';
 import {
-  ADD_SOURCE_LINK,
-  DESIGN_SYSTEM,
-  MAIN_SOURCE,
-  APP_SCREENS,
-  PICK_FILE,
-  missingFileMarks,
-  sourceLinkMenuItems,
+  ADD_LINK,
+  OTHER_LINKS_EMPTY,
+  OTHER_LINKS_EMPTY_STAFF,
+  OtherLinksPanel,
   ProjectSourceLinksView,
-  SOURCE_LINKS_EMPTY,
-  SOURCE_LINKS_EMPTY_STAFF,
   sourceLinkDraftDecision,
   sourceLinkHost,
+  sourceLinkMenuItems,
+  swappedIds,
   type SourceLinkHandlers,
 } from './ProjectSourceLinks';
-import { ProjectResources } from './roadmapParts';
 import {
-  CHANGE_ON_DETAILS,
-  FIGMA_FILES_NONE_NOTE,
-  FIGMA_FILES_NOTE,
-  FigmaFilesSection,
-  PICK_ON_DETAILS,
-} from './ProjectContext';
+  ADD_ANOTHER_FILE,
+  ADD_DESIGN_SYSTEM,
+  BUILT_FROM,
+  FIGMA_FILES_NONE,
+  FigmaFilesPanel,
+  NO_FILE_YET,
+  builtCells,
+  fileDraftDecision,
+  fileMenuItems,
+} from './FigmaFiles';
+import { ProjectResources } from './roadmapParts';
+import { CHANGE_ON_DETAILS } from './ProjectContext';
 
 // The test runner compiles JSX to React.createElement, so React has to be in scope.
 Object.assign(globalThis, { React });
@@ -49,40 +52,43 @@ const handlers: SourceLinkHandlers = {
   onUpdate: async () => undefined,
   onRemove: async () => undefined,
   onReorder: async () => undefined,
-  onSetMark: async () => undefined,
+  onSetSlot: async () => undefined,
 };
 
-const MARKED: SourceLink[] = [{ ...LINKS[0], designSystem: true, appScreens: true }, LINKS[1]];
-const APP: SourceLink = { id: 'c', url: 'https://www.figma.com/design/xyz/App', kind: 'figma', name: 'App file', appScreens: true };
+const SYSTEM: SourceLink = { id: 's', url: 'https://www.figma.com/design/sys/System', kind: 'figma', name: 'System file', designSystem: true };
+const file = (id: string, slot: 'app' | 'website' | 'marketing'): SourceLink => ({
+  id,
+  url: `https://www.figma.com/design/${id}/F`,
+  kind: 'figma',
+  name: `File ${id}`,
+  slot,
+});
 
 const count = (html: string, needle: string) => html.split(needle).length - 1;
 
 describe('project source links', () => {
-  it('shows staff the add, edit, remove and reorder controls', () => {
-    const html = renderToStaticMarkup(createElement(ProjectSourceLinksView, { links: LINKS, handlers, narrow: false }));
-    assert.match(html, new RegExp(ADD_SOURCE_LINK));
+  it('shows staff the links in no slot, with their controls', () => {
+    const html = renderToStaticMarkup(createElement(OtherLinksPanel, { links: [SYSTEM, ...LINKS], handlers, narrow: false }));
+    assert.match(html, new RegExp(ADD_LINK));
     assert.equal(count(html, 'data-testid="source-link-row"'), 2);
     assert.equal(count(html, 'data-testid="source-link-controls"'), 2);
-    assert.equal(count(html, 'data-testid="source-link-main"'), 1);
-    assert.match(html, new RegExp(MAIN_SOURCE));
-    assert.match(html, /Studio file/);
+    assert.match(html, /2 links/);
     assert.match(html, /Every Portal screen/);
-    assert.match(html, /figma\.com/);
+    assert.match(html, /Doc · docs\.example\.com/);
+    assert.equal(html.includes('System file'), false);
     assert.equal(html.includes('data-readonly'), false);
   });
 
-  it('shows clients the plain list, read-only', () => {
-    const html = renderToStaticMarkup(createElement(ProjectSourceLinksView, { links: LINKS, readOnly: true, handlers }));
-    assert.match(html, /data-readonly="true"/);
-    assert.equal(html.includes(ADD_SOURCE_LINK), false);
-    assert.equal(html.includes('source-link-controls'), false);
-    assert.equal(html.includes('source-link-edit'), false);
-    assert.equal(html.includes('source-link-remove'), false);
-    assert.equal(count(html, 'data-testid="source-link-row"'), 2);
-    assert.match(html, new RegExp(MAIN_SOURCE));
+  it('shows clients both sections read-only', () => {
+    const html = renderToStaticMarkup(createElement(ProjectSourceLinksView, { links: [SYSTEM, file('a', 'app'), ...LINKS] }));
+    assert.equal(count(html, 'data-readonly="true"'), 2);
+    for (const control of [ADD_LINK, ADD_ANOTHER_FILE, NO_FILE_YET, 'source-link-controls', 'figma-file-menu']) {
+      assert.equal(html.includes(control), false, control);
+    }
+    assert.equal(count(html, 'data-testid="figma-file-slot-card"'), 2);
   });
 
-  it('disables Add at the cap and says why', () => {
+  it('disables every Add at the cap and says why', () => {
     const full: SourceLink[] = Array.from({ length: SOURCE_LINK_LIMIT }, (_, i) => ({
       id: `l${i}`,
       url: `https://example.com/${i}`,
@@ -90,20 +96,20 @@ describe('project source links', () => {
       name: `Link ${i}`,
     }));
     const html = renderToStaticMarkup(createElement(ProjectSourceLinksView, { links: full, handlers, narrow: false }));
-    assert.match(html, new RegExp(SOURCE_LINK_LIMIT_REACHED));
-    const add = html.slice(html.lastIndexOf('<button', html.indexOf('data-testid="source-link-add"')), html.indexOf('</button>', html.indexOf('data-testid="source-link-add"')));
-    assert.match(add, /disabled/);
-    const under = renderToStaticMarkup(createElement(ProjectSourceLinksView, { links: LINKS, handlers, narrow: false }));
-    assert.equal(under.includes(SOURCE_LINK_LIMIT_REACHED), false);
+    assert.equal(count(html, SOURCE_LINK_LIMIT_REACHED), 2);
+    for (const id of ['source-link-add', 'figma-file-add', 'figma-file-add-designSystem', 'figma-file-add-website']) {
+      const at = html.indexOf(`data-testid="${id}"`);
+      assert.match(html.slice(html.lastIndexOf('<button', at), html.indexOf('</button>', at)), /disabled/, id);
+    }
   });
 
   it('shows an empty state, with the staff hint only for staff', () => {
-    const staff = renderToStaticMarkup(createElement(ProjectSourceLinksView, { links: [], handlers, narrow: false }));
-    const client = renderToStaticMarkup(createElement(ProjectSourceLinksView, { links: [], readOnly: true }));
-    assert.match(staff, new RegExp(SOURCE_LINKS_EMPTY));
-    assert.match(client, new RegExp(SOURCE_LINKS_EMPTY));
-    assert.equal(staff.includes(SOURCE_LINKS_EMPTY_STAFF.replace('’', '&#x27;')) || staff.includes(SOURCE_LINKS_EMPTY_STAFF), true);
-    assert.equal(client.includes('Add the Figma files'), false);
+    const staff = renderToStaticMarkup(createElement(OtherLinksPanel, { links: [], handlers, narrow: false }));
+    const client = renderToStaticMarkup(createElement(OtherLinksPanel, { links: [] }));
+    assert.match(staff, new RegExp(OTHER_LINKS_EMPTY));
+    assert.match(client, new RegExp(OTHER_LINKS_EMPTY));
+    assert.equal(staff.includes(OTHER_LINKS_EMPTY_STAFF), true);
+    assert.equal(client.includes(OTHER_LINKS_EMPTY_STAFF), false);
   });
 
   it('flags a bad URL and a missing name on their fields', () => {
@@ -120,7 +126,7 @@ describe('project source links', () => {
     assert.equal(sourceLinkHost('https://docs.example.com/a'), 'docs.example.com');
   });
 
-  it('lists the source links read-only in Context > Resources, with no old Figma or Docs rows', () => {
+  it('lists the other links read-only in Context > Resources, with no old Figma or Docs rows', () => {
     const html = renderToStaticMarkup(
       createElement(ProjectResources, {
         project: { id: 'p', name: 'P', liveUrl: 'https://live.example.com', sourceLinks: LINKS },
@@ -144,83 +150,73 @@ describe('project source links', () => {
     assert.match(block, /links=\{openProject\.sourceLinks \?\? \[\]\}/);
   });
 
-  it('offers the marks on Figma links only, and moves within the list', () => {
-    const labels = (link: SourceLink, index: number) => sourceLinkMenuItems(link, index, 3).map((item) => item.label);
-    assert.deepEqual(labels(APP, 1), ['Unmark App screens', 'Mark as Design system', 'Move up', 'Move down', 'Edit link', 'Remove link']);
-    assert.deepEqual(labels(LINKS[1], 1), ['Move up', 'Move down', 'Edit link', 'Remove link']);
-    const locked = (index: number) => sourceLinkMenuItems(LINKS[1], index, 3).filter((item) => item.disabled).map((item) => item.id);
+  it('offers the empty Design system slot and the other slots on a Figma link', () => {
+    const labels = (link: SourceLink, hasSystem: boolean) => sourceLinkMenuItems(link, 1, 3, hasSystem).map((item) => item.label);
+    const rest = ['Copy link', 'Move up', 'Move down', 'Edit link', 'Remove link'];
+    const built = ['Use as App file', 'Use as Website file', 'Use as Marketing file'];
+    assert.deepEqual(labels(LINKS[0], false), ['Use as Design system file', ...built, ...rest]);
+    assert.deepEqual(labels(LINKS[0], true), [...built, ...rest]);
+    assert.deepEqual(labels(LINKS[1], false), rest);
+    const locked = (index: number) => sourceLinkMenuItems(LINKS[1], index, 3, true).filter((item) => item.disabled).map((item) => item.id);
     assert.deepEqual([locked(0), locked(1), locked(2)], [['up'], [], ['down']]);
   });
 
-  it('asks staff to pick each file no link is marked for', () => {
-    const none = renderToStaticMarkup(createElement(ProjectSourceLinksView, { links: LINKS, handlers, narrow: false }));
-    assert.match(none, new RegExp(PICK_FILE.appScreens.title));
-    assert.match(none, new RegExp(PICK_FILE.designSystem.title));
-    const system = renderToStaticMarkup(
-      createElement(ProjectSourceLinksView, { links: [{ ...LINKS[0], designSystem: true }], handlers, narrow: false }),
-    );
-    assert.match(system, new RegExp(PICK_FILE.appScreens.body));
-    assert.equal(system.includes('source-links-pick-design-system'), false);
-  });
-
-  it('badges the marked links and drops the pick prompts', () => {
-    const html = renderToStaticMarkup(createElement(ProjectSourceLinksView, { links: MARKED, handlers, narrow: false }));
-    assert.equal(count(html, 'data-testid="source-link-design-system"'), 1);
-    assert.equal(count(html, 'data-testid="source-link-app-screens"'), 1);
-    assert.match(html, new RegExp(`>${DESIGN_SYSTEM}<`));
-    assert.match(html, new RegExp(`>${APP_SCREENS}<`));
-    assert.match(html, /2 links/);
-    assert.equal(html.includes('source-links-pick'), false);
-  });
-
-  it('shows clients the badges but no menu or pick prompt', () => {
-    const marked = renderToStaticMarkup(createElement(ProjectSourceLinksView, { links: MARKED, readOnly: true }));
-    assert.equal(count(marked, 'data-testid="source-link-design-system"'), 1);
-    assert.equal(marked.includes('source-link-menu'), false);
-    const unmarked = renderToStaticMarkup(createElement(ProjectSourceLinksView, { links: LINKS, readOnly: true }));
-    assert.equal(unmarked.includes('source-links-pick'), false);
-  });
-
-  it('needs a pick only when Figma links exist', () => {
-    assert.deepEqual(missingFileMarks(LINKS), ['designSystem', 'appScreens']);
-    assert.deepEqual(missingFileMarks([APP]), ['designSystem']);
-    assert.deepEqual(missingFileMarks(MARKED), []);
-    assert.deepEqual(missingFileMarks([LINKS[1]]), []);
-    assert.deepEqual(missingFileMarks([]), []);
+  it('moves a link past its neighbour in the panel, leaving files where they are', () => {
+    assert.deepEqual(swappedIds([LINKS[0], SYSTEM, LINKS[1]], 'a', 'b'), ['b', 's', 'a']);
   });
 });
 
-describe('Context Figma files', () => {
-  const onOpenDetails = () => undefined;
-  const render = (sourceLinks: SourceLink[]) =>
-    renderToStaticMarkup(createElement(FigmaFilesSection, { sourceLinks, onOpenDetails }));
+describe('Figma files section', () => {
+  const render = (links: SourceLink[], staff = true) =>
+    renderToStaticMarkup(createElement(FigmaFilesPanel, { links, narrow: false, ...(staff ? { handlers } : {}) }));
 
-  it('shows both files read-only, App screens first, with a way to Project details', () => {
-    const html = render([{ ...LINKS[0], designSystem: true }, APP]);
-    assert.ok(html.indexOf('App file') < html.indexOf('Studio file'));
-    assert.match(html, new RegExp(FIGMA_FILES_NOTE));
-    assert.match(html, new RegExp(CHANGE_ON_DETAILS));
-    assert.equal(html.includes('<input'), false);
-    assert.equal(html.includes('source-link-menu'), false);
+  it('asks for the required Design system file and offers each empty slot', () => {
+    const html = render([]);
+    assert.match(html, /REQUIRED/);
+    assert.match(html, new RegExp(ADD_DESIGN_SYSTEM));
+    assert.match(html, /0 files/);
+    assert.equal(count(html, 'data-empty="true"'), 4);
+    assert.equal(count(html, NO_FILE_YET), 3);
   });
 
-  it('shows a one-file project once, with both badges', () => {
-    const html = render(MARKED);
-    assert.equal(count(html, 'data-testid="source-link-name"'), 1);
-    assert.equal(count(html, 'data-testid="source-link-app-screens"'), 1);
-    assert.equal(count(html, 'data-testid="source-link-design-system"'), 1);
+  it('shows the Design system first, then every built file, and an empty slot only for a kind with none', () => {
+    const links = [file('m1', 'marketing'), file('m2', 'marketing'), file('a', 'app'), SYSTEM];
+    assert.deepEqual(builtCells(links, true).map((cell) => cell.link?.id ?? cell.slot), ['a', 'website', 'm1', 'm2']);
+    const html = render(links);
+    assert.match(html, /4 files/);
+    const order = ['System file', BUILT_FROM, 'File a', NO_FILE_YET, 'File m1', 'File m2', ADD_ANOTHER_FILE].map((text) => html.indexOf(text));
+    assert.deepEqual(order, [...order].sort((a, b) => a - b));
+    assert.equal(order.includes(-1), false);
   });
 
-  it('names the missing mark, or says the project has no Figma link', () => {
-    assert.match(render([APP]), /No Figma link is marked Design system\./);
-    assert.match(render(LINKS), /No Figma link is marked Design system or App screens\./);
-    assert.match(render(LINKS), new RegExp(PICK_ON_DETAILS));
-    assert.match(render([LINKS[1]]), new RegExp(FIGMA_FILES_NONE_NOTE));
+  it('lets every file but the Design system be removed', () => {
+    assert.deepEqual(fileMenuItems('website').map((item) => item.label), ['Open in Figma', 'Copy link', 'Change file', 'Rename', 'Remove file']);
+    assert.deepEqual(fileMenuItems('designSystem').map((item) => item.label), ['Open in Figma', 'Copy link', 'Change file', 'Rename']);
   });
 
-  it('has no Design system editor left in the Context tab', () => {
+  it('checks the link and the name before saving', () => {
+    assert.deepEqual(fileDraftDecision({ url: 'https://example.com', name: ' ' }), {
+      ok: false,
+      errors: { url: SLOT_NOT_FIGMA, name: SOURCE_LINK_NAME_REQUIRED },
+    });
+    assert.deepEqual(fileDraftDecision({ url: ` ${SYSTEM.url} `, name: ' System ', note: 'Kept' }), {
+      ok: true,
+      input: { url: SYSTEM.url, kind: 'figma', name: 'System', note: 'Kept' },
+    });
+  });
+
+  it('read-only shows only filled slots, or says there are none', () => {
+    const html = render([SYSTEM, file('a', 'app')], false);
+    assert.equal(count(html, 'data-testid="figma-file-slot-card"'), 2);
+    assert.equal(html.includes('<button'), false);
+    assert.match(render(LINKS, false), new RegExp(FIGMA_FILES_NONE));
+  });
+
+  it('is changed on Project details, never in the Context tab', () => {
     const source = read('./ProjectContext.tsx');
+    assert.match(source, /footer=\{/);
+    assert.ok(CHANGE_ON_DETAILS);
+    assert.equal(source.includes('handlers='), false);
     assert.equal(source.includes('setProjectDesignSystemUrl'), false);
-    assert.equal(source.includes('context-design-system-input'), false);
   });
 });

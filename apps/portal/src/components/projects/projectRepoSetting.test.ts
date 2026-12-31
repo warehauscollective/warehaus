@@ -68,7 +68,7 @@ describe('project repository setting', () => {
 
   it('is shown to staff only, and only the staff query carries the field', () => {
     const page = read('../pages/ProjectsContent.tsx');
-    assert.match(page, /\{isStaff \? \(\s*<div style=\{\{ marginTop: 24 \}\}>\s*<ProjectRepoSetting/);
+    assert.match(page, /\{isStaff \? \(\s*<div style=\{\{ marginTop: 20 \}\}>\s*<ProjectRepoSetting/);
     const projects = read('../../../convex/projects.ts');
     const clientShape = projects.slice(projects.indexOf('function toClientProject'), projects.indexOf('export const'));
     assert.equal(clientShape.includes('agentRepo'), false);

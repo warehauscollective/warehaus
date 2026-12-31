@@ -883,7 +883,7 @@ export function ProjectRoadmap({
               onOpenDetails={() => {
                 setProjectTab('details');
                 window.setTimeout(() => {
-                  document.querySelector('[data-testid="project-source-links"]')?.scrollIntoView({ block: 'center' });
+                  document.querySelector('[data-testid="project-figma-files"]')?.scrollIntoView({ block: 'center' });
                 }, 50);
               }}
             />

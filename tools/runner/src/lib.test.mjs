@@ -364,7 +364,7 @@ describe('prompts', () => {
   it('tells a design task to work in Figma and commit nothing, and leaves a build task as before', () => {
     const designPrompt = taskPrompt(read('../prompts/task.md'), { ...work, task: { ...work.task, kind: 'design' } });
     assert.match(designPrompt, /## This is a design task/);
-    assert.match(designPrompt, /in this project's two files/);
+    assert.match(designPrompt, /in this project's Figma files/);
     assert.equal(designPrompt.includes('Warehaus Studio'), false);
     assert.match(designPrompt, /\.runner\/design-done\.txt/);
     assert.match(designPrompt, /Never publish a library/);
@@ -374,7 +374,7 @@ describe('prompts', () => {
     assert.equal(taskKindRules(undefined), '');
   });
 
-  const PROTOCOL = '# Warehaus design-system protocol\n\n## Two files per project\n\n- Each project has a Design System file and an App file.';
+  const PROTOCOL = '# Warehaus design-system protocol\n\n## A project\'s Figma files\n\n- Each project has a Design System file and an App file.';
   const FILE_URL = 'https://www.figma.com/design/AbC123/Portal-Design-System?node-id=1-2';
   const agentContext = (...sections) => ({ sections: sections.map(([key, text]) => ({ key, title: key, text })) });
 
@@ -398,7 +398,7 @@ describe('prompts', () => {
       context: agentContext(['protocol', PROTOCOL]),
     };
     const prompt = taskPrompt(read('../prompts/task.md'), unlinked);
-    assert.match(prompt, /### Figma files\n\nThis project has no Design System file or App file yet\./);
+    assert.match(prompt, /### Figma files\n\nThis project has no Figma files yet\./);
     assert.ok(prompt.includes(PROTOCOL));
     assert.equal(designSystemBlock(undefined), NO_DESIGN_SYSTEM_LINE);
     // With no protocol on the claim the task is pointed at the MCP tool.
@@ -411,7 +411,7 @@ describe('prompts', () => {
       milestone: { ...work.milestone, designSystem: 'Old section', designSystemUrl: FILE_URL, designSystemProtocol: PROTOCOL },
       task: { ...work.task, kind: 'design' },
     });
-    assert.match(prompt, /### Figma files\n\nThis project has no Design System file or App file yet\./);
+    assert.match(prompt, /### Figma files\n\nThis project has no Figma files yet\./);
     assert.equal(prompt.includes(FILE_URL), false);
     assert.equal(prompt.includes(PROTOCOL), false);
     assert.equal(prompt.includes('Old section'), false);
@@ -430,9 +430,9 @@ describe('prompts', () => {
 
   it('tells the planner the design-system file, or to set one up first', () => {
     const linked = planPrompt(read('../prompts/plan-milestone.md'), { milestone: work.milestone, context: agentContext(['designSystem', FILE_URL]) });
-    assert.match(linked, /## Figma files\n\nThe project's Design System file \(reusable parts, a published library\) and App file \(real screens and overlays, built from that library\):\n\n<<<DESIGN SYSTEM>>>\nhttps:\/\/www\.figma\.com\/design\/AbC123/);
+    assert.match(linked, /## Figma files\n\nThe project's Design System file \(reusable parts, a published library\) and the files built from it \(App, Website or Marketing\):\n\n<<<DESIGN SYSTEM>>>\nhttps:\/\/www\.figma\.com\/design\/AbC123/);
     const unlinked = planPrompt(read('../prompts/plan-milestone.md'), work);
-    assert.match(unlinked, /## Figma files\n\nThe project's Design System file \(reusable parts, a published library\) and App file \(real screens and overlays, built from that library\):\n\nThis project has no Design System file or App file yet\./);
+    assert.match(unlinked, /## Figma files\n\nThe project's Design System file \(reusable parts, a published library\) and the files built from it \(App, Website or Marketing\):\n\nThis project has no Figma files yet\./);
     for (const plan of [linked, unlinked]) {
       assert.match(plan, /the first task is a design task titled exactly `Set up design system`, with no `step`, that creates the missing file from its Warehaus starter/);
       assert.equal(plan.includes('{{'), false);
