@@ -15,6 +15,8 @@ import { useMaxWidth } from '@/lib/design/useMaxWidth';
 import { StatusMenu } from './milestoneDetailsEdit';
 import { useBuildRunState } from './BuildingIndicator';
 import { DesignChangesDialog, type DesignChangesInput } from './DesignChangesDialog';
+import { TilePublishStop, designChangeTasks } from './DesignStops';
+import { publishStopShows } from '@convex/_lib/designApproval';
 import { STATUS_BOX_INSET, STATUS_BOX_RADIUS, STATUS_BUTTON_RADIUS, ShipConfirm, ShipNote, TileStatusControl, shipPlayLock, useMilestoneStatusMoves, useShip } from './MilestoneStatusControl';
 import {
   MilestoneListButton,
@@ -158,6 +160,7 @@ export function MilestoneListCard({
   onApprove,
   onApproveDesign,
   onRequestDesignChanges,
+  onPublished,
   onBackToBuilding,
   onGrill,
   grillError = null,
@@ -189,6 +192,8 @@ export function MilestoneListCard({
   onApproveDesign?: () => Promise<unknown>;
   /** Peter's Request design changes, beside Approve designs. */
   onRequestDesignChanges?: (input: DesignChangesInput) => Promise<unknown>;
+  /** Peter's Published at the publish stop (ADR-0018). */
+  onPublished?: () => Promise<unknown>;
   /** Staff Back to Building on a Ready to Ship milestone with open tasks. */
   onBackToBuilding?: () => Promise<unknown>;
   /** Staff grill button under the status on Idea and Planning. `start` begins a session, `open` reopens it. */
@@ -378,10 +383,15 @@ export function MilestoneListCard({
       .finally(() => setPreviewStartBusy(false));
   };
   const figmaUrl = staff ? milestone.figmaUrl ?? null : null;
+  // Links are sent App screens first. While the library waits to be published, only its changed sections are sent.
+  const sectionUrls = milestone.figmaLinks?.map((link) => link.url) ?? milestone.figmaFrameUrls;
+  const publishStop = publishStopShows({ staff, status: milestone.status, gate: milestone.designGate });
+  // At the publish stop the Figma button opens what Peter publishes, not the milestone's own link.
+  const tileFigmaUrl = publishStop ? firstFigmaLink(null, sectionUrls) ?? figmaUrl : figmaUrl;
   // Staff only, and only when the server built the link (docs/mogbot.md).
   const mogbotUrl = staff ? milestone.mogbotUrl ?? null : null;
   // The Figma icon beside Approve designs opens the first link the Details panel lists.
-  const firstFigma = staff ? firstFigmaLink(milestone.figmaUrl, milestone.figmaFrameUrls) : null;
+  const firstFigma = staff ? firstFigmaLink(milestone.figmaUrl, sectionUrls) : null;
   const openLinkEditor = (field: TileLinkField) => {
     setLinkError(null);
     setPreviewEditing(false);
@@ -578,9 +588,6 @@ export function MilestoneListCard({
       </button>
     </>
   ) : null;
-  const designTasks = milestone.rows
-    .filter((row) => row.kind === 'design')
-    .map((row) => ({ id: row.id, name: row.name }));
   const designApprovedStrip = designApproved && milestone.designApprovedAt ? (
     <p
       data-testid="tile-designs-approved"
@@ -676,13 +683,22 @@ export function MilestoneListCard({
               narrow={narrow || viewportSheet}
             />
           ) : null}
-          {staff && figmaUrl ? (
-            <a data-testid="milestone-figma" className="lg:order-3" href={figmaUrl} target="_blank" rel="noreferrer" style={linkButtonStyle(false)}>
+          {staff && tileFigmaUrl ? (
+            <a data-testid="milestone-figma" className="lg:order-3" href={tileFigmaUrl} target="_blank" rel="noreferrer" style={linkButtonStyle(false)}>
               <Icon name="Figma" color="muted" />
               Figma
             </a>
           ) : null}
         </div>
+        <TilePublishStop
+          milestone={milestone}
+          staff={staff}
+          isPeter={isPeter}
+          narrow={narrow || viewportSheet}
+          cover={cover}
+          onPublished={fixtures ? undefined : onPublished}
+          onRequestDesignChanges={onRequestDesignChanges}
+        />
       </div>
       <div className={narrow ? 'flex w-full flex-col items-start gap-3' : 'flex w-full flex-col items-start gap-3 lg:ml-auto lg:w-max lg:min-w-[174px] lg:items-end'}>
         <div className="flex w-full items-start gap-2">
@@ -888,7 +904,7 @@ export function MilestoneListCard({
       {staff ? moves.toast : null}
       {designChangesOpen && onRequestDesignChanges ? (
         <DesignChangesDialog
-          designTasks={designTasks}
+          designTasks={designChangeTasks(milestone)}
           onSend={onRequestDesignChanges}
           onClose={() => setDesignChangesOpen(false)}
           narrow={phone || viewportSheet}

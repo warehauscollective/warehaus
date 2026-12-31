@@ -53,6 +53,7 @@ import { MilestoneTaskBoard, type MoveTaskStatus } from './MilestoneTaskBoard';
 import type { TaskCloseoutActions } from '@/components/closeout/closeoutActions';
 import type { ArchivedTask } from './ArchivedView';
 import { MilestoneRunFeedLive } from './MilestoneRunFeed';
+import { FigmaLinksPanel, MilestoneDesignStop } from './DesignStops';
 import { MilestoneBriefSection, MilestoneGrillCard } from './MilestoneGrill';
 import { GrillSessionModal } from './GrillSessionModal';
 import { grillSessionPreviewState, type GrillPreviewState, type GrillSessionData } from './grillSessionView';
@@ -156,6 +157,16 @@ type MilestoneMutations = {
   /** Peter's Ship and Retry on a milestone with an open pull request. Absent in fixture previews. */
   ship?: (args: { hostSlug?: string; milestoneId: Id<'milestones'> }) => Promise<unknown>;
   retryShip?: (args: { hostSlug?: string; milestoneId: Id<'milestones'> }) => Promise<unknown>;
+  /** Peter's design stops (ADR-0018). Absent in fixture previews. */
+  approveDesign?: (args: { hostSlug?: string; milestoneId: Id<'milestones'> }) => Promise<unknown>;
+  markDesignPublished?: (args: { hostSlug?: string; milestoneId: Id<'milestones'> }) => Promise<unknown>;
+  requestDesignChanges?: (args: {
+    hostSlug?: string;
+    milestoneId: Id<'milestones'>;
+    notes: string;
+    taskIds: Id<'tasks'>[];
+    newTasks: string[];
+  }) => Promise<unknown>;
   /**
    * Staff Grill first (grillSessions.start, which also opens milestone
    * grilling) and Done grilling, plan now (cancels the open session, then
@@ -211,6 +222,9 @@ export function MilestoneDetail(props: {
   const rerunTask = useMutation(api.agent.rerunTask);
   const ship = useMutation(api.milestones.ship);
   const retryShip = useMutation(api.merges.retryShip);
+  const approveDesign = useMutation(api.milestones.approveDesign);
+  const markDesignPublished = useMutation(api.milestones.markDesignPublished);
+  const requestDesignChanges = useMutation(api.milestones.requestDesignChanges);
   const startGrilling = useMutation(api.grillSessions.start);
   const cancelGrilling = useMutation(api.grillSessions.cancel);
   const finishMilestoneGrilling = useMutation(api.milestones.finishGrilling);
@@ -318,7 +332,7 @@ export function MilestoneDetail(props: {
           />
         ) : null
       }
-      mutations={{ save, setPublish, setStatus, advance, setOwner, setDueDate, setTileLink, moveProject, attachTask, detachTask, attachPreviewLink, clearPreviewLink, tasks: { addTask, editTask, removeTask, reorderTasks }, moveTaskStatus, rerunTask, ship, retryShip, startGrilling, finishGrilling }}
+      mutations={{ save, setPublish, setStatus, advance, setOwner, setDueDate, setTileLink, moveProject, attachTask, detachTask, attachPreviewLink, clearPreviewLink, tasks: { addTask, editTask, removeTask, reorderTasks }, moveTaskStatus, rerunTask, ship, retryShip, approveDesign, markDesignPublished, requestDesignChanges, startGrilling, finishGrilling }}
     />
   );
 }
@@ -678,6 +692,25 @@ export function MilestoneDetailView({
             {edits.fields}
           </div>
           <div className="flex min-w-0 flex-1 flex-col gap-6">
+            <MilestoneDesignStop
+              milestone={milestone}
+              staff={staff}
+              isPeter={isPeter === true}
+              narrow={phone}
+              onPublished={fixtures ? undefined : async () => mutations.markDesignPublished?.({ hostSlug, milestoneId: milestone.id as Id<'milestones'> })}
+              onApproveDesign={fixtures ? undefined : async () => mutations.approveDesign?.({ hostSlug, milestoneId: milestone.id as Id<'milestones'> })}
+              onRequestDesignChanges={async ({ notes, taskIds, newTasks }) => {
+                if (fixtures) return;
+                await mutations.requestDesignChanges?.({
+                  hostSlug,
+                  milestoneId: milestone.id as Id<'milestones'>,
+                  notes,
+                  taskIds: taskIds as Id<'tasks'>[],
+                  newTasks,
+                });
+              }}
+            />
+            {staff ? <FigmaLinksPanel links={milestone.figmaLinks} /> : null}
             {/* Open in Mogbot sits in the loop's Branch · PR while it builds; at any other status but Shipped it leads the column. */}
             {staff && milestone.mogbotUrl && !(loop && loopHoldsMogbot(milestone, fixtures, loopPreview)) ? (
               <OpenInMogbotButton url={milestone.mogbotUrl} runActive={milestone.runActive === true} narrow={phone} />

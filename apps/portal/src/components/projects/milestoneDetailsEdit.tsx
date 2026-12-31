@@ -1,5 +1,6 @@
 'use client';
 
+import { showsFigmaLinksPanel } from './DesignStops';
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import type { Id } from '@convex/_generated/dataModel';
 import { assertStaffPreviewLink, PREVIEW_LINK_LOCAL } from '@convex/_lib/previewLink';
@@ -1096,7 +1097,7 @@ function TileLinkRows({
             </div>
           </div>
         ) : null}
-        {next === 'figma' ? <FigmaFrameLinks urls={milestone.figmaFrameUrls} /> : null}
+        {next === 'figma' && !showsFigmaLinksPanel(milestone.figmaLinks) ? <FigmaFrameLinks urls={milestone.figmaFrameUrls} /> : null}
       </DetailRow>
     );
   };
