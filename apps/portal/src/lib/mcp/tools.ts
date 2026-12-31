@@ -624,7 +624,7 @@ export const portalTools: PortalTool[] = [
   {
     name: 'get_design_system_protocol',
     description:
-      'Return the Warehaus design-system protocol: how every project\'s Figma file is laid out and changed (one design-system file per project copied from the starter template, the eight pages, the five layers Primitives, Components, Patterns, Templates and Screens, two variable tiers with Dark and Light modes, naming that mirrors the CSS tokens, states as variants, Read me and documentation blocks, iterating in place, nothing published). Call this before any design task or Figma edit, in any project.',
+      'Return the Warehaus design-system protocol: how every project\'s Figma files are laid out and changed (a Design System file of reusable parts and an App file of real screens built from it, their pages and starters, the layers Foundations, Primitives, Patterns, Templates and Screens, Design system work before Screens work, publishing by Peter only, breaking changes, names that match the code, states as variants, Doc/Blocks and approvals). Call this before any design task or Figma edit, in any project.',
     write: false,
     schema: {},
     call: () => ({ method: 'GET', path: '/api/v1/context/design-system' }),

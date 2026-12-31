@@ -2,6 +2,8 @@
 
 Status: Accepted, Peter, 2026-12-21. Settled in the grilling of the Portal milestone "Figma Design Skills Update" (Warehaus Portal); designs approved by Peter in the Portal on 2026-12-21. Amends ADR-0006. The rules are the design-system protocol the Portal serves (`apps/portal/convex/_lib/designSystemProtocol.ts`, `GET /api/v1/context/design-system`, MCP `get_design_system_protocol`). The research behind the structure is `docs/design/design-system-research.md`.
 
+> Decisions 1, 2, 3, 8 and 9 (one file, one starter with eight pages, the layer names, the Portal leaving Warehaus Studio as an archive, nothing published) are replaced by [ADR-0018](0018-two-file-design-process.md), 2026-12-29. The rest stands.
+
 ## Context
 
 ADR-0006 organised the Portal's designs atomically inside Warehaus Studio, a Figma file shared with other Warehaus work. It had no Templates tier, its rules lived in this repo only, and they covered the Portal only. Other Warehaus projects (client apps, websites, marketing templates) had no common structure, so each file grew its own pages and screens, and states were drawn as copied screens again.
