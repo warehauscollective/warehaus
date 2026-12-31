@@ -781,13 +781,16 @@ export function runnerClient({ url, token, runnerId, fetch: fetchImpl = globalTh
       queued(ref) ? result(ref, RUNNER_PATHS.tasks, { status: 'planned', tasks }, agent) : result(ref, RUNNER_PATHS.tasks, { tasks }, agent),
     // `cause` says why a run that is not done stopped. `output` is the end of the
     // agent's output and leaves this machine on a failed run only.
-    completeTask: ({ status, commitSha, reason, prUrl, figmaFrameUrls, cause, output, agent, ...ref }) =>
+    completeTask: ({ status, commitSha, reason, prUrl, figmaFrameUrls, figmaLinks, library, cause, output, agent, ...ref }) =>
       result(ref, RUNNER_PATHS.complete, {
         status,
         ...(commitSha ? { commitSha } : {}),
         ...(reason ? { reason } : {}),
         ...(prUrl ? { prUrl } : {}),
         ...(figmaFrameUrls?.length ? { figmaFrameUrls } : {}),
+        // ADR-0018, additive: a Portal that predates them ignores both.
+        ...(figmaLinks?.length ? { figmaLinks } : {}),
+        ...(library ? { library } : {}),
         ...(cause && status !== 'done' ? { cause } : {}),
         ...(output && status === 'failed' ? { output: outputTail(output) } : {}),
       }, agent),

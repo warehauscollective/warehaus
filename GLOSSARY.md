@@ -193,7 +193,7 @@ One piece of work queued for a runner: a planning run, a task run, a Cursor buil
 _Avoid_: task (that is a milestone's work item), ticket, work item
 
 **Agent context**:
-What a runner job's prompt is told about its project and milestone: the project brief, glossary, decisions, milestone brief, sources, design-system file and resources, chosen per job kind within a budget. The Context tab and the MCP read the full view.
+What a runner job's prompt is told about its project and milestone: the project brief, glossary, decisions, milestone brief, sources, Figma files and resources, chosen per job kind within a budget. The Context tab and the MCP read the full view.
 _Avoid_: prompt context, project context dump, payload
 
 **Runner workspace**:

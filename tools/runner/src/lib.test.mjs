@@ -58,6 +58,7 @@ import {
   runStops,
   STOPPED,
   figmaFrameUrls,
+  libraryReport,
   FIGMA_FRAME_URL_LIMIT,
   taskPrompt,
   rerunAnswerBlock,
@@ -363,18 +364,17 @@ describe('prompts', () => {
   it('tells a design task to work in Figma and commit nothing, and leaves a build task as before', () => {
     const designPrompt = taskPrompt(read('../prompts/task.md'), { ...work, task: { ...work.task, kind: 'design' } });
     assert.match(designPrompt, /## This is a design task/);
-    assert.match(designPrompt, /in this project's design-system file/);
+    assert.match(designPrompt, /in this project's two files/);
     assert.equal(designPrompt.includes('Warehaus Studio'), false);
     assert.match(designPrompt, /\.runner\/design-done\.txt/);
-    assert.match(designPrompt, /Do all design work inside the screen's section/);
-    assert.match(designPrompt, /write the Figma URL of each section you changed/);
-    assert.match(designPrompt, /one https:\/\/www\.figma\.com\/design\/\.\.\. link per line with the section's `node-id` \(not a frame's\)/);
+    assert.match(designPrompt, /Never publish a library/);
+    assert.match(designPrompt, /One https:\/\/www\.figma\.com\/design\/\.\.\. link per line, each to a section with its `node-id` \(not a frame's\)/);
     const buildPrompt = taskPrompt(read('../prompts/task.md'), { ...work, task: { ...work.task, kind: 'build' } });
     assert.equal(buildPrompt.includes('design task'), false);
     assert.equal(taskKindRules(undefined), '');
   });
 
-  const PROTOCOL = '# Warehaus design-system protocol\n\n## One file per project\n\n- Each project has exactly one Figma file.';
+  const PROTOCOL = '# Warehaus design-system protocol\n\n## Two files per project\n\n- Each project has a Design System file and an App file.';
   const FILE_URL = 'https://www.figma.com/design/AbC123/Portal-Design-System?node-id=1-2';
   const agentContext = (...sections) => ({ sections: sections.map(([key, text]) => ({ key, title: key, text })) });
 
@@ -385,7 +385,7 @@ describe('prompts', () => {
       context: agentContext(['protocol', PROTOCOL], ['designSystem', FILE_URL]),
     };
     const prompt = taskPrompt(read('../prompts/task.md'), linked);
-    assert.match(prompt, /### Design-system file\n\n<<<DESIGN SYSTEM>>>\nhttps:\/\/www\.figma\.com\/design\/AbC123\/Portal-Design-System\?node-id=1-2\n<<<END DESIGN SYSTEM>>>/);
+    assert.match(prompt, /### Figma files\n\n<<<DESIGN SYSTEM>>>\nhttps:\/\/www\.figma\.com\/design\/AbC123\/Portal-Design-System\?node-id=1-2\n<<<END DESIGN SYSTEM>>>/);
     assert.ok(prompt.includes(`### Design-system protocol\n\n~~~~markdown\n${PROTOCOL}\n~~~~`));
     assert.equal(prompt.includes(NO_DESIGN_SYSTEM_LINE), false);
     assert.equal(prompt.includes('{{'), false);
@@ -398,9 +398,8 @@ describe('prompts', () => {
       context: agentContext(['protocol', PROTOCOL]),
     };
     const prompt = taskPrompt(read('../prompts/task.md'), unlinked);
-    assert.match(prompt, /### Design-system file\n\nThis project has no design-system file yet\./);
+    assert.match(prompt, /### Figma files\n\nThis project has no Design System file or App file yet\./);
     assert.ok(prompt.includes(PROTOCOL));
-    assert.match(prompt, /For a task titled "Set up design system": copy the Warehaus starter template/);
     assert.equal(designSystemBlock(undefined), NO_DESIGN_SYSTEM_LINE);
     // With no protocol on the claim the task is pointed at the MCP tool.
     const bare = taskPrompt(read('../prompts/task.md'), { ...unlinked, context: undefined });
@@ -412,7 +411,7 @@ describe('prompts', () => {
       milestone: { ...work.milestone, designSystem: 'Old section', designSystemUrl: FILE_URL, designSystemProtocol: PROTOCOL },
       task: { ...work.task, kind: 'design' },
     });
-    assert.match(prompt, /### Design-system file\n\nThis project has no design-system file yet\./);
+    assert.match(prompt, /### Figma files\n\nThis project has no Design System file or App file yet\./);
     assert.equal(prompt.includes(FILE_URL), false);
     assert.equal(prompt.includes(PROTOCOL), false);
     assert.equal(prompt.includes('Old section'), false);
@@ -431,11 +430,11 @@ describe('prompts', () => {
 
   it('tells the planner the design-system file, or to set one up first', () => {
     const linked = planPrompt(read('../prompts/plan-milestone.md'), { milestone: work.milestone, context: agentContext(['designSystem', FILE_URL]) });
-    assert.match(linked, /## Design system\n\nThe project's Figma design-system file:\n\n<<<DESIGN SYSTEM>>>\nhttps:\/\/www\.figma\.com\/design\/AbC123/);
+    assert.match(linked, /## Figma files\n\nThe project's Design System file \(reusable parts, a published library\) and App file \(real screens and overlays, built from that library\):\n\n<<<DESIGN SYSTEM>>>\nhttps:\/\/www\.figma\.com\/design\/AbC123/);
     const unlinked = planPrompt(read('../prompts/plan-milestone.md'), work);
-    assert.match(unlinked, /## Design system\n\nThe project's Figma design-system file:\n\nThis project has no design-system file yet\./);
+    assert.match(unlinked, /## Figma files\n\nThe project's Design System file \(reusable parts, a published library\) and App file \(real screens and overlays, built from that library\):\n\nThis project has no Design System file or App file yet\./);
     for (const plan of [linked, unlinked]) {
-      assert.match(plan, /the first task is a design task titled exactly `Set up design system` that copies the Warehaus starter template and fills in the primitives/);
+      assert.match(plan, /the first task is a design task titled exactly `Set up design system`, with no `step`, that creates the missing file from its Warehaus starter/);
       assert.equal(plan.includes('{{'), false);
     }
   });
@@ -525,7 +524,7 @@ describe('prompts', () => {
         assert.equal(prompt.includes('Milestone brief'), false);
         assert.equal(prompt.includes('BRIEF'), false);
       }
-      assert.match(plan, /- Hero matches\n<<<END GOALS>>>\n\n## Design system\n/);
+      assert.match(plan, /- Hero matches\n<<<END GOALS>>>\n\n## Figma files\n/);
       assert.match(task, /## Your task/);
     }
   });
@@ -598,6 +597,22 @@ describe('plan file', () => {
     assert.equal(parsePlan('null').ok, false);
     assert.equal(parsePlan(JSON.stringify({ tasks: ['a', 'b'] })).ok, false);
     assert.equal(parsePlan(JSON.stringify({ tasks: ['a', 'b', ''] })).ok, false);
+  });
+
+  it('keeps a design task step and drops a bad one or one on a build task', () => {
+    const plan = parsePlan(
+      JSON.stringify({
+        tasks: [
+          { title: 'Parts', kind: 'design', step: 'System' },
+          { title: 'Screens', kind: 'design', step: 'pages' },
+          { title: 'Build', kind: 'build', step: 'screens' },
+        ],
+      }),
+    );
+    assert.deepEqual(plan, {
+      ok: true,
+      tasks: [{ title: 'Parts', kind: 'design', step: 'system' }, { title: 'Screens', kind: 'design' }, { title: 'Build' }],
+    });
   });
 
   it('keeps a design kind and drops anything else', () => {
@@ -710,6 +725,36 @@ describe('task outcome', () => {
       status: 'done',
       figmaFrameUrls: [section],
     });
+  });
+
+  it('sends a Design system task\'s changed parts and section names from its done note', () => {
+    const url = 'https://www.figma.com/design/KEY/Name?node-id=12-34';
+    const note = [
+      'Library: changed',
+      'New: SearchField | Primitives | new component',
+      '- Breaking: ListRow | Patterns | subtitle renamed to meta | Projects list, Milestone overview',
+      `${url} | 01 · Inputs | Primitives`,
+    ].join('\n');
+    assert.deepEqual(taskOutcome({ before: 'aaa', after: 'aaa', blockedReason: '', designDone: note }), {
+      status: 'done',
+      figmaFrameUrls: [url],
+      figmaLinks: [{ url, name: '01 · Inputs', page: 'Primitives' }],
+      library: {
+        changed: true,
+        parts: [
+          { name: 'SearchField', layer: 'Primitives', change: 'new', note: 'new component' },
+          { name: 'ListRow', layer: 'Patterns', change: 'breaking', note: 'subtitle renamed to meta', affects: ['Projects list', 'Milestone overview'] },
+        ],
+      },
+    });
+  });
+
+  it('reads the library line, and trusts a listed part over it', () => {
+    assert.deepEqual(libraryReport('Library: unchanged'), { changed: false, parts: [] });
+    assert.deepEqual(libraryReport('library: Changed'), { changed: true, parts: [] });
+    assert.equal(libraryReport('Library: unchanged\nChanged: Chip | Primitives | gap')?.changed, true);
+    assert.equal(libraryReport('https://www.figma.com/design/KEY/Name?node-id=1-2 | Projects | Pages'), null);
+    assert.equal(libraryReport(''), null);
   });
 
   it('sends the section links with a done design task, and with nothing else', () => {
